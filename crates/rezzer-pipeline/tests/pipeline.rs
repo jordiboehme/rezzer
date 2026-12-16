@@ -4,17 +4,18 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use rezzer_limits::Budget;
 use rezzer_model::{
-    Asset, Blob, Block, Completeness, Document, FormatId, Inline, LossReason, ReadOptions,
-    ReadOutcome, Reader, Registry, Source, source_info,
+    Asset, Blob, Block, Completeness, Document, FormatId, Inline, Loss, LossReason, ReadOptions,
+    ReadOutcome, Reader, Registry, Severity, Source, source_info,
 };
 use rezzer_pipeline::{
-    CacheOs, Config, NoteLevel, OutputKind, OutputSection, Pipeline, Request, TableStyle,
+    CacheOs, Config, Folder, NoteLevel, OutputKind, OutputSection, Pipeline, Place, Request,
+    TableStyle, Written, WrittenFile, folder_stem,
 };
 
 const AT: &str = "2026-10-19T08:30:00Z";
@@ -541,6 +542,21 @@ fn a_time_stop_inside_the_limit_is_not_cached() {
 }
 
 #[test]
+fn a_time_stop_is_reported_in_the_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut registry = Registry::new();
+    registry.register(Box::new(OwnTimeShare));
+    let pipeline = Pipeline::new(config(Some(dir.path())), registry);
+    let out = pipeline.run_bytes("a.txt", b"hello\n".to_vec(), None, &request());
+    assert!(out.time_cut);
+    // A read without a time stop says so too.
+    let (registry, _) = counting(false);
+    let pipeline = Pipeline::new(config(Some(dir.path())), registry);
+    let out = pipeline.run_bytes("a.txt", b"hello\n".to_vec(), None, &request());
+    assert!(!out.time_cut);
+}
+
+#[test]
 fn other_partial_results_are_cached() {
     let dir = tempfile::tempdir().unwrap();
     let mut registry = Registry::new();
@@ -772,6 +788,21 @@ fn config_reads_its_keys() {
     assert_eq!(cfg.limits.max_time, std::time::Duration::from_secs(5));
     assert_eq!(cfg.limits.max_depth, 256);
     assert_eq!(cfg.enrich.disabled, ["language"]);
+}
+
+#[test]
+fn max_markup_bytes_default_and_toml() {
+    assert_eq!(Config::default().limits.max_markup_bytes, 134_217_728);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[limits]\nmax_markup_bytes = 10\n").unwrap();
+    assert_eq!(
+        Config::load_from(&path).unwrap().limits.max_markup_bytes,
+        10
+    );
+    std::fs::write(&path, "[limits]\nmax_markup_byte = 10\n").unwrap();
+    let err = Config::load_from(&path).unwrap_err().to_string();
+    assert!(err.contains("max_markup_byte"), "{err}");
 }
 
 #[test]
@@ -1435,6 +1466,79 @@ fn attachments_get_the_extension_their_bytes_confirm() {
         names_in(&assets),
         ["attachment-1.png", "notes.json", "notes.txt"]
     );
+}
+
+/// The losses at `asset <id>` of `doc`.
+fn asset_losses<'a>(doc: &'a Document, id: &str) -> Vec<&'a Loss> {
+    let at = format!("asset {id}");
+    doc.losses.iter().filter(|l| l.location == at).collect()
+}
+
+/// A picture whose bytes show no type Rezzer can tell is written as `.bin` (no import takes
+/// it), named in code without a link and with an Info loss that says what was declared; one
+/// whose bytes are another type gets that type (its file name, its mime) and an Info loss,
+/// and is shown as a picture only when that type is a picture. The read stays complete: every
+/// byte is in a file.
+#[test]
+fn pictures_whose_bytes_are_not_their_declared_type_say_so() {
+    let out = tempfile::tempdir().unwrap();
+    let req = Request {
+        output_dir: Some(out.path().to_path_buf()),
+        ..request()
+    };
+    let run = |bytes: &[u8]| {
+        let (registry, _) = pictures_of(&["page-1"], bytes);
+        let res =
+            Pipeline::new(config(None), registry).run_bytes("scan.txt", b"x".to_vec(), None, &req);
+        assert_eq!(res.completeness, Completeness::Complete);
+        assert!(assert_links_resolve(out.path()) <= 2);
+        (res.document.unwrap(), res.markdown_pages.concat())
+    };
+    // Unknown bytes.
+    let (doc, md) = run(b"\0\x01 placeholder, no picture");
+    assert_eq!(
+        doc.assets[0].path.as_deref(),
+        Some("scan.txt.assets/page-1.bin")
+    );
+    assert_eq!(doc.assets[0].mime, "image/png");
+    assert!(!md.contains("](scan.txt.assets/page-1.bin)"), "{md}");
+    assert!(md.contains("`scan.txt.assets/page-1.bin`"), "{md}");
+    let losses = asset_losses(&doc, "page-1");
+    assert_eq!(losses.len(), 1, "{:#?}", doc.losses);
+    assert_eq!(losses[0].severity, Severity::Info);
+    assert_eq!(losses[0].why, LossReason::Unsupported);
+    assert!(
+        losses[0].what.contains("declared image/png")
+            && losses[0].what.contains("no type Rezzer can tell")
+            && losses[0].what.contains("not linked"),
+        "{}",
+        losses[0].what
+    );
+    // A PDF declared as a PNG: a file of its own type, linked, no picture.
+    let (doc, md) = run(b"%PDF-1.7\n");
+    assert_eq!(
+        doc.assets[0].path.as_deref(),
+        Some("scan.txt.assets/page-1.pdf")
+    );
+    assert_eq!(doc.assets[0].mime, "application/pdf");
+    assert!(!md.contains("!["), "{md}");
+    assert!(md.contains("](scan.txt.assets/page-1.pdf)"), "{md}");
+    let losses = asset_losses(&doc, "page-1");
+    assert_eq!(losses.len(), 1, "{:#?}", doc.losses);
+    assert_eq!(losses[0].severity, Severity::Info);
+    assert!(
+        losses[0].what.contains("declared image/png") && losses[0].what.contains("application/pdf"),
+        "{}",
+        losses[0].what
+    );
+    // A GIF declared as a PNG is still a picture.
+    let (doc, md) = run(b"GIF89a\x01\0\x01\0\x80\0\0");
+    assert_eq!(doc.assets[0].mime, "image/gif");
+    assert!(md.contains("](scan.txt.assets/page-1.gif)"), "{md}");
+    assert_eq!(asset_losses(&doc, "page-1").len(), 1, "{:#?}", doc.losses);
+    // The declared type, confirmed: no loss.
+    let (doc, _) = run(PNG);
+    assert!(asset_losses(&doc, "page-1").is_empty(), "{:#?}", doc.losses);
 }
 
 #[test]
@@ -3208,4 +3312,947 @@ fn geometry_request_skips_cache() {
     assert_eq!(*seen.lock().unwrap(), [false, true]);
     assert!(paragraphs(&later.document.unwrap()).is_empty());
     assert_eq!(cache_files(dir.path()).len(), 1);
+}
+
+#[test]
+fn a_second_identical_run_with_output_dir_keeps_the_file_untouched() {
+    let (registry, _) = pictures(&[]);
+    let pipeline = Pipeline::new(config(None), registry);
+    let src = tempfile::tempdir().unwrap();
+    let file = src.path().join("note.txt");
+    std::fs::write(&file, "hello\n").unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let run = |at: &str| {
+        let req = Request {
+            output_dir: Some(out.path().to_path_buf()),
+            generated_at: Some(at.to_string()),
+            ..request()
+        };
+        let res = pipeline.run_path(&file, &req);
+        assert!(res.document.is_some());
+    };
+    run("2026-01-01T00:00:00Z");
+    let md = out.path().join("note.txt.md");
+    let first = std::fs::read(&md).unwrap();
+    assert!(String::from_utf8_lossy(&first).contains("2026-01-01T00:00:00Z"));
+    // A rewrite always gives a new inode, which no file system timestamp can hide.
+    #[cfg(unix)]
+    let ino = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&md).unwrap());
+    run("2026-02-02T00:00:00Z");
+    assert_eq!(std::fs::read(&md).unwrap(), first);
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&md).unwrap()),
+        ino
+    );
+    let names: Vec<_> = std::fs::read_dir(out.path()).unwrap().collect();
+    assert!(names.iter().all(|e| {
+        !e.as_ref()
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".rezzer-")
+    }));
+}
+
+// Task 2b: open by handle and run into a folder.
+
+fn text_pipeline() -> Pipeline {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_csv::CsvReader));
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    Pipeline::new(config(None), registry)
+}
+
+fn unit_of(leaf: &str) -> rezzer_render::UnitMeta {
+    rezzer_render::UnitMeta {
+        address: leaf.to_string(),
+        parent_address: String::new(),
+        leaf: leaf.to_string(),
+        resource: None,
+        container: None,
+        member_path: None,
+        name_encoding: None,
+        member_of: None,
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[test]
+fn open_bytes_passes_the_declared_mime_to_detection() {
+    let pipeline = text_pipeline();
+    let csv = || b"a,b\n1,2\n".to_vec();
+    let with = pipeline
+        .open_bytes("data", csv(), Some("text/csv"))
+        .unwrap();
+    let hint = pipeline.run_bytes("data", csv(), Some("text/csv"), &request());
+    assert_eq!(with.source().format, FormatId::Csv);
+    assert_eq!(
+        with.source().format,
+        hint.document.unwrap().source.format,
+        "the same as run_bytes with the hint"
+    );
+    let without = pipeline.open_bytes("data", csv(), None).unwrap();
+    let plain = pipeline.run_bytes("data", csv(), None, &request());
+    assert_eq!(without.source().format, FormatId::Text);
+    assert_eq!(
+        without.source().format,
+        plain.document.unwrap().source.format
+    );
+}
+
+#[test]
+fn open_file_reads_the_handle_under_the_given_name() {
+    let pipeline = text_pipeline();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".x.rezzer-1-1");
+    std::fs::write(&path, "a,b\n1,2\n").unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    let opened = pipeline.open_file(file, &path, Some("data.csv")).unwrap();
+    assert_eq!(opened.source().name, "data.csv");
+    assert_eq!(opened.source().format, FormatId::Csv);
+}
+
+#[test]
+fn run_into_writes_under_the_given_handle_with_the_leaf_as_name() {
+    let pipeline = text_pipeline();
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("a")).unwrap();
+    let opened = pipeline
+        .open_bytes("Report.pdf", b"hello\n".to_vec(), None)
+        .unwrap();
+    let unit = unit_of("report.pdf-1a2b3c4d");
+    let res = pipeline.run_into(opened, &request(), &out, None, Some(unit));
+    assert_eq!(res.message, None);
+    let path = dir.path().join("a/report.pdf-1a2b3c4d.md");
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(res.main_file, Some(path));
+    assert_eq!(
+        res.written,
+        [WrittenFile {
+            path: "report.pdf-1a2b3c4d.md".to_string(),
+            sha256: sha256_hex(&bytes),
+            size: bytes.len() as u64,
+            written: Written::Created,
+        }]
+    );
+    let md = String::from_utf8(bytes).unwrap();
+    assert!(md.contains("report.pdf-1a2b3c4d"), "{md}");
+    // The same read again keeps the file and says so.
+    let again = pipeline
+        .open_bytes("Report.pdf", b"hello\n".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(
+        again,
+        &request(),
+        &out,
+        None,
+        Some(unit_of("report.pdf-1a2b3c4d")),
+    );
+    assert_eq!(res.written[0].written, Written::Unchanged);
+}
+
+#[test]
+fn run_into_uses_the_unit_resource_for_the_same_source_check() {
+    let pipeline = text_pipeline();
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(dir.path()).unwrap();
+    let run = |resource: &str, bytes: &[u8]| {
+        let opened = pipeline.open_bytes("m.txt", bytes.to_vec(), None).unwrap();
+        let mut unit = unit_of("m.txt");
+        unit.resource = Some(resource.to_string());
+        pipeline.run_into(opened, &request(), &out, None, Some(unit))
+    };
+    assert_eq!(run("a.zip#m.txt", b"one\n").message, None);
+    assert_eq!(run("a.zip#m.txt", b"two\n").message, None);
+    let other = run("b.zip#m.txt", b"three\n");
+    assert_eq!(other.completeness, Completeness::Failed);
+    assert!(other.message.unwrap().contains("a.zip#m.txt"));
+}
+
+#[test]
+fn run_into_reads_as_with_an_output_dir() {
+    let cache = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("o")).unwrap();
+    let (registry, extract) = pictures(&["page-1", "page-2"]);
+    let pipeline = Pipeline::new(config(Some(cache.path())), registry);
+    // A read without files fills the cache with a matching entry.
+    pipeline.run_bytes("scan.txt", b"x".to_vec(), None, &request());
+    assert_eq!(cache_files(cache.path()).len(), 1);
+    assert_eq!(extract.load(Ordering::SeqCst), 0);
+    let before = std::fs::read(&cache_files(cache.path())[0]).unwrap();
+    let opened = pipeline
+        .open_bytes("scan.txt", b"x".to_vec(), None)
+        .unwrap();
+    // `output_dir` is None: the handle alone makes this a writing run.
+    let res = pipeline.run_into(opened, &request(), &out, None, None);
+    assert_eq!(extract.load(Ordering::SeqCst), 1);
+    let paths: Vec<_> = res.written.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "scan.txt.assets/page-1.png",
+            "scan.txt.assets/page-2.png",
+            "scan.txt.md"
+        ]
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("o/scan.txt.assets/page-1.png")).unwrap(),
+        PNG
+    );
+    assert_eq!(res.written[0].sha256, sha256_hex(PNG));
+    // The entry was not used (the reader ran and extracted) and not rewritten.
+    assert_eq!(cache_files(cache.path()).len(), 1);
+    assert_eq!(
+        std::fs::read(&cache_files(cache.path())[0]).unwrap(),
+        before
+    );
+    // A second run reads again: no cache lookup.
+    let again = pipeline
+        .open_bytes("scan.txt", b"x".to_vec(), None)
+        .unwrap();
+    pipeline.run_into(again, &request(), &out, None, None);
+    assert_eq!(extract.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn run_into_splits_by_the_part_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("o")).unwrap();
+    let pipeline = chapters_pipeline(config(None));
+    let opened = pipeline
+        .open_bytes("book.txt", LARGE.to_vec(), None)
+        .unwrap();
+    let req = Request {
+        part_size: Some(2_500),
+        ..request()
+    };
+    let res = pipeline.run_into(opened, &req, &out, None, None);
+    assert!(res.parts.len() > 3, "{}", res.parts.len());
+    assert!(dir.path().join("o/book.txt.parts").is_dir());
+    let listed = res
+        .written
+        .iter()
+        .filter(|f| f.path.starts_with("book.txt.parts/"))
+        .count();
+    assert_eq!(listed, res.parts.len());
+    assert!(res.written.iter().any(|f| f.path == "book.txt.md"));
+}
+
+#[test]
+fn a_split_unit_has_one_relations_section_in_its_main_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("o")).unwrap();
+    let pipeline = chapters_pipeline(config(None));
+    let opened = pipeline
+        .open_bytes("book.txt", LARGE.to_vec(), None)
+        .unwrap();
+    let mut unit = unit_of("book.txt");
+    unit.member_of = Some(rezzer_render::Link {
+        title: "Overview".to_string(),
+        href: "../index.md".to_string(),
+    });
+    let req = Request {
+        part_size: Some(2_500),
+        ..request()
+    };
+    let res = pipeline.run_into(opened, &req, &out, None, Some(unit));
+    assert!(res.parts.len() > 3, "{}", res.parts.len());
+    let main = std::fs::read_to_string(dir.path().join("o/book.txt.md")).unwrap();
+    assert_eq!(main.matches("\n## Relations\n").count(), 1, "{main}");
+    assert_eq!(main.matches("- member_of [Overview]").count(), 1, "{main}");
+    for part in &res.parts {
+        let text = std::fs::read_to_string(dir.path().join("o").join(&part.path)).unwrap();
+        assert!(!text.contains("member_of"), "{}", part.path);
+    }
+}
+
+#[test]
+fn run_into_stages_in_tmp() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("o")).unwrap();
+    let tmp = Folder::create(&dir.path().join("t")).unwrap();
+    let (registry, _) = pictures(&["page-1"]);
+    let pipeline = Pipeline::new(config(None), registry);
+    let opened = pipeline
+        .open_bytes("scan.txt", b"x".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, Some(&tmp), None);
+    assert_eq!(res.message, None);
+    assert!(!res.written.is_empty());
+    assert_eq!(names_in(&dir.path().join("t")), Vec::<String>::new());
+    assert_eq!(
+        names_in(&dir.path().join("o")),
+        ["scan.txt.assets", "scan.txt.md"]
+    );
+    assert_eq!(
+        names_in(&dir.path().join("o/scan.txt.assets")),
+        ["page-1.png"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn run_into_never_writes_through_a_swapped_folder() {
+    let pipeline = text_pipeline();
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("a")).unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::rename(dir.path().join("a"), dir.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.path().join("a")).unwrap();
+    let opened = pipeline
+        .open_bytes("n.txt", b"hello\n".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, None, None);
+    assert_eq!(res.message, None);
+    assert_eq!(names_in(&elsewhere), Vec::<String>::new());
+    assert_eq!(names_in(&dir.path().join("moved")), ["n.txt.md"]);
+}
+
+#[test]
+fn a_kept_markdown_file_is_hashed_as_it_is_on_disk() {
+    let pipeline = text_pipeline();
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(dir.path()).unwrap();
+    let run = |at: &str| {
+        let opened = pipeline
+            .open_bytes("n.txt", b"hello\n".to_vec(), None)
+            .unwrap();
+        let req = Request {
+            generated_at: Some(at.to_string()),
+            ..Request::default()
+        };
+        pipeline.run_into(opened, &req, &out, None, None)
+    };
+    let first = run("2026-10-19T08:30:00Z");
+    let second = run("2026-10-20T09:00:00Z");
+    assert_eq!(second.written[0].written, Written::Unchanged);
+    let disk = std::fs::read(dir.path().join("n.txt.md")).unwrap();
+    assert!(String::from_utf8_lossy(&disk).contains("2026-10-19T08:30:00Z"));
+    assert_eq!(second.written[0].sha256, sha256_hex(&disk));
+    assert_eq!(first.written[0].sha256, second.written[0].sha256);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_run_reports_the_files_it_already_placed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(dir.path()).unwrap();
+    // The assets folder is there and writable; the output folder itself is not, so the
+    // pictures land and the Markdown cannot be staged.
+    std::fs::create_dir(dir.path().join("scan.txt.assets")).unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let blocked = std::fs::File::create(dir.path().join("probe")).is_err();
+    let (registry, _) = pictures(&["page-1"]);
+    let pipeline = Pipeline::new(config(None), registry);
+    let opened = pipeline
+        .open_bytes("scan.txt", b"x".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, None, None);
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !blocked {
+        eprintln!(
+            "a_failed_run_reports_the_files_it_already_placed: skipped, permissions are ignored for this user"
+        );
+        return;
+    }
+    assert_eq!(res.completeness, Completeness::Failed);
+    let paths: Vec<_> = res.written.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["scan.txt.assets/page-1.png"]);
+    assert!(dir.path().join("scan.txt.assets/page-1.png").is_file());
+}
+
+#[test]
+fn a_lost_picture_makes_the_run_partial_with_one_created_main_entry() {
+    // A picture that cannot be written is a loss before the first write: the Markdown is
+    // written once. The repeated-write rules are covered by a unit test in files/tests.rs.
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(dir.path()).unwrap();
+    std::fs::create_dir(dir.path().join("scan.txt.assets")).unwrap();
+    // A directory where the picture goes makes its write fail.
+    std::fs::create_dir(dir.path().join("scan.txt.assets/page-1.png")).unwrap();
+    let (registry, _) = pictures(&["page-1"]);
+    let pipeline = Pipeline::new(config(None), registry);
+    let opened = pipeline
+        .open_bytes("scan.txt", b"x".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, None, None);
+    assert_eq!(res.completeness, Completeness::Partial, "{:?}", res.message);
+    let md: Vec<_> = res
+        .written
+        .iter()
+        .filter(|f| f.path == "scan.txt.md")
+        .collect();
+    assert_eq!(md.len(), 1);
+    assert_eq!(md[0].written, Written::Created);
+    // A directory in the way is no error of the operating system: no write error.
+    assert_eq!(res.write_error, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_the_system_refuses_is_a_write_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("o")).unwrap();
+    std::fs::set_permissions(dir.path().join("o"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let blocked = std::fs::File::create(dir.path().join("o/probe")).is_err();
+    let pipeline = text_pipeline();
+    let opened = pipeline
+        .open_bytes("n.txt", b"hello\n".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, None, None);
+    std::fs::set_permissions(dir.path().join("o"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !blocked {
+        eprintln!(
+            "a_write_the_system_refuses_is_a_write_error: skipped, permissions are ignored for this user"
+        );
+        return;
+    }
+    assert_eq!(res.completeness, Completeness::Failed);
+    let error = res.write_error.expect("a write error");
+    assert!(error.contains("n.txt.md"), "{error}");
+    assert_eq!(res.message.as_deref(), Some(error.as_str()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_picture_the_system_refuses_is_a_write_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(dir.path()).unwrap();
+    let assets = dir.path().join("scan.txt.assets");
+    std::fs::create_dir(&assets).unwrap();
+    std::fs::set_permissions(&assets, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let blocked = std::fs::File::create(assets.join("probe")).is_err();
+    let (registry, _) = pictures(&["page-1"]);
+    let pipeline = Pipeline::new(config(None), registry);
+    let opened = pipeline
+        .open_bytes("scan.txt", b"x".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, None, None);
+    std::fs::set_permissions(&assets, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !blocked {
+        eprintln!(
+            "a_picture_the_system_refuses_is_a_write_error: skipped, permissions are ignored for this user"
+        );
+        return;
+    }
+    // The Markdown is written and says the picture is lost; the write error says why.
+    assert_eq!(res.completeness, Completeness::Partial, "{:?}", res.message);
+    let error = res.write_error.expect("a write error");
+    assert!(error.contains("page-1.png"), "{error}");
+}
+
+#[test]
+fn a_path_held_by_another_file_is_no_write_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(dir.path()).unwrap();
+    std::fs::write(dir.path().join("n.txt.md"), "# mine\n").unwrap();
+    let pipeline = text_pipeline();
+    let opened = pipeline
+        .open_bytes("n.txt", b"hello\n".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, None, None);
+    assert_eq!(res.completeness, Completeness::Failed);
+    assert!(res.message.is_some());
+    assert_eq!(res.write_error, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_into_stages_in_the_tmp_folder_not_in_out() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("o")).unwrap();
+    let tmp = Folder::create(&dir.path().join("t")).unwrap();
+    std::fs::set_permissions(dir.path().join("t"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = std::fs::File::create(dir.path().join("t/probe"));
+    if probe.is_ok() {
+        eprintln!(
+            "run_into_stages_in_the_tmp_folder_not_in_out: skipped, permissions are ignored for this user"
+        );
+        return;
+    }
+    let pipeline = text_pipeline();
+    let opened = pipeline
+        .open_bytes("n.txt", b"hello\n".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, Some(&tmp), None);
+    std::fs::set_permissions(dir.path().join("t"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The temporary file could not be made in tmp, so nothing was staged in out instead.
+    assert_eq!(res.completeness, Completeness::Failed, "{:?}", res.message);
+    assert_eq!(names_in(&dir.path().join("o")), Vec::<String>::new());
+}
+
+fn detect_panics(_: &str, _: Option<&str>, _: &[u8]) -> (FormatId, rezzer_model::Detection) {
+    panic!("this detector must not run")
+}
+
+#[test]
+fn a_detection_made_before_is_not_made_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, "alpha\n").unwrap();
+    let mut pipeline = Pipeline::new(config(None), Registry::new());
+    let found = pipeline
+        .detect_file(&std::fs::File::open(&path).unwrap(), "a.txt")
+        .unwrap();
+    assert_eq!(found.0, FormatId::Text);
+    pipeline.set_detector(detect_panics);
+    let opened = pipeline
+        .open_file_detected(
+            std::fs::File::open(&path).unwrap(),
+            &path,
+            None,
+            Some(found),
+        )
+        .unwrap();
+    assert_eq!(opened.source().format, FormatId::Text);
+    // The pipeline's own detector is the one `detect_file` uses, and a panic in it is held.
+    let held = pipeline
+        .detect_file(&std::fs::File::open(&path).unwrap(), "a.txt")
+        .unwrap();
+    assert_eq!(held.0, FormatId::Unknown);
+    assert!(
+        held.1.evidence.contains("internal error"),
+        "{}",
+        held.1.evidence
+    );
+}
+
+#[test]
+fn an_owned_path_of_another_source_is_replaced_and_any_other_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::open(dir.path()).unwrap().unwrap();
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    let pipeline = Pipeline::new(config(None), registry);
+    let req = request();
+    let write = |name: &str, text: &str, owned: Vec<String>| {
+        let opened = pipeline
+            .open_bytes(name, text.as_bytes().to_vec(), None)
+            .unwrap();
+        let mut unit = unit_of("a.txt");
+        unit.resource = Some(format!("{name}#a.txt"));
+        pipeline.run_into_owning(opened, &req, &out, None, Some(unit), owned)
+    };
+    assert!(!write("one", "first\n", Vec::new()).held);
+    // Another source at the same path is held, unless the caller owns the path.
+    let held = write("two", "second\n", Vec::new());
+    assert!(held.held, "{:?}", held.message);
+    assert!(held.written.is_empty());
+    let replaced = write("two", "second\n", vec!["a.txt.md".to_string()]);
+    assert!(!replaced.held, "{:?}", replaced.message);
+    let md = std::fs::read_to_string(dir.path().join("a.txt.md")).unwrap();
+    assert!(md.contains("second"), "{md}");
+    // A file Rezzer did not write is never replaced, owned or not.
+    std::fs::write(dir.path().join("a.txt.md"), "my notes\n").unwrap();
+    assert!(write("two", "third\n", vec!["a.txt.md".to_string()]).held);
+}
+
+/// A read that answers with one paragraph and, when asked to extract, one picture.
+fn stub_read(text: &'static str) -> impl Fn(&Source, &ReadOptions, &Budget) -> ReadOutcome + Sync {
+    move |src, opts, _budget| {
+        let mut doc = Document::new(source_info(src));
+        doc.body.push(Block::Paragraph {
+            inlines: vec![Inline::Text {
+                text: text.to_string(),
+                emphasis: false,
+                strong: false,
+                strike: false,
+                mark: None,
+                no_label: false,
+            }],
+            role: None,
+            anchor: None,
+        });
+        let mut blobs = Vec::new();
+        if opts.extract_assets {
+            doc.assets.push(Asset {
+                id: "mail-2-2".to_string(),
+                path: None,
+                sha256: "0".repeat(64),
+                mime: "image/png".to_string(),
+                caption: None,
+                alt: None,
+                needs_vision: true,
+                codes: Vec::new(),
+                code_unread: false,
+                shows: None,
+            });
+            blobs.push(Blob {
+                asset: "mail-2-2".to_string(),
+                bytes: PNG.to_vec(),
+            });
+        }
+        ReadOutcome {
+            blobs,
+            document: doc,
+            completeness: Completeness::Complete,
+        }
+    }
+}
+
+#[test]
+fn run_into_with_names_the_main_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::open(dir.path()).unwrap().unwrap();
+    let pipeline = Pipeline::new(config(None), Registry::new());
+    let opened = pipeline
+        .open_bytes("mail.eml", b"From: a\n\nbody\n".to_vec(), None)
+        .unwrap();
+    let name = "0123456789abcdef01234567";
+    let place = Place {
+        main_name: name.to_string(),
+        owned: Vec::new(),
+    };
+    let read = stub_read("the subject");
+    let res = pipeline.run_into_with(opened, &request(), &out, None, place, &read);
+    assert_eq!(res.message, None);
+    assert_eq!(res.completeness, Completeness::Complete);
+    let main = dir.path().join(format!("{name}.md"));
+    assert_eq!(res.main_file.as_deref(), Some(main.as_path()));
+    let md = std::fs::read_to_string(&main).unwrap();
+    assert!(md.contains("the subject"), "{md}");
+    let assets = dir.path().join(format!("{}.assets", folder_stem(name)));
+    assert!(assets.join("mail-2-2.png").exists(), "{assets:?}");
+    assert!(
+        md.contains(&format!("{}.assets/", folder_stem(name))),
+        "{md}"
+    );
+}
+
+#[test]
+fn run_into_with_uses_the_given_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::open(dir.path()).unwrap().unwrap();
+    let (registry, calls) = counting(false);
+    let pipeline = Pipeline::new(config(None), registry);
+    let opened = pipeline
+        .open_bytes("a.txt", b"registry text\n".to_vec(), None)
+        .unwrap();
+    let place = Place {
+        main_name: "m1".to_string(),
+        owned: Vec::new(),
+    };
+    let seen = Mutex::new(Vec::new());
+    let inner = stub_read("stub title");
+    let read = |src: &Source, opts: &ReadOptions, budget: &Budget| {
+        seen.lock().unwrap().push(src.name.clone());
+        inner(src, opts, budget)
+    };
+    let res = pipeline.run_into_with(opened, &request(), &out, None, place, &read);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(*seen.lock().unwrap(), ["a.txt"]);
+    let md = std::fs::read_to_string(dir.path().join("m1.md")).unwrap();
+    assert!(md.contains("stub title"), "{md}");
+    assert!(!md.contains("registry text"), "{md}");
+    assert_eq!(res.completeness, Completeness::Complete);
+}
+
+#[test]
+fn a_panicking_read_fails_the_unit_not_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::open(dir.path()).unwrap().unwrap();
+    let pipeline = Pipeline::new(config(None), Registry::new());
+    let req = request();
+    let boom = |_: &Source, _: &ReadOptions, _: &Budget| -> ReadOutcome { panic!("boom in read") };
+    let place = |n: &str| Place {
+        main_name: n.to_string(),
+        owned: Vec::new(),
+    };
+    let opened = pipeline.open_bytes("a.txt", b"x\n".to_vec(), None).unwrap();
+    let res = pipeline.run_into_with(opened, &req, &out, None, place("bad"), &boom);
+    assert_eq!(res.completeness, Completeness::Failed);
+    let message = res.message.expect("a message");
+    assert!(message.contains("boom in read"), "{message}");
+    let doc = res.document.expect("the failed document");
+    assert!(doc.losses.iter().any(|l| l.why == LossReason::Internal));
+    // The next unit of the same pipeline runs.
+    let opened = pipeline.open_bytes("b.txt", b"y\n".to_vec(), None).unwrap();
+    let ok = stub_read("fine");
+    let res = pipeline.run_into_with(opened, &req, &out, None, place("good"), &ok);
+    assert_eq!(res.completeness, Completeness::Complete);
+    assert!(dir.path().join("good.md").exists());
+}
+
+#[test]
+fn run_with_never_touches_the_cache() {
+    let cache = tempfile::tempdir().unwrap();
+    let (registry, calls) = counting(false);
+    let pipeline = Pipeline::new(config(Some(cache.path())), registry);
+    let req = request();
+    let first = pipeline.run_bytes("a.txt", b"registry text\n".to_vec(), None, &req);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(cache_files(cache.path()).len(), 1);
+    let before = std::fs::read(&cache_files(cache.path())[0]).unwrap();
+    // The same bytes and name: a cache read would answer with the registry's document.
+    let opened = pipeline
+        .open_bytes("a.txt", b"registry text\n".to_vec(), None)
+        .unwrap();
+    let read = stub_read("stub only");
+    let res = pipeline.run_with(opened, &req, &read);
+    assert_eq!(paragraphs(&res.document.unwrap()), ["stub only"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // No new entry, and the old one is as it was.
+    assert_eq!(cache_files(cache.path()).len(), 1);
+    assert_eq!(
+        std::fs::read(&cache_files(cache.path())[0]).unwrap(),
+        before
+    );
+    assert_eq!(paragraphs(&first.document.unwrap()), ["registry text\n"]);
+    // A different source never gets a cache entry from a run_with.
+    let opened = pipeline
+        .open_bytes("other.txt", b"other\n".to_vec(), None)
+        .unwrap();
+    pipeline.run_with(opened, &req, &read);
+    assert_eq!(cache_files(cache.path()).len(), 1);
+}
+
+#[test]
+fn read_registered_matches_run_path() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/web-text/csv-datahub-co2-fossil-global.csv");
+    let bytes = std::fs::read(&path).unwrap();
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_csv::CsvReader));
+    let pipeline = Pipeline::new(config(None), registry);
+    let req = request();
+    let by_run = pipeline.run_bytes("t.csv", bytes.clone(), None, &req);
+    let opened = pipeline.open_bytes("t.csv", bytes, None).unwrap();
+    let by_with = pipeline.run_with(opened, &req, &|src, opts, budget| {
+        pipeline.read_registered(src, opts, budget)
+    });
+    assert_eq!(by_with.completeness, by_run.completeness);
+    assert_eq!(by_with.markdown_pages, by_run.markdown_pages);
+    assert!(!by_run.markdown_pages.is_empty());
+    // An unsupported format gets the unsupported answer and an empty file its own.
+    let opened = pipeline.open_bytes("e.bin", Vec::new(), None).unwrap();
+    let src = opened.source();
+    let budget = Budget::new(Config::default().limits);
+    let opts = ReadOptions {
+        extract_assets: false,
+        password: None,
+        geometry: false,
+    };
+    let empty = pipeline.read_registered(src, &opts, &budget);
+    // A non-empty source of a format without a reader gets the unsupported answer, as a run does.
+    let bin = b"\x00\x01\x02\xffnot a known format\x00\x03".to_vec();
+    let by_run = pipeline.run_bytes("x.bin", bin.clone(), None, &req);
+    let opened = pipeline.open_bytes("x.bin", bin, None).unwrap();
+    let unsupported = pipeline.read_registered(opened.source(), &opts, &budget);
+    assert_eq!(unsupported.completeness, Completeness::Partial);
+    assert_eq!(by_run.completeness, Completeness::Partial);
+    assert_eq!(
+        paragraphs(&unsupported.document),
+        paragraphs(&by_run.document.unwrap())
+    );
+    assert!(!paragraphs(&unsupported.document).is_empty());
+    assert_eq!(paragraphs(&empty.document), [rezzer_pipeline::EMPTY_TEXT]);
+}
+
+#[test]
+fn run_into_with_refuses_main_names_that_are_not_plain_file_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::open(dir.path()).unwrap().unwrap();
+    let pipeline = Pipeline::new(config(None), Registry::new());
+    let read = stub_read("x");
+    let long = "a".repeat(300);
+    for bad in [
+        "", ".", "..", "../x", "a/b", "/abs", "a\0b", "index", "log", &long,
+    ] {
+        let opened = pipeline.open_bytes("a.txt", b"x\n".to_vec(), None).unwrap();
+        let place = Place {
+            main_name: bad.to_string(),
+            owned: Vec::new(),
+        };
+        let res = pipeline.run_into_with(opened, &request(), &out, None, place, &read);
+        assert_eq!(res.completeness, Completeness::Failed, "{bad:?}");
+        assert!(!res.held, "{bad:?}");
+        assert!(res.written.is_empty() && res.main_file.is_none(), "{bad:?}");
+        let message = res.message.unwrap();
+        assert!(message.contains("not a usable output name"), "{message}");
+    }
+    // An owned path with such a part is refused too; a plain one is fine.
+    let opened = pipeline.open_bytes("a.txt", b"x\n".to_vec(), None).unwrap();
+    let place = Place {
+        main_name: "ok".to_string(),
+        owned: vec!["ok.md".to_string(), "../x.md".to_string()],
+    };
+    let res = pipeline.run_into_with(opened, &request(), &out, None, place, &read);
+    assert_eq!(res.completeness, Completeness::Failed);
+    let opened = pipeline.open_bytes("a.txt", b"x\n".to_vec(), None).unwrap();
+    let place = Place {
+        main_name: "ok".to_string(),
+        owned: vec!["ok.md".to_string(), "ok.assets/mail-2-2.png".to_string()],
+    };
+    let res = pipeline.run_into_with(opened, &request(), &out, None, place, &read);
+    assert_eq!(
+        res.completeness,
+        Completeness::Complete,
+        "{:?}",
+        res.message
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn run_with_writes_nothing_even_with_an_output_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipeline = Pipeline::new(config(None), Registry::new());
+    let req = Request {
+        output_dir: Some(dir.path().to_path_buf()),
+        ..request()
+    };
+    let opened = pipeline.open_bytes("a.txt", b"x\n".to_vec(), None).unwrap();
+    let read = stub_read("inline");
+    let res = pipeline.run_with(opened, &req, &read);
+    assert_eq!(res.completeness, Completeness::Complete);
+    assert!(res.main_file.is_none() && res.written.is_empty());
+    assert!(!res.markdown_pages.is_empty());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn run_into_checked_writes_nothing_when_the_check_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::open(dir.path()).unwrap().unwrap();
+    let pipeline = Pipeline::new(config(None), Registry::new());
+    let place = |n: &str| Place {
+        main_name: n.to_string(),
+        owned: Vec::new(),
+    };
+    let read = stub_read("the subject");
+    let refuse =
+        |doc: &Document| -> Result<(), String> { Err(format!("refused: {}", doc.source.name)) };
+    let opened = pipeline
+        .open_bytes("mail.eml", b"From: a\n\nbody\n".to_vec(), None)
+        .unwrap();
+    let res =
+        pipeline.run_into_checked(opened, &request(), &out, None, place("m1"), &read, &refuse);
+    assert_eq!(res.message.as_deref(), Some("refused: mail.eml"));
+    assert_eq!(res.completeness, Completeness::Failed);
+    assert!(res.document.is_some());
+    assert!(res.written.is_empty() && res.main_file.is_none());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    // A check that agrees writes as run_into_with does.
+    let agree = |_: &Document| -> Result<(), String> { Ok(()) };
+    let opened = pipeline
+        .open_bytes("mail.eml", b"From: a\n\nbody\n".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into_checked(opened, &request(), &out, None, place("m1"), &read, &agree);
+    assert_eq!(res.message, None);
+    assert!(dir.path().join("m1.md").exists());
+}
+
+/// The pipeline's guard contains a panic and gives its message, without printing it.
+#[test]
+fn contained_gives_the_panic_message() {
+    let got: Result<(), String> = rezzer_pipeline::contained(|| panic!("boom"));
+    assert!(got.unwrap_err().starts_with("boom"));
+    assert_eq!(rezzer_pipeline::contained(|| 7), Ok(7));
+}
+
+#[test]
+fn only_http_and_https_paths_are_web_addresses() {
+    for yes in ["http://e.org", "https://e.org/a", "HTTP://E", "hTtPs://x"] {
+        assert!(rezzer_pipeline::is_web_address(yes.as_bytes()), "{yes}");
+    }
+    for no in [
+        "file:///etc/passwd",
+        "ftp://e.org",
+        "httpx://e.org",
+        "http:/e.org",
+        "http",
+        "./http://e.org",
+        "page.html",
+        "",
+    ] {
+        assert!(!rezzer_pipeline::is_web_address(no.as_bytes()), "{no}");
+    }
+    // A path that is no UTF-8 is no web address and does not panic.
+    assert!(!rezzer_pipeline::is_web_address(b"\xff\xfehttp://"));
+}
+
+/// A read of `bytes` under `mime`: its format and whether the note on a dropped type is there.
+fn read_under(mime: Option<&str>, bytes: &[u8]) -> (FormatId, bool) {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_csv::CsvReader));
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    let pipeline = Pipeline::new(config(None), registry);
+    let doc = pipeline
+        .run_bytes("upload", bytes.to_vec(), mime, &request())
+        .document
+        .unwrap();
+    let noted = doc
+        .losses
+        .iter()
+        .any(|l| l.what.starts_with("the declared type was not used"));
+    (doc.source.format, noted)
+}
+
+#[test]
+fn a_declared_type_that_is_not_used_gives_no_hint_either() {
+    let long = "x".repeat(300);
+    let cases: [(&[u8], String); 4] = [
+        // Plain text: a usable text/markdown would make it Markdown.
+        (b"hello there\n", format!("text/markdown; charset={long}")),
+        // A comma table: a usable text/csv would make it CSV.
+        (b"a,b\n1,2\n", format!("text/csv; charset={long}")),
+        // Tabs and commas tie: the declared type would break the tie.
+        (
+            b"a\tb,c\n1\t2,3\n",
+            format!("text/tab-separated-values; charset={long}"),
+        ),
+        // An unsafe character in the parameters refuses the type too.
+        (b"a,b\n1,2\n", "text/csv; x=\u{202E}y".to_string()),
+    ];
+    for (bytes, mime) in cases {
+        let (plain, _) = read_under(None, bytes);
+        let (read, noted) = read_under(Some(&mime), bytes);
+        assert_eq!(read, plain, "{mime:.40}");
+        assert!(noted, "{mime:.40}");
+    }
+    // Both ways: the same types without the refused parameter are used.
+    assert_eq!(
+        read_under(Some("text/csv"), b"a,b\n1,2\n"),
+        (FormatId::Csv, false)
+    );
+    assert!(!read_under(Some("text/markdown"), b"hello there\n").1);
+}
+
+/// open_bytes, the path of a mail attachment and its declared type, drops a type it refuses
+/// as run_bytes does: such a type is no hint, the content alone decides.
+#[test]
+fn open_bytes_gives_a_refused_declared_type_no_hint() {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_csv::CsvReader));
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    let pipeline = Pipeline::new(config(None), registry);
+    let format = |mime: Option<&str>| {
+        pipeline
+            .open_bytes("attachment", b"a,b\n1,2\n".to_vec(), mime)
+            .unwrap()
+            .source()
+            .format
+    };
+    let plain = format(None);
+    assert_eq!(plain, FormatId::Text);
+    let long = format!("text/csv; charset={}", "x".repeat(300));
+    for refused in [long.as_str(), "text/csv; x=\u{202E}y"] {
+        assert_eq!(format(Some(refused)), plain, "{refused:.40}");
+    }
+    // Both ways: the same type without the refused parameter is used.
+    assert_eq!(format(Some("text/csv")), FormatId::Csv);
 }

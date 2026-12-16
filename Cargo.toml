@@ -8,6 +8,7 @@ members = [
     "crates/rezzer-render",
     "crates/rezzer-layout",
     "crates/rezzer-pipeline",
+    "crates/rezzer-collection",
     "crates/rezzer-cli",
     "crates/rezzer-mcp",
     "crates/formats/textenc",
@@ -21,18 +22,25 @@ members = [
     "crates/formats/barcodes",
     "crates/formats/fileattrs",
     "crates/formats/pagevision",
+    "crates/formats/htmlparts",
+    "crates/formats/mimeparts",
+    "crates/formats/mailstore",
     "crates/readers/rezzer-read-text",
     "crates/readers/rezzer-read-markdown",
     "crates/readers/rezzer-read-csv",
     "crates/readers/rezzer-read-sheet",
     "crates/readers/rezzer-read-pdf",
+    "crates/readers/rezzer-read-html",
+    "crates/readers/rezzer-read-mail",
+    "crates/rezzer-mail",
+    "crates/rezzer-html",
     "crates/rezzer-derez",
     "crates/devtools/scorecard",
     "crates/devtools/pagevision-eval",
     "crates/rezzer",
 ]
 # The fuzz targets are their own cargo-fuzz project (nightly only).
-exclude = ["fuzz"]
+exclude = ["fuzz", "vendor"]
 
 [workspace.package]
 version = "0.1.1"
@@ -73,6 +81,9 @@ base64 = "=0.23.1"
 percent-encoding = "=2.3.2"
 # NFC file names and links (ruling P5-W); already in the tree through stringprep.
 unicode-normalization = "=0.1.26"
+# Grapheme clusters (UAX #29) for the cut of a mail title; already in the tree through
+# convert_case, rxing and others.
+unicode-segmentation = "=1.13.3"
 formualizer-parse = { version = "=4.4.0", default-features = false }
 quick-xml = "=0.42.0"
 calamine = { version = "=0.39.0", default-features = false }
@@ -114,6 +125,19 @@ llama-cpp-2 = { version = "=0.1.161", default-features = false }
 # Candle for the pagevision detect feature (CPU only). Pure Rust, off by default.
 candle-core = { version = "=0.11.1", default-features = false }
 candle-nn = { version = "=0.11.1", default-features = false }
+# HTML reader (A1b onward). The html5ever family parses HTML; xml5ever and markup5ever are its
+# tree and XML companions.
+html5ever = "=0.40.1"
+xml5ever = "=0.40.0"
+markup5ever = "=0.40.0"
+# MIME parts of mail and web archives. `full_encoding`: CJK and legacy charsets in mail
+# (ISO-2022-JP, Shift_JIS, EUC-KR, Big5, GB18030 and others) are otherwise read as UTF-8, a
+# wrong value. It adds no crate: encoding_rs is already linked (textenc, htmlparts). MHTML
+# headers get the same decoding.
+mail-parser = { version = "=1.0.1", default-features = false, features = ["full_encoding"] }
+# The versions hayro already brings; they follow hayro.
+png = "=0.18.1"
+zune-jpeg = "=0.5.15"
 
 # The time-limit tests push tens of megabytes through the pipeline. Unoptimized code would
 # measure the build profile, not the limit, so debug and test builds are lightly optimized.
@@ -130,3 +154,12 @@ opt-level = 3
 [profile.release]
 strip = true
 codegen-units = 1
+
+# html5ever and xml5ever with a work counter (vendor/html5ever/VENDORED.md,
+# vendor/xml5ever/VENDORED.md): the HTML reader caps the parsers' work by it. Remove an entry
+# when an upstream release carries the counter. mail-parser with a linear boundary search
+# (vendor/mail-parser/VENDORED.md): remove its entry when an upstream release carries the fix.
+[patch.crates-io]
+html5ever = { path = "vendor/html5ever" }
+mail-parser = { path = "vendor/mail-parser" }
+xml5ever = { path = "vendor/xml5ever" }

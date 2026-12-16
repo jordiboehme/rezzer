@@ -15,6 +15,7 @@ use rezzer_model::{
 
 use crate::Selection;
 use crate::blocks::{self, Ctx, MAX_DEPTH, Mode, Notes, cell_text, code_span, pipe_table};
+use crate::entities;
 use crate::form::{self, FORM_GRAPH, PDF_JS};
 use crate::mermaid;
 use crate::workbook;
@@ -116,6 +117,7 @@ pub(crate) fn logic(doc: &Document, math: bool, selection: Option<&Selection>) -
     }
     let form = form::section(doc);
     let with_form = form.is_some();
+    let entities = entities::section(doc);
     let formulas: Vec<&Formula> = doc
         .facets
         .formulas
@@ -126,13 +128,17 @@ pub(crate) fn logic(doc: &Document, math: bool, selection: Option<&Selection>) -
         .facets
         .graphs
         .iter()
-        .filter(|g| !(with_form && g.id == FORM_GRAPH))
+        .filter(|g| {
+            !(with_form && g.id == FORM_GRAPH)
+                && !(entities.is_some() && entities::is_entity_graph(g))
+        })
         .collect();
-    if formulas.is_empty() && graphs.is_empty() && form.is_none() {
+    if formulas.is_empty() && graphs.is_empty() && form.is_none() && entities.is_none() {
         return None;
     }
     let mut parts = vec!["## Logic".to_string()];
     parts.extend(form);
+    parts.extend(entities);
     // One pass: formulas without a pattern by dialect, the others by pattern, each list in
     // order of first appearance.
     let mut singles: Vec<(&str, Vec<&Formula>)> = Vec::new();
@@ -277,6 +283,8 @@ pub(crate) fn annotation_item(a: &Annotation, depth: usize) -> Vec<Block> {
     if let Some(q) = a.quoted.as_deref().filter(|q| !q.trim().is_empty()) {
         item.push(Block::Quote {
             blocks: vec![paragraph(vec![text(q)])],
+            cite: None,
+            kind: None,
             anchor: None,
         });
     }
@@ -324,6 +332,8 @@ pub(crate) fn passage_note(a: &Annotation) -> Block {
     if let Some(q) = a.quoted.as_deref().filter(|q| !q.trim().is_empty()) {
         item.push(Block::Quote {
             blocks: vec![paragraph(vec![text(q)])],
+            cite: None,
+            kind: None,
             anchor: None,
         });
     }

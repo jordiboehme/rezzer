@@ -222,7 +222,7 @@ impl View {
     fn block(&mut self, block: &Block, around: &[String]) {
         match block {
             Block::Section { anchor, blocks, .. }
-            | Block::Quote { anchor, blocks }
+            | Block::Quote { anchor, blocks, .. }
             | Block::Callout { anchor, blocks, .. } => {
                 let chain = View::chain(anchor.as_ref(), around);
                 self.blocks(blocks, &chain);

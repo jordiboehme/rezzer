@@ -22,6 +22,44 @@ pub fn heading_slug(text: &str) -> String {
     slug
 }
 
+/// Hands out heading slugs that are never the same twice in one document.
+///
+/// The rule: take `heading_slug(text)` (`section` when empty). If nobody has been given it
+/// yet, that is the result. Otherwise append `-n` with `n` counting from 1 per plain slug and
+/// skip every `-n` that was already given out, whether as a repeat or as a heading's own
+/// slug. So "A", "A", "A-1", "A-1" give `a`, `a-1`, `a-1-1`, `a-1-2`.
+#[derive(Debug, Clone, Default)]
+pub struct SlugState {
+    /// The next repeat number per plain slug.
+    next: std::collections::HashMap<String, u32>,
+    /// Every slug given out so far.
+    given: std::collections::HashSet<String>,
+}
+
+impl SlugState {
+    /// The unique slug for a heading with this text (the Markdown reader's rule, with the
+    /// clash case closed).
+    pub fn unique(&mut self, text: &str) -> String {
+        let mut slug = heading_slug(text);
+        if slug.is_empty() {
+            slug = "section".into();
+        }
+        let mut result = slug.clone();
+        if self.given.contains(&result) {
+            let n = self.next.entry(slug.clone()).or_insert(1);
+            loop {
+                result = format!("{slug}-{n}");
+                *n += 1;
+                if !self.given.contains(&result) {
+                    break;
+                }
+            }
+        }
+        self.given.insert(result.clone());
+        result
+    }
+}
+
 /// `text` without HTML tags: a `<` followed by a letter, `/` or `!` up to the next `>`.
 /// Any other `<` stays.
 pub fn strip_html_tags(text: &str) -> String {
@@ -111,6 +149,30 @@ mod tests {
         assert_eq!(heading_slug(" A_b, c-d! "), "a_b-c-d");
         assert_eq!(heading_slug("1 < 2"), "1--2");
         assert_eq!(heading_slug("Über"), "über");
+    }
+
+    #[test]
+    fn slug_state_matches_the_markdown_reader() {
+        let mut s = SlugState::default();
+        assert_eq!(s.unique("Summary"), "summary");
+        assert_eq!(s.unique("Summary"), "summary-1");
+        assert_eq!(s.unique("Summary"), "summary-2");
+        assert_eq!(s.unique(""), "section");
+        assert_eq!(s.unique("<b></b>"), "section-1");
+    }
+
+    #[test]
+    fn slug_state_never_gives_a_slug_twice() {
+        let mut s = SlugState::default();
+        assert_eq!(s.unique("A"), "a");
+        assert_eq!(s.unique("A"), "a-1");
+        assert_eq!(s.unique("A-1"), "a-1-1");
+        assert_eq!(s.unique("A-1"), "a-1-2");
+        assert_eq!(s.unique("A"), "a-2");
+        let mut t = SlugState::default();
+        assert_eq!(t.unique("A-1"), "a-1");
+        assert_eq!(t.unique("A"), "a");
+        assert_eq!(t.unique("A"), "a-2");
     }
 
     #[test]

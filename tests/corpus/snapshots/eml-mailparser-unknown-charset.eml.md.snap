@@ -1,0 +1,72 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "eml-mailparser-unknown-charset.eml"
+description: "Text, 10 paragraphs."
+resource: "<corpus>/mail/eml-mailparser-unknown-charset.eml"
+tags: ["rezzer", "text"]
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+source_date: <modified>
+temporal_confidence: inferred
+status: stable
+source_sha256: "d94148cc9474b6c724e0cec4829b9c6ba8e0954cf4a8b1320382a54473458be8"
+source_size: 676
+file_modified: <modified>
+format: text
+detected_by: "text (windows-1252)"
+encoding: "windows-1252"
+reader: "text/0.1.1"
+completeness: complete
+losses: 0
+---
+
+# eml-mailparser-unknown-charset.eml
+
+## Overview
+
+| Part | Kind | Size | Role | Reads from |
+| --- | --- | --- | --- | --- |
+| Part 1 | other | 10 paragraphs |  |  |
+
+Content-Type: multipart/mixed; boundary="b"
+
+--b\
+Content-Type: text/plain; charset=utf-8\
+Content-Transfer-Encoding: base64
+
+Y2Fmw6k=\
+--b\
+Content-Type: text/plain; charset=utf-8\
+Content-Transfer-Encoding: base64
+
+Y2Fm-w6k=\
+--b\
+Content-Type: text/plain; charset=iso-8859-1\
+Content-Transfer-Encoding: quoted-printable
+
+caf=E9 =ZZ\
+--b\
+Content-Type: text/plain; charset=x-unknown
+
+cafÃ©\
+--b\
+Content-Type: text/plain; charset=utf-8
+
+café\
+--b\
+Content-Type: application/octet-stream\
+Content-Transfer-Encoding: x-uuencode
+
+begin 644 x\
+--b\
+Content-Type: text/plain; charset="iso-8859-3"\
+Content-Transfer-Encoding: 8BIT (raw)
+
+¥\
+--b\
+Content-Type: text/plain; charset=shift_jis
+
+ƒn\
+--b--

@@ -48,6 +48,7 @@ fn source(bytes: Vec<u8>) -> Source {
         path: None,
         name: "wide.csv".into(),
         size: bytes.len() as u64,
+        mime: None,
         bytes: Bytes::Owned(Arc::new(bytes)),
         sha256: "00".repeat(32),
         format: FormatId::Csv,

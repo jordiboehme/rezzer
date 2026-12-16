@@ -21,6 +21,12 @@ pub trait Reader: Send + Sync {
     fn version(&self) -> &'static str;
     fn formats(&self) -> &'static [FormatId];
     fn read(&self, src: &Source, opts: &ReadOptions, budget: &Budget) -> ReadOutcome;
+    /// Formats this reader's crate reads, but not as one file through the registry, each with
+    /// the reason in words (where it is read instead). A file of such a format is named with
+    /// that reason, never as a format Rezzer can't read. Empty by default.
+    fn read_elsewhere(&self) -> &'static [(FormatId, &'static str)] {
+        &[]
+    }
 }
 
 /// The result of one read. Debug and Clone only: it is not serialized, the [`Document`] is.
@@ -94,6 +100,9 @@ impl fmt::Debug for Bytes {
 pub struct Source {
     pub path: Option<PathBuf>,
     pub name: String,
+    /// The declared MIME type as sent, with its parameters (`text/html;charset=Shift_JIS`):
+    /// trimmed, type and subtype lowercased. None for a file read by path.
+    pub mime: Option<String>,
     pub bytes: Bytes,
     /// Lowercase hex.
     pub sha256: String,

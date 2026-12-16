@@ -1,0 +1,791 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "assets": [
+    {
+      "id": "pic1",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "c60930f24f8bb3c881e96fc19dbdc99163b4cd1cf1a2e82f7bfe5867e48f40dd"
+    },
+    {
+      "id": "pic2",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "8b7c2cd2e9a621d49849576abf3dcdb62ade56e8361565092035840ebfeb04f3"
+    },
+    {
+      "id": "pic3",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "3a8277df4e6d570ccff27031bd9ec9f222f58e29a936ccaf1bfb9545e30685cf"
+    },
+    {
+      "id": "pic4",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "e5c7986c8a426c980ae08d1f01ab34e8ef7d2c0dc01a2e78b6d0b4e1c968c47f"
+    },
+    {
+      "id": "pic5",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "73927efb48a28897be408e49fb24defb831e3308f13ab11f827cb64ee7d75ea4"
+    },
+    {
+      "id": "pic6",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "9874f6a9ab2f7464276a27ee9dbc975794a6ba12c94f9935d62a2b0064e36ee2"
+    },
+    {
+      "id": "pic7",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "423f4b973d0cac308f8e565fe877b023401f881eb8cbc23fdb2648e6fb6afb9b"
+    },
+    {
+      "id": "pic8",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "c0a3a0d786f3bffd499846dff29db78025d27711508bba9579edcf3a84fae515"
+    }
+  ],
+  "body": [
+    {
+      "anchor": "h:data-types",
+      "inlines": [
+        {
+          "anchor": "id:data-types",
+          "type": "anchor_mark"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Data Types",
+              "type": "text"
+            }
+          ],
+          "internal": true,
+          "target": "#data-types",
+          "type": "link"
+        }
+      ],
+      "level": 2,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Every value in Rust is of a certain ",
+          "type": "text"
+        },
+        {
+          "emphasis": true,
+          "text": "data type",
+          "type": "text"
+        },
+        {
+          "text": ", which tells Rust what kind of data is being specified so that it knows how to work with that data. We’ll look at two data type subsets: scalar and compound.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Keep in mind that Rust is a ",
+          "type": "text"
+        },
+        {
+          "emphasis": true,
+          "text": "statically typed",
+          "type": "text"
+        },
+        {
+          "text": " language, which means that it must know the types of all variables at compile time. The compiler can usually infer what type we want to use based on the value and how we use it. In cases when many types are possible, such as when we converted a ",
+          "type": "text"
+        },
+        {
+          "text": "String",
+          "type": "code"
+        },
+        {
+          "text": " to a numeric type using ",
+          "type": "text"
+        },
+        {
+          "text": "parse",
+          "type": "code"
+        },
+        {
+          "text": " in the ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "“Comparing the Guess to the Secret Number”",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "ch02-00-guessing-game-tutorial.html#comparing-the-guess-to-the-secret-number",
+          "type": "link"
+        },
+        {
+          "text": " section in Chapter 2, we must add a type annotation, like this:",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "lang": "rust",
+      "text": "#![allow(unused)]\nfn main() {\nlet guess: u32 = \"42\".parse().expect(\"Not a number!\");\n}",
+      "type": "code"
+    },
+    {
+      "inlines": [
+        {
+          "text": "If we don’t add the ",
+          "type": "text"
+        },
+        {
+          "text": ": u32",
+          "type": "code"
+        },
+        {
+          "text": " type annotation shown in the preceding code, Rust will display the following error, which means the compiler needs more information from us to know which type we want to use:",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "lang": "console",
+      "text": "$ cargo build\n   Compiling no_type_annotations v0.1.0 (file:///projects/no_type_annotations)\nerror[E0284]: type annotations needed\n --> src/main.rs:2:9\n  |\n2 |     let guess = \"42\".parse().expect(\"Not a number!\");\n  |         ^^^^^        ----- type must be known at this point\n  |\n  = note: cannot satisfy `<_ as FromStr>::Err == _`\nhelp: consider giving `guess` an explicit type\n  |\n2 |     let guess: /* Type */ = \"42\".parse().expect(\"Not a number!\");\n  |              ++++++++++++\n\nFor more information about this error, try `rustc --explain E0284`.\nerror: could not compile `no_type_annotations` (bin \"no_type_annotations\") due to 1 previous error\n",
+      "type": "code"
+    },
+    {
+      "inlines": [
+        {
+          "text": "You’ll see different type annotations for other data types.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:scalar-types",
+      "inlines": [
+        {
+          "anchor": "id:scalar-types",
+          "type": "anchor_mark"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Scalar Types",
+              "type": "text"
+            }
+          ],
+          "internal": true,
+          "target": "#scalar-types",
+          "type": "link"
+        }
+      ],
+      "level": 3,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "text": "A ",
+          "type": "text"
+        },
+        {
+          "emphasis": true,
+          "text": "scalar",
+          "type": "text"
+        },
+        {
+          "text": " type represents a single value. Rust has four primary scalar types: integers, floating-point numbers, Booleans, and characters. You may recognize these from other programming languages. Let’s jump into how they work in Rust.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:integer-types",
+      "inlines": [
+        {
+          "anchor": "id:integer-types",
+          "type": "anchor_mark"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Integer Types",
+              "type": "text"
+            }
+          ],
+          "internal": true,
+          "target": "#integer-types",
+          "type": "link"
+        }
+      ],
+      "level": 4,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "text": "An ",
+          "type": "text"
+        },
+        {
+          "emphasis": true,
+          "text": "integer",
+          "type": "text"
+        },
+        {
+          "text": " is a number without a fractional component. We used one integer type in Chapter 2, the ",
+          "type": "text"
+        },
+        {
+          "text": "u32",
+          "type": "code"
+        },
+        {
+          "text": " type. This type declaration indicates that the value it’s associated with should be an unsigned integer (signed integer types start with ",
+          "type": "text"
+        },
+        {
+          "text": "i",
+          "type": "code"
+        },
+        {
+          "text": " instead of ",
+          "type": "text"
+        },
+        {
+          "text": "u",
+          "type": "code"
+        },
+        {
+          "text": ") that takes up 32 bits of space. Table 3-1 shows the built-in integer types in Rust. We can use any of these variants to declare the type of an integer value.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Table 3-1: Integer Types in Rust",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    "<78 more items>"
+  ],
+  "facets": {
+    "embedded": [
+      {
+        "detail": "css/variables-8adf115d.css",
+        "kind": "local-resource",
+        "name": "local style sheet 1",
+        "target": "css/variables-8adf115d.css"
+      },
+      {
+        "detail": "css/general-e96d0476.css",
+        "kind": "local-resource",
+        "name": "local style sheet 2",
+        "target": "css/general-e96d0476.css"
+      },
+      {
+        "detail": "css/chrome-d279d366.css",
+        "kind": "local-resource",
+        "name": "local style sheet 3",
+        "target": "css/chrome-d279d366.css"
+      },
+      {
+        "detail": "css/print-9e4910d8.css",
+        "kind": "local-resource",
+        "name": "local style sheet 4",
+        "target": "css/print-9e4910d8.css"
+      },
+      {
+        "detail": "fonts/fonts-9644e21d.css",
+        "kind": "local-resource",
+        "name": "local style sheet 5",
+        "target": "fonts/fonts-9644e21d.css"
+      },
+      {
+        "detail": "highlight-493f70e1.css",
+        "kind": "local-resource",
+        "name": "local style sheet 6",
+        "target": "highlight-493f70e1.css"
+      },
+      {
+        "detail": "tomorrow-night-4c0ae647.css",
+        "kind": "local-resource",
+        "name": "local style sheet 7",
+        "target": "tomorrow-night-4c0ae647.css"
+      },
+      {
+        "detail": "ayu-highlight-3fdfc3ac.css",
+        "kind": "local-resource",
+        "name": "local style sheet 8",
+        "target": "ayu-highlight-3fdfc3ac.css"
+      },
+      {
+        "detail": "ferris-d33b75bf.css",
+        "kind": "local-resource",
+        "name": "local style sheet 9",
+        "target": "ferris-d33b75bf.css"
+      },
+      {
+        "detail": "theme/2018-edition-4e126c62.css",
+        "kind": "local-resource",
+        "name": "local style sheet 10",
+        "target": "theme/2018-edition-4e126c62.css"
+      },
+      {
+        "detail": "theme/semantic-notes-9b5766c0.css",
+        "kind": "local-resource",
+        "name": "local style sheet 11",
+        "target": "theme/semantic-notes-9b5766c0.css"
+      },
+      {
+        "detail": "theme/listing-cab26221.css",
+        "kind": "local-resource",
+        "name": "local style sheet 12",
+        "target": "theme/listing-cab26221.css"
+      },
+      "<16 more items>"
+    ],
+    "fields": [
+      {
+        "anchor": "field:mdbook-sidebar-toggle-anchor",
+        "kind": "checkbox",
+        "label": "Toggle Table of Contents",
+        "name": "mdbook-sidebar-toggle-anchor",
+        "options": [
+          "on"
+        ]
+      },
+      {
+        "anchor": "field:mdbook-theme-toggle",
+        "kind": "button",
+        "label": "Change theme",
+        "name": "mdbook-theme-toggle"
+      },
+      {
+        "anchor": "field:mdbook-theme-default_theme",
+        "kind": "button",
+        "name": "mdbook-theme-default_theme",
+        "value": {
+          "type": "text",
+          "value": "Auto"
+        }
+      },
+      {
+        "anchor": "field:mdbook-theme-light",
+        "kind": "button",
+        "name": "mdbook-theme-light",
+        "value": {
+          "type": "text",
+          "value": "Light"
+        }
+      },
+      {
+        "anchor": "field:mdbook-theme-rust",
+        "kind": "button",
+        "name": "mdbook-theme-rust",
+        "value": {
+          "type": "text",
+          "value": "Rust"
+        }
+      },
+      {
+        "anchor": "field:mdbook-theme-coal",
+        "kind": "button",
+        "name": "mdbook-theme-coal",
+        "value": {
+          "type": "text",
+          "value": "Coal"
+        }
+      },
+      {
+        "anchor": "field:mdbook-theme-navy",
+        "kind": "button",
+        "name": "mdbook-theme-navy",
+        "value": {
+          "type": "text",
+          "value": "Navy"
+        }
+      },
+      {
+        "anchor": "field:mdbook-theme-ayu",
+        "kind": "button",
+        "name": "mdbook-theme-ayu",
+        "value": {
+          "type": "text",
+          "value": "Ayu"
+        }
+      },
+      {
+        "anchor": "field:mdbook-search-toggle",
+        "kind": "button",
+        "label": "Toggle Searchbar",
+        "name": "mdbook-search-toggle"
+      },
+      {
+        "anchor": "field:form1/searchbar",
+        "flags": [
+          "placeholder-label"
+        ],
+        "format": "search",
+        "kind": "text",
+        "label": "Search this book ...",
+        "name": "searchbar"
+      }
+    ],
+    "page": {
+      "counts": {
+        "browser_links": 2,
+        "comments": 39,
+        "custom_elements": [
+          [
+            "mdbook-sidebar-scrollbox",
+            1
+          ]
+        ],
+        "frames": 1,
+        "scripts": 14,
+        "templates": 5
+      },
+      "declared_encoding": "UTF-8",
+      "doctype": "html",
+      "encoding_from": "meta",
+      "landmarks": [
+        {
+          "anchor": "chrome:outside",
+          "characters": 286,
+          "kind": "outside",
+          "moved": true,
+          "section": "h:outside-the-main-content"
+        },
+        {
+          "anchor": "chrome:1",
+          "characters": 145,
+          "kind": "other",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:other-content-outside-the-main-region"
+        },
+        {
+          "anchor": "chrome:2",
+          "kind": "navigation",
+          "label": "Table of contents",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:navigation-table-of-contents"
+        },
+        {
+          "anchor": "chrome:3",
+          "characters": 83,
+          "kind": "other",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:other-content-outside-the-main-region-1"
+        },
+        {
+          "characters": 15681,
+          "kind": "main"
+        },
+        {
+          "anchor": "chrome:4",
+          "characters": 29,
+          "kind": "navigation",
+          "label": "Page navigation",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:navigation-page-navigation"
+        },
+        {
+          "anchor": "chrome:5",
+          "characters": 29,
+          "kind": "navigation",
+          "label": "Page navigation",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:navigation-page-navigation-1"
+        }
+      ],
+      "link_list": [
+        {
+          "href": "print.html",
+          "target": "print.html",
+          "text": "Print this book"
+        },
+        {
+          "href": "https://github.com/rust-lang/book",
+          "target": "https://github.com/rust-lang/book",
+          "text": "Git repository"
+        },
+        {
+          "anchor": "h:data-types",
+          "href": "#data-types",
+          "target": "#data-types",
+          "text": "Data Types"
+        },
+        {
+          "href": "ch02-00-guessing-game-tutorial.html#comparing-the-guess-to-the-secret-number",
+          "target": "ch02-00-guessing-game-tutorial.html#comparing-the-guess-to-the-secret-number",
+          "text": "“Comparing the Guess to the Secret Number”"
+        },
+        {
+          "anchor": "h:scalar-types",
+          "href": "#scalar-types",
+          "target": "#scalar-types",
+          "text": "Scalar Types"
+        },
+        {
+          "anchor": "h:integer-types",
+          "href": "#integer-types",
+          "target": "#integer-types",
+          "text": "Integer Types"
+        },
+        {
+          "href": "https://en.wikipedia.org/wiki/Two%27s_complement",
+          "target": "https://en.wikipedia.org/wiki/Two%27s_complement",
+          "text": "two’s complement"
+        },
+        {
+          "anchor": "h:integer-overflow",
+          "href": "#integer-overflow",
+          "target": "#integer-overflow",
+          "text": "Integer Overflow"
+        },
+        {
+          "href": "ch09-01-unrecoverable-errors-with-panic.html",
+          "target": "ch09-01-unrecoverable-errors-with-panic.html",
+          "text": "“Unrecoverable Errors with panic!”"
+        },
+        {
+          "anchor": "h:floating-point-types",
+          "href": "#floating-point-types",
+          "target": "#floating-point-types",
+          "text": "Floating-Point Types"
+        },
+        {
+          "anchor": "h:numeric-operations",
+          "href": "#numeric-operations",
+          "target": "#numeric-operations",
+          "text": "Numeric Operations"
+        },
+        {
+          "href": "appendix-02-operators.html",
+          "target": "appendix-02-operators.html",
+          "text": "Appendix B"
+        },
+        "<15 more items>"
+      ],
+      "link_stats": {
+        "by_scheme": [
+          [
+            "https",
+            2
+          ]
+        ],
+        "external": 2,
+        "internal": 25,
+        "top_hosts": [
+          [
+            "en.wikipedia.org",
+            1
+          ],
+          [
+            "github.com",
+            1
+          ]
+        ]
+      },
+      "meta": [
+        [
+          "viewport",
+          "width=device-width, initial-scale=1"
+        ],
+        [
+          "theme-color",
+          "#ffffff"
+        ]
+      ],
+      "parser": "html",
+      "pictures": [
+        {
+          "kind": "svg",
+          "target": ""
+        },
+        {
+          "kind": "svg",
+          "target": ""
+        },
+        {
+          "kind": "svg",
+          "target": ""
+        },
+        {
+          "kind": "svg",
+          "target": ""
+        },
+        {
+          "kind": "svg",
+          "target": ""
+        },
+        {
+          "kind": "svg",
+          "target": ""
+        },
+        {
+          "kind": "svg",
+          "target": ""
+        },
+        {
+          "kind": "svg",
+          "target": ""
+        },
+        {
+          "kind": "svg",
+          "target": ""
+        },
+        {
+          "kind": "svg",
+          "target": ""
+        }
+      ],
+      "title": "Data Types - The Rust Programming Language"
+    }
+  },
+  "losses": [
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "12 style sheets at addresses relative to the page were not read; their hiding rules are not applied; their addresses are listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "the page has 14 scripts; content they build when the page is shown is not here",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "1 frame is not loaded; its address is listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "1 custom element holds no content in the file (mdbook-sidebar-scrollbox); scripts would build it",
+      "why": "not_implemented"
+    },
+    {
+      "location": "picture 1",
+      "severity": "info",
+      "what": "pictures of a kind not scanned for codes: 8 SVG pictures (pictures 1, 2, 3, 4, 5, 6, 7, 8); only PNG and JPEG pictures are read for barcodes and QR codes",
+      "why": "unsupported"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Main content",
+        "the main region (15,681 characters, 61 paragraphs)"
+      ],
+      [
+        "Moved after it",
+        "2 runs of other content, 3 navigation regions (286 characters)"
+      ],
+      [
+        "Headings",
+        "13 (h2 1, h3 2, h4 9, h5 1)"
+      ],
+      [
+        "Tables",
+        "2 data tables"
+      ],
+      [
+        "Lists",
+        "1 unordered"
+      ],
+      [
+        "Code blocks",
+        "16 (rust 14, console 2)"
+      ],
+      [
+        "Encoding",
+        "UTF-8 (meta)"
+      ],
+      [
+        "Parser",
+        "html, doctype html"
+      ],
+      [
+        "Links",
+        "25 internal, 2 external"
+      ],
+      [
+        "Top hosts",
+        "en.wikipedia.org 1, github.com 1"
+      ],
+      [
+        "Pictures",
+        "10 (10 inline SVG), 8 distinct; 8 carried, 8 need vision"
+      ],
+      [
+        "Scripts",
+        "14, not run"
+      ],
+      "<8 more items>"
+    ],
+    "parts": [
+      {
+        "id": "h:outside-the-main-content",
+        "kind": "other",
+        "name": "Outside the main content",
+        "size": "18 paragraphs"
+      }
+    ]
+  },
+  "properties": {
+    "language": "en",
+    "title": "Data Types - The Rust Programming Language"
+  },
+  "source": {
+    "detection": {
+      "confidence": "certain",
+      "evidence": "html doctype"
+    },
+    "encoding": "UTF-8",
+    "format": "html",
+    "modified": "<modified>",
+    "name": "rust-book-chapter.html",
+    "path": "<corpus>/html/rust-book-chapter.html",
+    "reader": {
+      "id": "html",
+      "version": "0.1.1"
+    },
+    "sha256": "0fbe2bf88d8cf03446ddbcf956097b0e41c34def9e3c990b960b254438da22ea",
+    "size": 44699
+  }
+}

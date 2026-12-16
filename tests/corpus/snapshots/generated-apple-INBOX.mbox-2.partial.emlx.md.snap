@@ -1,0 +1,59 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "Saying Hello"
+description: "Mail from jdoe@node.example to 1 recipient, 1997-11-21T09:55:06-06:00"
+resource: "INBOX#mid:1234@local.node.example"
+tags: ["rezzer", "mail", "emlx", "received", "folder-inbox"]
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "585fd5b022e0febcaf68d222a62115bf998ee3fef296b2e3568bdbbfd38ddaa5"
+source_size: 767
+format: emlx
+detected_by: "byte count line followed by a mail header block"
+reader: "mail/0.1.1"
+completeness: complete
+losses: 0
+mail_id: "1234@local.node.example"
+mail_key: "20883a9517ef4da6506548da"
+mail_thread: "20883a9517ef4da6506548da"
+mail_date: "1997-11-21T09:55:06-06:00"
+mail_from: ["John Doe <jdoe@node.example>"]
+mail_to: ["Mary Smith <mary@example.net>"]
+mail_folders: ["INBOX"]
+mail_attachments:
+  - { name: "hello.txt", type: "text/plain", size: 50, link: "attachment/fc4b3218e7e4207bbb933444" }
+---
+
+# Saying Hello
+
+## Overview
+
+| Part | Kind | Size | Role | Reads from |
+| --- | --- | --- | --- | --- |
+| Attachment: hello.txt | part | 1 paragraph |  |  |
+
+| Field | Value |
+| --- | --- |
+| From | John Doe &lt;jdoe@node.example> |
+| To | Mary Smith &lt;mary@example.net> |
+| Date | 1997-11-21T09:55:06-06:00 |
+| Subject | Saying Hello |
+
+This is a message just to say hello.\
+So, "Hello".
+
+| Part | Type | Name | Size | Role |
+| --- | --- | --- | --- | --- |
+| 2 | text/plain | hello.txt | 50 | attachment |
+
+## Attachment: hello.txt
+
+This is a message just to say hello.\
+So, "Hello".
+
+## Relations
+
+- has_attachment [[attachment/fc4b3218e7e4207bbb933444]]

@@ -435,6 +435,8 @@ fn generic_plan_for_any_sections() {
             vec![
                 Block::Quote {
                     blocks: vec![para("said"), para("twice")],
+                    cite: None,
+                    kind: None,
                     anchor: None,
                 },
                 Block::Media {
@@ -523,6 +525,8 @@ fn every_kind_of_item_at_its_largest_stays_under_the_cap() {
             "quote",
             Block::Quote {
                 blocks: vec![para("q"); 50],
+                cite: None,
+                kind: None,
                 anchor: None,
             },
         ),

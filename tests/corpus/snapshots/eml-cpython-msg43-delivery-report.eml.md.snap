@@ -1,0 +1,244 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "Banned file: auto__mail.python.bat in mail from you"
+description: "Mail from MAILER DAEMON <> to 1 recipient, 2004-11-26T19:41:44-08:00"
+resource: "mid:edab.7804f5cb8070@python.org"
+tags: ["rezzer", "mail", "mbox"]
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "90bff1442ca0045563bce995406404e942f783a627a219593237ed6b5729d9a6"
+source_size: 9083
+format: eml
+detected_by: "mail header block with From, Date, Subject"
+reader: "mail/0.1.1"
+completeness: partial
+losses: 4
+mail_id: "edab.7804f5cb8070@python.org"
+mail_key: "049ae213ec28f463456aa5ae"
+mail_thread: "049ae213ec28f463456aa5ae"
+mail_date: "2004-11-26T19:41:44-08:00"
+mail_from: ["MAILER DAEMON <>"]
+mail_to: ["webmaster@python.org"]
+mail_attachments:
+  - { type: "message/delivery-status", size: 6106, link: "attachment/78a3c5a53e1e96b324846967" }
+  - { type: "text/rfc822-headers", size: 530, link: "attachment/6010778a07959b6cc54e1cf9" }
+language: "en"
+---
+
+# Banned file: auto\_\_mail.python.bat in mail from you
+
+## Overview
+
+| Part | Kind | Size | Role | Reads from |
+| --- | --- | --- | --- | --- |
+| Attachment: 78a3c5a53e1e96b324846967 | part | 26 paragraphs |  |  |
+| Attachment: 6010778a07959b6cc54e1cf9 | part | 0 paragraphs |  |  |
+
+- Not read: 4
+
+| Field | Value |
+| --- | --- |
+| From | MAILER DAEMON &lt;> |
+| To | webmaster@python.org |
+| Date | 2004-11-26T19:41:44-08:00 |
+| Subject | Banned file: auto\_\_mail.python.bat in mail from you |
+
+BANNED FILENAME ALERT
+
+Your message to: xxxxxxx@dot.ca.gov, xxxxxxxxxxxxx@dot.ca.gov, xxxxxxxxxx@dot.ca.gov, xxxxxxxx@dot.ca.gov, xxxxxxxxxx@dot.ca.gov, xxxxxx@dot.ca.gov, xxxxxxxxxx@dot.ca.gov, xxxxxx@dot.ca.gov, xxxxxx@dot.ca.gov, xxxxxxxxxxxxxxxx@dot.ca.gov, xxxxxxxxxxx@dot.ca.gov, xxxxxxxxxx@dot.ca.gov, xxxxxxxxxx@dot.ca.gov, xxxxxxxxxxxx@dot.ca.gov, xxxxxxxxxxxx@dot.ca.gov, xxxxxxx@dot.ca.gov, xxxxxxxxx@dot.ca.gov, xxxxxxxxxx@dot.ca.gov, xxxxxx@dot.ca.gov, xxx@dot.ca.gov, xxxxxxx@dot.ca.gov, xxxxxxx@dot.ca.gov, xxxxxxxxxxxxxxx@dot.ca.gov, xxxxxxxxxx@dot.ca.gov, xxxxxxx@dot.ca.gov, xxx@dot.ca.gov, xxxxxxxx@dot.ca.gov, xxxxxxxxxxxxx@dot.ca.gov, xxxxxxxxxxxxx@dot.ca.gov, xxxxxxxxxxx@dot.ca.gov, xxxxxxxxx@dot.ca.gov, xxxxxxxxxx@dot.ca.gov, xxxxxxxxxxxx@dot.ca.gov, xxxxxxx@dot.ca.gov, xxxxxxxxxxxxxxx@dot.ca.gov, xxxxxxxxxxxxx@dot.ca.gov, xxxx@dot.ca.gov, xxxxxxxx@dot.ca.gov, xxxxxxxxxx@dot.ca.gov, xxxxxxxxxxxxxxxxxx@dot.ca.gov\
+was blocked by our Spam Firewall. The email you sent with the following subject has NOT BEEN DELIVERED:
+
+Subject: Delivery_failure_notice
+
+An attachment in that mail was of a file type that the Spam Firewall is set to block.
+
+| Part | Type | Name | Size | Role |
+| --- | --- | --- | --- | --- |
+| 2 | message/delivery-status |  | 6106 | other |
+| 3 | text/rfc822-headers |  | 530 | other |
+
+## Attachment: 78a3c5a53e1e96b324846967
+
+Reporting-MTA: dns; sacspam01.dot.ca.gov\
+Received-From-MTA: smtp; sacspam01.dot.ca.gov (\[127.0.0.1\])\
+Arrival-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxxxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxxxxxxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxxxxxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+Final-Recipient: rfc822; xxxxxxx@dot.ca.gov\
+Action: failed\
+Status: 5.7.1\
+Diagnostic-Code: smtp; 550 5.7.1 Message content rejected, id=01956-02-2 - BANNED: auto\_\_mail.python.bat\
+Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
+
+## Attachment: 6010778a07959b6cc54e1cf9
+
+| Field | Value |
+| --- | --- |
+| From | webmaster@python.org |
+| To | xxxxx@dot.ca.gov |
+| Date | 2004-11-27T03:35:30+00:00 |
+| Subject | Delivery_failure_notice |
+
+| Part | Type | Name | Size | Role |
+| --- | --- | --- | --- | --- |
+| 1 | multipart/mixed |  | 0 | other |
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| body | the note before the first part (for mail programs without MIME) was not read | unsupported | info |
+| header/From | From: 1 items are not read as addresses, kept as written | damaged | info |
+| part/3 | part 3 holds a mail with this mail's own key 049ae213ec28f463456aa5ae: kept as a plain attachment, not written as a mail of its own, its document would replace this mail's | damaged | warning |
+| attachment 6010778a07959b6cc54e1cf9: header | the header block is damaged (no_blank_line) and was read leniently | damaged | info |
+
+## Relations
+
+- has_attachment [[attachment/78a3c5a53e1e96b324846967]]
+- has_attachment [[attachment/6010778a07959b6cc54e1cf9]]

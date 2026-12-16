@@ -1,0 +1,79 @@
+---
+source: crates/rezzer-render/tests/collection.rs
+expression: md
+---
+---
+type: source
+title: "Overview of specs"
+description: "Counted facts of src/specs: 3 units, 1 levels, 2 not read"
+resource: "src/specs"
+tags: ["overview"]
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+status: stable
+address: "src/specs"
+units: 3
+levels: 1
+losses: 2
+not_read: 2
+removed_not_moved: 0
+total_size: 600
+children: 3
+pages: 1
+run_finished: true
+contents_read: true
+---
+
+# Overview of specs
+
+## Counts
+
+| Fact | Count |
+| --- | --- |
+| Units | 3 |
+| Levels | 1 |
+| Total size (bytes) | 600 |
+| Losses | 2 |
+| Not read | [2](../_not-read.md) |
+| Removed, not moved yet | 0 |
+
+## Formats
+
+| Format | Units |
+| --- | --- |
+| pdf | 2 |
+| text | 1 |
+
+## Time range
+
+| First date | Last date |
+| --- | --- |
+| 2020-01-02 | 2024-05-06 |
+
+## Largest
+
+| Unit | Size (bytes) |
+| --- | --- |
+| [pump.pdf](pump.pdf.md) | 300 |
+| [deep/valve.pdf](deep/valve.pdf.md) | 200 |
+| [notes.txt](notes.txt.md) | 100 |
+
+## Newest and oldest
+
+| Which | Unit | Date |
+| --- | --- | --- |
+| Newest | [pump.pdf](pump.pdf.md) | 2024-05-06 |
+| Oldest | [deep/valve.pdf](deep/valve.pdf.md) | 2024-05-06 |
+
+## Contents
+
+| Name | Kind | Size (bytes) | Date | Losses |
+| --- | --- | --- | --- | --- |
+| [deep](deep/_overview.md) | level | 200 | 2020-01-02 | 0 |
+| [notes.txt](notes.txt.md) | unit | 100 | 2024-05-06 | 1 |
+| [pump.pdf](pump.pdf.md) | unit | 300 | 2024-05-06 | 1 |
+
+## Not read
+
+| Not read | Removed, not moved yet | List |
+| --- | --- | --- |
+| 2 | 0 | [\_not-read.md](../_not-read.md) |

@@ -1,0 +1,1629 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "assets": [
+    {
+      "alt": "GOV.UK",
+      "id": "pic1",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "a75762d7666b38f7d635d78e5de446f704fadd656e619ad021d9416bee365ad4"
+    },
+    {
+      "id": "pic2",
+      "mime": "image/svg+xml",
+      "needs_vision": false,
+      "sha256": "93c4477dfe5cc7bcd73f988c61e9b7cc6eacf8a35d37fe7218df8dacfb42633d"
+    },
+    {
+      "id": "pic3",
+      "mime": "image/svg+xml",
+      "needs_vision": false,
+      "sha256": "534d3be6e93c325ecaf7f14a5356ab1cb9d03728b55ff308419ba269898ae3f6"
+    },
+    {
+      "id": "pic4",
+      "mime": "image/svg+xml",
+      "needs_vision": false,
+      "sha256": "a4327ccf6e46bf932c1e04a6dcd5f269b9856003ed699cc23e9c5b59e3b640b6"
+    }
+  ],
+  "body": [
+    {
+      "inlines": [
+        {
+          "anchor": "id:content",
+          "type": "anchor_mark"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:summary",
+      "inlines": [
+        {
+          "text": "Summary",
+          "type": "text"
+        }
+      ],
+      "level": 2,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "text": "The Highway Code is essential reading for all road users, including pedestrians, mobility scooter users, cyclists, horse riders, drivers and motorcyclists.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "strong": true,
+          "text": "Applies to England, Scotland and Wales",
+          "type": "text"
+        },
+        {
+          "type": "line_break"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Guidance for Northern Ireland",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "https://www.nidirect.gov.uk/articles/highway-code",
+          "type": "link"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "You can:",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "order a copy of The Highway Code book",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://www.safedrivingforlife.info/shop/official-dvsa-highway-code/?utm_source=gov.uk&utm_medium=website&utm_campaign=highway-code",
+                "type": "link"
+              },
+              {
+                "text": " online",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "text": "buy a copy from most high street bookshops",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "buy the app for Apple phones and tablets",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://apps.apple.com/gb/app/the-official-dvsa-highway-code/id522687241",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "buy the app for Android phones and tablets",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://play.google.com/store/apps/details?id=uk.co.tso.highwaycode&hl=en&gl=UK",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ]
+      ],
+      "ordered": false,
+      "type": "list"
+    },
+    {
+      "inlines": [
+        {
+          "text": "To stay up to date:",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "sign up to get email alerts",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://public.govdelivery.com/accounts/UKDVSA/subscriber/new?topic_id=UKDVSA_D_293",
+                "type": "link"
+              },
+              {
+                "text": " when the rules change",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "follow The Highway Code on Facebook",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://www.facebook.com/HighwayCodeGB",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ]
+      ],
+      "ordered": false,
+      "type": "list"
+    },
+    {
+      "inlines": [
+        {
+          "text": "This guide is also available ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "in Welsh (Cymraeg)",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "https://www.gov.uk/guidance/rheolau-r-ffordd-fawr",
+          "type": "link"
+        },
+        {
+          "text": ".",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:contents",
+      "inlines": [
+        {
+          "text": "Contents",
+          "type": "text"
+        }
+      ],
+      "level": 2,
+      "type": "heading"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Introduction",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/guidance/the-highway-code/introduction",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Who The Highway Code is for, how it's worded, the consequences of not following the rules, self-driving vehicles, and the hierarchy of road users (Rules H1 to H3).",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Rules for pedestrians (1 to 35)",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/guidance/the-highway-code/rules-for-pedestrians-1-to-35",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Rules for pedestrians, including general guidance, crossing the road, crossings, and situations needing extra care.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Rules for users of powered wheelchairs and mobility scooters (36 to 46)",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/guidance/the-highway-code/rules-for-users-of-powered-wheelchairs-and-mobility-scooters-36-to-46",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Rules for powered wheelchairs and mobility scooters, including on pavements and on the road.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Rules about animals (47 to 58)",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/guidance/the-highway-code/rules-about-animals-47-to-58",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Rules about animals, including horse-drawn vehicles, horse riders and other animals.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Rules for cyclists (59 to 82)",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/guidance/the-highway-code/rules-for-cyclists-59-to-82",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Rules for cyclists, including an overview, road junctions, roundabouts and crossing the road.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Rules for motorcyclists (83 to 88)",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/guidance/the-highway-code/rules-for-motorcyclists-83-to-88",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Rules for motorcyclists, including helmets, carrying passengers, daylight riding and riding in the dark.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Rules for drivers and motorcyclists (89 to 102)",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/guidance/the-highway-code/rules-for-drivers-and-motorcyclists-89-to-102",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Rules for drivers and motorcyclists, including vehicle condition, fitness to drive, alcohol and drugs, what to do before setting off, vehicle towing and loading, and seat belts and child restraints.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "General rules, techniques and advice for all drivers and riders (103 to 158)",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/guidance/the-highway-code/general-rules-techniques-and-advice-for-all-drivers-and-riders-103-to-158",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Signals, stopping procedures, lighting, control of the vehicle, speed limits, stopping distances, lines and lane markings and multi-lane carriageways, smoking, mobile phones and sat nav.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Using the road (159 to 203)",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/guidance/the-highway-code/using-the-road-159-to-203",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Rules for using the road, including general rules, overtaking, road junctions, roundabouts, pedestrian crossings and reversing.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Road users requiring extra care (204 to 225)",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/guidance/the-highway-code/road-users-requiring-extra-care-204-to-225",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Rules for road users requiring extra care, including pedestrians, motorcyclists and cyclists, other road users and other vehicles.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Driving in adverse weather conditions (226 to 237)",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/guidance/the-highway-code/driving-in-adverse-weather-conditions-226-to-237",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Rules for driving in adverse weather conditions, including wet weather, icy and snowy weather, windy weather, fog and hot weather.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Waiting and parking (238 to 252)",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/guidance/the-highway-code/waiting-and-parking-238-to-252",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "inlines": [
+              {
+                "text": "Rules for waiting and parking, including rules on parking at night and decriminalised parking enforcement.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "<19 more items>"
+      ],
+      "ordered": false,
+      "type": "list"
+    },
+    {
+      "inlines": [
+        {
+          "anchor": "field:field11",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "Print this page",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    "<1 more items>"
+  ],
+  "facets": {
+    "embedded": [
+      {
+        "detail": "/assets/frontend/application-1376bdbf8c2fa7e39fd6c350d5207cbd7d54ba8ff5258666872541b129f50a0f.css",
+        "kind": "local-resource",
+        "name": "local style sheet 1",
+        "target": "/assets/frontend/application-1376bdbf8c2fa7e39fd6c350d5207cbd7d54ba8ff5258666872541b129f50a0f.css"
+      },
+      {
+        "detail": "/assets/frontend/views/_manual-d3a3d1246949585391685e713b74b1028d804d352e6151de4d2b6adbf48f11b3.css",
+        "kind": "local-resource",
+        "name": "local style sheet 2",
+        "target": "/assets/frontend/views/_manual-d3a3d1246949585391685e713b74b1028d804d352e6151de4d2b6adbf48f11b3.css"
+      },
+      {
+        "detail": "local",
+        "kind": "script",
+        "name": "/assets/frontend/govuk_publishing_components/vendor/lux/lux-measurer-d66192b1b665d415e1874e49a48138b7ae339548aa6cdb8687c7f9933e72b969.js",
+        "target": "/assets/frontend/govuk_publishing_components/vendor/lux/lux-measurer-d66192b1b665d415e1874e49a48138b7ae339548aa6cdb8687c7f9933e72b969.js"
+      },
+      {
+        "detail": "type module, local",
+        "kind": "script",
+        "name": "/assets/frontend/govuk_publishing_components/rum-custom-data-b9e1806d1da2fa8ef1855d01aa71ba5eb0afc010dd2c4de3672cc7c7a39b0c8c.js",
+        "target": "/assets/frontend/govuk_publishing_components/rum-custom-data-b9e1806d1da2fa8ef1855d01aa71ba5eb0afc010dd2c4de3672cc7c7a39b0c8c.js"
+      },
+      {
+        "detail": "local",
+        "kind": "script",
+        "name": "/assets/frontend/govuk_publishing_components/rum-loader-a65b10e18ceeba3bd8a2eac507c7f2c513cdc82f35097df903fdea87f1dc2e33.js",
+        "target": "/assets/frontend/govuk_publishing_components/rum-loader-a65b10e18ceeba3bd8a2eac507c7f2c513cdc82f35097df903fdea87f1dc2e33.js"
+      },
+      {
+        "detail": "type module, local",
+        "kind": "script",
+        "name": "/assets/frontend/govuk_publishing_components/load-analytics-d5c92d4ce9f98141170a466427da86ca1ff62f234637bf0776121e6df57b3b67.js",
+        "target": "/assets/frontend/govuk_publishing_components/load-analytics-d5c92d4ce9f98141170a466427da86ca1ff62f234637bf0776121e6df57b3b67.js"
+      },
+      {
+        "detail": "type application/ld+json, 4346 bytes",
+        "kind": "data-block",
+        "name": "data block 1"
+      },
+      {
+        "detail": "149 bytes inline",
+        "kind": "script",
+        "name": "script 5"
+      },
+      {
+        "detail": "type application/ld+json, 648 bytes",
+        "kind": "data-block",
+        "name": "data block 2"
+      },
+      {
+        "detail": "357 bytes inline",
+        "kind": "script",
+        "name": "script 6"
+      },
+      {
+        "detail": "type module, local",
+        "kind": "script",
+        "name": "/assets/frontend/application-208841b3aa62ba292e2a25e0c95c2c418c34879328941eea529b725eb61075a1.js",
+        "target": "/assets/frontend/application-208841b3aa62ba292e2a25e0c95c2c418c34879328941eea529b725eb61075a1.js"
+      },
+      {
+        "detail": "get, 2 fields",
+        "kind": "form",
+        "name": "search",
+        "target": "/search/all"
+      },
+      "<2 more items>"
+    ],
+    "fields": [
+      {
+        "anchor": "field:field1",
+        "kind": "button",
+        "name": "field1",
+        "value": {
+          "type": "text",
+          "value": "Accept additional cookies"
+        }
+      },
+      {
+        "anchor": "field:field2",
+        "kind": "button",
+        "name": "field2",
+        "value": {
+          "type": "text",
+          "value": "Reject additional cookies"
+        }
+      },
+      {
+        "anchor": "field:field3",
+        "kind": "button",
+        "name": "field3",
+        "value": {
+          "type": "text",
+          "value": "Hide cookie message"
+        }
+      },
+      {
+        "anchor": "field:super-navigation-menu-toggle",
+        "kind": "button",
+        "label": "Show navigation menu",
+        "name": "super-navigation-menu-toggle",
+        "value": {
+          "type": "text",
+          "value": "Menu"
+        }
+      },
+      {
+        "anchor": "field:super-search-menu-toggle",
+        "kind": "button",
+        "label": "Hide search menu",
+        "name": "super-search-menu-toggle",
+        "value": {
+          "type": "text",
+          "value": "Search GOV.UK ×"
+        }
+      },
+      {
+        "anchor": "field:form1/keywords",
+        "format": "search",
+        "kind": "text",
+        "label": "Search GOV.UK",
+        "name": "keywords"
+      },
+      {
+        "anchor": "field:form1/field7",
+        "kind": "button",
+        "name": "field7",
+        "value": {
+          "type": "text",
+          "value": "Search"
+        }
+      },
+      {
+        "anchor": "field:form2/manual[]",
+        "format": "hidden field, value withheld",
+        "kind": "text",
+        "name": "manual[]"
+      },
+      {
+        "anchor": "field:form2/q",
+        "format": "search",
+        "kind": "text",
+        "label": "Search this manual",
+        "name": "q"
+      },
+      {
+        "anchor": "field:form2/field10",
+        "kind": "button",
+        "name": "field10",
+        "value": {
+          "type": "text",
+          "value": "Search"
+        }
+      },
+      {
+        "anchor": "field:field11",
+        "kind": "button",
+        "name": "field11",
+        "value": {
+          "type": "text",
+          "value": "Print this page"
+        }
+      },
+      {
+        "anchor": "field:field12",
+        "kind": "button",
+        "name": "field12",
+        "value": {
+          "type": "text",
+          "value": "Yes this page is useful"
+        }
+      },
+      "<9 more items>"
+    ],
+    "graphs": [
+      {
+        "edges": [
+          {
+            "from": "e1",
+            "kind": "mainEntityOfPage",
+            "to": "e2"
+          },
+          {
+            "from": "e1",
+            "kind": "publisher",
+            "to": "e3"
+          },
+          {
+            "from": "e1",
+            "kind": "author",
+            "to": "e5"
+          },
+          {
+            "from": "e1",
+            "kind": "about",
+            "to": "e6"
+          },
+          {
+            "from": "e1",
+            "kind": "about",
+            "to": "e7"
+          },
+          {
+            "from": "e1",
+            "kind": "about",
+            "to": "e8"
+          },
+          {
+            "from": "e1",
+            "kind": "potentialAction",
+            "to": "e9"
+          },
+          {
+            "from": "e3",
+            "kind": "logo",
+            "to": "e4"
+          },
+          {
+            "from": "e10",
+            "kind": "itemListElement",
+            "to": "e11"
+          },
+          {
+            "from": "e10",
+            "kind": "itemListElement",
+            "to": "e12"
+          },
+          {
+            "from": "e10",
+            "kind": "itemListElement",
+            "to": "e13"
+          }
+        ],
+        "id": "entities",
+        "kind": "entity",
+        "nodes": [
+          {
+            "id": "e1",
+            "label": "Article: The Highway Code"
+          },
+          {
+            "id": "e2",
+            "label": "WebPage"
+          },
+          {
+            "id": "e3",
+            "label": "Organization: GOV.UK"
+          },
+          {
+            "id": "e4",
+            "label": "ImageObject"
+          },
+          {
+            "id": "e5",
+            "label": "Organization: Department for Transport"
+          },
+          {
+            "id": "e6",
+            "label": "Thing"
+          },
+          {
+            "id": "e7",
+            "label": "Thing"
+          },
+          {
+            "id": "e8",
+            "label": "Thing"
+          },
+          {
+            "id": "e9",
+            "label": "SearchAction"
+          },
+          {
+            "id": "e10",
+            "label": "BreadcrumbList"
+          },
+          {
+            "id": "e11",
+            "label": "ListItem"
+          },
+          {
+            "id": "e12",
+            "label": "ListItem"
+          },
+          "<1 more items>"
+        ]
+      }
+    ],
+    "page": {
+      "canonical": "https://www.gov.uk/guidance/the-highway-code",
+      "counts": {
+        "browser_links": 4,
+        "data_blocks": 2,
+        "largest_data_block": [
+          "data block 1",
+          4346
+        ],
+        "scripts": 7,
+        "withheld": 4
+      },
+      "dates": [
+        {
+          "key": "published",
+          "source": "json-ld",
+          "value": "2015-10-01T01:00:00+01:00"
+        },
+        {
+          "key": "modified",
+          "source": "json-ld",
+          "value": "2025-10-22T14:29:14+01:00"
+        }
+      ],
+      "declared_encoding": "utf-8",
+      "doctype": "html",
+      "encoding_from": "meta",
+      "entities": [
+        {
+          "name": "The Highway Code",
+          "properties": [
+            {
+              "entity": 1,
+              "key": "mainEntityOfPage",
+              "value": ""
+            },
+            {
+              "key": "datePublished",
+              "value": "2015-10-01T01:00:00+01:00"
+            },
+            {
+              "key": "dateModified",
+              "value": "2025-10-22T14:29:14+01:00"
+            },
+            {
+              "key": "text",
+              "value": "The Highway Code is essential reading for all road users, including pedestrians, mobility scooter users, cyclists, horse riders, drivers and motorcyclists."
+            },
+            {
+              "entity": 2,
+              "key": "publisher",
+              "value": ""
+            },
+            {
+              "key": "image",
+              "value": "https://www.gov.uk/assets/frontend/govuk_publishing_components/govuk-schema-placeholder-1x1-2672c0fb7a5d5f947d880522c509ebe7f2be090885883cc94418f6860e812e15.png"
+            },
+            {
+              "key": "image",
+              "value": "https://www.gov.uk/assets/frontend/govuk_publishing_components/govuk-schema-placeholder-4x3-194fde4197f00e669f6f52c182df2ed707bfb2024c9ef39f7a2ed20da62b90eb.png"
+            },
+            {
+              "key": "image",
+              "value": "https://www.gov.uk/assets/frontend/govuk_publishing_components/govuk-schema-placeholder-16x9-30e6c0e035636ee6b9dc72ae254bcd4a925182805afe7c5b7170cf2394894b28.png"
+            },
+            {
+              "entity": 4,
+              "key": "author",
+              "value": ""
+            },
+            {
+              "entity": 5,
+              "key": "about",
+              "value": ""
+            },
+            {
+              "entity": 6,
+              "key": "about",
+              "value": ""
+            },
+            {
+              "entity": 7,
+              "key": "about",
+              "value": ""
+            },
+            "<4 more items>"
+          ],
+          "source": "json-ld",
+          "types": [
+            "Article"
+          ]
+        },
+        {
+          "id": "https://www.gov.uk/guidance/the-highway-code",
+          "source": "json-ld",
+          "types": [
+            "WebPage"
+          ]
+        },
+        {
+          "name": "GOV.UK",
+          "properties": [
+            {
+              "key": "url",
+              "value": "https://www.gov.uk"
+            },
+            {
+              "entity": 3,
+              "key": "logo",
+              "value": ""
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "Organization"
+          ]
+        },
+        {
+          "properties": [
+            {
+              "key": "url",
+              "value": "https://www.gov.uk/assets/frontend/govuk_publishing_components/govuk-logo-b8553f688131fad665e52a8c2df7633f9cd1c0fffb9f69703cc68c728e7b3b74.png"
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "ImageObject"
+          ]
+        },
+        {
+          "name": "Department for Transport",
+          "properties": [
+            {
+              "key": "url",
+              "value": "https://www.gov.uk/government/organisations/department-for-transport"
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "Organization"
+          ]
+        },
+        {
+          "properties": [
+            {
+              "key": "sameAs",
+              "value": "https://www.gov.uk/transport/cycling-and-walking"
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "Thing"
+          ]
+        },
+        {
+          "properties": [
+            {
+              "key": "sameAs",
+              "value": "https://www.gov.uk/transport/road-safety-driving-rules-and-penalties"
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "Thing"
+          ]
+        },
+        {
+          "properties": [
+            {
+              "key": "sameAs",
+              "value": "https://www.gov.uk/transport/theory-tests"
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "Thing"
+          ]
+        },
+        {
+          "properties": [
+            {
+              "key": "description",
+              "value": "Search within The Highway Code"
+            },
+            {
+              "key": "target",
+              "value": "https://www.gov.uk/search/all?keywords={query}&order=relevance&manual=%2Fguidance%2Fthe-highway-code"
+            },
+            {
+              "key": "query",
+              "value": "required"
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "SearchAction"
+          ]
+        },
+        {
+          "properties": [
+            {
+              "entity": 10,
+              "key": "itemListElement",
+              "value": ""
+            },
+            {
+              "entity": 11,
+              "key": "itemListElement",
+              "value": ""
+            },
+            {
+              "entity": 12,
+              "key": "itemListElement",
+              "value": ""
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "BreadcrumbList"
+          ]
+        },
+        {
+          "properties": [
+            {
+              "key": "position",
+              "value": "1"
+            },
+            {
+              "key": "item.name",
+              "value": "Home"
+            },
+            {
+              "key": "item.@id",
+              "value": "https://www.gov.uk/"
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "ListItem"
+          ]
+        },
+        {
+          "properties": [
+            {
+              "key": "position",
+              "value": "2"
+            },
+            {
+              "key": "item.name",
+              "value": "Driving and transport"
+            },
+            {
+              "key": "item.@id",
+              "value": "https://www.gov.uk/browse/driving"
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "ListItem"
+          ]
+        },
+        "<1 more items>"
+      ],
+      "landmarks": [
+        {
+          "anchor": "chrome:outside",
+          "characters": 1256,
+          "kind": "outside",
+          "moved": true,
+          "section": "h:outside-the-main-content"
+        },
+        {
+          "anchor": "chrome:1",
+          "characters": 20,
+          "kind": "other",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:other-content-outside-the-main-region"
+        },
+        {
+          "anchor": "chrome:2",
+          "characters": 58,
+          "kind": "header",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:banner"
+        },
+        {
+          "anchor": "chrome:3",
+          "characters": 72,
+          "kind": "navigation",
+          "label": "Breadcrumb",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:navigation-breadcrumb"
+        },
+        {
+          "anchor": "chrome:4",
+          "characters": 137,
+          "kind": "header",
+          "label": "The Highway Code",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:banner-the-highway-code"
+        },
+        {
+          "characters": 5446,
+          "kind": "main"
+        },
+        {
+          "anchor": "chrome:5",
+          "characters": 174,
+          "kind": "other",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:other-content-outside-the-main-region-1"
+        },
+        {
+          "anchor": "chrome:6",
+          "characters": 795,
+          "kind": "footer",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:footer"
+        }
+      ],
+      "link_list": [
+        {
+          "anchor": "h:summary",
+          "href": "#content",
+          "target": "#content",
+          "text": "Skip to main content"
+        },
+        {
+          "href": "/",
+          "target": "/",
+          "text": "Go to the GOV.UK homepage"
+        },
+        {
+          "href": "/browse",
+          "target": "/browse",
+          "text": "Menu"
+        },
+        {
+          "href": "/search",
+          "target": "/search",
+          "text": "Search GOV.UK"
+        },
+        {
+          "href": "/",
+          "target": "/",
+          "text": "Home"
+        },
+        {
+          "href": "/browse/driving",
+          "target": "/browse/driving",
+          "text": "Driving and transport"
+        },
+        {
+          "href": "/browse/driving/highway-code-road-safety",
+          "target": "/browse/driving/highway-code-road-safety",
+          "text": "The Highway Code, road safety and vehicle rules"
+        },
+        {
+          "href": "/government/organisations/department-for-transport",
+          "target": "/government/organisations/department-for-transport",
+          "text": "Department for Transport"
+        },
+        {
+          "href": "/guidance/the-highway-code/updates",
+          "target": "/guidance/the-highway-code/updates",
+          "text": "See all updates"
+        },
+        {
+          "href": "https://www.nidirect.gov.uk/articles/highway-code",
+          "rel": [
+            "external"
+          ],
+          "target": "https://www.nidirect.gov.uk/articles/highway-code",
+          "text": "Guidance for Northern Ireland"
+        },
+        {
+          "href": "https://www.safedrivingforlife.info/shop/official-dvsa-highway-code/?utm_source=gov.uk&utm_medium=website&utm_campaign=highway-code",
+          "rel": [
+            "external"
+          ],
+          "target": "https://www.safedrivingforlife.info/shop/official-dvsa-highway-code/?utm_source=gov.uk&utm_medium=website&utm_campaign=highway-code",
+          "text": "order a copy of The Highway Code book"
+        },
+        {
+          "href": "https://apps.apple.com/gb/app/the-official-dvsa-highway-code/id522687241",
+          "rel": [
+            "external"
+          ],
+          "target": "https://apps.apple.com/gb/app/the-official-dvsa-highway-code/id522687241",
+          "text": "buy the app for Apple phones and tablets"
+        },
+        "<70 more items>"
+      ],
+      "link_stats": {
+        "by_scheme": [
+          [
+            "https",
+            10
+          ]
+        ],
+        "external": 10,
+        "internal": 72,
+        "top_hosts": [
+          [
+            "www.nationalarchives.gov.uk",
+            2
+          ],
+          [
+            "apps.apple.com",
+            1
+          ],
+          [
+            "play.google.com",
+            1
+          ],
+          [
+            "public.govdelivery.com",
+            1
+          ],
+          [
+            "www.facebook.com",
+            1
+          ],
+          [
+            "www.gov.uk",
+            1
+          ],
+          [
+            "www.nidirect.gov.uk",
+            1
+          ],
+          [
+            "www.safedrivingforlife.info",
+            1
+          ],
+          [
+            "www.smartsurvey.co.uk",
+            1
+          ]
+        ]
+      },
+      "links": [
+        {
+          "href": "https://www.gov.uk/guidance/the-highway-code",
+          "rel": "canonical"
+        },
+        {
+          "href": "/search/opensearch.xml",
+          "rel": "search",
+          "title": "Search",
+          "type": "application/opensearchdescription+xml"
+        }
+      ],
+      "main_entity": 0,
+      "meta": [
+        [
+          "govuk:components_gem_version",
+          "72.2.0"
+        ],
+        [
+          "csrf-param",
+          "value withheld"
+        ],
+        [
+          "csrf-token",
+          "value withheld"
+        ],
+        [
+          "theme-color",
+          "#1d70b8"
+        ],
+        [
+          "viewport",
+          "width=device-width, initial-scale=1"
+        ],
+        [
+          "description",
+          "The Highway Code is essential reading for all road users, including pedestrians, mobility scooter users, cyclists, horse riders, drivers and motorcyclists."
+        ],
+        [
+          "csp-nonce",
+          "nZBlp2yDPxSQzpmB1DwmZw=="
+        ],
+        [
+          "govuk:format",
+          "manual"
+        ],
+        [
+          "govuk:publishing-app",
+          "manuals-publisher"
+        ],
+        [
+          "govuk:rendering-app",
+          "frontend"
+        ],
+        [
+          "govuk:schema-name",
+          "manual"
+        ],
+        [
+          "govuk:content-id",
+          "bbf6c11a-7dc6-4fe6-8dd8-68c09bdbe562"
+        ],
+        "<12 more items>"
+      ],
+      "open_graph": [
+        [
+          "og:image",
+          "https://www.gov.uk/assets/frontend/govuk-opengraph-image-4196a4d6333cf92aaf720047f56cfd91b3532d7635fc21ebcf0d5897df6b5f77.png"
+        ],
+        [
+          "og:site_name",
+          "GOV.UK"
+        ],
+        [
+          "og:type",
+          "article"
+        ],
+        [
+          "og:url",
+          "https://www.gov.uk/guidance/the-highway-code"
+        ],
+        [
+          "og:title",
+          "The Highway Code"
+        ],
+        [
+          "og:description",
+          "The Highway Code is essential reading for all road users, including pedestrians, mobility scooter users, cyclists, horse riders, drivers and motorcyclists."
+        ]
+      ],
+      "parser": "html",
+      "pictures": [
+        {
+          "alt": "GOV.UK",
+          "height": "30",
+          "kind": "svg",
+          "target": "",
+          "width": "162"
+        },
+        {
+          "decorative": [
+            "aria-hidden"
+          ],
+          "height": "27",
+          "kind": "svg",
+          "target": "",
+          "width": "27"
+        },
+        {
+          "decorative": [
+            "aria-hidden"
+          ],
+          "height": "27",
+          "kind": "svg",
+          "target": "",
+          "width": "27"
+        },
+        {
+          "decorative": [
+            "role"
+          ],
+          "height": "30",
+          "kind": "svg",
+          "target": "",
+          "width": "32"
+        },
+        {
+          "decorative": [
+            "aria-hidden"
+          ],
+          "height": "17",
+          "kind": "svg",
+          "target": "",
+          "width": "41"
+        }
+      ],
+      "title": "The Highway Code - Guidance - GOV.UK",
+      "twitter": [
+        [
+          "twitter:card",
+          "summary"
+        ]
+      ]
+    }
+  },
+  "losses": [
+    {
+      "location": "page",
+      "severity": "info",
+      "what": "4 values were withheld: 2 form values (password, hidden and other secret form fields are listed without their values) and 2 meta values (CSRF token and set-cookie meta tags are listed without their values)",
+      "why": "unsupported"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "10 hidden parts of the page were left out; the first with text: \"Cookies on GOV.UK We use some essential cookies to make this website work. We’d ...\"",
+      "why": "unsupported"
+    },
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "2 style sheets at addresses from the root of the site or disk the page came from (starting with \"/\") were not read; their hiding rules are not applied; their addresses are listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "the page has 7 scripts; content they build when the page is shown is not here",
+      "why": "not_implemented"
+    },
+    {
+      "location": "picture 1",
+      "severity": "info",
+      "what": "pictures of a kind not scanned for codes: 4 SVG pictures (pictures 1, 2, 4, 5); only PNG and JPEG pictures are read for barcodes and QR codes",
+      "why": "unsupported"
+    },
+    {
+      "location": "pictures",
+      "severity": "info",
+      "what": "17 parts of the SVG pictures that Rezzer does not write into a picture file (style sheets, style and class attributes, url() values naming other files, unknown elements and attributes) were left out; the drawing may look different",
+      "why": "not_implemented"
+    },
+    {
+      "location": "forms",
+      "severity": "info",
+      "what": "15 form fields not placed: no mark in the text shows where their controls stand; they are listed with the form fields: field:field1, field:field2, field:field3, field:super-navigation-menu-toggle, field:super-search-menu-toggle and 10 more",
+      "why": "unsupported"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Main content",
+        "the main region (5,446 characters, 75 paragraphs)"
+      ],
+      [
+        "Moved after it",
+        "2 runs of other content, 2 headers, 1 navigation region, 1 footer (1,256 characters)"
+      ],
+      [
+        "Headings",
+        "2 (h2 2)"
+      ],
+      [
+        "Lists",
+        "3 unordered"
+      ],
+      [
+        "Encoding",
+        "UTF-8 (meta)"
+      ],
+      [
+        "Parser",
+        "html, doctype html"
+      ],
+      [
+        "Site name",
+        "GOV.UK"
+      ],
+      [
+        "Canonical address",
+        "https://www.gov.uk/guidance/the-highway-code"
+      ],
+      [
+        "Published",
+        "2015-10-01T01:00:00+01:00 (json-ld)"
+      ],
+      [
+        "Modified",
+        "2025-10-22T14:29:14+01:00 (json-ld)"
+      ],
+      [
+        "Entities",
+        "13 (Article 1, WebPage 1, Organization 2, ImageObject 1, Thing 3, SearchAction 1, BreadcrumbList 1, ListItem 3)"
+      ],
+      [
+        "Main entity",
+        "Article: The Highway Code, publisher GOV.UK, author Department for Transport"
+      ],
+      "<10 more items>"
+    ],
+    "parts": [
+      {
+        "id": "h:outside-the-main-content",
+        "kind": "other",
+        "name": "Outside the main content",
+        "size": "54 paragraphs"
+      }
+    ]
+  },
+  "properties": {
+    "authors": [
+      "Department for Transport"
+    ],
+    "created": {
+      "type": "date_time",
+      "value": "2015-10-01T01:00:00+01:00"
+    },
+    "description": "The Highway Code is essential reading for all road users, including pedestrians, mobility scooter users, cyclists, horse riders, drivers and motorcyclists.",
+    "language": "en",
+    "modified": {
+      "type": "date_time",
+      "value": "2025-10-22T14:29:14+01:00"
+    },
+    "title": "The Highway Code - Guidance - GOV.UK"
+  },
+  "source": {
+    "detection": {
+      "confidence": "certain",
+      "evidence": "html doctype"
+    },
+    "encoding": "UTF-8",
+    "format": "html",
+    "modified": "<modified>",
+    "name": "govuk-highway-code.html",
+    "path": "<corpus>/html/govuk-highway-code.html",
+    "reader": {
+      "id": "html",
+      "version": "0.1.1"
+    },
+    "sha256": "90880b520ca1d9b6152e40e23c34fc3163c39b60d17cc106b795fedd7012c138",
+    "size": 81978
+  }
+}

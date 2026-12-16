@@ -1,0 +1,10 @@
+From: =?ISO-2022-JP?B?GyRCOzNFRBsoQiAbJEIyVjtSGyhC?= <sender1@example.org>
+To: Mary Smith <mary@example.net>
+Subject: =?ISO-2022-JP?B?GyRCMnE1RCROO3FOQRsoQg==?=
+Date: Mon, 01 Dec 2025 09:00:00 +0000
+Message-ID: <cjk-iso-2022-jp@example.org>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=ISO-2022-JP
+Content-Transfer-Encoding: 7bit
+
+明日の会議の資料です。

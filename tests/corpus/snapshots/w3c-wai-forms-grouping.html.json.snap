@@ -1,0 +1,1061 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "assets": [
+    {
+      "alt": "W3C homepage",
+      "id": "pic1",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "2a7beff21bc56f46b10d01f6206d705f8601171b35839e16f9dc7de1d04501f1"
+    },
+    {
+      "alt": "Web Accessibility Initiative (WAI) homepage",
+      "id": "pic2",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "20beacf08d3a15f18e1ed936f378ea0a9ee053f291d5005ab159bc9a46e600f2"
+    }
+  ],
+  "body": [
+    {
+      "inlines": [
+        {
+          "anchor": "id:top",
+          "type": "anchor_mark"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "anchor": "id:main",
+          "type": "anchor_mark"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:grouping-controls",
+      "inlines": [
+        {
+          "text": "Grouping Controls",
+          "type": "text"
+        }
+      ],
+      "level": 1,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "text": "in ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Forms Tutorial",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "/WAI/tutorials/forms/",
+          "type": "link"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "blocks": [
+        {
+          "anchor": "h:overview",
+          "inlines": [
+            {
+              "text": "Overview",
+              "type": "text"
+            }
+          ],
+          "level": 2,
+          "type": "heading"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Grouping related form controls makes forms more understandable for all users, as related controls are easier to identify. It also makes it easier for people to focus on smaller and more manageable groups rather than try to grasp the entire form at once.",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        }
+      ],
+      "kind": "note",
+      "title": "Sidebar",
+      "type": "callout"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Page Contents",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Associating related controls with ",
+                    "type": "text"
+                  },
+                  {
+                    "text": "fieldset",
+                    "type": "code"
+                  }
+                ],
+                "internal": true,
+                "target": "#associating-related-controls-with-fieldset",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "items": [
+              [
+                {
+                  "inlines": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "Radio buttons",
+                          "type": "text"
+                        }
+                      ],
+                      "internal": true,
+                      "target": "#radio-buttons",
+                      "type": "link"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              [
+                {
+                  "inlines": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "Checkboxes",
+                          "type": "text"
+                        }
+                      ],
+                      "internal": true,
+                      "target": "#checkboxes",
+                      "type": "link"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              [
+                {
+                  "inlines": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "Related fields",
+                          "type": "text"
+                        }
+                      ],
+                      "internal": true,
+                      "target": "#related-fields",
+                      "type": "link"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ]
+            ],
+            "ordered": false,
+            "type": "list"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Associating related controls with WAI-ARIA",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#associating-related-controls-with-wai-aria",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Grouping items in ",
+                    "type": "text"
+                  },
+                  {
+                    "text": "select",
+                    "type": "code"
+                  },
+                  {
+                    "text": " elements",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#grouping-items-in-select-elements",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ]
+      ],
+      "ordered": false,
+      "type": "list"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Grouping needs to be carried out visually and in the code, for example, by using the ",
+          "type": "text"
+        },
+        {
+          "text": "<fieldset>",
+          "type": "code"
+        },
+        {
+          "text": " and ",
+          "type": "text"
+        },
+        {
+          "text": "<legend>",
+          "type": "code"
+        },
+        {
+          "text": " elements to associate related form controls. Also, related entries of a ",
+          "type": "text"
+        },
+        {
+          "text": "<select>",
+          "type": "code"
+        },
+        {
+          "text": " element can be grouped using ",
+          "type": "text"
+        },
+        {
+          "text": "<optgroup>",
+          "type": "code"
+        },
+        {
+          "text": ".",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:associating-related-controls-with-fieldset",
+      "inlines": [
+        {
+          "anchor": "id:associating-related-controls-with-fieldset",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "Associating related controls with ",
+          "type": "text"
+        },
+        {
+          "text": "fieldset",
+          "type": "code"
+        }
+      ],
+      "level": 2,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "text": "The ",
+          "type": "text"
+        },
+        {
+          "text": "<fieldset>",
+          "type": "code"
+        },
+        {
+          "text": " element provides a container for related form controls, and the ",
+          "type": "text"
+        },
+        {
+          "text": "<legend>",
+          "type": "code"
+        },
+        {
+          "text": " element acts as a heading to identify the group.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "The legend for a group of controls can also highlight common attributes of all controls, for example, to advise that all fields in the group are required.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:radio-buttons",
+      "inlines": [
+        {
+          "anchor": "id:radio-buttons",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "Radio buttons",
+          "type": "text"
+        }
+      ],
+      "level": 3,
+      "type": "heading"
+    },
+    "<27 more items>"
+  ],
+  "facets": {
+    "embedded": [
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-translations",
+        "kind": "local-resource",
+        "name": "local picture 1",
+        "target": "/WAI/assets/images/icons.svg#icon-translations"
+      },
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-menu",
+        "kind": "local-resource",
+        "name": "local picture 2",
+        "target": "/WAI/assets/images/icons.svg#icon-menu"
+      },
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-search",
+        "kind": "local-resource",
+        "name": "local picture 3",
+        "target": "/WAI/assets/images/icons.svg#icon-search"
+      },
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-default",
+        "kind": "local-resource",
+        "name": "local picture 4",
+        "target": "/WAI/assets/images/icons.svg#icon-default"
+      },
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-arrow-left",
+        "kind": "local-resource",
+        "name": "local picture 5",
+        "target": "/WAI/assets/images/icons.svg#icon-arrow-left"
+      },
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-arrow-right",
+        "kind": "local-resource",
+        "name": "local picture 6",
+        "target": "/WAI/assets/images/icons.svg#icon-arrow-right"
+      },
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-comments",
+        "kind": "local-resource",
+        "name": "local picture 7",
+        "target": "/WAI/assets/images/icons.svg#icon-comments"
+      },
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-arrow-up",
+        "kind": "local-resource",
+        "name": "local picture 8",
+        "target": "/WAI/assets/images/icons.svg#icon-arrow-up"
+      },
+      {
+        "detail": "/WAI/assets/images/email.svg",
+        "kind": "local-resource",
+        "name": "local picture 9",
+        "target": "/WAI/assets/images/email.svg"
+      },
+      {
+        "detail": "/WAI/assets/images/social/linkedin.svg",
+        "kind": "local-resource",
+        "name": "local picture 10",
+        "target": "/WAI/assets/images/social/linkedin.svg"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 1",
+        "target": "https://www.w3.org/assets/website-2021/svg/mastodon.svg"
+      },
+      {
+        "detail": "/WAI/assets/images/social/youtube.svg",
+        "kind": "local-resource",
+        "name": "local picture 11",
+        "target": "/WAI/assets/images/social/youtube.svg"
+      },
+      "<13 more items>"
+    ],
+    "fields": [
+      {
+        "anchor": "field:openmenu",
+        "kind": "button",
+        "name": "openmenu",
+        "value": {
+          "type": "text",
+          "value": "Menu"
+        }
+      },
+      {
+        "anchor": "field:form1/q",
+        "format": "search",
+        "kind": "text",
+        "label": "Search:",
+        "name": "q"
+      },
+      {
+        "anchor": "field:form1/field3",
+        "kind": "button",
+        "name": "field3"
+      },
+      {
+        "anchor": "field:form2/format",
+        "group": "Output format",
+        "kind": "radio",
+        "name": "format",
+        "options": [
+          "txt (Text file)",
+          "csv (CSV file)",
+          "HTML (HTML file)"
+        ],
+        "value": {
+          "type": "text",
+          "value": "txt"
+        }
+      },
+      {
+        "anchor": "field:form3/newsletter",
+        "group": "I want to receive",
+        "kind": "checkbox",
+        "label": "The weekly newsletter",
+        "name": "newsletter",
+        "options": [
+          "on"
+        ]
+      },
+      {
+        "anchor": "field:form3/company_offers",
+        "group": "I want to receive",
+        "kind": "checkbox",
+        "label": "Offers from the company",
+        "name": "company_offers",
+        "options": [
+          "on"
+        ]
+      },
+      {
+        "anchor": "field:form3/assoc_offers",
+        "group": "I want to receive",
+        "kind": "checkbox",
+        "label": "Offers from associated companies",
+        "name": "assoc_offers",
+        "options": [
+          "on"
+        ]
+      },
+      {
+        "anchor": "field:form4/shipping_name",
+        "group": "Shipping Address:",
+        "kind": "text",
+        "label": "Name:",
+        "name": "shipping_name"
+      },
+      {
+        "anchor": "field:form4/shipping_street",
+        "group": "Shipping Address:",
+        "kind": "text",
+        "label": "Street:",
+        "name": "shipping_street"
+      },
+      {
+        "anchor": "field:form4/shipping_number",
+        "group": "Shipping Address:",
+        "kind": "text",
+        "label": "Number:",
+        "name": "shipping_number"
+      },
+      {
+        "anchor": "field:form4/shipping_city",
+        "group": "Shipping Address:",
+        "kind": "text",
+        "label": "City:",
+        "name": "shipping_city"
+      },
+      {
+        "anchor": "field:form4/shipping_zip",
+        "group": "Shipping Address:",
+        "kind": "text",
+        "label": "ZIP code:",
+        "name": "shipping_zip"
+      },
+      "<17 more items>"
+    ],
+    "graphs": [
+      {
+        "edges": [
+          {
+            "from": "e1",
+            "kind": "author",
+            "to": "e2"
+          }
+        ],
+        "id": "entities",
+        "kind": "entity",
+        "nodes": [
+          {
+            "id": "e1",
+            "label": "WebPage: Grouping Controls"
+          },
+          {
+            "id": "e2",
+            "label": "Person: W3C Web Accessibility Initiative (WAI)"
+          }
+        ]
+      }
+    ],
+    "page": {
+      "canonical": "https://www.w3.org/WAI/tutorials/forms/grouping/",
+      "counts": {
+        "browser_links": 2,
+        "code_language_unread": 5,
+        "comments": 4,
+        "data_blocks": 1,
+        "largest_data_block": [
+          "data block 1",
+          430
+        ],
+        "scripts": 5
+      },
+      "declared_encoding": "utf-8",
+      "doctype": "html",
+      "encoding_from": "meta",
+      "entities": [
+        {
+          "name": "Grouping Controls",
+          "properties": [
+            {
+              "entity": 1,
+              "key": "author",
+              "value": ""
+            },
+            {
+              "key": "description",
+              "value": "Accessibility resources free online from the international standards organization: W3C Web Accessibility Initiative (WAI)."
+            },
+            {
+              "key": "image",
+              "value": "https://www.w3.org/WAI/content-images/tutorials/forms/social.png"
+            },
+            {
+              "key": "url",
+              "value": "https://www.w3.org/WAI/tutorials/forms/grouping/"
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "WebPage"
+          ]
+        },
+        {
+          "name": "W3C Web Accessibility Initiative (WAI)",
+          "source": "json-ld",
+          "types": [
+            "Person"
+          ]
+        }
+      ],
+      "landmarks": [
+        {
+          "anchor": "chrome:outside",
+          "characters": 1957,
+          "kind": "outside",
+          "moved": true,
+          "section": "h:outside-the-main-content"
+        },
+        {
+          "anchor": "chrome:1",
+          "characters": 58,
+          "kind": "navigation",
+          "label": "Skip Link and Language Selector",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:navigation-skip-link-and-language-selector"
+        },
+        {
+          "anchor": "chrome:2",
+          "characters": 150,
+          "kind": "header",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:banner"
+        },
+        {
+          "anchor": "chrome:3",
+          "characters": 112,
+          "kind": "navigation",
+          "label": "Main",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:navigation-main"
+        },
+        {
+          "anchor": "chrome:4",
+          "characters": 51,
+          "kind": "navigation",
+          "label": "Breadcrumb",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:navigation-breadcrumb"
+        },
+        {
+          "anchor": "chrome:5",
+          "characters": 836,
+          "kind": "navigation",
+          "label": "Secondary",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:navigation-secondary"
+        },
+        {
+          "characters": 6030,
+          "kind": "main"
+        },
+        {
+          "anchor": "chrome:6",
+          "characters": 294,
+          "kind": "footer",
+          "label": "Page",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:footer-page"
+        },
+        {
+          "anchor": "chrome:7",
+          "characters": 456,
+          "kind": "footer",
+          "label": "Site",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:footer-site"
+        }
+      ],
+      "link_list": [
+        {
+          "anchor": "h:grouping-controls",
+          "href": "#main",
+          "target": "#main",
+          "text": "Skip to Content"
+        },
+        {
+          "href": "/WAI/meta/customize/",
+          "target": "/WAI/meta/customize/",
+          "text": "Change Text Size or Colors"
+        },
+        {
+          "href": "/WAI/translations/",
+          "target": "/WAI/translations/",
+          "text": "All Translations"
+        },
+        {
+          "href": "https://www.w3.org/",
+          "target": "https://www.w3.org/",
+          "text": "W3C homepage"
+        },
+        {
+          "href": "/WAI/",
+          "target": "/WAI/",
+          "text": ""
+        },
+        {
+          "href": "/WAI/about/participating/",
+          "target": "/WAI/about/participating/",
+          "text": "Get Involved"
+        },
+        {
+          "href": "/WAI/about/",
+          "target": "/WAI/about/",
+          "text": "About W3C WAI"
+        },
+        {
+          "href": "/WAI/fundamentals/",
+          "target": "/WAI/fundamentals/",
+          "text": "Accessibility Fundamentals"
+        },
+        {
+          "href": "/WAI/planning/",
+          "target": "/WAI/planning/",
+          "text": "Planning & Policies"
+        },
+        {
+          "href": "/WAI/design-develop/",
+          "target": "/WAI/design-develop/",
+          "text": "Design & Develop"
+        },
+        {
+          "href": "/WAI/test-evaluate/",
+          "target": "/WAI/test-evaluate/",
+          "text": "Test & Evaluate"
+        },
+        {
+          "href": "/WAI/teach-advocate/",
+          "target": "/WAI/teach-advocate/",
+          "text": "Teach & Advocate"
+        },
+        "<107 more items>"
+      ],
+      "link_stats": {
+        "by_scheme": [
+          [
+            "https",
+            20
+          ],
+          [
+            "mailto",
+            2
+          ]
+        ],
+        "external": 20,
+        "internal": 97,
+        "top_hosts": [
+          [
+            "www.w3.org",
+            15
+          ],
+          [
+            "github.com",
+            2
+          ],
+          [
+            "w3c.social",
+            1
+          ],
+          [
+            "www.linkedin.com",
+            1
+          ],
+          [
+            "www.youtube.com",
+            1
+          ]
+        ]
+      },
+      "links": [
+        {
+          "href": "https://www.w3.org/WAI/tutorials/forms/grouping/",
+          "rel": "canonical"
+        },
+        {
+          "href": "/WAI/feed.xml",
+          "rel": "alternate",
+          "type": "application/rss+xml"
+        }
+      ],
+      "main_entity": 0,
+      "meta": [
+        [
+          "viewport",
+          "width=device-width, initial-scale=1, viewport-fit=cover"
+        ],
+        [
+          "X-UA-Compatible",
+          "IE=edge"
+        ],
+        [
+          "generator",
+          "Jekyll v4.4.1"
+        ],
+        [
+          "author",
+          "W3C Web Accessibility Initiative (WAI)"
+        ],
+        [
+          "description",
+          "Accessibility resources free online from the international standards organization: W3C Web Accessibility Initiative (WAI)."
+        ]
+      ],
+      "open_graph": [
+        [
+          "og:title",
+          "Grouping Controls"
+        ],
+        [
+          "og:locale",
+          "en"
+        ],
+        [
+          "og:description",
+          "Accessibility resources free online from the international standards organization: W3C Web Accessibility Initiative (WAI)."
+        ],
+        [
+          "og:url",
+          "https://www.w3.org/WAI/tutorials/forms/grouping/"
+        ],
+        [
+          "og:site_name",
+          "Web Accessibility Initiative (WAI)"
+        ],
+        [
+          "og:image",
+          "https://www.w3.org/WAI/content-images/tutorials/forms/social.png"
+        ],
+        [
+          "og:type",
+          "website"
+        ]
+      ],
+      "parser": "html",
+      "pictures": [
+        {
+          "alt": "W3C homepage",
+          "height": "46",
+          "kind": "svg",
+          "target": "",
+          "width": "46"
+        },
+        {
+          "alt": "Web Accessibility Initiative (WAI) homepage",
+          "height": "45.9",
+          "kind": "svg",
+          "target": "",
+          "width": "162.5"
+        },
+        {
+          "decorative": [
+            "alt",
+            "aria-hidden"
+          ],
+          "height": "30",
+          "kind": "local",
+          "target": "/WAI/assets/images/email.svg",
+          "width": "30"
+        },
+        {
+          "decorative": [
+            "alt",
+            "aria-hidden"
+          ],
+          "height": "30",
+          "kind": "local",
+          "target": "/WAI/assets/images/social/linkedin.svg",
+          "width": "30"
+        },
+        {
+          "decorative": [
+            "alt",
+            "aria-hidden"
+          ],
+          "height": "30",
+          "kind": "remote",
+          "target": "https://www.w3.org/assets/website-2021/svg/mastodon.svg",
+          "width": "30"
+        },
+        {
+          "decorative": [
+            "alt",
+            "aria-hidden"
+          ],
+          "height": "30",
+          "kind": "local",
+          "target": "/WAI/assets/images/social/youtube.svg",
+          "width": "30"
+        }
+      ],
+      "title": "Grouping Controls | Web Accessibility Initiative (WAI) | W3C",
+      "twitter": [
+        [
+          "twitter:card",
+          "summary_large_image"
+        ],
+        [
+          "twitter:image",
+          "https://www.w3.org/WAI/content-images/tutorials/forms/social.png"
+        ],
+        [
+          "twitter:title",
+          "Grouping Controls"
+        ],
+        [
+          "twitter:site",
+          "@w3c_wai"
+        ],
+        [
+          "twitter:creator",
+          "@W3C Web Accessibility Initiative (WAI)"
+        ]
+      ]
+    }
+  },
+  "losses": [
+    {
+      "location": "markup",
+      "severity": "info",
+      "what": "the page is marked up with RDFa (vocab or prefix on 1 element); RDFa is not read, only the Open Graph meta tags",
+      "why": "not_implemented"
+    },
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "1 style sheet at an address from the root of the site or disk the page came from (starting with \"/\") was not read; its hiding rules are not applied; its address is listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "the page has 5 scripts; content they build when the page is shown is not here",
+      "why": "not_implemented"
+    },
+    {
+      "location": "picture 5",
+      "severity": "info",
+      "what": "1 picture at a remote address was not fetched; 1 address is listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "picture 3",
+      "severity": "info",
+      "what": "11 pictures at addresses from the root of the site or disk the page came from (starting with \"/\") are not read; 11 addresses are listed as written",
+      "why": "not_implemented"
+    },
+    {
+      "location": "picture 1",
+      "severity": "info",
+      "what": "pictures of a kind not scanned for codes: 2 SVG pictures (pictures 1, 2); only PNG and JPEG pictures are read for barcodes and QR codes",
+      "why": "unsupported"
+    },
+    {
+      "location": "pictures",
+      "severity": "info",
+      "what": "28 parts of the SVG pictures that Rezzer does not write into a picture file (style sheets, style and class attributes, url() values naming other files, unknown elements and attributes) were left out; the drawing may look different",
+      "why": "not_implemented"
+    },
+    {
+      "location": "pictures",
+      "severity": "info",
+      "what": "8 inline SVG pictures draw nothing the page holds (they are empty, or hold only references to shapes outside them); no asset was made, their alt text and drawn text are kept",
+      "why": "not_implemented"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Main content",
+        "the main region (6,030 characters, 81 paragraphs)"
+      ],
+      [
+        "Moved after it",
+        "4 navigation regions, 1 header, 2 footers (1,957 characters)"
+      ],
+      [
+        "Headings",
+        "9 (h1 1, h2 5, h3 3)"
+      ],
+      [
+        "Lists",
+        "6 unordered"
+      ],
+      [
+        "Code blocks",
+        "5 (language not read 5)"
+      ],
+      [
+        "Encoding",
+        "UTF-8 (meta)"
+      ],
+      [
+        "Parser",
+        "html, doctype html"
+      ],
+      [
+        "Site name",
+        "Web Accessibility Initiative (WAI)"
+      ],
+      [
+        "Canonical address",
+        "https://www.w3.org/WAI/tutorials/forms/grouping/"
+      ],
+      [
+        "Generator",
+        "Jekyll v4.4.1"
+      ],
+      [
+        "Entities",
+        "2 (WebPage 1, Person 1)"
+      ],
+      [
+        "Main entity",
+        "WebPage: Grouping Controls, author W3C Web Accessibility Initiative (WAI)"
+      ],
+      "<10 more items>"
+    ],
+    "parts": [
+      {
+        "id": "h:outside-the-main-content",
+        "kind": "other",
+        "name": "Outside the main content",
+        "size": "108 paragraphs"
+      }
+    ]
+  },
+  "properties": {
+    "authors": [
+      "W3C Web Accessibility Initiative (WAI)"
+    ],
+    "description": "Accessibility resources free online from the international standards organization: W3C Web Accessibility Initiative (WAI).",
+    "language": "en",
+    "title": "Grouping Controls | Web Accessibility Initiative (WAI) | W3C"
+  },
+  "source": {
+    "detection": {
+      "confidence": "certain",
+      "evidence": "html doctype"
+    },
+    "encoding": "UTF-8",
+    "format": "html",
+    "modified": "<modified>",
+    "name": "w3c-wai-forms-grouping.html",
+    "path": "<corpus>/html/w3c-wai-forms-grouping.html",
+    "reader": {
+      "id": "html",
+      "version": "0.1.1"
+    },
+    "sha256": "2e88fa1e4bc3dc17891628fd3bc8ab54d469812262e2b44316f219aa39aa73c6",
+    "size": 60544
+  }
+}

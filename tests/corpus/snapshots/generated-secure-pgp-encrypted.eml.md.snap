@@ -1,0 +1,49 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "Encrypted notes"
+description: "Mail from jdoe@machine.example to 1 recipient, 2025-12-02T11:00:00+00:00"
+resource: "mid:pgp-encrypted@machine.example"
+tags: ["rezzer", "mail", "eml"]
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "306f7c99cd0ef7048ba5c3356574f66adea3c3409e7fdcb57077d13a3dc4cf9c"
+source_size: 530
+format: eml
+detected_by: "mail header block with From, Date, Subject"
+reader: "mail/0.1.1"
+completeness: partial
+losses: 1
+mail_id: "pgp-encrypted@machine.example"
+mail_key: "b4ec4fea25e9b339861c71b2"
+mail_thread: "b4ec4fea25e9b339861c71b2"
+mail_date: "2025-12-02T11:00:00+00:00"
+mail_from: ["John Doe <jdoe@machine.example>"]
+mail_to: ["Mary Smith <mary@example.net>"]
+---
+
+# Encrypted notes
+
+## Overview
+
+- Not read: 1
+
+| Field | Value |
+| --- | --- |
+| From | John Doe &lt;jdoe@machine.example> |
+| To | Mary Smith &lt;mary@example.net> |
+| Date | 2025-12-02T11:00:00+00:00 |
+| Subject | Encrypted notes |
+
+| Part | Type | Name | Size | Role |
+| --- | --- | --- | --- | --- |
+| 1 | application/pgp-encrypted |  | 11 | encrypted |
+| 2 | application/octet-stream |  | 68 | encrypted |
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| body | encrypted body (S/MIME or PGP), not decrypted | encrypted | warning |

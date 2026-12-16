@@ -20,6 +20,7 @@ mod panics;
 
 use std::cell::RefCell;
 use std::fmt;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -27,21 +28,28 @@ use rezzer_detect::OpenError;
 use rezzer_limits::Budget;
 use rezzer_model::{
     Blob, Block, Completeness, Confidence, Detection, Document, FormatId, Inline, Loss, LossReason,
-    ReadOptions, ReaderInfo, Registry, Severity, Source, source_info,
+    ReadOptions, ReadOutcome, ReaderInfo, Registry, Severity, Source, source_info,
 };
-use rezzer_render::RenderOptions;
+use rezzer_render::{RenderOptions, UnitMeta};
 
 pub use config::{
-    CacheOs, Config, ConfigError, DEFAULT_CACHE_MAX_BYTES, ReadDefaults, cache_dir_from,
-    config_path_from,
+    CacheOs, Config, ConfigError, DEFAULT_CACHE_MAX_BYTES, MailConfig, ReadDefaults,
+    cache_dir_from, config_path_from,
 };
-pub use files::{bundle_name, folder_stem, main_name, parts_folder};
+pub use files::{
+    bundle_name, folder_stem, has_bundle_suffix, main_name, parts_folder, with_name_hash,
+    with_name_hash_bytes,
+};
+pub use folder::{
+    EntryKind, Folder, Meta, WriteMode, Written, file_meta, is_plain_component, same_but_generated,
+};
+pub use panics::contained;
+pub use rezzer_detect::MimeRefused;
 pub use rezzer_limits::{CancelToken, Clock, check_part_size};
 pub use rezzer_render::{NoteLevel, OutputSection, TableStyle};
 
 use crate::cache::Cache;
 use crate::config::one_line;
-use crate::folder::Folder;
 
 /// The Rezzer version written into the output and the cache key.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -56,6 +64,19 @@ pub const GENERATED_AT_ENV: &str = "REZZER_GENERATED_AT";
 
 /// Text of the body paragraph for a format Rezzer detects but has no reader for.
 pub const NO_READER_TEXT: &str = "Rezzer can't read this format yet.";
+/// The answer to a path that is a web address: Rezzer never fetches one (no network request
+/// is made), and says how to give the page instead.
+pub const NO_FETCH_TEXT: &str = "Rezzer does not fetch web addresses. Save the page as HTML or MHTML and give the file, or pass its bytes as a data: URI";
+
+/// True when a path as given starts with `http://` or `https://` (any case): a web address,
+/// answered with [`NO_FETCH_TEXT`] before anything is opened. Bytes, so a path that is no
+/// UTF-8 is simply no web address.
+pub fn is_web_address(path: &[u8]) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        path.get(..scheme.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(scheme.as_bytes()))
+    })
+}
 /// Text of the body paragraph for a format Rezzer does not know.
 pub const UNKNOWN_TEXT: &str = "Rezzer doesn't know this format.";
 /// Text of the body paragraph for an empty file.
@@ -109,6 +130,19 @@ pub struct Request {
     /// Ask the reader for page geometry. Such a run neither looks up nor stores the cache,
     /// because the cache keeps the serialized model, which has no geometry.
     pub geometry: bool,
+    /// The user's own addresses for the mail reader; `None` takes the config's
+    /// `[mail] account_addresses`, `Some` replaces them (an empty list means none). See
+    /// [`Pipeline::account_addresses`]. Personal data: never shown in Debug, logs or errors.
+    pub account_addresses: Option<Vec<String>>,
+    /// Read hidden members of an archive a mail brings (a path part that starts with a dot),
+    /// as a folder run with hidden files on reads them. Default false: each is an Info loss.
+    /// Only the mail writer looks at it; no reader does, so it is not part of the cache key.
+    pub include_hidden: bool,
+    /// Why the caller dropped the type the sender declared for bytes before it reached
+    /// [`Pipeline::run_bytes`] (the `data:` URI parser drops a type with an unclosed quote or
+    /// past [`rezzer_limits::MAX_MIME_BYTES`] without copying it). The read then names it in a
+    /// note, as it names a type it refuses itself.
+    pub refused_type: Option<MimeRefused>,
 }
 
 impl Default for Request {
@@ -126,6 +160,9 @@ impl Default for Request {
             notes: None,
             sheets: Vec::new(),
             geometry: false,
+            account_addresses: None,
+            include_hidden: false,
+            refused_type: None,
         }
     }
 }
@@ -145,6 +182,11 @@ impl fmt::Debug for Request {
             .field("notes", &self.notes)
             .field("sheets", &self.sheets)
             .field("geometry", &self.geometry)
+            .field(
+                "account_addresses",
+                &self.account_addresses.as_ref().map(|a| a.len()),
+            )
+            .field("include_hidden", &self.include_hidden)
             .finish()
     }
 }
@@ -167,6 +209,53 @@ pub struct RunResult {
     pub parts: Vec<PartInfo>,
     /// The main document written to the output directory.
     pub main_file: Option<PathBuf>,
+    /// Every Markdown, JSON and asset file of this read that is in the output folder,
+    /// written or kept, in the order written. Also set on a failed run: it then lists what
+    /// the read had placed in the folder before it failed. Filled by [`Pipeline::run_into`]
+    /// and by a run
+    /// with an output directory.
+    pub written: Vec<WrittenFile>,
+    /// A stop that depends on time cut the read short: the time limit, a reader's own share of
+    /// it, a timeout of one call or a cancel. Such a result depends on the machine's load, so
+    /// it is not cached, and a folder run reads the file again on its next run.
+    pub time_cut: bool,
+    /// Writing a file of this read into the output folder failed with an error of the operating
+    /// system (a full disk, a folder without write permission), so the same write may work
+    /// later: the first such error. A path held by another file is not such an error. The
+    /// read itself may have worked; a picture that could not be written is also a loss in the
+    /// document. Always `None` for a read without an output folder.
+    pub write_error: Option<String>,
+    /// Nothing of this read was written because a path it writes is held: by another
+    /// source's output that the caller did not name as its own, or by a file Rezzer did not
+    /// write. The same read may work once the path is free.
+    pub held: bool,
+}
+
+/// One file a run put in, or found already in, the output folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenFile {
+    /// Relative to the output folder, `/`-separated.
+    pub path: String,
+    /// SHA-256 of the bytes the file holds, lowercase hex.
+    pub sha256: String,
+    /// The number of bytes the file holds (the bytes `sha256` is of).
+    pub size: u64,
+    /// Whether the file was made, replaced or already held these bytes.
+    pub written: Written,
+}
+
+/// A source that is open and detected, ready for [`Pipeline::run_into`]. It holds the
+/// [`Source`] and the message of a detection that panicked.
+#[derive(Debug)]
+pub struct Opened {
+    source: Source,
+    detect_panic: Option<String>,
+}
+
+impl Opened {
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
 }
 
 /// One part file a run wrote.
@@ -190,6 +279,10 @@ impl RunResult {
             message: Some(message),
             parts: Vec::new(),
             main_file: None,
+            written: Vec::new(),
+            time_cut: false,
+            write_error: None,
+            held: false,
         }
     }
 }
@@ -206,6 +299,10 @@ pub struct Inspection {
     pub sha256: String,
     /// Id of the reader that would read it, if one is enabled.
     pub reader: Option<String>,
+    /// Where a format without a reader here is read instead
+    /// ([`Registry::read_elsewhere`]). Left out of the JSON when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_elsewhere: Option<String>,
 }
 
 /// Detect, read, enrich, render and page, with the cache. Shareable between threads.
@@ -252,13 +349,319 @@ impl Pipeline {
         &self.registry
     }
 
+    /// The user's own addresses for this run: the request's list when it has one, else the
+    /// config's. Trimmed, lowercased, sorted and without doubles or empty entries.
+    pub fn account_addresses(&self, req: &Request) -> Vec<String> {
+        let list = req
+            .account_addresses
+            .as_ref()
+            .unwrap_or(&self.config.mail.account_addresses);
+        let mut out: Vec<String> = list
+            .iter()
+            .map(|a| a.trim().to_lowercase())
+            .filter(|a| !a.is_empty())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// Reads the file at `path`. A file that cannot be opened gives a failed result without
     /// a document. The source path is made canonical and absolute (see [`canonical_path`]).
     pub fn run_path(&self, path: &Path, req: &Request) -> RunResult {
         let path = canonical_path(path);
         match self.open(|d| rezzer_detect::open_with_detector(&path, &self.config.limits, d)) {
-            Ok((src, detect_panic)) => self.run_source(&src, detect_panic, req),
+            Ok(opened) => self.run_source(&opened, req, Target::default()),
             Err(e) => RunResult::failed(e.to_string()),
+        }
+    }
+
+    /// Opens and detects `file`, already open for reading, without reading it further. `path`
+    /// is the source's path in the output; `name` replaces the name taken from `path` (the
+    /// detection tie-break and the title). The path is not opened again.
+    pub fn open_file(
+        &self,
+        file: File,
+        path: &Path,
+        name: Option<&str>,
+    ) -> Result<Opened, OpenError> {
+        self.open(|d| rezzer_detect::open_file(file, path, name, &self.config.limits, d))
+    }
+
+    /// [`Pipeline::open_file`] with the format already detected for this very file (by
+    /// [`Pipeline::detect_file`], on the same handle's file): the bytes are read and hashed,
+    /// but not detected again. `None` detects as `open_file` does.
+    pub fn open_file_detected(
+        &self,
+        file: File,
+        path: &Path,
+        name: Option<&str>,
+        detected: Option<(FormatId, Detection)>,
+    ) -> Result<Opened, OpenError> {
+        self.open(|d| {
+            let known = |n: &str, m: Option<&str>, b: &[u8]| match &detected {
+                Some(found) => found.clone(),
+                None => d(n, m, b),
+            };
+            rezzer_detect::open_file(file, path, name, &self.config.limits, &known)
+        })
+    }
+
+    /// Detects the format of the open `file` with this pipeline's detector (a panic in it
+    /// gives `Unknown`), without hashing it: see [`rezzer_detect::detect_file`]. For a caller
+    /// that must know the format before it reads the file.
+    pub fn detect_file(&self, file: &File, name: &str) -> std::io::Result<(FormatId, Detection)> {
+        let detector = self.detector;
+        let contained = |n: &str, m: Option<&str>, b: &[u8]| {
+            panics::contained(|| detector(n, m, b)).unwrap_or_else(|panic| {
+                let detection = Detection {
+                    confidence: Confidence::Guess,
+                    evidence: format!(
+                        "detection stopped with an internal error: {}",
+                        one_line(&panic)
+                    ),
+                };
+                (FormatId::Unknown, detection)
+            })
+        };
+        rezzer_detect::detect_file_with_detector(file, name, &contained)
+    }
+
+    /// Detects the format of `bytes` named `name` with this pipeline's detector (a panic in it
+    /// gives `Unknown`), without building a source. For a caller that must know the format
+    /// before it reads the bytes as a document, for example an archive inside an archive.
+    pub fn detect_bytes(&self, name: &str, bytes: &[u8]) -> (FormatId, Detection) {
+        let detector = self.detector;
+        panics::contained(|| detector(name, None, bytes)).unwrap_or_else(|panic| {
+            let detection = Detection {
+                confidence: Confidence::Guess,
+                evidence: format!(
+                    "detection stopped with an internal error: {}",
+                    one_line(&panic)
+                ),
+            };
+            (FormatId::Unknown, detection)
+        })
+    }
+
+    /// Opens and detects a file Rezzer unpacked itself (an archive member spilled to a
+    /// temporary file), read as [`Pipeline::open_bytes`] reads bytes: `name` is the member's
+    /// name, and neither the temporary path nor its file system facts reach the output. See
+    /// [`rezzer_detect::open_unpacked`].
+    pub fn open_unpacked(&self, file: File, name: &str) -> Result<Opened, OpenError> {
+        self.open(|d| rezzer_detect::open_unpacked(file, name, &self.config.limits, d))
+    }
+
+    /// Opens and detects bytes already in memory (a member of an archive). `mime` is the type
+    /// the sender declared and goes to the detector as a hint, as for [`Pipeline::run_bytes`];
+    /// a type [`rezzer_detect::check_declared_mime`] refuses is dropped, as there. Folder files
+    /// and archive members pass `None`. The HTML reader plan adds `Source.mime`;
+    /// this argument then reaches it through the detector with no change here.
+    pub fn open_bytes(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+        mime: Option<&str>,
+    ) -> Result<Opened, OpenError> {
+        // A declared type that is not used is no hint either, as in `run_bytes`: the content
+        // alone decides.
+        let mime = mime.filter(|m| rezzer_detect::check_declared_mime(m).is_ok());
+        self.open(|d| {
+            rezzer_detect::from_bytes_with_detector(name, mime, bytes, &self.config.limits, d)
+        })
+    }
+
+    /// Reads `opened` and writes its files into `out`, as a run with an output directory
+    /// does: pictures are extracted, the cache is neither read nor written and a large
+    /// document is split by the part size. `req.output_dir` is ignored; `out` is the handle,
+    /// so a path swapped after it was opened changes nothing. A temporary file is made in
+    /// `tmp` when given, else in the folder it writes. With `unit`, the main name is
+    /// `unit.leaf` (its stem is [`folder_stem`] of it), `unit.resource` is the source as the
+    /// same-source check sees it, and the unit keys and relations are rendered.
+    ///
+    /// Files are synced, folders are not: the caller calls [`Folder::sync`] on `out` (and on
+    /// `tmp`, and on the sub folders of [`RunResult::written`]) when it needs it.
+    pub fn run_into(
+        &self,
+        opened: Opened,
+        req: &Request,
+        out: &Folder,
+        tmp: Option<&Folder>,
+        unit: Option<UnitMeta>,
+    ) -> RunResult {
+        self.run_into_owning(opened, req, out, tmp, unit, Vec::new())
+    }
+
+    /// [`Pipeline::run_into`], where `owned` names paths in `out` (relative, `/`-joined: the
+    /// main file, the JSON, the parts) that the caller knows Rezzer wrote for this unit, for
+    /// example from a folder run's journal. Such a path that holds Rezzer's output for another
+    /// source is replaced instead of refused: the unit is the same, its source moved (an
+    /// archive member that became a file of a folder with the archive's name).
+    pub fn run_into_owning(
+        &self,
+        opened: Opened,
+        req: &Request,
+        out: &Folder,
+        tmp: Option<&Folder>,
+        unit: Option<UnitMeta>,
+        owned: Vec<String>,
+    ) -> RunResult {
+        self.run_source(
+            &opened,
+            req,
+            Target {
+                out: Some((out, tmp)),
+                unit,
+                owned,
+                ..Target::default()
+            },
+        )
+    }
+
+    /// [`Pipeline::run_into_owning`] with `read` in place of the registry's reader (a caller
+    /// that adds to the registry's document calls [`Pipeline::read_registered`] in it). The
+    /// unit and the owned paths are as there; the cache is neither read nor written.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_into_owning_read(
+        &self,
+        opened: Opened,
+        req: &Request,
+        out: &Folder,
+        tmp: Option<&Folder>,
+        unit: Option<UnitMeta>,
+        owned: Vec<String>,
+        read: ReadFn<'_>,
+    ) -> RunResult {
+        self.run_source(
+            &opened,
+            req,
+            Target {
+                out: Some((out, tmp)),
+                unit,
+                owned,
+                read: Some(read),
+                ..Target::default()
+            },
+        )
+    }
+
+    /// [`Pipeline::run_into_owning`] with `read` in place of the registry's reader: the same
+    /// budget, panic guard, enrichment, rendering, split and writing, and the same time cut.
+    /// The main file is `<place.main_name>.md`, the bundle names come from [`folder_stem`] of
+    /// `place.main_name`, and `place.owned` is as in `run_into_owning`. The cache is neither
+    /// read nor written. A caller that collects data from inside `read` uses a `Mutex`.
+    ///
+    /// `read` gets every source, also an empty one; [`Pipeline::read_registered`] gives the
+    /// pipeline's answer for it. A `place.main_name` (or a part of an owned path) that
+    /// [`main_name`] would change is refused before anything is written: it is empty, a dot
+    /// name, `index` or `log`, too long, or holds a separator or a control character.
+    pub fn run_into_with(
+        &self,
+        opened: Opened,
+        req: &Request,
+        out: &Folder,
+        tmp: Option<&Folder>,
+        place: Place,
+        read: ReadFn<'_>,
+    ) -> RunResult {
+        self.run_into_place(opened, req, out, tmp, place, read, None)
+    }
+
+    /// [`Pipeline::run_into_with`], where `check` sees the read and enriched document before
+    /// anything is rendered or written. `Err(message)` writes nothing: the result is failed,
+    /// with that message and the document. For a caller that names the output before the read
+    /// and must make sure the read agrees with that name (a mail written at its key).
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_into_checked(
+        &self,
+        opened: Opened,
+        req: &Request,
+        out: &Folder,
+        tmp: Option<&Folder>,
+        place: Place,
+        read: ReadFn<'_>,
+        check: CheckFn<'_>,
+    ) -> RunResult {
+        self.run_into_place(opened, req, out, tmp, place, read, Some(check))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_into_place(
+        &self,
+        opened: Opened,
+        req: &Request,
+        out: &Folder,
+        tmp: Option<&Folder>,
+        place: Place,
+        read: ReadFn<'_>,
+        check: Option<CheckFn<'_>>,
+    ) -> RunResult {
+        let plain = |name: &str| main_name(name) == name;
+        let bad = std::iter::once(place.main_name.as_str())
+            .chain(place.owned.iter().flat_map(|path| path.split('/')))
+            .find(|name| !plain(name));
+        if let Some(bad) = bad {
+            return RunResult::failed(format!(
+                "{} is not a usable output name: it is empty, a dot name, reserved, too long or holds a separator or a control character",
+                one_line(bad)
+            ));
+        }
+        self.run_source(
+            &opened,
+            req,
+            Target {
+                out: Some((out, tmp)),
+                unit: None,
+                owned: place.owned,
+                main: Some(place.main_name),
+                read: Some(read),
+                check,
+                refused: None,
+            },
+        )
+    }
+
+    /// [`Pipeline::run_into_with`] without an output folder: the pages are returned inline.
+    /// `req.output_dir` is ignored: nothing is written.
+    pub fn run_with(&self, opened: Opened, req: &Request, read: ReadFn<'_>) -> RunResult {
+        let req = Request {
+            output_dir: None,
+            ..req.clone()
+        };
+        self.run_source(
+            &opened,
+            &req,
+            Target {
+                read: Some(read),
+                ..Target::default()
+            },
+        )
+    }
+
+    /// What a run calls when it has no reader of its own: the reader for `src.format`, the
+    /// answer for an empty file or the unsupported answer.
+    pub fn read_registered(
+        &self,
+        src: &Source,
+        opts: &ReadOptions,
+        budget: &Budget,
+    ) -> ReadOutcome {
+        if src.format == FormatId::Empty {
+            let mut document = Document::new(source_info(src));
+            document.body.push(paragraph(EMPTY_TEXT));
+            return ReadOutcome {
+                document,
+                completeness: Completeness::Complete,
+                blobs: Vec::new(),
+            };
+        }
+        match self.registry.for_format(src.format) {
+            Some(reader) => reader.read(src, opts, budget),
+            None => ReadOutcome {
+                document: unsupported(src, self.registry.read_elsewhere(src.format)),
+                completeness: Completeness::Partial,
+                blobs: Vec::new(),
+            },
         }
     }
 
@@ -271,11 +674,23 @@ impl Pipeline {
         mime: Option<&str>,
         req: &Request,
     ) -> RunResult {
-        let opened = self.open(|d| {
-            rezzer_detect::from_bytes_with_detector(name, mime, bytes, &self.config.limits, d)
-        });
-        match opened {
-            Ok((src, detect_panic)) => self.run_source(&src, detect_panic, req),
+        // A declared type that is not used is named, never applied: the caller's reason, else
+        // the detector's own.
+        let refused = req
+            .refused_type
+            .or_else(|| mime.and_then(|m| rezzer_detect::check_declared_mime(m).err()));
+        // Only a type that is used reaches the detector: a refused type is no hint either, the
+        // content alone decides.
+        let mime = if refused.is_some() { None } else { mime };
+        match self.open_bytes(name, bytes, mime) {
+            Ok(opened) => self.run_source(
+                &opened,
+                req,
+                Target {
+                    refused,
+                    ..Target::default()
+                },
+            ),
             Err(e) => RunResult::failed(e.to_string()),
         }
     }
@@ -283,13 +698,15 @@ impl Pipeline {
     /// Opens and detects `path` without reading it.
     pub fn inspect(&self, path: &Path) -> Result<Inspection, OpenError> {
         let path = canonical_path(path);
-        let (src, _) =
-            self.open(|d| rezzer_detect::open_with_detector(&path, &self.config.limits, d))?;
+        let src = self
+            .open(|d| rezzer_detect::open_with_detector(&path, &self.config.limits, d))?
+            .source;
         Ok(Inspection {
             reader: self
                 .registry
                 .for_format(src.format)
                 .map(|r| r.id().to_string()),
+            read_elsewhere: self.registry.read_elsewhere(src.format).map(str::to_string),
             name: src.name,
             format: src.format,
             detection: src.detection,
@@ -311,7 +728,7 @@ impl Pipeline {
     fn open(
         &self,
         open: impl FnOnce(&rezzer_detect::Detector<'_>) -> Result<Source, OpenError>,
-    ) -> Result<(Source, Option<String>), OpenError> {
+    ) -> Result<Opened, OpenError> {
         let detect_panic: RefCell<Option<String>> = RefCell::new(None);
         let detector = self.detector;
         let detect = |name: &str, mime: Option<&str>, bytes: &[u8]| match panics::contained(|| {
@@ -332,7 +749,10 @@ impl Pipeline {
             }
         };
         match panics::contained(|| open(&detect)) {
-            Ok(Ok(src)) => Ok((src, detect_panic.into_inner())),
+            Ok(Ok(source)) => Ok(Opened {
+                source,
+                detect_panic: detect_panic.into_inner(),
+            }),
             Ok(Err(e)) => Err(e),
             Err(panic) => Err(OpenError::Internal(format!(
                 "opening the file stopped with an internal error: {}",
@@ -341,15 +761,26 @@ impl Pipeline {
         }
     }
 
-    fn run_source(&self, src: &Source, detect_panic: Option<String>, req: &Request) -> RunResult {
+    fn run_source(&self, opened: &Opened, req: &Request, target: Target<'_>) -> RunResult {
+        let src = &opened.source;
+        let detect_panic = opened.detect_panic.clone();
+        let Target {
+            out: handle,
+            unit,
+            owned,
+            main: main_leaf,
+            read: custom,
+            check,
+            refused,
+        } = target;
+        // A run into a handle reads as if `output_dir` were set.
+        let writes = req.output_dir.is_some() || handle.is_some();
         // The request's or the config's: a config built in code is checked here too.
         let part_size = req.part_size.unwrap_or(self.config.limits.part_size);
-        if req.output_dir.is_some()
-            && let Err(message) = rezzer_limits::check_part_size(part_size)
-        {
+        if writes && let Err(message) = rezzer_limits::check_part_size(part_size) {
             return RunResult::failed(message);
         }
-        let (mut document, mut completeness, message, planned) = match detect_panic {
+        let (mut document, mut completeness, message, planned, time_cut) = match detect_panic {
             Some(message) => {
                 let mut document = Document::new(source_info(src));
                 document.losses.push(Loss {
@@ -358,10 +789,53 @@ impl Pipeline {
                     why: LossReason::Internal,
                     severity: Severity::Error,
                 });
-                (document, Completeness::Failed, Some(message), Vec::new())
+                (
+                    document,
+                    Completeness::Failed,
+                    Some(message),
+                    Vec::new(),
+                    false,
+                )
             }
-            None => self.document(src, req),
+            None => self.document(
+                src,
+                req,
+                writes,
+                &stem_of(src, unit.as_ref(), main_leaf.as_deref()),
+                custom,
+            ),
         };
+        // Added after the cache: the cached read keeps no note about this request's type.
+        if let Some(refused) = refused {
+            document.losses.push(Loss {
+                location: "document".into(),
+                what: format!(
+                    "the declared type was not used: {}; the format was found without it and \
+                     no charset parameter was applied",
+                    refused.says()
+                ),
+                why: LossReason::Damaged,
+                severity: Severity::Info,
+            });
+        }
+        // The caller's check: a refused document is not rendered or written.
+        if let Some(check) = check
+            && let Err(message) = check(&document)
+        {
+            return RunResult {
+                completeness: Completeness::Failed,
+                document: Some(document),
+                markdown_pages: Vec::new(),
+                json: None,
+                message: Some(message),
+                parts: Vec::new(),
+                main_file: None,
+                written: Vec::new(),
+                time_cut,
+                write_error: None,
+                held: false,
+            };
+        }
         // Sheet selection is a render option over the full read: the names come from it.
         let sheets = if req.sheets.is_empty() {
             None
@@ -383,14 +857,20 @@ impl Pipeline {
             notes: req.notes.unwrap_or(self.config.read.notes),
             sheets,
             part: None,
+            unit: unit.clone(),
             parts: None,
         };
         let page_tokens = self.config.limits.page_tokens;
-        let stem = folder_stem(&src.name);
-        let names = req
-            .output_dir
-            .as_ref()
-            .map(|_| (main_name(&src.name), parts_folder(&stem)));
+        let stem = stem_of(src, unit.as_ref(), main_leaf.as_deref());
+        let names = writes.then(|| {
+            (
+                main_leaf.clone().unwrap_or_else(|| {
+                    unit.as_ref()
+                        .map_or_else(|| main_name(&src.name), |u| u.leaf.clone())
+                }),
+                parts_folder(&stem),
+            )
+        });
         let render = |document: &Document, completeness: Completeness| {
             panics::contained(|| match &names {
                 Some((main, folder)) => {
@@ -430,31 +910,37 @@ impl Pipeline {
         };
         let mut rendered = render(&document, completeness);
         let mut main_file = None;
-        if let (Some(dir), Some((main, folder)), Ok(first)) = (&req.output_dir, &names, &rendered) {
+        let mut list = Vec::new();
+        let mut write_error = None;
+        if let (Some((main, folder)), Ok(first)) = (&names, &rendered) {
             // The source as the frontmatter's `resource` names it.
-            let source = document
-                .source
-                .path
-                .clone()
+            let source = unit
+                .as_ref()
+                .and_then(|u| u.resource.clone())
+                .or_else(|| document.source.path.clone())
                 .unwrap_or_else(|| document.source.name.clone());
             let sha256 = document.source.sha256.clone();
             // Writes the rendered files; the paths are checked first.
-            let write =
-                |output: &Folder, (_, parts, main_markdown): &Rendered, json: Option<&str>| {
-                    let files = files::Files {
-                        source: &source,
-                        sha256: &sha256,
-                        main,
-                        folder,
-                        main_markdown,
-                        parts: parts
-                            .iter()
-                            .map(|p| (p.path.as_str(), p.markdown.as_str()))
-                            .collect(),
-                        json,
-                    };
-                    files::write_files(output, &files)
+            let write = |output: &Folder,
+                         (_, parts, main_markdown): &Rendered,
+                         json: Option<&str>,
+                         tmp: Option<&Folder>,
+                         list: &mut Vec<WrittenFile>| {
+                let files = files::Files {
+                    source: &source,
+                    sha256: &sha256,
+                    main,
+                    folder,
+                    main_markdown,
+                    parts: parts
+                        .iter()
+                        .map(|p| (p.path.as_str(), p.markdown.as_str()))
+                        .collect(),
+                    json,
+                    owned: &owned,
                 };
+                files::write_files(output, &files, tmp, list)
+            };
             // A path held by anything but Rezzer's output for this source fails the run
             // before a picture is written.
             let check = files::Files {
@@ -465,53 +951,80 @@ impl Pipeline {
                 main_markdown: "",
                 parts: first.1.iter().map(|p| (p.path.as_str(), "")).collect(),
                 json: (req.output == OutputKind::Json).then_some(""),
+                owned: &owned,
             };
             // One handle of the output folder for the whole run: opened before the check and
             // made after it when missing, so a failed check makes no folder.
-            let cannot = |e: std::io::Error| {
-                format!(
-                    "cannot write {}: {}",
-                    dir.display(),
-                    one_line(&e.to_string())
-                )
-            };
-            let output = Folder::open(dir).map_err(cannot).and_then(|found| {
-                files::check_paths(found.as_ref(), &check)?;
-                found.map_or_else(|| Folder::create(dir).map_err(cannot), Ok)
-            });
-            let mut outcome = output.as_ref().map(drop).map_err(String::clone);
-            if let Ok(output) = &output {
-                let (written, lost, assets) =
-                    files::write_assets(&mut document, planned, output, &stem);
+            let opened_here;
+            let (output, dir, tmp): (Result<&Folder, String>, PathBuf, Option<&Folder>) =
+                match handle {
+                    Some((out, tmp)) => (
+                        files::check_paths(Some(out), &check).map(|()| out),
+                        out.path().to_path_buf(),
+                        tmp,
+                    ),
+                    None => {
+                        let dir = req.output_dir.clone().unwrap_or_default();
+                        let cannot = |e: std::io::Error| {
+                            format!(
+                                "cannot write {}: {}",
+                                dir.display(),
+                                one_line(&e.to_string())
+                            )
+                        };
+                        opened_here = Folder::open(&dir).map_err(cannot).and_then(|found| {
+                            files::check_paths(found.as_ref(), &check)?;
+                            found.map_or_else(|| Folder::create(&dir).map_err(cannot), Ok)
+                        });
+                        (opened_here.as_ref().map_err(String::clone), dir, None)
+                    }
+                };
+            // A path held by something else stops this read before anything is written.
+            let held = output.is_err();
+            let mut outcome = output
+                .as_ref()
+                .map(drop)
+                .map_err(|e| files::WriteFail::from(e.clone()));
+            if let Ok(output) = output {
+                let (written, lost, assets, os) =
+                    files::write_assets(&mut document, planned, output, &stem, tmp, &mut list);
+                write_error = os;
                 if lost {
                     // A picture without a file: the Markdown says so.
                     completeness = at_most_partial(completeness);
                     rendered = render(&document, completeness);
                 }
                 outcome = match &rendered {
-                    Ok(r) => write(output, r, json_of(&document).as_deref()),
-                    Err(e) => Err(e.clone()),
+                    Ok(r) => write(output, r, json_of(&document).as_deref(), tmp, &mut list),
+                    Err(e) => Err(e.clone().into()),
                 };
                 // A failed read keeps the old pictures.
                 if outcome.is_ok()
                     && completeness != Completeness::Failed
-                    && let Err(what) = files::clean_assets(output, assets.as_ref(), &stem, &written)
+                    && let Err(fail) = files::clean_assets(output, assets.as_ref(), &stem, &written)
                 {
+                    if fail.os && write_error.is_none() {
+                        write_error = Some(fail.message.clone());
+                    }
                     document.losses.push(Loss {
                         location: "assets".into(),
-                        what,
+                        what: fail.message,
                         why: LossReason::Internal,
                         severity: Severity::Warning,
                     });
                     completeness = at_most_partial(completeness);
                     rendered = render(&document, completeness);
                     outcome = match &rendered {
-                        Ok(r) => write(output, r, json_of(&document).as_deref()),
-                        Err(e) => Err(e.clone()),
+                        Ok(r) => write(output, r, json_of(&document).as_deref(), tmp, &mut list),
+                        Err(e) => Err(e.clone().into()),
                     };
                 }
             }
-            if let Err(message) = outcome {
+            if let Err(fail) = outcome {
+                if fail.os && write_error.is_none() {
+                    write_error = Some(fail.message.clone());
+                }
+                let message = fail.message;
                 // The read worked: its document (losses, pictures) stays in the result.
                 return RunResult {
                     completeness: Completeness::Failed,
@@ -521,6 +1034,11 @@ impl Pipeline {
                     message: Some(message),
                     parts: Vec::new(),
                     main_file: None,
+                    // What this read already placed in the folder.
+                    written: std::mem::take(&mut list),
+                    time_cut,
+                    held: held && write_error.is_none(),
+                    write_error,
                 };
             }
             main_file = Some(dir.join(format!("{main}.md")));
@@ -536,6 +1054,10 @@ impl Pipeline {
                     message: Some(message),
                     parts: Vec::new(),
                     main_file: None,
+                    written: list,
+                    time_cut,
+                    write_error,
+                    held: false,
                 };
             }
         };
@@ -556,13 +1078,24 @@ impl Pipeline {
             message,
             parts,
             main_file,
+            written: list,
+            time_cut,
+            write_error,
+            held: false,
         }
     }
 
     /// The enriched document, from the cache or freshly read.
     /// With an output directory the pictures are planned, not written yet (see
     /// [`files::plan_assets`]).
-    fn document(&self, src: &Source, req: &Request) -> DocumentResult {
+    fn document(
+        &self,
+        src: &Source,
+        req: &Request,
+        writes: bool,
+        stem: &str,
+        custom: Option<ReadFn<'_>>,
+    ) -> DocumentResult {
         let reader = self
             .registry
             .for_format(src.format)
@@ -570,7 +1103,7 @@ impl Pipeline {
         let cache = self
             .cache
             .as_ref()
-            .filter(|_| req.password.is_none() && req.output_dir.is_none() && !req.geometry);
+            .filter(|_| req.password.is_none() && !writes && !req.geometry && custom.is_none());
         let key = cache.map(|_| cache::key(src, reader, &self.config));
         if let (Some(cache), Some(key)) = (cache, &key)
             && let Some((mut document, completeness)) = cache.get(key, src)
@@ -583,9 +1116,10 @@ impl Pipeline {
             document.source.downloaded_from = fresh.downloaded_from;
             document.source.file_tags = fresh.file_tags;
             document.source.detection = fresh.detection;
-            return (document, completeness, None, Vec::new());
+            return (document, completeness, None, Vec::new(), false);
         }
-        let (mut document, mut completeness, message, cacheable, blobs) = self.read(src, req);
+        let (mut document, mut completeness, message, cacheable, blobs, time_cut) =
+            self.read(src, req, writes, custom);
         let enriched =
             panics::contained(|| rezzer_enrich::enrich(&mut document, &self.config.enrich));
         if let Err(panic) = enriched {
@@ -606,62 +1140,69 @@ impl Pipeline {
             cache.put(key, &document, completeness);
         }
         let mut planned = Vec::new();
-        if req.output_dir.is_some() {
+        if writes {
             let before = document.losses.len();
-            planned = files::plan_assets(&mut document, blobs, &folder_stem(&src.name));
-            if document.losses.len() > before {
+            planned = files::plan_assets(&mut document, blobs, stem);
+            // A picture that is not written makes the read partial; an Info loss about the
+            // type of a file that is written does not (every byte is in a file).
+            if document.losses[before..]
+                .iter()
+                .any(|l| l.severity > Severity::Info)
+            {
                 completeness = at_most_partial(completeness);
             }
         }
-        (document, completeness, message, planned)
+        (document, completeness, message, planned, time_cut)
     }
 
-    /// Reads `src`. The last value says whether the result may be cached: not when a time
+    /// Reads `src`. The fourth value says whether the result may be cached: not when a time
     /// stop cut the read short (the time limit, a reader's own share of it or a timeout of
     /// one call), because a time cut depends on the machine's load.
-    fn read(&self, src: &Source, req: &Request) -> ReadResult {
-        if src.format == FormatId::Empty {
-            let mut document = Document::new(source_info(src));
-            document.body.push(paragraph(EMPTY_TEXT));
-            return (document, Completeness::Complete, None, true, Vec::new());
-        }
-        let Some(reader) = self.registry.for_format(src.format) else {
-            return (
-                unsupported(src),
-                Completeness::Partial,
-                None,
-                true,
-                Vec::new(),
-            );
-        };
+    fn read(
+        &self,
+        src: &Source,
+        req: &Request,
+        writes: bool,
+        custom: Option<ReadFn<'_>>,
+    ) -> ReadResult {
         let budget = Budget::with_clock(
             self.config.limits.clone(),
             req.cancel.clone(),
             self.clock.clone(),
         );
         let opts = ReadOptions {
-            extract_assets: req.output_dir.is_some(),
+            extract_assets: writes,
             password: req.password.clone(),
             geometry: req.geometry,
         };
-        match panics::contained(|| reader.read(src, &opts, &budget)) {
+        // The registry's reader, named in a panic message; none for a caller's function.
+        let reader = match custom {
+            Some(_) => None,
+            None => self.registry.for_format(src.format),
+        };
+        let read = || match custom {
+            Some(read) => read(src, &opts, &budget),
+            None => self.read_registered(src, &opts, &budget),
+        };
+        match panics::contained(read) {
             Ok(outcome) => (
                 outcome.document,
                 outcome.completeness,
                 None,
                 !budget.time_stopped(),
                 outcome.blobs,
+                budget.time_stopped(),
             ),
             Err(panic) => {
                 let message = format!(
-                    "the {} reader stopped with an internal error: {}",
-                    reader.id(),
+                    "the {}reader stopped with an internal error: {}",
+                    reader.map_or_else(String::new, |r| format!("{} ", r.id())),
                     one_line(&panic)
                 );
                 let mut info = source_info(src);
-                info.reader = Some(ReaderInfo {
-                    id: reader.id().to_string(),
-                    version: reader.version().to_string(),
+                info.reader = reader.map(|r| ReaderInfo {
+                    id: r.id().to_string(),
+                    version: r.version().to_string(),
                 });
                 let mut document = Document::new(info);
                 document.losses.push(Loss {
@@ -676,18 +1217,76 @@ impl Pipeline {
                     Some(message),
                     false,
                     Vec::new(),
+                    budget.time_stopped(),
                 )
             }
         }
     }
 }
 
-/// What a read gives: the document, its completeness, a failure message, whether the result
-/// may be cached and the asset blobs.
-type ReadResult = (Document, Completeness, Option<String>, bool, Vec<Blob>);
+/// Where a run writes besides the request's output directory: into a folder handle and its
+/// temporary folder ([`Pipeline::run_into`]), with the unit it is. The default writes
+/// nowhere extra.
+#[derive(Default)]
+struct Target<'a> {
+    out: Option<(&'a Folder, Option<&'a Folder>)>,
+    unit: Option<UnitMeta>,
+    /// Paths in `out` the caller knows are Rezzer's (see [`Pipeline::run_into_owning`]).
+    owned: Vec<String>,
+    /// The main file's name without `.md`, instead of the unit's leaf or the source's name
+    /// ([`Pipeline::run_into_with`]).
+    main: Option<String>,
+    /// The caller's read in place of the registry's reader.
+    read: Option<ReadFn<'a>>,
+    /// The caller's check of the document before anything is written
+    /// ([`Pipeline::run_into_checked`]).
+    check: Option<CheckFn<'a>>,
+    /// Why the declared type of the bytes was not used ([`Pipeline::run_bytes`]): named in a
+    /// note after the cache.
+    refused: Option<MimeRefused>,
+}
 
-/// The enriched document, its completeness, a failure message and the pictures to write.
-type DocumentResult = (Document, Completeness, Option<String>, Vec<files::Planned>);
+/// Where [`Pipeline::run_into_with`] writes: the main file is `<main_name>.md`, `owned` as in
+/// [`Pipeline::run_into_owning`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Place {
+    pub main_name: String,
+    pub owned: Vec<String>,
+}
+
+/// A caller's read function, run in place of the registry's reader. `Sync`, so data it
+/// collects goes into a `Mutex`.
+pub type ReadFn<'a> = &'a (dyn Fn(&Source, &ReadOptions, &Budget) -> ReadOutcome + Sync);
+
+/// A caller's check of a read's document before it is written ([`Pipeline::run_into_checked`]):
+/// `Err(message)` writes nothing.
+pub type CheckFn<'a> = &'a (dyn Fn(&Document) -> Result<(), String> + Sync);
+
+/// The stem of the names a run writes: of the unit's leaf, else of the source's name.
+fn stem_of(src: &Source, unit: Option<&UnitMeta>, main: Option<&str>) -> String {
+    folder_stem(main.unwrap_or_else(|| unit.map_or(src.name.as_str(), |u| u.leaf.as_str())))
+}
+
+/// What a read gives: the document, its completeness, a failure message, whether the result
+/// may be cached, the asset blobs and whether a time stop cut it (see [`RunResult::time_cut`]).
+type ReadResult = (
+    Document,
+    Completeness,
+    Option<String>,
+    bool,
+    Vec<Blob>,
+    bool,
+);
+
+/// The enriched document, its completeness, a failure message, the pictures to write and
+/// whether a time stop cut the read.
+type DocumentResult = (
+    Document,
+    Completeness,
+    Option<String>,
+    Vec<files::Planned>,
+    bool,
+);
 
 /// A complete result becomes partial; partial and failed stay.
 fn at_most_partial(completeness: Completeness) -> Completeness {
@@ -805,11 +1404,14 @@ fn is_device_name(component: &str) -> bool {
 }
 
 /// A document for a format without a reader or an unknown format: the source facts, one
-/// paragraph and an unsupported loss.
-fn unsupported(src: &Source) -> Document {
+/// paragraph and an unsupported loss. `elsewhere` is where a reader of this build reads the
+/// format instead ([`Registry::read_elsewhere`]): the paragraph and the loss say that.
+fn unsupported(src: &Source, elsewhere: Option<&str>) -> Document {
     let mut document = Document::new(source_info(src));
     let (text, what) = if src.format == FormatId::Unknown {
         (UNKNOWN_TEXT, "files of an unknown format".to_string())
+    } else if let Some(why) = elsewhere {
+        (why, why.to_string())
     } else {
         (
             NO_READER_TEXT,
@@ -841,6 +1443,30 @@ fn generated_at(req: &Request) -> String {
         })
         .or_else(|| rezzer_detect::rfc3339(SystemTime::now()))
         .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
+}
+
+/// The folder under the output root that holds one document per mail, `mail/<key>.md`.
+pub const MAIL_DIR: &str = "mail";
+/// The folder under the output root that holds one document per attachment,
+/// `attachment/<key>.md`.
+pub const ATTACHMENT_DIR: &str = "attachment";
+/// Output folder names that are refused: the import of an output folder strips a leading
+/// permalink segment equal to the folder's name, so an output folder named like one of the
+/// folders inside it would lose that segment.
+pub const REFUSED_OUTPUT_NAMES: [&str; 2] = [MAIL_DIR, ATTACHMENT_DIR];
+
+/// The one message that refuses the output folder `name` (as the caller shows it, a path or
+/// a name) because it is named `mail` or `attachment`. One line: control characters in `name`
+/// become spaces.
+pub fn refused_output_message(name: &str) -> String {
+    let shown: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    format!(
+        "the output folder {shown} cannot be named mail or attachment: those names are kept \
+         for the mails and attachments inside it; give another output folder"
+    )
 }
 
 #[cfg(test)]

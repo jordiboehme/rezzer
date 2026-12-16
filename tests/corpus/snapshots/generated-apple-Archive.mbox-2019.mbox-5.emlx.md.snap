@@ -1,0 +1,38 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "Testing."
+description: "Mail from pete@silly.example to 3 recipients, 1969-02-13T23:32:54-03:30"
+resource: "Archive/2019#mid:testabcd.1234@silly.example"
+tags: ["rezzer", "mail", "emlx", "received", "folder-archive-2019"]
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "3f0047c121ff3e0c34b364900f7a9656f4095b12d3bc5374c75ac79c363cb274"
+source_size: 220
+format: emlx
+detected_by: "byte count line followed by a mail header block"
+reader: "mail/0.1.1"
+completeness: complete
+losses: 0
+mail_id: "testabcd.1234@silly.example"
+mail_key: "2774bf309974f1da841bf184"
+mail_thread: "2774bf309974f1da841bf184"
+mail_date: "1969-02-13T23:32:54-03:30"
+mail_from: ["Pete <pete@silly.example>"]
+mail_to: ["A Group: Ed Jones <c@a.test>", "A Group: joe@where.test", "A Group: John <jdoe@one.test>"]
+mail_cc: ["Undisclosed recipients:"]
+mail_folders: ["Archive/2019"]
+---
+
+# Testing.
+
+| Field | Value |
+| --- | --- |
+| From | Pete &lt;pete@silly.example> |
+| To | A Group: Ed Jones &lt;c@a.test>, joe@where.test, John &lt;jdoe@one.test>; |
+| Cc | Undisclosed recipients: ; |
+| Date | 1969-02-13T23:32:54-03:30 |
+
+Testing.

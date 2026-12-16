@@ -1146,6 +1146,7 @@ fn read_markdown(text: &str) -> Document {
     let src = Source {
         path: None,
         name: "note.md".into(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(text.as_bytes().to_vec())),
         sha256: "00".repeat(32),
         size: text.len() as u64,
@@ -1799,6 +1800,7 @@ fn field(name: &str, calc: bool) -> FormField {
         flags: Vec::new(),
         options: Vec::new(),
         pages: Vec::new(),
+        group: None,
     }
 }
 
@@ -3413,4 +3415,27 @@ fn heading_titles_keep_code_and_plain_angle_brackets() {
     let list = units(&d, 2_500);
     assert_eq!(list[0].title, "Vec<T> and Option<T>");
     assert_eq!(list[0].file, "vec-t-and-option-t");
+}
+
+/// A level 1 heading equal to the title after paragraphs of anchor marks is the title line in
+/// the split output too: no part writes it again.
+#[test]
+fn a_title_heading_after_marks_is_in_no_part() {
+    let mut d = doc(FormatId::Markdown);
+    d.properties.title = Some("Report".into());
+    d.body = vec![
+        Block::paragraph(vec![Inline::AnchorMark {
+            anchor: Anchor("id:top".into()),
+        }]),
+        heading(1, "Report"),
+        heading(2, "Alpha"),
+        para(&words(8_000)),
+        heading(2, "Beta"),
+        para(&words(8_000)),
+    ];
+    let list = units(&d, 2_500);
+    for u in &list {
+        assert!(!u.markdown.contains("# Report\n"), "{}", u.file);
+    }
+    assert!(list.iter().any(|u| u.markdown.contains("Alpha")));
 }

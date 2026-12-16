@@ -14,8 +14,9 @@ use rezzer_model::{Confidence, FormatId};
 
 use crate::{Found, clean, extension, found};
 
-/// Bytes decoded for sniffing. The reader decodes the whole file later.
-const SNIFF_BYTES: usize = 1024 * 1024;
+/// Bytes decoded for sniffing. The reader decodes the whole file later. A caller that detects
+/// a prefix of more bytes than this gets the text detection the whole file gets.
+pub const SNIFF_BYTES: usize = 1024 * 1024;
 /// Lines looked at by the line-based checks.
 const HEAD_LINES: usize = 200;
 /// Records the extension fallback for CSV and TSV looks at.
@@ -52,6 +53,36 @@ pub(crate) fn detect(name: &str, mime: Option<&str>, bytes: &[u8]) -> Option<Fou
     };
     let hint = mime.and_then(|m| mime_format(m).map(|f| (f, m)));
     Some(adjust(classify(name, hint, text, enc, base), hint))
+}
+
+/// MHTML whose later parts hold raw bytes (`Content-Transfer-Encoding: binary`): such a file
+/// fails the text check, but its MIME header block and root part are text. The head of the
+/// file is read byte for byte as Latin-1 (every byte one character, so a binary byte never
+/// stops the read or shifts a line) up to [`HEAD_LINES`] lines within [`SNIFF_BYTES`], and
+/// checked as [`mhtml`] checks text, the mail rule included. Runs before the pattern checks:
+/// the MIME header at the start of the file outranks a signature inside a part.
+pub(crate) fn mhtml_head(bytes: &[u8]) -> Option<Found> {
+    // A header block starts with a field name and its colon; any other file is not decoded.
+    // 78 is the line length RFC 5322 2.1.1 asks for, so a field name ends within it.
+    let name_end = bytes.iter().take(78).position(|&b| b == b':');
+    if !name_end.is_some_and(|n| {
+        n > 0
+            && bytes[..n]
+                .iter()
+                .all(|&b| b.is_ascii_alphanumeric() || b == b'-')
+    }) {
+        return None;
+    }
+    let window = &bytes[..bytes.len().min(SNIFF_BYTES)];
+    let end = window
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'\n')
+        .nth(HEAD_LINES)
+        .map_or(window.len(), |(i, _)| i);
+    let head: String = window[..end].iter().map(|&b| char::from(b)).collect();
+    let lines: Vec<&str> = head.lines().take(HEAD_LINES).collect();
+    mhtml(&lines)
 }
 
 /// The text format a MIME type names, if it names one Rezzer sniffs for. `text/plain` names
@@ -132,13 +163,16 @@ fn classify(
             format!("text ({enc}), json-like structure (no JSON reader, kept as text)"),
         );
     }
-    if let Some(f) = html(trimmed) {
+    if let Some(f) = html(trimmed, &lines) {
         return f;
     }
     if let Some(f) = mhtml(&lines) {
         return f;
     }
-    if let Some(f) = eml(&lines) {
+    if let Some(f) = emlx(body) {
+        return f;
+    }
+    if let Some(f) = eml(body) {
         return f;
     }
     if let Some(f) = mbox(&lines) {
@@ -298,30 +332,366 @@ fn json_like(t: &str) -> bool {
     }
 }
 
-fn html(t: &str) -> Option<Found> {
-    let head: String = t
-        .chars()
-        .take(1024)
-        .collect::<String>()
-        .to_ascii_lowercase();
-    if head.starts_with("<!doctype html") {
-        return Some(found(FormatId::Html, Confidence::Certain, "html doctype"));
+/// How far the prolog walk reads. A licence comment before the doctype is rarely over a few
+/// KiB; the sniff sample is 1 MiB, so the walk stays far below it.
+pub(crate) const PROLOG_BYTES: usize = 64 * 1024;
+
+const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
+
+/// What the prolog walk found: the result (None means "not HTML by this rule") and the work
+/// it did (bytes consumed plus tokens), which a test bounds.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Prolog {
+    pub verdict: Option<(Confidence, &'static str)>,
+    pub work: usize,
+    /// With no verdict: the first element is an HTML head element (`meta`, `title`, `base`,
+    /// `link`) or a `div`, with no prefix. Such a file is HTML when its text has HTML
+    /// structure ([`html_structure`]).
+    pub head_or_div: bool,
+}
+
+fn html(t: &str, lines: &[&str]) -> Option<Found> {
+    let p = prolog_walk(t);
+    if let Some((confidence, evidence)) = p.verdict {
+        return Some(found(FormatId::Html, confidence, evidence));
     }
-    if head.starts_with("<html") {
-        return Some(found(
-            FormatId::Html,
-            Confidence::Certain,
-            "html root element <html",
-        ));
-    }
-    if head.starts_with('<') && (head.contains("<html") || head.contains("<!doctype html")) {
-        return Some(found(
+    (p.head_or_div && html_structure(t, lines)).then(|| {
+        found(
             FormatId::Html,
             Confidence::Likely,
-            "markup with an <html element near the start",
-        ));
+            "html element first, html structure",
+        )
+    })
+}
+
+/// The HTML elements whose end tag counts as HTML structure: the common ones of body text
+/// and the head. A name outside the list is no evidence (prose may write `</x>`).
+const END_TAGS: [&str; 44] = [
+    "a",
+    "article",
+    "b",
+    "blockquote",
+    "body",
+    "button",
+    "center",
+    "code",
+    "div",
+    "em",
+    "font",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "html",
+    "i",
+    "label",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "option",
+    "p",
+    "pre",
+    "script",
+    "section",
+    "select",
+    "small",
+    "span",
+    "strong",
+    "style",
+    "table",
+    "td",
+    "textarea",
+    "th",
+    "title",
+    "tr",
+];
+
+/// Whether a text that starts with a head element or a `div` has HTML structure: an end tag of
+/// a known element ([`END_TAGS`]) in its first [`PROLOG_BYTES`], at least two of every three
+/// of its non-blank lines start with a tag, and no line has Markdown structure (an ATX
+/// heading, a list marker, a code fence, a quote, a pipe table, a `](` link). A README that
+/// opens with centred HTML and goes on in Markdown, and prose that names a tag, are no HTML.
+///
+/// Reason for two of three: a page or a mail body saved as HTML puts its tags at the start of
+/// most lines (or is one line), while prose that names a tag starts most lines with words.
+/// Two of three leaves room for text lines between tags in a hand-written fragment.
+fn html_structure(t: &str, lines: &[&str]) -> bool {
+    let mut end = t.len().min(PROLOG_BYTES);
+    while !t.is_char_boundary(end) {
+        end -= 1;
+    }
+    let s = &t[..end];
+    // Each `</` reads at most 11 bytes after it (the longest name, `blockquote`, and the
+    // byte that ends it), so the scan is linear in the 64 KiB.
+    let end_tag = s.match_indices("</").any(|(i, _)| {
+        let rest = s.as_bytes()[i + 2..].iter().take(11);
+        let name: Vec<u8> = rest
+            .take_while(|b| b.is_ascii_alphanumeric())
+            .copied()
+            .collect();
+        let ends = s
+            .as_bytes()
+            .get(i + 2 + name.len())
+            .is_none_or(|b| b.is_ascii_whitespace() || *b == b'>');
+        ends && END_TAGS
+            .iter()
+            .any(|n| name.eq_ignore_ascii_case(n.as_bytes()))
+    });
+    if !end_tag {
+        return false;
+    }
+    let (mut shown, mut tags) = (0usize, 0usize);
+    // The element whose raw lines are being skipped: the text inside `style`, `script` and
+    // `pre` is CSS, code or preformatted text, not the page's own lines (a CSS comment's
+    // ` * ` is no Markdown list).
+    let mut inside: Option<&str> = None;
+    for l in lines {
+        let t = l.trim_start();
+        if let Some(name) = inside {
+            if close_of(&t.to_ascii_lowercase(), name) {
+                inside = None;
+            }
+            continue;
+        }
+        if t.is_empty() {
+            continue;
+        }
+        let atx = {
+            let level = t.bytes().take_while(|&b| b == b'#').count();
+            (1..=6).contains(&level) && t[level..].starts_with(' ')
+        };
+        let markdown = atx
+            || t.starts_with("- ")
+            || t.starts_with("* ")
+            || t.starts_with("+ ")
+            || t.starts_with("> ")
+            || t.starts_with("```")
+            || t.starts_with("~~~")
+            || ordered_item(t)
+            || t.contains("](");
+        if markdown {
+            return false;
+        }
+        shown += 1;
+        tags += usize::from(t.starts_with('<'));
+        let lower = t.to_ascii_lowercase();
+        inside = RAW_BLOCKS.into_iter().find(|name| {
+            lower.match_indices('<').any(|(i, _)| {
+                let rest = &lower[i + 1..];
+                rest.strip_prefix(name)
+                    .is_some_and(|r| r.starts_with(['>', ' ', '\t']) || r.is_empty())
+                    && !close_of(&lower[i..], name)
+            })
+        });
+    }
+    !pipe_table(lines) && tags * 3 >= shown * 2
+}
+
+/// The elements whose lines [`html_structure`] skips up to their end tag.
+const RAW_BLOCKS: [&str; 3] = ["style", "script", "pre"];
+
+/// Whether lowercase `line` holds the end tag of `name`.
+fn close_of(line: &str, name: &str) -> bool {
+    line.match_indices("</").any(|(i, _)| {
+        line[i + 2..]
+            .strip_prefix(name)
+            .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric()))
+    })
+}
+
+/// Walks the prolog of decoded text (spec 4.2): white space, a BOM, comments, processing
+/// instructions (an XML declaration is one) and one DOCTYPE, then the first element. Reads at
+/// most [`PROLOG_BYTES`]; every step moves forward, so the work is linear in that cap.
+pub(crate) fn prolog_walk(t: &str) -> Prolog {
+    let mut end = t.len().min(PROLOG_BYTES);
+    while !t.is_char_boundary(end) {
+        end -= 1;
+    }
+    let s = &t[..end];
+    let mut work = 0usize;
+    let mut pos = 0usize;
+    let mut seen_doctype = false;
+    let mut head_or_div = false;
+    let verdict = loop {
+        work += 1;
+        let rest = s[pos..].trim_start_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
+        work += s.len() - pos - rest.len();
+        pos = s.len() - rest.len();
+        let Some(after) = rest.strip_prefix('<') else {
+            break None;
+        };
+        // Bytes of `rest` the token takes; None when it never ends inside the cap.
+        let consumed = if let Some(c) = after.strip_prefix("!--") {
+            // `<!-->` and `<!--->` are empty comments in the HTML tokenizer.
+            if c.starts_with('>') {
+                Some(5)
+            } else if c.starts_with("->") {
+                Some(6)
+            } else {
+                c.find("-->").map(|i| 4 + i + 3)
+            }
+        } else if let Some(c) = after.strip_prefix('?') {
+            c.find("?>").map(|i| 2 + i + 2)
+        } else if let Some(c) = after.strip_prefix('!') {
+            if seen_doctype || !starts_with_ci(c, "doctype") {
+                break None;
+            }
+            seen_doctype = true;
+            let decl = &c[7..];
+            let Some(n) = doctype_end(decl) else {
+                work += decl.len();
+                break None;
+            };
+            if let Some(evidence) = doctype_verdict(&decl[..n]) {
+                work += n;
+                break Some((Confidence::Certain, evidence));
+            }
+            Some(1 + 1 + 7 + n + 1)
+        } else {
+            work += 1;
+            let verdict = element_verdict(after, &mut work);
+            head_or_div = verdict.is_none() && head_or_div_first(after);
+            break verdict;
+        };
+        let Some(n) = consumed else {
+            break None;
+        };
+        work += n;
+        pos += n;
+    };
+    Prolog {
+        verdict,
+        work,
+        head_or_div,
+    }
+}
+
+/// True when the element that `after` (the text after its `<`) opens is an HTML head element
+/// (`meta`, `title`, `base`, `link`) or a `div`, with no prefix.
+fn head_or_div_first(after: &str) -> bool {
+    let name_end = after
+        .find(|c: char| c.is_whitespace() || matches!(c, '>' | '/'))
+        .unwrap_or(after.len());
+    let name = &after[..name_end];
+    ["meta", "title", "base", "link", "div"]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
+}
+
+fn starts_with_ci(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len()
+        && s.is_char_boundary(prefix.len())
+        && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+/// Offset of the `>` that ends a DOCTYPE declaration (text after `<!DOCTYPE`), skipping
+/// quoted ids and an internal subset in brackets. None when it never ends.
+fn doctype_end(s: &str) -> Option<usize> {
+    let (mut quote, mut depth) = (None, 0usize);
+    for (i, b) in s.bytes().enumerate() {
+        match (quote, b) {
+            (Some(q), _) => {
+                if b == q {
+                    quote = None;
+                }
+            }
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'[') => depth += 1,
+            (None, b']') => depth = depth.saturating_sub(1),
+            (None, b'>') if depth == 0 => return Some(i),
+            _ => {}
+        }
     }
     None
+}
+
+/// The evidence when the DOCTYPE names `html`: "xhtml doctype" when an id names XHTML.
+fn doctype_verdict(decl: &str) -> Option<&'static str> {
+    let decl = decl.trim_start();
+    let name_end = decl
+        .find(|c: char| c.is_whitespace() || c == '[')
+        .unwrap_or(decl.len());
+    if !decl[..name_end].eq_ignore_ascii_case("html") {
+        return None;
+    }
+    // Only the quoted public and system identifiers count, not an internal subset.
+    let mut ids = String::new();
+    let (mut quote, mut start) = (None, 0);
+    for (i, b) in decl.bytes().enumerate() {
+        match (quote, b) {
+            (Some(q), _) if b == q => {
+                ids.push_str(&decl[start..i]);
+                ids.push(' ');
+                quote = None;
+            }
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => (quote, start) = (Some(b), i + 1),
+            (None, b'[') => break,
+            _ => {}
+        }
+    }
+    Some(if ids.to_ascii_lowercase().contains("xhtml") {
+        "xhtml doctype"
+    } else {
+        "html doctype"
+    })
+}
+
+/// The first element decides: `html` (with an XHTML prefix if it has one) is certain,
+/// `head` or `body` first is likely, any other element is not HTML. `after` follows the `<`.
+fn element_verdict(after: &str, work: &mut usize) -> Option<(Confidence, &'static str)> {
+    let name_end = after
+        .find(|c: char| c.is_whitespace() || matches!(c, '>' | '/'))
+        .unwrap_or(after.len());
+    *work += name_end;
+    let name = &after[..name_end];
+    let (prefix, local) = match name.rsplit_once(':') {
+        Some((p, l)) => (Some(p), l),
+        None => (None, name),
+    };
+    if local.eq_ignore_ascii_case("html") {
+        let ok = prefix.is_none_or(|p| declares_xhtml(&after[name_end..], p, work));
+        return ok.then_some((Confidence::Certain, "html root element"));
+    }
+    if prefix.is_none()
+        && (local.eq_ignore_ascii_case("head") || local.eq_ignore_ascii_case("body"))
+    {
+        return Some((Confidence::Likely, "html document without html element"));
+    }
+    None
+}
+
+/// True when the start tag (text after the element name) holds `xmlns:prefix="<XHTML>"`.
+fn declares_xhtml(tag: &str, prefix: &str, work: &mut usize) -> bool {
+    let Some(len) = doctype_end(tag) else {
+        *work += tag.len();
+        return false;
+    };
+    *work += len;
+    let tag = &tag[..len];
+    let key = format!("xmlns:{prefix}");
+    let mut from = 0;
+    while let Some(i) = tag[from..].find(&key) {
+        let after = tag[from + i + key.len()..].trim_start();
+        if let Some(v) = after.strip_prefix('=') {
+            let v = v.trim_start();
+            if let Some(q) = v.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+                let val = &v[1..];
+                if val.find(q).is_some_and(|e| &val[..e] == XHTML_NS) {
+                    return true;
+                }
+            }
+        }
+        from += i + key.len();
+    }
+    false
 }
 
 /// `Name:` with a printable ASCII name and no space before the colon (RFC 5322 field).
@@ -468,8 +838,74 @@ fn mhtml(lines: &[&str]) -> Option<Found> {
     ))
 }
 
-fn eml(lines: &[&str]) -> Option<Found> {
-    let names = header_block(lines)?;
+/// The most digits an Apple Mail count line may have. 12 digits count up to about 1 TB, far
+/// past any per-unit limit, while a longer digit run is more likely a number in prose or data
+/// than an Apple Mail count line.
+const EMLX_COUNT_DIGITS: usize = 12;
+
+/// Apple Mail's `.emlx`: a line with the message's byte count (Apple Mail pads it with
+/// spaces), then the message. The lines after the count line must pass the mail rule of
+/// [`eml`] itself, so a text or CSV file that starts with a number line stays what it is.
+fn emlx(text: &str) -> Option<Found> {
+    let (first, rest) = text.split_once('\n')?;
+    let count = first.trim_end_matches('\r').trim_matches(' ');
+    if count.is_empty()
+        || count.len() > EMLX_COUNT_DIGITS
+        || !count.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    eml(rest)?;
+    Some(found(
+        FormatId::Emlx,
+        Confidence::Likely,
+        "byte count line followed by a mail header block",
+    ))
+}
+
+/// The most bytes of a header block the mail rule looks at: the header cap of the mail reader
+/// (`mimeparts::Caps::default().max_header_bytes`, 256 KiB). The reader parses no field past
+/// it, so a field there is no evidence the read can show; a block still going at this bound
+/// is judged on the fields before it ([`eml`]). The block is scanned by bytes, not lines: one
+/// field folded over thousands of lines (100,000 addresses in To) must not hide the Subject
+/// and Date after it.
+pub const MAIL_HEAD_BYTES: usize = 256 * 1024;
+
+/// The header names of the block at the start of `text`, looked at up to `bound` bytes, and
+/// whether the block is still going at the bound. None when a line is no field or fold, or a
+/// fold comes first.
+fn mail_head(text: &str, bound: usize) -> Option<(Vec<&str>, bool)> {
+    let mut names = Vec::new();
+    let mut seen = 0;
+    for line in text.split('\n') {
+        if seen >= bound {
+            return Some((names, true));
+        }
+        seen += line.len() + 1;
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() {
+            break;
+        }
+        if line.starts_with([' ', '\t']) {
+            if names.is_empty() {
+                return None;
+            }
+            continue;
+        }
+        names.push(header_name(line)?);
+    }
+    Some((names, false))
+}
+
+fn eml(text: &str) -> Option<Found> {
+    eml_within(text, MAIL_HEAD_BYTES)
+}
+
+/// A mail header block: From and two more mail fields. A block still going after `bound`
+/// bytes needs From and one more: that many bytes of nothing but fields and folds are
+/// evidence themselves.
+fn eml_within(text: &str, bound: usize) -> Option<Found> {
+    let (names, open) = mail_head(text, bound)?;
     let has = |n: &str| names.iter().any(|h| h.eq_ignore_ascii_case(n));
     if !has("From") {
         return None;
@@ -485,17 +921,22 @@ fn eml(lines: &[&str]) -> Option<Found> {
     .into_iter()
     .filter(|n| has(n))
     .count();
-    if others < 2 {
+    if others < if open { 1 } else { 2 } {
         return None;
     }
     let found_names: Vec<&str> = ["From", "Date", "Subject"]
         .into_iter()
         .filter(|n| has(n))
         .collect();
+    let still = if open {
+        format!(", still going after {bound} bytes")
+    } else {
+        String::new()
+    };
     Some(found(
         FormatId::Eml,
         Confidence::Likely,
-        format!("mail header block with {}", found_names.join(", ")),
+        format!("mail header block with {}{still}", found_names.join(", ")),
     ))
 }
 
@@ -1063,4 +1504,91 @@ fn uniform_width(body: &str, delimiter: u8) -> Option<usize> {
         }
     }
     width
+}
+
+#[cfg(test)]
+mod prolog_tests {
+    use super::*;
+
+    #[test]
+    fn work_is_bounded_by_the_cap_for_hostile_prologs() {
+        let hostile = [
+            "<!--".repeat(100_000),
+            "<?".repeat(100_000),
+            format!("<!DOCTYPE {}", "[\"'".repeat(100_000)),
+            "<!---->".repeat(50_000),
+            " ".repeat(300_000) + "<html>",
+            format!("<h:html {}", "xmlns:h=\"".repeat(50_000)),
+            format!("\u{FEFF}{}", "\u{0}".repeat(300_000)),
+        ];
+        for h in &hostile {
+            let p = prolog_walk(h);
+            assert!(p.work <= 3 * PROLOG_BYTES, "work {} for {:.20}", p.work, h);
+        }
+    }
+
+    #[test]
+    fn work_counts_the_scan_of_an_element_tag() {
+        let tag = format!("<h:html {}", "a=\"b\" ".repeat(1000));
+        let p = prolog_walk(&tag);
+        assert!(
+            p.work >= tag.len(),
+            "work {} for {} bytes",
+            p.work,
+            tag.len()
+        );
+    }
+
+    #[test]
+    fn empty_comments_and_internal_subset_xhtml() {
+        let v = |t: &str| prolog_walk(t).verdict;
+        let html = Some((Confidence::Certain, "html root element"));
+        assert_eq!(v("<!--><html>"), html);
+        assert_eq!(v("<!---><html>"), html);
+        assert_eq!(
+            v("<!DOCTYPE html [ <!ENTITY x \"xhtml\"> ]>"),
+            Some((Confidence::Certain, "html doctype"))
+        );
+        assert_eq!(
+            v("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0//EN\" \"x.dtd\">"),
+            Some((Confidence::Certain, "xhtml doctype"))
+        );
+    }
+
+    #[test]
+    fn work_does_not_grow_with_input_beyond_the_cap() {
+        let small = prolog_walk(&"<!--x-->".repeat(PROLOG_BYTES));
+        let large = prolog_walk(&"<!--x-->".repeat(PROLOG_BYTES * 8));
+        assert_eq!(small, large);
+    }
+
+    #[test]
+    fn work_is_linear_below_the_cap() {
+        let a = prolog_walk(&format!("{}<html>", "<!--x-->".repeat(1000)));
+        let b = prolog_walk(&format!("{}<html>", "<!--x-->".repeat(2000)));
+        assert!(b.work <= 2 * a.work + 8, "{} vs {}", a.work, b.work);
+        assert_eq!(a.verdict, Some((Confidence::Certain, "html root element")));
+    }
+}
+
+#[cfg(test)]
+mod mail_tests {
+    use super::*;
+
+    #[test]
+    fn the_mail_bound_moves_both_ways_with_a_small_value() {
+        let mail = "From: a@example.org\r\nX-Pad: 0123456789\r\nSubject: s\r\nDate: d\r\n\r\nb\r\n";
+        let subject = mail.find("Subject").unwrap();
+        // Subject and Date within the bound: a closed block with From and two more fields.
+        let f = eml_within(mail, mail.len()).unwrap();
+        assert_eq!(f.1.evidence, "mail header block with From, Date, Subject");
+        // The bound before Subject: the block is still going with From alone, no mail.
+        assert!(eml_within(mail, subject).is_none());
+        // From and To before the bound of an open block: a mail.
+        let to = "From: a@example.org\r\nTo: b@example.net\r\nX-Pad: 0123456789\r\n\r\nb\r\n";
+        let f = eml_within(to, to.find("X-Pad").unwrap()).unwrap();
+        assert_eq!(f.0, FormatId::Eml);
+        // The same block closed within the bound has only one field more: no mail.
+        assert!(eml_within(to, to.len()).is_none());
+    }
 }

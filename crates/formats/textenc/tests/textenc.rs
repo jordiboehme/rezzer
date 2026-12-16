@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use textenc::{LineEnding, decode};
+use textenc::{Decoded, LineEnding, decode, detect};
 
 #[test]
 fn utf8_without_bom() {
@@ -137,4 +137,110 @@ fn readme_example() {
     let decoded = textenc::decode(b"\xff\xfeh\0i\0");
     assert_eq!(decoded.text, "hi");
     assert_eq!(decoded.encoding, "UTF-16LE");
+}
+
+/// Inputs that cover every path of `decode`: BOMs, strict UTF-8, ISO-2022-JP, detection,
+/// broken input and the empty input.
+fn pinned_fixtures() -> Vec<(&'static str, Vec<u8>, Decoded)> {
+    let d = |text: &str, encoding, had_bom, confident, line_ending| Decoded {
+        text: text.to_owned(),
+        encoding,
+        had_bom,
+        confident,
+        line_ending,
+    };
+    vec![
+        (
+            "utf8",
+            "Gr\u{fc}\u{df}e\n".as_bytes().to_vec(),
+            d("Gr\u{fc}\u{df}e\n", "UTF-8", false, true, LineEnding::Lf),
+        ),
+        (
+            "utf8 bom",
+            b"\xEF\xBB\xBFhi\r\n".to_vec(),
+            d("hi\r\n", "UTF-8", true, true, LineEnding::CrLf),
+        ),
+        (
+            "utf16le bom",
+            vec![0xFF, 0xFE, 0x41, 0x00, 0x0A, 0x00],
+            d("A\n", "UTF-16LE", true, true, LineEnding::Lf),
+        ),
+        (
+            "utf16be bom",
+            vec![0xFE, 0xFF, 0x00, 0x41],
+            d("A", "UTF-16BE", true, true, LineEnding::None),
+        ),
+        (
+            "broken utf16",
+            vec![0xFF, 0xFE, 0x00, 0xD8],
+            d("\u{FFFD}", "UTF-16LE", true, false, LineEnding::None),
+        ),
+        (
+            "cp1252",
+            vec![0x93, 0x48, 0x69, 0x94],
+            d(
+                "\u{201C}Hi\u{201D}",
+                "windows-1252",
+                false,
+                true,
+                LineEnding::None,
+            ),
+        ),
+        (
+            "shift jis",
+            vec![0x82, 0xB1, 0x82, 0xF1, 0x82, 0xC9, 0x82, 0xBF, 0x82, 0xCD],
+            d(
+                "\u{3053}\u{3093}\u{306B}\u{3061}\u{306F}",
+                "Shift_JIS",
+                false,
+                true,
+                LineEnding::None,
+            ),
+        ),
+        (
+            "iso-2022-jp",
+            b"\x1B$B$3$s$K$A$O\x1B(B\n".to_vec(),
+            d(
+                "\u{3053}\u{3093}\u{306B}\u{3061}\u{306F}\n",
+                "ISO-2022-JP",
+                false,
+                true,
+                LineEnding::Lf,
+            ),
+        ),
+        (
+            "empty",
+            Vec::new(),
+            d("", "UTF-8", false, true, LineEnding::None),
+        ),
+    ]
+}
+
+#[test]
+fn decode_output_is_pinned_on_the_fixtures() {
+    for (name, bytes, want) in pinned_fixtures() {
+        assert_eq!(decode(&bytes), want, "{name}");
+    }
+}
+
+#[test]
+fn textenc_detect_agrees_with_decode() {
+    for (name, bytes, want) in pinned_fixtures() {
+        let (enc, confident) = detect(&bytes);
+        assert_eq!(enc.name(), want.encoding, "{name}");
+        if confident {
+            // A byte order mark or valid UTF-8 is never a guess: decode stays confident
+            // unless the bytes after the mark are broken.
+            assert!(want.confident || want.had_bom, "{name}");
+        }
+    }
+    // Strict UTF-8 and a byte order mark are confident; a statistical guess is not.
+    assert!(detect("Gr\u{fc}\u{df}e".as_bytes()).1);
+    assert!(detect(b"\xFF\xFEh\0").1);
+    assert!(!detect(&[0x93, 0x48, 0x69, 0x94]).1);
+    // Large input goes through the same path as decode (sampled detection).
+    let mut big = b"plain ascii line\n".repeat(90_000);
+    big.extend_from_slice(&[0x82, 0xB1, 0x82, 0xF1, 0x0A]);
+    big.extend_from_slice(&b"plain ascii line\n".repeat(270_000));
+    assert_eq!(detect(&big).0.name(), decode(&big).encoding);
 }

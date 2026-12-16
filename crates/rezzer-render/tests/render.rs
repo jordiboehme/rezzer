@@ -9,7 +9,9 @@ use rezzer_model::{
     Graph, Inline, Loss, LossReason, Node, OutlineEntry, Overview, OverviewPart, Parameter,
     ReaderInfo, Role, Rule, SectionKind, Severity, SourceInfo, StatusColor, TaskState, Value,
 };
-use rezzer_render::{OutputSection, RenderOptions, paginate, render, render_overview};
+use rezzer_render::{
+    Link, OutputSection, RenderOptions, UnitMeta, paginate, render, render_overview, source_date,
+};
 
 fn source() -> SourceInfo {
     SourceInfo {
@@ -853,6 +855,8 @@ fn rich_document() -> Document {
         },
         Block::Quote {
             blocks: vec![para("Quoted words.")],
+            cite: None,
+            kind: None,
             anchor: None,
         },
         Block::Task {
@@ -1144,11 +1148,37 @@ fn headings_shift_below_the_title() {
 }
 
 #[test]
+fn a_title_heading_after_marks_only_is_the_title_line() {
+    // A paragraph of anchor marks shows nothing: the level 1 heading after it still leads the
+    // text, so it is the title line and is not written twice.
+    let heading = |level, text: &str| Block::Heading {
+        level,
+        inlines: vec![txt(text)],
+        anchor: None,
+    };
+    let marks = Block::paragraph(vec![Inline::AnchorMark {
+        anchor: Anchor("id:top".into()),
+    }]);
+    let mut d = doc();
+    d.properties.title = Some("Report".into());
+    d.body = vec![marks.clone(), heading(1, "Report"), heading(2, "A")];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert_eq!(md.matches("# Report\n").count(), 1, "{md}");
+    assert!(!md.contains("## Report") && md.contains("\n## A\n"), "{md}");
+    // Both ways: a paragraph with text before the heading keeps it in the text.
+    d.body = vec![para("Intro"), heading(1, "Report"), heading(2, "A")];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(md.contains("Intro\n\n## Report\n\n### A\n"), "{md}");
+}
+
+#[test]
 fn deep_nesting_is_cut_visibly() {
     let mut block = para("core");
     for _ in 0..1000 {
         block = Block::Quote {
             blocks: vec![block],
+            cite: None,
+            kind: None,
             anchor: None,
         };
     }
@@ -3072,7 +3102,7 @@ fn pictures_and_attachments_link_to_their_files() {
     }];
     let mut file = asset(
         "attachment-1",
-        Some("50% #2.assets/attachment-1.bin"),
+        Some("50% #2.assets/attachment-1.txt"),
         "text/plain",
         false,
     );
@@ -3101,12 +3131,83 @@ fn pictures_and_attachments_link_to_their_files() {
         destinations(&md),
         [
             "50%25%20%232.assets/page-1.png",
-            "50%25%20%232.assets/attachment-1.bin",
+            "50%25%20%232.assets/attachment-1.txt",
             "50%25%20%232.assets/page-1.png",
         ],
         "{md}"
     );
     assert!(!md.contains('`'), "{md}");
+}
+
+/// A file of no type Rezzer can tell (`.bin`) is taken by no Crystalline import, so a link to
+/// it would lead to no file there: its path is named in code, in the body, the vision table and
+/// the attachment row, and nothing links it.
+#[test]
+fn an_untyped_file_is_named_in_code_and_never_linked() {
+    let mut d = doc();
+    d.body = vec![Block::Media {
+        asset: "mail-3-2".into(),
+        alt: None,
+        anchor: None,
+    }];
+    let mut file = asset(
+        "attachment-1",
+        Some("a.assets/attachment-1.bin"),
+        "x/y",
+        false,
+    );
+    file.caption = Some("data.dat".into());
+    d.assets = vec![
+        asset(
+            "mail-3-2",
+            Some("a.assets/mail-3-2.bin"),
+            "image/jpeg",
+            true,
+        ),
+        file,
+    ];
+    d.facets.embedded = vec![Embedded {
+        kind: "attachment".into(),
+        name: "data.dat".into(),
+        detail: None,
+        target: None,
+        text: None,
+    }];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert_eq!(destinations(&md), Vec::<String>::new(), "{md}");
+    assert!(
+        md.contains(
+            "Picture mail-3-2 (image/jpeg) is written as `a.assets/mail-3-2.bin`, not linked: \
+             its bytes show no type Rezzer can tell."
+        ),
+        "{md}"
+    );
+    assert!(
+        md.contains("| mail-3-2 | `a.assets/mail-3-2.bin` |"),
+        "{md}"
+    );
+    assert!(md.contains("| `a.assets/attachment-1.bin` |"), "{md}");
+}
+
+/// A picture whose written file is no picture (the pipeline gave it the type its bytes
+/// confirm, here text) is linked as a file, never shown as a picture.
+#[test]
+fn a_picture_whose_file_is_no_picture_is_a_link() {
+    let mut d = doc();
+    d.body = vec![Block::Media {
+        asset: "mail-2".into(),
+        alt: None,
+        anchor: None,
+    }];
+    d.assets = vec![asset(
+        "mail-2",
+        Some("a.assets/mail-2.txt"),
+        "text/plain",
+        true,
+    )];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(!md.contains("!["), "{md}");
+    assert!(md.contains("[mail-2](a.assets/mail-2.txt)"), "{md}");
 }
 
 #[test]
@@ -3148,6 +3249,7 @@ fn form_field(name: &str, role: Role, calc: Option<u32>, flags: &[&str]) -> Form
         flags: flags.iter().map(|f| f.to_string()).collect(),
         options: Vec::new(),
         pages: vec![1],
+        group: None,
     }
 }
 
@@ -3652,6 +3754,8 @@ fn a_note_too_deep_for_its_passage_stays_in_the_list() {
     for _ in 0..62 {
         inner = Block::Quote {
             blocks: vec![inner],
+            cite: None,
+            kind: None,
             anchor: None,
         };
     }
@@ -7436,6 +7540,8 @@ fn spatial_empty_lines_and_nesting() {
     assert!(md.contains("\na\\\nb\n"), "{md}");
     let md = body_of(vec![Block::Quote {
         blocks: vec![spatial(&[&[(0, "a"), (3, "b")], &[(0, "c")]])],
+        cite: None,
+        kind: None,
         anchor: None,
     }]);
     assert!(md.contains("> a   b\\\n> c"), "{md}");
@@ -8123,6 +8229,7 @@ fn read_back_starts(md: &str) -> Vec<Option<u32>> {
     let src = Source {
         path: None,
         name: "note.md".into(),
+        mime: None,
         bytes: Bytes::Owned(std::sync::Arc::new(md.as_bytes().to_vec())),
         sha256: "00".repeat(32),
         size: md.len() as u64,
@@ -8391,5 +8498,1330 @@ fn a_box_without_a_label_says_so_in_its_json() {
     assert_eq!(
         json,
         r#"{"type":"text","text":"","mark":"checked","no_label":true}"#
+    );
+}
+
+fn unit_opts() -> RenderOptions {
+    RenderOptions {
+        unit: Some(UnitMeta {
+            address: "docs/specs/pump.pdf".into(),
+            parent_address: "docs/specs".into(),
+            leaf: "pump.pdf".into(),
+            resource: Some("/src/a.zip#specs/pump.pdf".into()),
+            container: Some("/src/a.zip".into()),
+            member_path: Some("specs/pump.pdf".into()),
+            name_encoding: None,
+            member_of: Some(Link {
+                title: "specs".into(),
+                href: "_overview.md".into(),
+            }),
+        }),
+        ..opts()
+    }
+}
+
+fn key_positions(md: &str, keys: &[&str]) -> Vec<usize> {
+    let front = md.split("\n---\n").next().unwrap();
+    keys.iter()
+        .map(|k| {
+            front
+                .lines()
+                .position(|l| l.starts_with(&format!("{k}:")))
+                .unwrap_or_else(|| panic!("key {k} missing"))
+        })
+        .collect()
+}
+
+#[test]
+fn unit_keys_follow_the_losses_and_member_of_closes_the_document() {
+    let md = render(&doc(), Completeness::Complete, &unit_opts());
+    assert!(md.contains("resource: \"/src/a.zip#specs/pump.pdf\"\n"));
+    assert!(md.contains("address: \"docs/specs/pump.pdf\"\n"));
+    assert!(md.contains("parent_address: \"docs/specs\"\n"));
+    assert!(md.contains("container: \"/src/a.zip\"\n"));
+    assert!(md.contains("container_member: \"specs/pump.pdf\"\n"));
+    let pos = key_positions(
+        &md,
+        &[
+            "losses",
+            "address",
+            "parent_address",
+            "container",
+            "container_member",
+        ],
+    );
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
+    assert!(md.ends_with("## Relations\n\n- member_of [specs](_overview.md)\n"));
+}
+
+#[test]
+fn a_member_name_read_in_another_encoding_says_so_after_container_member() {
+    let mut o = unit_opts();
+    o.unit.as_mut().unwrap().name_encoding = Some("cp437".into());
+    let md = render(&doc(), Completeness::Complete, &o);
+    assert!(
+        md.contains("container_member: \"specs/pump.pdf\"\nname_encoding: \"cp437\"\n"),
+        "{md}"
+    );
+    assert!(!render(&doc(), Completeness::Complete, &unit_opts()).contains("name_encoding"));
+}
+
+#[test]
+fn unit_without_optional_keys_and_without_unit() {
+    let mut o = unit_opts();
+    let u = o.unit.as_mut().unwrap();
+    u.resource = None;
+    u.container = None;
+    u.member_path = None;
+    u.member_of = None;
+    let md = render(&doc(), Completeness::Complete, &o);
+    assert!(md.contains("resource: \"/data/report.md\"\n"));
+    assert!(md.contains("address: \"docs/specs/pump.pdf\"\n"));
+    assert!(!md.contains("container"));
+    assert!(!md.contains("member_of"));
+    assert!(!md.contains("## Relations"));
+    let plain = render(&doc(), Completeness::Complete, &opts());
+    assert!(!plain.contains("address:") && !plain.contains("member_of"));
+}
+
+#[test]
+fn member_of_title_is_escaped() {
+    let mut o = unit_opts();
+    o.unit.as_mut().unwrap().member_of = Some(Link {
+        title: "a [b] *c*".into(),
+        href: "x y/_overview.md".into(),
+    });
+    let md = render(&doc(), Completeness::Complete, &o);
+    assert!(
+        md.ends_with("- member_of [a \\[b\\] \\*c\\*](<x y/_overview.md>)\n"),
+        "{md}"
+    );
+}
+
+#[test]
+fn a_part_carries_no_member_of() {
+    let mut o = unit_opts();
+    o.part = Some(rezzer_render::PartMeta {
+        index: 1,
+        count: 2,
+        location: "pages 1 to 2".into(),
+        title: "Report: A".into(),
+    });
+    let md = render(&doc(), Completeness::Complete, &o);
+    assert!(!md.contains("member_of"));
+    assert!(!md.contains("## Relations"));
+    assert!(md.contains("address: \"docs/specs/pump.pdf\"\n"));
+}
+
+#[test]
+fn source_date_is_public_and_unchanged() {
+    let mut d = doc();
+    d.properties.created = Some(Value::Date {
+        value: "2024-02-29".into(),
+    });
+    assert_eq!(source_date(&d), Some(("2024-02-29", "explicit")));
+    let d2 = doc();
+    assert_eq!(source_date(&d2), Some(("2026-01-05", "inferred")));
+}
+
+#[test]
+fn unit_keys_follow_the_part_keys_when_a_part_is_set() {
+    let mut o = unit_opts();
+    o.part = Some(rezzer_render::PartMeta {
+        index: 1,
+        count: 2,
+        location: "pages 1 to 2".into(),
+        title: "Report: A".into(),
+    });
+    let md = render(&doc(), Completeness::Complete, &o);
+    let pos = key_positions(
+        &md,
+        &["parts", "part", "location", "address", "parent_address"],
+    );
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
+}
+
+#[test]
+fn hostile_unit_values_stay_quoted_and_the_relation_stays_one_line() {
+    let hostile = "a\"b\nc\\d";
+    let mut o = unit_opts();
+    let u = o.unit.as_mut().unwrap();
+    u.address = hostile.into();
+    u.container = Some(hostile.into());
+    u.member_path = Some(hostile.into());
+    u.member_of = Some(Link {
+        title: "x]]y|z\nw".into(),
+        href: "h]]|\n.md".into(),
+    });
+    let md = render(&doc(), Completeness::Complete, &o);
+    for key in ["address", "container", "container_member"] {
+        assert!(
+            md.contains(&format!("{key}: \"a\\\"b\\nc\\\\d\"\n")),
+            "{key}: {md}"
+        );
+    }
+    let line = md.lines().last().unwrap();
+    assert!(line.starts_with("- member_of ["), "{line}");
+    assert_eq!(line, "- member_of [x\\]\\]y\\|z w](h%5D%5D%7C%0A.md)");
+    assert!(md.ends_with(".md)\n"));
+}
+
+#[test]
+fn a_relations_heading_from_the_source_stays_content() {
+    let mut d = doc();
+    d.body = vec![
+        Block::Heading {
+            level: 2,
+            inlines: vec![txt("Relations")],
+            anchor: None,
+        },
+        para("own text of the source"),
+    ];
+    let md = render(&d, Completeness::Complete, &unit_opts());
+    assert_eq!(md.matches("## Relations").count(), 2, "{md}");
+    let own = md
+        .rfind("\n## Relations\n\n- member_of")
+        .expect("own section");
+    assert!(md.find("own text of the source").unwrap() < own);
+    assert_eq!(md.matches("- member_of").count(), 1);
+}
+
+// ---------------------------------------------------------------------------------------
+// Mail documents: the mail keys, the mail tags, the wikilink relations and the quote cite.
+
+const MAIL_K1: &str = "0123456789abcdef01234567";
+const MAIL_K2: &str = "89abcdef0123456789abcdef";
+const MAIL_A1: &str = "fedcba9876543210fedcba98";
+
+fn addr(
+    name: Option<&str>,
+    address: Option<&str>,
+    group: Option<&str>,
+) -> rezzer_model::MailAddress {
+    rezzer_model::MailAddress {
+        name: name.map(Into::into),
+        address: address.map(Into::into),
+        group: group.map(Into::into),
+    }
+}
+
+fn mail_ref(id: &str, key: &str) -> rezzer_model::MailRef {
+    rezzer_model::MailRef {
+        id: id.into(),
+        key: key.into(),
+    }
+}
+
+/// A mail with every field the frontmatter writes.
+fn full_mail() -> rezzer_model::MailFacts {
+    rezzer_model::MailFacts {
+        id: Some("a1@example.com".into()),
+        key: MAIL_K2.into(),
+        id_from: Some("content".into()),
+        thread: MAIL_K1.into(),
+        date: Some("2026-12-05T10:00:00+01:00".into()),
+        date_written: Some("Sat, 5 Dec 2026 10:00:00 +0100".into()),
+        subject: Some("Pump test".into()),
+        from: vec![addr(Some("Mary Smith"), Some("mary@example.net"), None)],
+        to: vec![addr(None, Some("bob@example.net"), None)],
+        cc: vec![addr(Some("Ann"), Some("ann@example.net"), Some("Team"))],
+        bcc: vec![addr(None, Some("carl@example.net"), None)],
+        reply_to: vec![addr(None, Some("list@example.net"), None)],
+        folders: vec!["INBOX".into(), "Work/2020".into()],
+        account: Some("0A1B2C3D-0000-4000-8000-00000000000A".into()),
+        direction: Some("received".into()),
+        labels: vec!["work".into()],
+        source_format: "mbox".into(),
+        resource: Some("/mail/Work.mbox#42".into()),
+        in_reply_to: vec![mail_ref("orig@example.com", MAIL_K1)],
+        references: vec![
+            mail_ref("root@example.com", MAIL_K1),
+            mail_ref("orig@example.com", MAIL_K1),
+        ],
+        attachments: vec![
+            rezzer_model::MailAttachment {
+                name: Some("a.pdf".into()),
+                mime: "application/pdf".into(),
+                size: 12,
+                sha256: "00".into(),
+                key: MAIL_A1.into(),
+                part: "2".into(),
+                inline: false,
+            },
+            rezzer_model::MailAttachment {
+                name: None,
+                mime: "image/png".into(),
+                size: 7,
+                sha256: "11".into(),
+                key: MAIL_A1.into(),
+                part: "3".into(),
+                inline: true,
+            },
+        ],
+        forwards: Vec::new(),
+        copies: Some(rezzer_model::MailCopies {
+            count: 2,
+            differ: true,
+        }),
+    }
+}
+
+fn mail_doc(mail: rezzer_model::MailFacts) -> Document {
+    let mut d = doc();
+    d.source.format = FormatId::Mbox;
+    d.facets.mail = Some(mail);
+    d
+}
+
+fn link(kind: &str, target: &str) -> rezzer_model::DocLink {
+    rezzer_model::DocLink {
+        kind: kind.into(),
+        target: target.into(),
+    }
+}
+
+/// The scalars of a frontmatter, in order, as a YAML parser reads them.
+fn yaml_scalars(md: &str) -> Vec<String> {
+    let mut scalars = Vec::new();
+    for item in saphyr_parser::Parser::new_from_str(frontmatter_of(md)) {
+        let (event, _) = item.expect("valid yaml");
+        if let saphyr_parser::Event::Scalar(value, ..) = event {
+            scalars.push(value.into_owned());
+        }
+    }
+    scalars
+}
+
+#[test]
+fn mail_keys_follow_the_unit_keys_in_order() {
+    let mut d = mail_doc(full_mail());
+    d.facets.attachment = Some(rezzer_model::AttachmentFacts {
+        sha256: "ab".into(),
+        names: vec!["a.pdf".into()],
+    });
+    d.properties.facts.pages = Some(1);
+    let md = render(&d, Completeness::Complete, &unit_opts());
+    let pos = key_positions(
+        &md,
+        &[
+            "losses",
+            "address",
+            "parent_address",
+            "container",
+            "container_member",
+            "mail_id",
+            "mail_key",
+            "mail_thread",
+            "mail_id_from",
+            "mail_date",
+            "mail_from",
+            "mail_to",
+            "mail_cc",
+            "mail_bcc",
+            "mail_reply_to",
+            "mail_folders",
+            "mail_account",
+            "mail_in_reply_to",
+            "mail_references",
+            "mail_attachments",
+            "mail_copies",
+            "mail_copies_differ",
+            "attachment_names",
+            "pages",
+        ],
+    );
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}\n{md}");
+    let expected = format!(
+        "mail_id: \"a1@example.com\"\n\
+         mail_key: \"{MAIL_K2}\"\n\
+         mail_thread: \"{MAIL_K1}\"\n\
+         mail_id_from: \"content\"\n\
+         mail_date: \"2026-12-05T10:00:00+01:00\"\n\
+         mail_from: [\"Mary Smith <mary@example.net>\"]\n\
+         mail_to: [\"bob@example.net\"]\n\
+         mail_cc: [\"Team: Ann <ann@example.net>\"]\n\
+         mail_bcc: [\"carl@example.net\"]\n\
+         mail_reply_to: [\"list@example.net\"]\n\
+         mail_folders: [\"INBOX\", \"Work/2020\"]\n\
+         mail_account: \"0A1B2C3D-0000-4000-8000-00000000000A\"\n\
+         mail_in_reply_to: [\"orig@example.com\"]\n\
+         mail_references: [\"root@example.com\", \"orig@example.com\"]\n\
+         mail_attachments:\n  \
+         - {{ name: \"a.pdf\", type: \"application/pdf\", size: 12, link: \"attachment/{MAIL_A1}\" }}\n  \
+         - {{ type: \"image/png\", size: 7, link: \"attachment/{MAIL_A1}\" }}\n\
+         mail_copies: 2\n\
+         mail_copies_differ: true\n\
+         attachment_names: [\"a.pdf\"]\n\
+         pages: 1\n"
+    );
+    assert!(md.contains(&expected), "{md}");
+    // The place inside the mailbox is the resource; the date as written is left out when
+    // the date was read.
+    assert!(md.contains("resource: \"/mail/Work.mbox#42\"\n"), "{md}");
+    assert!(!md.contains("mail_date_written"), "{md}");
+    // The folders are the mailbox paths, as the model holds them, and nothing else.
+    let scalars = yaml_scalars(&md);
+    let at = scalars.iter().position(|s| s == "mail_folders").unwrap();
+    assert_eq!(
+        scalars[at + 1..at + 5],
+        [
+            "INBOX",
+            "Work/2020",
+            "mail_account",
+            "0A1B2C3D-0000-4000-8000-00000000000A"
+        ]
+    );
+
+    // A date that did not parse: the date as written, under its own key, at the same place.
+    let mut m = full_mail();
+    m.date = None;
+    m.id_from = None;
+    m.copies = None;
+    let md = render(&mail_doc(m), Completeness::Complete, &opts());
+    assert!(
+        md.contains(&format!(
+            "mail_thread: \"{MAIL_K1}\"\nmail_date_written: \"Sat, 5 Dec 2026 10:00:00 +0100\"\nmail_from:"
+        )),
+        "{md}"
+    );
+    assert!(
+        !md.contains("mail_id_from") && !md.contains("mail_copies"),
+        "{md}"
+    );
+    // Without a mail, none of it.
+    let plain = render(&doc(), Completeness::Complete, &unit_opts());
+    assert!(
+        !plain.contains("mail_") && !plain.contains("attachment_names"),
+        "{plain}"
+    );
+}
+
+#[test]
+fn mail_address_forms() {
+    let mut m = rezzer_model::MailFacts {
+        key: MAIL_K1.into(),
+        ..Default::default()
+    };
+    m.to = vec![
+        addr(Some("Mary Smith"), Some("mary@example.net"), None),
+        // A blank display name is no name.
+        addr(Some("  "), Some("bob@example.net"), None),
+        // An item that is not an address: the item as written, never `Name <...>`.
+        addr(Some("not an <address"), None, None),
+        addr(Some("Ann"), Some("ann@example.net"), Some("Team")),
+        // An item in a group with no name: no group part.
+        addr(None, Some("carl@example.net"), None),
+        // An empty group: one entry with only the group.
+        addr(None, None, Some("Empty")),
+        // An unread item in a group.
+        addr(Some("???"), None, Some("Team")),
+    ];
+    let md = render(&mail_doc(m), Completeness::Complete, &opts());
+    assert!(
+        md.contains(
+            "mail_to: [\"Mary Smith <mary@example.net>\", \"bob@example.net\", \
+             \"not an <address\", \"Team: Ann <ann@example.net>\", \"carl@example.net\", \
+             \"Empty:\", \"Team: ???\"]\n"
+        ),
+        "{md}"
+    );
+}
+
+#[test]
+fn mail_values_are_quoted_and_escaped() {
+    let hostile = "a\"b\nc\u{2028}d\u{2029}e\tf\\g\u{1}h";
+    let mut m = full_mail();
+    m.id = Some(hostile.into());
+    m.date = None;
+    m.date_written = Some(hostile.into());
+    m.from = vec![addr(Some(hostile), Some("mary@example.net"), None)];
+    m.to = vec![addr(Some(hostile), None, None)];
+    m.cc = vec![addr(None, None, Some(hostile))];
+    m.folders = vec![hostile.into()];
+    m.account = Some(hostile.into());
+    m.in_reply_to = vec![mail_ref(hostile, MAIL_K1)];
+    m.resource = Some(hostile.into());
+    m.attachments[0].name = Some(hostile.into());
+    m.attachments[0].mime = hostile.into();
+    let mut d = mail_doc(m);
+    d.facets.attachment = Some(rezzer_model::AttachmentFacts {
+        sha256: String::new(),
+        names: vec![hostile.into()],
+    });
+    let md = render(&d, Completeness::Complete, &opts());
+    // Every value is one line of the frontmatter.
+    assert!(
+        frontmatter_of(&md)
+            .lines()
+            .all(|l| l.contains(':') || l.starts_with("  - ")),
+        "{md}"
+    );
+    let scalars = yaml_scalars(&md);
+    let after = |key: &str| {
+        let pos = scalars.iter().position(|s| s == key).expect(key);
+        scalars[pos + 1].clone()
+    };
+    for key in [
+        "mail_id",
+        "mail_date_written",
+        "mail_to",
+        "mail_folders",
+        "mail_account",
+        "mail_in_reply_to",
+        "resource",
+        "attachment_names",
+    ] {
+        assert_eq!(after(key), hostile, "{key}");
+    }
+    // The name and the type inside the first flow map of `mail_attachments`.
+    let at = scalars
+        .iter()
+        .position(|s| s == "mail_attachments")
+        .unwrap();
+    let in_map = |key: &str| {
+        let pos = at + scalars[at..].iter().position(|s| s == key).expect(key);
+        scalars[pos + 1].clone()
+    };
+    assert_eq!(in_map("name"), hostile);
+    assert_eq!(in_map("type"), hostile);
+    assert_eq!(after("mail_from"), format!("{hostile} <mary@example.net>"));
+    assert_eq!(after("mail_cc"), format!("{hostile}:"));
+    // The size stays a number in the flow map.
+    assert_eq!(after("size"), "12");
+}
+
+#[test]
+fn mail_tags_are_small_sets() {
+    let mut m = full_mail();
+    m.source_format = "eml".into();
+    m.folders = vec![
+        "INBOX".into(),
+        "Work/2020".into(),
+        "Entwürfe".into(),
+        // A folder tag Crystalline would not take is left out.
+        "Входящие".into(),
+    ];
+    m.labels = vec!["work".into(), "Big Plans".into()];
+    let mut d = mail_doc(m);
+    d.source.format = FormatId::Eml;
+    // Nothing else of the document makes a tag on a mail: not the kind, the keywords or the
+    // file system tags.
+    d.properties.facts.signed = Some(true);
+    d.properties.keywords = vec!["keyword".into()];
+    d.source.file_tags = vec!["red".into()];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(
+        md.contains(
+            "tags: [\"rezzer\", \"mail\", \"eml\", \"received\", \"folder-inbox\", \
+             \"folder-work-2020\", \"folder-entwuerfe\", \"label-work\", \"label-big-plans\"]\n"
+        ),
+        "{md}"
+    );
+    // The source format in place of the format: an mbox file's mail says `mbox` once; no
+    // thread, sender or subject tag.
+    let mut m = full_mail();
+    m.direction = Some("sent".into());
+    m.folders = Vec::new();
+    m.labels = Vec::new();
+    let md = render(&mail_doc(m), Completeness::Complete, &opts());
+    assert!(
+        md.contains("tags: [\"rezzer\", \"mail\", \"mbox\", \"sent\"]\n"),
+        "{md}"
+    );
+    // A document that is not a mail keeps its tags.
+    let mut d = doc();
+    d.properties.keywords = vec!["keyword".into()];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(
+        md.contains("tags: [\"rezzer\", \"markdown\", \"keyword\"]\n"),
+        "{md}"
+    );
+}
+
+#[test]
+fn relations_are_wikilinks_once_each() {
+    let mut d = mail_doc(full_mail());
+    d.facets.links = vec![
+        link("replies_to", &format!("mail/{MAIL_K1}")),
+        link("has_attachment", &format!("attachment/{MAIL_A1}")),
+        link("replies_to", &format!("mail/{MAIL_K1}")),
+        link("references", &format!("mail/{MAIL_K1}")),
+    ];
+    let md = render(&d, Completeness::Complete, &unit_opts());
+    let expected = format!(
+        "\n## Relations\n\n- member_of [specs](_overview.md)\n\
+         - replies_to [[mail/{MAIL_K1}]]\n- has_attachment [[attachment/{MAIL_A1}]]\n\
+         - references [[mail/{MAIL_K1}]]\n"
+    );
+    assert!(md.ends_with(&expected), "{md}");
+    assert_eq!(md.matches("## Relations").count(), 1);
+    // Without a unit the links alone make the section, still `- ` bullets.
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(
+        md.ends_with(&format!(
+            "\n## Relations\n\n- replies_to [[mail/{MAIL_K1}]]\n\
+             - has_attachment [[attachment/{MAIL_A1}]]\n- references [[mail/{MAIL_K1}]]\n"
+        )),
+        "{md}"
+    );
+    // A part file of the document carries none of them.
+    let mut o = opts();
+    o.part = Some(rezzer_render::PartMeta {
+        index: 1,
+        count: 2,
+        location: "pages 1 to 2".into(),
+        title: "Report: A".into(),
+    });
+    let md = render(&d, Completeness::Complete, &o);
+    assert!(!md.contains("[[") && !md.contains("## Relations"), "{md}");
+}
+
+#[test]
+fn split_mail_keeps_its_relations_on_the_main_document() {
+    let mut d = mail_doc(full_mail());
+    d.facets.links = vec![link("replies_to", &format!("mail/{MAIL_K1}"))];
+    d.body = (0..40)
+        .flat_map(|i| {
+            [
+                Block::Heading {
+                    level: 2,
+                    inlines: vec![txt(&format!("Section {i}"))],
+                    anchor: None,
+                },
+                para(&"word ".repeat(80)),
+            ]
+        })
+        .collect();
+    let out =
+        rezzer_render::render_output(&d, Completeness::Complete, &unit_opts(), 2_500, "m.md", "m");
+    assert!(out.parts.len() > 1, "not split");
+    assert!(
+        out.main.ends_with(&format!(
+            "\n## Relations\n\n- member_of [specs](_overview.md)\n- replies_to [[mail/{MAIL_K1}]]\n"
+        )),
+        "{}",
+        out.main
+    );
+    for part in &out.parts {
+        assert!(!part.markdown.contains("replies_to"), "{}", part.markdown);
+    }
+}
+
+#[test]
+fn unsafe_link_targets_are_not_written() {
+    let mut m = full_mail();
+    // An attachment with a key that is no key gets no link.
+    m.attachments.truncate(1);
+    m.attachments[0].key = "../x".into();
+    let mut d = mail_doc(m);
+    d.facets.links = vec![
+        link("replies_to", "mail/../x"),
+        link("replies_to", "mail/ABCDEF0123456789abcdef01"),
+        link("replies_to", "mail/0123"),
+        link("replies_to", &format!("note/{MAIL_K1}")),
+        link("replies_to", &format!("mail/{MAIL_K1}]]x")),
+        link("replies_to", &format!("mail/{MAIL_K1}/x")),
+        link("replies_to", "attachment/"),
+        link("replies_to", ""),
+        // A kind that is no single token gives no relation either.
+        link("replies to", &format!("mail/{MAIL_K1}")),
+        link("", &format!("mail/{MAIL_K1}")),
+        link("\"x\"", &format!("mail/{MAIL_K1}")),
+    ];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(!md.contains("[["), "{md}");
+    assert!(!md.contains("## Relations"), "{md}");
+    assert!(
+        md.contains(
+            "mail_attachments:\n  - { name: \"a.pdf\", type: \"application/pdf\", size: 12 }\n"
+        ),
+        "{md}"
+    );
+}
+
+fn cited(cite: Option<&str>, text: &str) -> Block {
+    Block::Quote {
+        blocks: vec![para(text)],
+        cite: cite.map(Into::into),
+        kind: None,
+        anchor: None,
+    }
+}
+
+#[test]
+fn quote_cite_line_once_per_run() {
+    let k1 = format!("mail/{MAIL_K1}");
+    let md = body_of(vec![
+        para("Reply."),
+        cited(Some(&k1), "first"),
+        cited(Some(&k1), "second"),
+        para("Between."),
+        cited(Some(&k1), "third"),
+    ]);
+    let line = format!("Quoted from [[mail/{MAIL_K1}]]");
+    assert_eq!(md.matches(&line).count(), 2, "{md}");
+    assert!(
+        md.contains(&format!(
+            "Reply.\n\n{line}\n\n> first\n\n> second\n\nBetween.\n\n{line}\n\n> third"
+        )),
+        "{md}"
+    );
+    // Another cite starts a new run; a quote without a cite has no line.
+    let k2 = format!("mail/{MAIL_K2}");
+    let md = body_of(vec![
+        cited(Some(&k1), "a"),
+        cited(Some(&k2), "b"),
+        cited(None, "c"),
+        cited(Some(&k2), "d"),
+    ]);
+    assert_eq!(md.matches("Quoted from").count(), 3, "{md}");
+    // A cite that is no safe mail link is text, escaped: never a wikilink.
+    let md = body_of(vec![
+        cited(Some("[[mail/../x]]"), "e"),
+        cited(Some(&format!("attachment/{MAIL_A1}")), "f"),
+        cited(Some("https://example.com/*a*"), "g"),
+    ]);
+    assert!(!md.contains("[["), "{md}");
+    assert!(
+        md.contains("Quoted from \\[\\[mail/../x\\]\\]\n\n> e"),
+        "{md}"
+    );
+    assert!(
+        md.contains(&format!("Quoted from attachment/{MAIL_A1}\n\n> f")),
+        "{md}"
+    );
+    assert!(
+        md.contains("Quoted from https://example.com/\\*a\\*\n\n> g"),
+        "{md}"
+    );
+}
+
+#[test]
+fn attachment_names_key() {
+    let mut d = doc();
+    d.facets.attachment = Some(rezzer_model::AttachmentFacts {
+        sha256: "ab".into(),
+        names: vec!["a.pdf".into(), "b \"c\".pdf".into()],
+    });
+    d.properties.facts.pages = Some(3);
+    let md = render(&d, Completeness::Complete, &unit_opts());
+    assert!(
+        md.contains("attachment_names: [\"a.pdf\", \"b \\\"c\\\".pdf\"]\npages: 3\n"),
+        "{md}"
+    );
+    let pos = key_positions(&md, &["container_member", "attachment_names", "pages"]);
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
+    assert!(!render(&doc(), Completeness::Complete, &opts()).contains("attachment_names"));
+}
+
+/// A Gmail label the tag form cannot hold (a tag is ASCII letters, digits and `-`) is no tag:
+/// it is written under `mail_labels`, after `mail_folders`, so it is not lost without a word.
+/// Labels that are tags are not repeated there.
+#[test]
+fn labels_that_cannot_be_tags_are_listed_under_mail_labels() {
+    let mut m = full_mail();
+    m.labels = vec!["work".into(), "仕事".into(), "Café".into()];
+    let md = render(&mail_doc(m), Completeness::Complete, &unit_opts());
+    assert!(md.contains("label-work"), "{md}");
+    assert!(md.contains("label-cafe"), "{md}");
+    assert!(md.contains("mail_labels: [\"仕事\"]\n"), "{md}");
+    let pos = key_positions(&md, &["mail_folders", "mail_labels", "mail_account"]);
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}\n{md}");
+    // Only tag labels: no key.
+    let md = render(&mail_doc(full_mail()), Completeness::Complete, &unit_opts());
+    assert!(!md.contains("mail_labels"), "{md}");
+}
+
+#[test]
+fn group_column_only_when_a_field_has_a_group() {
+    // No field has a group (a PDF form): the columns stay as they were.
+    let md = render(&form_document(), Completeness::Complete, &opts());
+    assert!(
+        md.contains("| Field | Type | Role | Value | Format | Rule | Reads | Flags |\n"),
+        "{md}"
+    );
+    assert!(!md.contains("| Group |"), "{md}");
+    // One field has a group (the legend of an HTML fieldset): a Group column after the name,
+    // empty for a field without one.
+    let mut d = doc();
+    let mut mail = form_field("mail", Role::Input, None, &["required"]);
+    mail.pages = Vec::new();
+    mail.group = Some("Account > Contact".into());
+    mail.label = Some("Mail".into());
+    let mut q = form_field("q", Role::Input, None, &[]);
+    q.role = None;
+    q.pages = Vec::new();
+    d.facets.fields = vec![mail, q];
+    let md = render(&d, Completeness::Complete, &opts());
+    let logic = md.split("\n## Logic\n").nth(1).expect("a logic section");
+    assert!(
+        logic.starts_with(
+            "\n### Form\n\n\
+             | Field | Group | Type | Role | Value | Format | Rule | Reads | Flags |\n\
+             | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n\
+             | mail (Mail) | Account > Contact | text | input |  |  |  |  | required |\n\
+             | q |  | text |  |  |  |  |  |  |\n"
+        ),
+        "{logic}"
+    );
+}
+
+#[test]
+fn a_pattern_in_backticks_is_code_in_the_form_table() {
+    let mut d = doc();
+    let mut a = form_field("a", Role::Input, None, &[]);
+    a.format = Some("pattern `[A-Z]{3}`, maximum length 3".into());
+    let mut b = form_field("b", Role::Input, None, &[]);
+    b.format = Some("pattern `` a|`b ``".into());
+    let mut c = form_field("c", Role::Input, None, &[]);
+    c.format = Some("accepts *.txt, one ` alone".into());
+    d.facets.fields = vec![a, b, c];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(
+        md.contains("| input |  | pattern `[A-Z]{3}`, maximum length 3 |"),
+        "{md}"
+    );
+    assert!(md.contains("| pattern ``a\\|`b`` |"), "{md}");
+    // Text around code is escaped as text; a lone backtick is text.
+    assert!(md.contains("| accepts \\*.txt, one \\` alone |"), "{md}");
+}
+
+// ---- Page entities in the logic section (C3c) ----
+
+use rezzer_model::{Entity, EntityProperty, Page};
+
+fn eprop(key: &str, value: &str) -> EntityProperty {
+    EntityProperty {
+        key: key.into(),
+        value: value.into(),
+        ..EntityProperty::default()
+    }
+}
+
+fn eref(key: &str, to: u32) -> EntityProperty {
+    EntityProperty {
+        key: key.into(),
+        entity: Some(to),
+        ..EntityProperty::default()
+    }
+}
+
+/// A raw JSON-LD block that tries every way out of a fence: a backtick fence, the end of a
+/// script, a comment, a tag and Markdown.
+const RAW_BLOCK: &str = "{\"a\": \"x\n```\n# Heading\n</script><!-- c --><b>LIVE</b>\n````";
+
+/// A page with a form field, an article that names its author, the author, a lone thing, a
+/// raw JSON-LD block and the entities graph with its one edge.
+fn entities_document() -> Document {
+    let mut d = doc();
+    let mut q = form_field("q", Role::Input, None, &[]);
+    q.pages = Vec::new();
+    d.facets.fields = vec![q];
+    let article = Entity {
+        types: vec!["Article".into(), "NewsArticle".into()],
+        name: Some("Hallo".into()),
+        source: "json-ld".into(),
+        properties: vec![
+            eprop("name.@language", "de"),
+            eprop("datePublished", "2020-01-01"),
+            eprop("datePublished.@type", "Date"),
+            eref("author", 1),
+            eprop("description", "a | b\nc"),
+            eprop("description.@language", "de"),
+            eprop("description.@type", "rdf:HTML"),
+            EntityProperty {
+                cut: true,
+                ..eprop("articleBody", "# Start of the")
+            },
+            eprop("url", "https://example.org/a"),
+            eprop("wordCount", "120"),
+            eprop("inLanguage", "de"),
+            eprop("keywords", "x"),
+            eprop("keywords.@language", "de"),
+        ],
+        more_properties: 3,
+        ..Entity::default()
+    };
+    let author = Entity {
+        types: vec!["Person".into()],
+        type_addresses: vec!["https://schema.org/Person".into()],
+        name: Some("Jo *Doe*".into()),
+        name_cut: true,
+        source: "microdata".into(),
+        properties: vec![eprop("url", "https://example.org/jo")],
+        ..Entity::default()
+    };
+    let lone = Entity {
+        source: "microdata".into(),
+        ..Entity::default()
+    };
+    d.facets.page = Some(Page {
+        entities: vec![article, author, lone],
+        json_ld_raw: vec![RAW_BLOCK.into()],
+        ..Page::default()
+    });
+    d.facets.graphs = vec![Graph {
+        id: "entities".into(),
+        kind: "entity".into(),
+        nodes: vec![
+            Node {
+                id: "e1".into(),
+                label: "Article, NewsArticle: Hallo".into(),
+                kind: None,
+                anchor: None,
+            },
+            Node {
+                id: "e2".into(),
+                label: "Person: Jo *Doe*".into(),
+                kind: None,
+                anchor: None,
+            },
+            Node {
+                id: "e3".into(),
+                label: "entity".into(),
+                kind: None,
+                anchor: None,
+            },
+        ],
+        edges: vec![Edge {
+            from: "e1".into(),
+            to: "e2".into(),
+            kind: "author".into(),
+            anchor: None,
+        }],
+    }];
+    d
+}
+
+#[test]
+fn entities_render_after_the_form() {
+    let md = render(&entities_document(), Completeness::Complete, &opts());
+    let logic = md.split("\n## Logic\n").nth(1).expect("a logic section");
+    let form = logic.find("### Form").expect("the form");
+    let entities = logic.find("### Entities").expect("the entities");
+    assert!(form < entities, "{logic}");
+    assert!(
+        logic.contains("| Type | Name | Source | Properties |\n| --- | --- | --- | --- |\n"),
+        "{logic}"
+    );
+    // A typed value and a language stand next to their value and do not count toward the
+    // six shown; the name keeps its language.
+    assert!(
+        logic.contains("| Article, NewsArticle | Hallo (de) | json-ld |"),
+        "{logic}"
+    );
+    assert!(logic.contains("datePublished=2020-01-01 (Date)"), "{logic}");
+    assert!(!logic.contains("datePublished.@type"), "{logic}");
+    assert!(
+        logic.contains("description=a \\| b c (de, rdf:HTML)"),
+        "{logic}"
+    );
+    // A reference names the entity it points to.
+    assert!(logic.contains("author=→ Person: Jo \\*Doe\\*"), "{logic}");
+    // A cut value and a cut name say they are partial.
+    assert!(logic.contains("articleBody=# Start of the..."), "{logic}");
+    assert!(
+        logic.contains("| Person | Jo \\*Doe\\*... | microdata |"),
+        "{logic}"
+    );
+    // Six shown (author counts), then the rest: two kept beyond six and three counted.
+    assert!(logic.contains("wordCount=120<br>and 5 more |"), "{logic}");
+    assert!(!logic.contains("inLanguage"), "{logic}");
+    assert!(logic.contains("|  |  | microdata |  |"), "{logic}");
+    // The graph has an edge: it is drawn once, in the entities part.
+    assert_eq!(md.matches("### Graph: entities").count(), 1, "{md}");
+    assert!(
+        entities < logic.find("### Graph: entities").unwrap(),
+        "{logic}"
+    );
+    // The raw block is data in a fence longer than any backtick run inside.
+    assert!(
+        logic.contains("\n`````text\n{\"a\": \"x\n```\n# Heading\n</script>"),
+        "{logic}"
+    );
+    assert!(logic.contains("\n````\n`````"), "{logic}");
+    let mut in_fence = false;
+    for event in Parser::new_ext(&md, Options::all()) {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => in_fence = true,
+            Event::End(TagEnd::CodeBlock) => in_fence = false,
+            Event::Html(h) | Event::InlineHtml(h) => {
+                assert!(
+                    in_fence || !h.contains("script") && !h.contains("LIVE"),
+                    "{h}"
+                )
+            }
+            Event::Start(Tag::Heading { .. }) => assert!(!in_fence),
+            _ => {}
+        }
+    }
+    insta::assert_snapshot!(logic);
+}
+
+#[test]
+fn entities_without_edges_get_no_graph() {
+    let mut d = entities_document();
+    d.facets.graphs[0].edges.clear();
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(md.contains("### Entities"), "{md}");
+    assert!(!md.contains("### Graph: entities"), "{md}");
+    assert!(!md.contains("```mermaid"), "{md}");
+}
+
+#[test]
+fn no_entities_no_section() {
+    // A page facet without entities or raw blocks: no entities part and no logic section.
+    let mut d = doc();
+    d.facets.page = Some(Page::default());
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(!md.contains("### Entities"), "{md}");
+    assert!(!md.contains("## Logic"), "{md}");
+    // Raw blocks alone still show, as data.
+    d.facets.page = Some(Page {
+        json_ld_raw: vec!["{broken".into()],
+        ..Page::default()
+    });
+    let md = render(&d, Completeness::Complete, &opts());
+    let logic = md.split("\n## Logic\n").nth(1).expect("a logic section");
+    assert!(logic.contains("### Entities"), "{logic}");
+    assert!(logic.contains("```text\n{broken\n```"), "{logic}");
+    assert!(!logic.contains("| Type |"), "{logic}");
+}
+
+/// Whole-branch review M-7: an attachment without any file name writes no `attachment_names`
+/// key; one with a name writes it.
+#[test]
+fn attachment_names_are_left_out_when_there_are_none() {
+    for (names, written) in [(Vec::new(), false), (vec!["a.txt".to_string()], true)] {
+        let mut d = mail_doc(full_mail());
+        d.facets.mail = None;
+        d.facets.attachment = Some(rezzer_model::AttachmentFacts {
+            sha256: String::new(),
+            names,
+        });
+        let md = render(&d, Completeness::Complete, &opts());
+        assert_eq!(
+            frontmatter_of(&md).contains("attachment_names:"),
+            written,
+            "{md}"
+        );
+    }
+}
+
+// The page keys of a web page (spec 26) and its description.
+
+fn html_page_doc() -> Document {
+    let mut s = source();
+    s.format = FormatId::Html;
+    s.name = "p.html".into();
+    s.path = Some("/data/p.html".into());
+    s.file_tags = vec!["Red".into()];
+    s.downloaded_from = Some("https://example.org/p.html".into());
+    let mut d = Document::new(s);
+    d.facets.page = Some(rezzer_model::Page {
+        source_url: Some(rezzer_model::SourceUrl {
+            url: "https://example.com/a?q=\"x\"".into(),
+            from: "saved-from comment".into(),
+        }),
+        canonical: Some("https://example.com/a".into()),
+        ..rezzer_model::Page::default()
+    });
+    d
+}
+
+#[test]
+fn html_keys_follow_the_source_keys_and_are_quoted() {
+    let md = render(&html_page_doc(), Completeness::Complete, &opts());
+    assert!(
+        md.contains(
+            "\ndownloaded_from: \"https://example.org/p.html\"\n\
+             file_tags: [\"Red\"]\n\
+             source_url: \"https://example.com/a?q=\\\"x\\\"\"\n\
+             source_url_from: \"saved-from comment\"\n\
+             canonical_url: \"https://example.com/a\"\n\
+             format: html\n"
+        ),
+        "{md}"
+    );
+    // A one-word record is a plain token.
+    let mut d = html_page_doc();
+    let page = d.facets.page.as_mut().unwrap();
+    page.source_url.as_mut().unwrap().from = "mhtml".into();
+    page.canonical = None;
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(
+        md.contains("\nsource_url_from: mhtml\nformat: html\n"),
+        "{md}"
+    );
+    assert!(!md.contains("canonical_url"), "{md}");
+    // Empty values give no key.
+    let mut d = html_page_doc();
+    let page = d.facets.page.as_mut().unwrap();
+    page.source_url = None;
+    page.canonical = Some("  ".into());
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(!md.contains("source_url"), "{md}");
+    assert!(!md.contains("canonical_url"), "{md}");
+}
+
+#[test]
+fn no_page_facet_no_new_keys() {
+    let mut d = html_page_doc();
+    d.facets.page = None;
+    let md = render(&d, Completeness::Complete, &opts());
+    for key in ["source_url", "source_url_from", "canonical_url"] {
+        assert!(!md.contains(key), "{key}: {md}");
+    }
+    // An empty page facet gives none either.
+    let mut d = html_page_doc();
+    d.facets.page = Some(rezzer_model::Page::default());
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(
+        !md.contains("source_url") && !md.contains("canonical_url"),
+        "{md}"
+    );
+}
+
+#[test]
+fn save_date_is_inferred_after_own_dates() {
+    let saved = |date: &str| {
+        let mut d = html_page_doc();
+        d.facets.page.as_mut().unwrap().saved = Some(rezzer_model::SavedBy {
+            tool: None,
+            date: Some(date.into()),
+            date_written: None,
+        });
+        d
+    };
+    // The save date comes before the file system date.
+    let md = render(
+        &saved("2025-07-08T09:10:11Z"),
+        Completeness::Complete,
+        &opts(),
+    );
+    assert!(
+        md.contains("\nsource_date: 2025-07-08\ntemporal_confidence: inferred\n"),
+        "{md}"
+    );
+    // The document's own date comes first.
+    let mut d = saved("2025-07-08T09:10:11Z");
+    d.properties.modified = Some(Value::Date {
+        value: "2024-01-02".into(),
+    });
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(
+        md.contains("\nsource_date: 2024-01-02\ntemporal_confidence: explicit\n"),
+        "{md}"
+    );
+    // A save date that is no calendar date falls back to the file system.
+    let md = render(
+        &saved("2025-02-30T00:00:00Z"),
+        Completeness::Complete,
+        &opts(),
+    );
+    assert!(
+        md.contains("\nsource_date: 2026-01-05\ntemporal_confidence: inferred\n"),
+        "{md}"
+    );
+}
+
+fn mark_para(anchor: &str) -> Block {
+    Block::Paragraph {
+        inlines: vec![Inline::AnchorMark {
+            anchor: Anchor(anchor.into()),
+        }],
+        role: None,
+        anchor: None,
+    }
+}
+
+fn page_field(anchor: &str) -> rezzer_model::FormField {
+    rezzer_model::FormField {
+        anchor: Anchor(anchor.into()),
+        name: anchor.trim_start_matches("field:").into(),
+        label: None,
+        printed_label: None,
+        display: None,
+        kind: "text".into(),
+        value: None,
+        role: None,
+        format: None,
+        calc_order: None,
+        actions: Vec::new(),
+        flags: Vec::new(),
+        options: Vec::new(),
+        pages: Vec::new(),
+        group: None,
+    }
+}
+
+/// A page whose main content has two headings and whose moved chrome has a heading and a
+/// search field.
+fn chrome_page(main_fields: bool) -> Document {
+    let mut d = html_page_doc();
+    d.facets.page.as_mut().unwrap().landmarks = vec![rezzer_model::Landmark {
+        kind: "outside".into(),
+        anchor: Some(Anchor("chrome:outside".into())),
+        section: Some(Anchor("h:outside-the-main-content".into())),
+        moved: true,
+        ..rezzer_model::Landmark::default()
+    }];
+    d.body = vec![
+        heading(1, "Title", None),
+        para("Text."),
+        heading(2, "More", None),
+    ];
+    if main_fields {
+        d.body.push(mark_para("field:form1/q"));
+        d.facets.fields.push(page_field("field:form1/q"));
+    }
+    d.body.push(Block::Section {
+        kind: SectionKind::Other,
+        title: Some("Outside the main content".into()),
+        anchor: Some(Anchor("h:outside-the-main-content".into())),
+        blocks: vec![heading(3, "Menu", None), mark_para("field:form2/s")],
+    });
+    d.facets.fields.push(page_field("field:form2/s"));
+    // A hidden field of the chrome's form has no mark: it goes with its form.
+    d.facets.fields.push(page_field("field:form2/token"));
+    d
+}
+
+#[test]
+fn html_description_counts_headings_first_and_main_content_fields() {
+    let md = render(&chrome_page(true), Completeness::Complete, &opts());
+    assert!(
+        md.contains("\ndescription: \"HTML, 42 bytes. 2 headings, 1 form field.\"\n"),
+        "{md}"
+    );
+    assert!(
+        md.contains("\ntags: [\"rezzer\", \"html\", \"form\", \"red\"]\n"),
+        "{md}"
+    );
+    // Only chrome fields: no form in the description or the tags.
+    let md = render(&chrome_page(false), Completeness::Complete, &opts());
+    assert!(
+        md.contains("\ndescription: \"HTML, 42 bytes. 2 headings.\"\n"),
+        "{md}"
+    );
+    assert!(
+        md.contains("\ntags: [\"rezzer\", \"html\", \"red\"]\n"),
+        "{md}"
+    );
+    // Other formats count no headings.
+    let mut d = chrome_page(true);
+    d.source.format = FormatId::Markdown;
+    d.facets.page = None;
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(!md.contains("headings"), "{md}");
+}
+
+/// Annotations fold into their value only for JSON-LD: a microdata key that happens to end in
+/// `.@type` is a property of its own. An orphan annotation (no value of its key before it) is
+/// shown and does not take one of the six places.
+#[test]
+fn annotations_fold_only_for_json_ld_and_orphans_take_no_place() {
+    let entities_md = |e: Entity| {
+        let mut d = doc();
+        d.facets.page = Some(Page {
+            entities: vec![e],
+            ..Page::default()
+        });
+        let md = render(&d, Completeness::Complete, &opts());
+        md.split("### Entities").nth(1).unwrap().to_string()
+    };
+    let md = entities_md(Entity {
+        types: vec!["Thing".into()],
+        source: "microdata".into(),
+        properties: vec![eprop("x", "1"), eprop("x.@type", "Date")],
+        ..Entity::default()
+    });
+    assert!(md.contains("x=1<br>x.@type=Date |"), "{md}");
+    let six: Vec<EntityProperty> = (1..=6).map(|i| eprop(&format!("k{i}"), "v")).collect();
+    let mut props = vec![eprop("lone.@type", "Date")];
+    props.extend(six.clone());
+    let md = entities_md(Entity {
+        types: vec!["Thing".into()],
+        source: "json-ld".into(),
+        properties: props,
+        ..Entity::default()
+    });
+    assert!(md.contains("lone.@type=Date<br>k1=v"), "{md}");
+    assert!(md.contains("k6=v |"), "{md}");
+    assert!(!md.contains("more"), "{md}");
+    // A seventh real property is counted.
+    let mut props = six;
+    props.push(eprop("k7", "v"));
+    let md = entities_md(Entity {
+        types: vec!["Thing".into()],
+        source: "json-ld".into(),
+        properties: props,
+        ..Entity::default()
+    });
+    assert!(md.contains("k6=v<br>and 1 more |"), "{md}");
+}
+
+/// Fields of one name in different forms are told apart in the Form table by their anchor
+/// (`form2/a`); a name used once stays the name.
+#[test]
+fn same_named_fields_show_their_anchor() {
+    let mut d = doc();
+    let mut a1 = form_field("a", Role::Input, None, &[]);
+    a1.anchor = Anchor("field:form1/a".into());
+    let mut a2 = form_field("a", Role::Input, None, &[]);
+    a2.anchor = Anchor("field:form2/a".into());
+    let mut b = form_field("b", Role::Input, None, &[]);
+    b.anchor = Anchor("field:form1/b".into());
+    d.facets.fields = vec![a1, a2, b];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(md.contains("\n| form1/a | text |"), "{md}");
+    assert!(md.contains("\n| form2/a | text |"), "{md}");
+    assert!(md.contains("\n| b | text |"), "{md}");
+}
+
+/// A file whose bytes confirm a type no Crystalline import takes (an SVG picture, an MP4
+/// video) keeps its own extension, but is named in code and never linked: a link would lead
+/// to no file after an import. A PNG is linked as before.
+#[test]
+fn a_file_no_import_takes_is_named_not_linked() {
+    let mut d = doc();
+    d.body = ["pic1", "media1", "pic2"]
+        .into_iter()
+        .map(|id| Block::Media {
+            asset: id.into(),
+            alt: None,
+            anchor: None,
+        })
+        .collect();
+    d.assets = vec![
+        asset("pic1", Some("a.assets/pic1.svg"), "image/svg+xml", true),
+        asset("media1", Some("a.assets/media1.mp4"), "video/mp4", false),
+        asset("pic2", Some("a.assets/pic2.png"), "image/png", true),
+    ];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert_eq!(
+        destinations(&md)
+            .iter()
+            .filter(|t| !t.ends_with("pic2.png"))
+            .count(),
+        0,
+        "{md}"
+    );
+    assert!(
+        destinations(&md).iter().any(|t| t == "a.assets/pic2.png"),
+        "{md}"
+    );
+    assert!(
+        md.contains(
+            "Picture pic1 (image/svg+xml) is written as `a.assets/pic1.svg`, not linked: an \
+             import into Crystalline takes no file of this type."
+        ),
+        "{md}"
+    );
+    assert!(md.contains("`a.assets/media1.mp4`"), "{md}");
+    // A video is a file, no picture.
+    assert!(
+        md.contains("File media1 (video/mp4) is written as `a.assets/media1.mp4`, not linked"),
+        "{md}"
     );
 }

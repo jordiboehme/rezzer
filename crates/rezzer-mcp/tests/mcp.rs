@@ -81,7 +81,7 @@ fn write(dir: &Path, name: &str, content: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn lists_three_tools() {
+async fn lists_seven_tools() {
     let client = connect(config()).await;
     let mut names: Vec<String> = client
         .list_all_tools()
@@ -91,7 +91,12 @@ async fn lists_three_tools() {
         .map(|t| t.name.to_string())
         .collect();
     names.sort();
-    assert_eq!(names, ["formats", "inspect", "rez"]);
+    assert_eq!(
+        names,
+        [
+            "formats", "inspect", "job", "list", "overview", "read", "rez"
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -179,6 +184,78 @@ async fn rez_data_uri_file() {
     assert_eq!(s["status"], "complete", "{s}");
     assert_eq!(s["format"], "csv");
     assert!(text(&result).contains("a.csv"), "{}", text(&result));
+}
+
+/// The losses of a `rez` call with `format: json`, as `what` texts.
+async fn json_losses(client: &RunningService<RoleClient, ()>, file: &str) -> Vec<String> {
+    let result = call(client, "rez", json!({ "file": file, "format": "json" })).await;
+    let doc: Value = serde_json::from_str(text(&result)).expect("the model");
+    doc["losses"]
+        .as_array()
+        .map(|l| {
+            l.iter()
+                .map(|x| x["what"].as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_type_that_is_dropped_is_named() {
+    let client = connect(config()).await;
+    // "Hello there.\n" in base64.
+    let data = "SGVsbG8gdGhlcmUuCg==";
+    let fine = json_losses(
+        &client,
+        &format!("data:text/plain;charset=utf-8;name=a.txt;base64,{data}"),
+    )
+    .await;
+    assert!(fine.is_empty(), "{fine:?}");
+    let label = "x".repeat(10_000);
+    let long = json_losses(
+        &client,
+        &format!("data:text/plain;charset={label};name=a.txt;base64,{data}"),
+    )
+    .await;
+    assert_eq!(
+        long,
+        [
+            "the declared type was not used: it is longer than 256 bytes; the format was found \
+          without it and no charset parameter was applied"
+        ],
+    );
+    let open = json_losses(
+        &client,
+        &format!("data:text/plain;x=\"a;name=a.txt;base64,{data}"),
+    )
+    .await;
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert!(
+        open[0].starts_with("the declared type was not used: a quoted parameter is not closed;"),
+        "{open:?}"
+    );
+}
+
+/// With output_dir the file is decoded early (the inline branch): a type the `data:` parser
+/// refused is named there too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_declared_type_is_named_with_output_dir() {
+    let client = connect(config()).await;
+    let out = tempfile::tempdir().unwrap();
+    let label = "x".repeat(10_000);
+    let file = format!("data:text/plain;charset={label};name=a.txt;base64,SGVsbG8gdGhlcmUuCg==");
+    let result = call(
+        &client,
+        "rez",
+        json!({ "file": file, "output_dir": out.path(), "notes": "full" }),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    let md = std::fs::read_to_string(out.path().join("a.txt.md")).unwrap();
+    assert!(
+        md.contains("the declared type was not used: it is longer than 256 bytes"),
+        "{md}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -333,6 +410,128 @@ async fn formats_lists_the_readers() {
     assert!(text(&result).contains("csv"));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn formats_lists_html_and_mhtml() {
+    let mut registry = registry();
+    registry.register(Box::new(rezzer_read_html::HtmlReader));
+    let client = connect_to(Pipeline::new(config(), registry)).await;
+    let result = call(&client, "formats", json!({})).await;
+    let formats = structured(&result)["formats"].as_array().unwrap().clone();
+    for format in ["html", "mhtml"] {
+        assert!(
+            formats
+                .iter()
+                .any(|f| f["format"] == format && f["reader"] == "html"),
+            "{format}: {formats:?}"
+        );
+    }
+}
+
+/// A local listener that no one should call: a request to it would be accepted.
+fn quiet_listener() -> (std::net::TcpListener, u16) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, port)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn web_address_path_is_refused_without_a_request() {
+    let (listener, port) = quiet_listener();
+    let client = connect(config()).await;
+    for scheme in ["http", "https", "HTTPS", "Http"] {
+        let path = format!("{scheme}://127.0.0.1:{port}/page.html");
+        let result = call(&client, "rez", json!({ "path": path })).await;
+        assert_eq!(result.is_error, Some(true), "{path}");
+        let s = structured(&result);
+        assert_eq!(s["status"], "failed", "{s}");
+        assert_eq!(s["message"], rezzer_pipeline::NO_FETCH_TEXT, "{s}");
+        assert_eq!(text(&result), rezzer_pipeline::NO_FETCH_TEXT);
+        assert_eq!(s["pages"], 0);
+    }
+    // Nothing connected to the listener.
+    let err = listener.accept().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    // A path that only looks like an address further in is a path.
+    let result = call(&client, "rez", json!({ "path": "/no/such/http://x" })).await;
+    let message = structured(&result)["message"].as_str().unwrap().to_string();
+    assert!(message.contains("not found"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn web_address_in_inspect_or_file_is_refused_without_a_request() {
+    let (listener, port) = quiet_listener();
+    let client = connect(config()).await;
+    for scheme in ["http", "https", "HTTPS"] {
+        let address = format!("{scheme}://127.0.0.1:{port}/page.html");
+        for (tool, args) in [
+            ("inspect", json!({ "path": address })),
+            ("inspect", json!({ "path": format!("  {address}") })),
+            ("rez", json!({ "file": address })),
+            ("rez", json!({ "file": format!(" {address}") })),
+        ] {
+            let result = call(&client, tool, args.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{tool} {args}");
+            let s = structured(&result);
+            assert_eq!(s["status"], "failed", "{s}");
+            assert_eq!(s["message"], rezzer_pipeline::NO_FETCH_TEXT, "{s}");
+        }
+    }
+    let err = listener.accept().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    // Both ways: a data: URI and a path that is no address are still read.
+    let result = call(&client, "inspect", json!({ "path": "/no/such/http://x" })).await;
+    let message = structured(&result)["message"].as_str().unwrap().to_string();
+    assert!(message.contains("not found"), "{message}");
+}
+
+/// What the rez description says of HTML pages and the content section.
+const HTML_SECTIONS: &str = "HTML pages come with their page chrome after the main content, \
+    under Outside the main content, and with their forms and entities in later sections; \
+    sections: [\"content\"] leaves out those later sections and keeps the chrome.";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_description_points_to_the_content_section() {
+    let client = connect(config()).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let rez = tools.iter().find(|t| t.name == "rez").unwrap();
+    let description = rez.description.as_deref().unwrap();
+    assert!(description.contains(HTML_SECTIONS), "{description}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_content_section_of_a_page_is_what_the_description_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(
+        dir.path(),
+        "page.html",
+        "<!DOCTYPE html><title>T</title><body><nav><a href=/a>Home</a> \
+         <a href=/b>Blog</a></nav><main><h1>Article</h1><p>The text.</p>\
+         <form action=/s><label>Name <input name=n></label></form></main></body>",
+    );
+    let mut registry = registry();
+    registry.register(Box::new(rezzer_read_html::HtmlReader));
+    let client = connect_to(Pipeline::new(config(), registry)).await;
+    let whole = call(&client, "rez", json!({ "path": path })).await;
+    assert!(text(&whole).contains("## Logic"), "{}", text(&whole));
+    let only = call(
+        &client,
+        "rez",
+        json!({ "path": path, "sections": ["content"] }),
+    )
+    .await;
+    let md = text(&only);
+    // The article, then the chrome under its own heading; no form table.
+    let article = md.find("The text.").expect(md);
+    let chrome = md.find("Outside the main content").expect(md);
+    assert!(article < chrome, "{md}");
+    assert!(md[chrome..].contains("Home"), "{md}");
+    assert!(
+        !md.contains("## Logic") && !md.contains("| Field |"),
+        "{md}"
+    );
+}
+
 /// Markdown long enough for several pages.
 fn long_markdown() -> String {
     let mut markdown = String::from("# Long\n\n");
@@ -422,7 +621,7 @@ async fn rez_declares_an_output_schema() {
     }
     assert_eq!(
         properties["status"]["enum"],
-        json!(["complete", "partial", "failed"])
+        json!(["complete", "partial", "failed", "started"])
     );
 }
 
@@ -1435,7 +1634,13 @@ async fn every_served_method_answers_after_initialize_in_every_version() {
             .map(|t| t["name"].as_str().unwrap())
             .collect();
         names.sort_unstable();
-        assert_eq!(names, ["formats", "inspect", "rez"], "{version}");
+        assert_eq!(
+            names,
+            [
+                "formats", "inspect", "job", "list", "overview", "read", "rez"
+            ],
+            "{version}"
+        );
         for (tool, args) in [
             ("rez", json!({ "path": path })),
             ("inspect", json!({ "path": path })),
@@ -1501,8 +1706,8 @@ async fn methods_of_unadvertised_capabilities_are_method_not_found() {
 
 /// What a client of each protocol version receives for each tool: one text block, a
 /// structured content that is a JSON object (rmcp 3.11.0 omits a non-object one for
-/// versions before 2026-07-28, so an object must pass), and for `rez` an output schema
-/// whose root type is `object`.
+/// versions before 2026-07-28, so an object must pass), and for `rez`, `overview`, `list`
+/// and `read` an output schema whose root type is `object`.
 #[tokio::test(flavor = "multi_thread")]
 async fn tool_results_keep_their_shape_in_every_version() {
     let dir = tempfile::tempdir().unwrap();
@@ -1513,7 +1718,7 @@ async fn tool_results_keep_their_shape_in_every_version() {
         for tool in list["result"]["tools"].as_array().unwrap() {
             let name = tool["name"].as_str().unwrap();
             assert_eq!(tool["inputSchema"]["type"], "object", "{version} {name}");
-            if name == "rez" {
+            if ["rez", "overview", "list", "read"].contains(&name) {
                 assert_eq!(tool["outputSchema"]["type"], "object", "{version} {name}");
             }
         }
@@ -1530,6 +1735,10 @@ async fn tool_results_keep_their_shape_in_every_version() {
                 "rez" => (json!({ "path": path }), Some("status")),
                 "inspect" => (json!({ "path": path }), Some("sha256")),
                 "formats" => (json!({}), Some("formats")),
+                "job" => (json!({}), Some("status")),
+                "overview" => (json!({}), Some("status")),
+                "list" => (json!({}), Some("status")),
+                "read" => (json!({}), Some("status")),
                 _ => (json!({}), None),
             };
             let answer = raw
@@ -1564,5 +1773,389 @@ async fn tool_results_keep_their_shape_in_every_version() {
             failed["result"]["structuredContent"]["status"], "failed",
             "{version}: {failed}"
         );
+    }
+}
+
+// ---- One mail file (path form gets the mail layout) ----
+
+fn mail_registry() -> Registry {
+    let mut registry = registry();
+    registry.register(Box::new(rezzer_read_mail::MailReader));
+    registry
+}
+
+async fn connect_mail() -> RunningService<RoleClient, ()> {
+    connect_to(Pipeline::new(config(), mail_registry())).await
+}
+
+/// A mail from Anne to Bert with one text attachment, built here.
+fn eml() -> String {
+    "From: Anne <anne@example.org>\r\n\
+     To: Bert <bert@example.org>\r\n\
+     Subject: Quarterly notes\r\n\
+     Date: Mon, 07 Dec 2026 09:30:00 +0100\r\n\
+     Message-ID: <task15mcp@example.org>\r\n\
+     MIME-Version: 1.0\r\n\
+     Content-Type: multipart/mixed; boundary=\"b1\"\r\n\
+     \r\n\
+     --b1\r\n\
+     Content-Type: text/plain; charset=utf-8\r\n\
+     \r\n\
+     Hello Bert, the notes are attached.\r\n\
+     --b1\r\n\
+     Content-Type: text/plain; charset=utf-8; name=\"notes.txt\"\r\n\
+     Content-Disposition: attachment; filename=\"notes.txt\"\r\n\
+     \r\n\
+     The attached notes say pineapple.\r\n\
+     --b1--\r\n"
+        .to_string()
+}
+
+fn key_files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_eml_with_output_dir() {
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let path = write(src.path(), "notes.eml", &eml());
+    let result = call(
+        &client,
+        "rez",
+        json!({ "path": path, "output_dir": out.path() }),
+    )
+    .await;
+    let s = structured(&result);
+    assert_ne!(result.is_error, Some(true), "{s}");
+    let mails = key_files(&out.path().join("mail"));
+    assert_eq!(mails.len(), 1, "{mails:?}");
+    assert!(mails[0].ends_with(".md"), "{mails:?}");
+    assert!(
+        text(&result).contains(&format!("mail/{}", mails[0])),
+        "{}",
+        text(&result)
+    );
+    assert_eq!(key_files(&out.path().join("attachment")).len(), 1);
+    assert_eq!(s["status"], "complete", "{s}");
+    let main = s["main_file"].as_str().expect("the mail file is named");
+    assert!(
+        main.ends_with(&format!("mail/{}", mails[0])),
+        "{main} {mails:?}"
+    );
+    assert!(!out.path().join("notes.eml.md").exists());
+    // The layout root is named.
+    assert_eq!(
+        s["output_dir"],
+        out.path().to_string_lossy().as_ref(),
+        "{s}"
+    );
+}
+
+/// An mbox file of two mails: the second is `eml()` with its own Message-ID and body.
+fn mbox_of_two() -> String {
+    let second = eml()
+        .replace("<task15mcp@example.org>", "<task15mcp-2@example.org>")
+        .replace("Hello Bert, the notes", "Hello again, the notes");
+    let mut text = String::new();
+    for m in [eml(), second] {
+        text.push_str("From anne@example.org Mon Dec  7 09:30:00 2026\r\n");
+        text.push_str(&m);
+        text.push_str("\r\n");
+    }
+    text
+}
+
+/// Final wave C (Task 20 review N1): an mbox path with output_dir stays a stateless read, no
+/// job: every mail in `mail/`, no job id, no run folder and no journal. Pins present behaviour.
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_mbox_with_output_dir_stays_stateless() {
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let path = write(src.path(), "box.mbox", &mbox_of_two());
+    let result = call(
+        &client,
+        "rez",
+        json!({ "path": path, "output_dir": out.path() }),
+    )
+    .await;
+    let s = structured(&result);
+    assert_ne!(result.is_error, Some(true), "{s}");
+    assert!(s["job_id"].is_null(), "{s}");
+    assert!(s["address"].is_null(), "{s}");
+    let mails = key_files(&out.path().join("mail"));
+    assert_eq!(mails.len(), 2, "{mails:?}");
+    for m in &mails {
+        assert!(
+            text(&result).contains(&format!("mail/{m}")),
+            "{}",
+            text(&result)
+        );
+    }
+    // Only the mail layout: no run folder, no `.rezzer` state, no overview.
+    assert_eq!(key_files(out.path()), ["attachment", "mail"]);
+}
+
+/// Final wave C (Task 20 review N4): an mbox mailbox without output_dir names the MCP remedy,
+/// output_dir, not the command line, in the text and in the structured message.
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_mbox_without_output_dir_names_output_dir() {
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let path = write(src.path(), "box.mbox", &mbox_of_two());
+    let result = call(&client, "rez", json!({ "path": path })).await;
+    let s = structured(&result);
+    assert_eq!(result.is_error, Some(true), "{s}");
+    let message = s["message"].as_str().expect("a message");
+    for said in [text(&result), message] {
+        assert!(said.contains("is an mbox mailbox with 2 mails"), "{said}");
+        assert!(said.contains("output_dir"), "{said}");
+        assert!(!said.contains("rezzer convert"), "{said}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_eml_without_output_dir_shows_attachment_sections() {
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let path = write(src.path(), "notes.eml", &eml());
+    let result = call(&client, "rez", json!({ "path": path })).await;
+    assert_ne!(result.is_error, Some(true));
+    assert!(
+        text(&result).contains("Attachment: notes.txt"),
+        "{}",
+        text(&result)
+    );
+    assert!(text(&result).contains("pineapple"));
+    let json_result = call(&client, "rez", json!({ "path": path, "format": "json" })).await;
+    assert!(!text(&json_result).contains("pineapple"));
+    assert!(text(&json_result).contains("Hello Bert"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_eml_as_file_says_to_use_path() {
+    let client = connect_mail().await;
+    let out = tempfile::tempdir().unwrap();
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, eml());
+    let file = format!("data:message/rfc822;name=notes.eml;base64,{data}");
+    let result = call(
+        &client,
+        "rez",
+        json!({ "file": file, "output_dir": out.path() }),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    assert!(
+        text(&result)
+            .contains("a mail given as file is not written in the mail layout: give it as path"),
+        "{}",
+        text(&result)
+    );
+    // Read as today: one document in the output folder, no mail layout.
+    assert!(out.path().join("notes.eml.md").exists());
+    assert!(!out.path().join("mail").exists());
+    // The attachment is not written, so no link points to it; a loss says why.
+    let md = std::fs::read_to_string(out.path().join("notes.eml.md")).unwrap();
+    assert!(!md.contains("has_attachment"), "{md}");
+    assert!(!md.contains("attachment/"), "{md}");
+    assert!(md.contains("not read as a document of its own"), "{md}");
+    // Without output_dir the line is not added.
+    let plain = call(&client, "rez", json!({ "file": file })).await;
+    assert!(!text(&plain).contains("give it as path"));
+}
+
+/// RFC 2046's example sent as data with output_dir: its forwarded mail is not written, so the
+/// file links no part (no `[[mail/`, no `[[attachment/`, no `link:`), and a loss counts it.
+/// (Without a reader for parts the plain read derives only the forward.)
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_mail_as_file_links_no_unwritten_forward() {
+    let client = connect_mail().await;
+    let out = tempfile::tempdir().unwrap();
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/mail/eml-rfc2046-multipart-example.eml");
+    let data = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        std::fs::read(corpus).unwrap(),
+    );
+    let file = format!("data:message/rfc822;name=example.eml;base64,{data}");
+    let result = call(
+        &client,
+        "rez",
+        json!({ "file": file, "output_dir": out.path() }),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    let md = std::fs::read_to_string(out.path().join("example.eml.md")).unwrap();
+    for absent in ["[[mail/", "[[attachment/", "link: "] {
+        assert!(!md.contains(absent), "{absent} in {md}");
+    }
+    assert!(
+        md.contains("1 part it holds is not read as a document of its own"),
+        "{md}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_eml_takes_account_addresses() {
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let path = write(src.path(), "notes.eml", &eml());
+    let tags = |out: &Path| {
+        let name = key_files(&out.join("mail")).remove(0);
+        let md = std::fs::read_to_string(out.join("mail").join(name)).unwrap();
+        md.lines()
+            .find(|l| l.starts_with("tags:"))
+            .unwrap()
+            .to_string()
+    };
+    let none = tempfile::tempdir().unwrap();
+    call(
+        &client,
+        "rez",
+        json!({ "path": path, "output_dir": none.path() }),
+    )
+    .await;
+    assert!(!tags(none.path()).contains("\"received\""));
+    let given = tempfile::tempdir().unwrap();
+    call(
+        &client,
+        "rez",
+        json!({ "path": path, "output_dir": given.path(), "account_addresses": ["bert@example.org"] }),
+    )
+    .await;
+    assert!(tags(given.path()).contains("\"received\""));
+    let bad = call(
+        &client,
+        "rez",
+        json!({ "path": path, "account_addresses": "bert@example.org" }),
+    )
+    .await;
+    assert_eq!(bad.is_error, Some(true));
+    assert!(!text(&bad).contains("bert@example.org"), "{}", text(&bad));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_eml_refused_output_folder_is_passed_on() {
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let refused = out.path().join("mail");
+    std::fs::create_dir(&refused).unwrap();
+    let path = write(src.path(), "notes.eml", &eml());
+    let result = call(
+        &client,
+        "rez",
+        json!({ "path": path, "output_dir": refused }),
+    )
+    .await;
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(structured(&result)["status"], "failed");
+    assert!(text(&result).contains("mail"), "{}", text(&result));
+    assert!(!refused.join("mail").exists());
+}
+
+/// A folder holding a Maildir store is a job, as any folder is; its summary counts the mails,
+/// the attachments and the copies, and the job's text names them.
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_maildir_store_starts_a_job() {
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let store = src.path().join("Mail");
+    for sub in ["cur", "new", "tmp", ".Sent/cur", ".Sent/new", ".Sent/tmp"] {
+        std::fs::create_dir_all(store.join(sub)).unwrap();
+    }
+    std::fs::write(store.join("cur/1.host:2,S"), eml()).unwrap();
+    let sent = eml().replace(
+        "Hello Bert, the notes are attached.",
+        "Hello Bert, the notes are attached (sent).",
+    );
+    std::fs::write(store.join(".Sent/cur/2.host:2,S"), sent).unwrap();
+    let result = call(
+        &client,
+        "rez",
+        json!({ "path": store, "output_dir": out.path() }),
+    )
+    .await;
+    let s = structured(&result);
+    assert_ne!(result.is_error, Some(true), "{s}");
+    assert_eq!(s["status"], "started", "{s}");
+    // `mail` is a folder of the output root, so the run folder gets another name.
+    assert!(
+        s["address"]
+            .as_str()
+            .is_some_and(|a| a.starts_with("Mail-")),
+        "{s}"
+    );
+    let id = s["job_id"].as_str().expect("a job id").to_string();
+    let result = call(&client, "job", json!({ "job_id": id, "wait_seconds": 50 })).await;
+    let s = structured(&result);
+    assert_eq!(s["state"], "done", "{s}");
+    assert_eq!(s["summary"]["mails"], 1, "{s}");
+    assert_eq!(s["summary"]["attachments"], 1, "{s}");
+    assert_eq!(s["summary"]["copies"], 1, "{s}");
+    assert!(
+        text(&result).contains("; 1 mail, 1 attachment, 1 copy\n"),
+        "{}",
+        text(&result)
+    );
+    assert_eq!(key_files(&out.path().join("mail")).len(), 1);
+}
+
+/// A mail with a picture sent as an attachment: every `rez` path names the picture in the
+/// structured answer (assets and needs_vision), not only in the Markdown. With output_dir the
+/// picture is named by its written file.
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_mail_with_a_picture_names_it_for_vision_on_every_path() {
+    const GIF: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==";
+    let mail = format!(
+        "From: Anne <anne@example.org>\r\nTo: Bert <bert@example.org>\r\nSubject: Fish\r\n\
+         Date: Mon, 07 Dec 2026 09:30:00 +0100\r\nMessage-ID: <fishmcp@example.org>\r\n\
+         MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n--b1\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\nHere is the fish.\r\n--b1\r\n\
+         Content-Type: image/gif; name=\"fish.gif\"\r\nContent-Transfer-Encoding: base64\r\n\
+         Content-Disposition: attachment; filename=\"fish.gif\"\r\n\r\n{GIF}\r\n--b1--\r\n"
+    );
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let path = write(src.path(), "fish.eml", &mail);
+    // Path and output_dir: the mail layout.
+    let out = tempfile::tempdir().unwrap();
+    let result = call(
+        &client,
+        "rez",
+        json!({ "path": path, "output_dir": out.path() }),
+    )
+    .await;
+    let s = structured(&result);
+    assert_eq!(s["assets"], 1, "{s}");
+    let vision = s["needs_vision"].as_array().expect("a list").clone();
+    assert_eq!(vision.len(), 1, "{s}");
+    let file = vision[0].as_str().unwrap();
+    assert!(
+        file.starts_with("mail/") && file.ends_with(".assets/mail-2.gif"),
+        "{file}"
+    );
+    assert!(out.path().join(file).is_file(), "{file}");
+    // Path without output_dir, and data with and without output_dir.
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &mail);
+    let file = format!("data:message/rfc822;name=fish.eml;base64,{data}");
+    let out = tempfile::tempdir().unwrap();
+    for args in [
+        json!({ "path": path }),
+        json!({ "file": file }),
+        json!({ "file": file, "output_dir": out.path() }),
+    ] {
+        let result = call(&client, "rez", args.clone()).await;
+        let s = structured(&result);
+        assert_eq!(s["assets"], 1, "{args} {s}");
+        assert_eq!(s["needs_vision"], json!(["mail-2"]), "{args} {s}");
     }
 }

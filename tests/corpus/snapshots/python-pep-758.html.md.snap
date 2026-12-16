@@ -1,0 +1,316 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "PEP 758 – Allow except and except* expressions without parentheses | peps.python.org"
+description: "This PEP 1 proposes to allow unparenthesized except and except* blocks in Python’s exception handling syntax only when not using the as clause. Currently, when catching multiple exceptions, parentheses are required around the exception types. This was a..."
+resource: "<corpus>/html/python-pep-758.html"
+tags: ["rezzer", "html"]
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+source_date: <modified>
+temporal_confidence: inferred
+status: stable
+source_sha256: "79b2ce31c5db90ab13bf84c3461cba0e6a0d439f1ade0536705208b2802c06e0"
+source_size: 24798
+file_modified: <modified>
+canonical_url: "https://peps.python.org/pep-0758/"
+format: html
+detected_by: "html doctype"
+encoding: "UTF-8"
+reader: "html/0.1.1"
+completeness: complete
+losses: 7
+language: "en"
+---
+
+# PEP 758 – Allow except and except\* expressions without parentheses \| peps.python.org
+
+## Overview
+
+| Part | Kind | Size | Role | Reads from |
+| --- | --- | --- | --- | --- |
+| Outside the main content | other | 22 paragraphs |  |  |
+
+- Main content: the main region (6,843 characters, 63 paragraphs)
+- Moved after it: 2 runs of other content, 1 navigation region (396 characters)
+- Headings: 13 (h1 1, h2 12)
+- Lists: 5 (2 unordered, 3 numbered)
+- Code blocks: 9 (no language 9)
+- Encoding: UTF-8 (meta)
+- Parser: html, doctype html
+- Site name: Python Enhancement Proposals (PEPs)
+- Canonical address: https://peps.python.org/pep-0758/
+- Links: 40 internal, 9 external
+- Top hosts: github.com 4, discuss.python.org 3, docs.python.org 1, www.python.org 1
+- Feeds: https://peps.python.org/peps.rss (application/rss+xml, "Latest PEPs")
+- Scripts: 6, not run; 1 event handler attribute
+- Custom elements: 2 hold no content in the file (pagefind-searchbox); scripts would build it
+- Form fields: 1 (0 in the main content)
+- Embedded: 5
+- Not read: 7
+
+PEP 758 – Allow except and except\* expressions without parentheses
+
+## PEP 758 – Allow `except` and `except*` expressions without parentheses
+
+- Author: Pablo Galindo Salgado &lt;pablogsal at python.org>, Brett Cannon &lt;brett at python.org>
+- Discussions-To: [Discourse thread](https://discuss.python.org/t/66453)
+- Status: Final (Accepted and implementation complete, or no longer active)
+- Type: Standards Track (Normative PEP with a new feature for Python, implementation change for CPython or interoperability standard for the ecosystem)
+- Created: 30-Sep-2024
+- Python-Version: 3.14
+- Post-History: [02-Oct-2024](https://discuss.python.org/t/66453 "Discourse thread")
+- Resolution: [14-Mar-2025](https://discuss.python.org/t/66453/63)
+
+---
+
+> [!DETAILS]- Table of Contents
+> - [Abstract](#abstract)
+> - [Motivation](#motivation)
+> - [Rationale](#rationale)
+> - [Specification](#specification)
+> - [Backwards Compatibility](#backwards-compatibility)
+> - [Security Implications](#security-implications)
+> - [How to Teach This](#how-to-teach-this)
+> - [Reference Implementation](#reference-implementation)
+> - [Rejected Ideas](#rejected-ideas)
+> - [Deferred Ideas](#deferred-ideas)
+> - [Footnotes](#footnotes)
+> - [Copyright](#copyright)
+
+Important
+
+This PEP is a historical document. The up-to-date, canonical documentation can now be found at [The try statement](https://docs.python.org/3/reference/compound_stmts.html#try "(in Python)").
+
+×
+
+See [PEP 1](../pep-0001/ "PEP 1 – PEP Purpose and Guidelines") for how to propose changes.
+
+### [Abstract](#abstract)
+
+This PEP [\[1\]](#footnotes) proposes to allow unparenthesized `except` and `except*` blocks in Python’s exception handling syntax only when not using the `as` clause. Currently, when catching multiple exceptions, parentheses are required around the exception types. This was a Python 2 remnant. This PEP suggests allowing the omission of these parentheses, simplifying the syntax, making it more consistent with other parts of the syntax that make parentheses optional, and improving readability in certain cases.
+
+### [Motivation](#motivation)
+
+The current syntax for catching multiple exceptions requires parentheses in the `except` expression (equivalently for the `except*` expression). For example:
+
+```
+try:
+    ...
+except (ExceptionA, ExceptionB, ExceptionC):
+    ...
+```
+
+While this syntax is clear and unambiguous, it can be seen as unnecessarily verbose in some cases, especially when catching a large number of exceptions. By allowing the omission of parentheses, we can simplify the syntax:
+
+```
+try:
+    ...
+except ExceptionA, ExceptionB, ExceptionC:
+    ...
+```
+
+This change would bring the syntax more in line with other comma-separated lists in Python, such as function arguments, generator expressions inside of a function call, and tuple literals, where parentheses are optional.
+
+The same change would apply to `except*` expressions. For example:
+
+```
+try:
+    ...
+except* ExceptionA, ExceptionB, ExceptionC:
+    ...
+```
+
+When using the `as` clause to capture the exception instance parentheses must be used as before. Some users have expressed that they would find it confusing not to require parentheses as it would be unclear what exactly is being assigned to the target since in other parts of the language multiple `as` clauses can be used in similar situations (like in imports and context managers). This means that if an `as` clause its being added to the previous example it must be done as:
+
+```
+try:
+    ...
+except (ExceptionA, ExceptionB, ExceptionC) as e:
+    ...
+```
+
+### [Rationale](#rationale)
+
+The decision to allow unparenthesized `except` blocks is based on the following considerations:
+
+1. Simplicity: Removing the requirement for parentheses simplifies the syntax, making it more consistent with other parts of the language.
+2. Readability: In cases where many exceptions are being caught, the removal of parentheses can improve readability by reducing visual clutter.
+3. Consistency: This change makes the `except` clause more consistent with other parts of Python where unambiguous, comma-separated lists don’t require parentheses.
+
+### [Specification](#specification)
+
+The syntax for the except clause will be modified to allow an unparenthesized list of exception types. The grammar will be updated as follows:
+
+```
+except_block:
+    | 'except' expressions ':' block
+    | 'except' expression 'as' NAME ':' block
+    | 'except' ':' block
+
+except_star_block
+    | 'except' '*' expressions ':' block
+    | 'except' '*' expression 'as' NAME ':' block
+```
+
+This allows both the current parenthesized syntax and the new unparenthesized syntax while requiring parentheses when the `as` keyword is used:
+
+```
+try:
+    ...
+except (ExceptionA, ExceptionB):  # Still valid
+    ...
+except ExceptionC, ExceptionD:    # New syntax
+    ...
+except (ExceptionE, ExceptionF) as e: # Parentheses still required
+    ...
+```
+
+The semantics of exception handling remain unchanged. The interpreter will catch any of the listed exceptions, regardless of whether they are parenthesized or not.
+
+### [Backwards Compatibility](#backwards-compatibility)
+
+This change is fully backwards compatible. All existing code using parenthesized `except` and `except*` blocks will continue to work without modification. The new syntax is purely additive and does not break any existing code.
+
+It’s worth noting that in Python 2 the unparenthesized syntax was allowed with two elements, but had different semantics, in which the first element of the list was used as the exception type and the second element as the capture variable. This change does not reintroduce the Python 2 semantics, and the unparenthesized syntax will behave identically to the parenthesized version.
+
+### [Security Implications](#security-implications)
+
+There are no known security implications for this change. The semantics of exception handling remain the same, and this is purely a syntactic change.
+
+### [How to Teach This](#how-to-teach-this)
+
+For new Python users, the unparenthesized syntax can be taught as the standard way to catch multiple exceptions:
+
+```
+try:
+    risky_operation()
+except ValueError, TypeError, OSError:
+    handle_errors()
+```
+
+For experienced users, it can be introduced as a new, optional syntax that can be used interchangeably with the parenthesized version. Documentation should note that both forms are equivalent:
+
+```
+# These are equivalent:
+except (ValueError, TypeError):
+    ...
+
+except ValueError, TypeError:
+    ...
+```
+
+It should be emphasized that this is purely a syntactic change and does not affect the behaviour of exception handling.
+
+### [Reference Implementation](#reference-implementation)
+
+A proof-of-concept implementation is available at [https://github.com/pablogsal/cpython/commits/notuples/](https://github.com/pablogsal/cpython/commits/notuples/). This implementation modifies the Python parser to accept the new syntax and ensures that it behaves identically to the parenthesized version.
+
+### [Rejected Ideas](#rejected-ideas)
+
+1. Allowing mixed parenthesized and unparenthesized syntax:
+
+   ```
+   try:
+       ...
+   except (ValueError, TypeError), OSError:
+      ...
+   ```
+
+   This was rejected due to the potential for confusion and to maintain a clear distinction between the two styles.
+
+### [Deferred Ideas](#deferred-ideas)
+
+1. Allowing unparenthesized expressions when the `as` keyword is used. The reason we have decided to defer this particular form given that there isn’t clear consensus either way and there are reasonable arguments for both positions, the safest approach is keeping the parentheses requirement since it can be removed later if users find the disconnect too acute, while taking it out and users deciding it was a bad idea doesn’t make it easy to put back.
+
+### [Footnotes](#footnotes)
+
+> [!NOTE] Sidebar
+> > [!NOTE] Sidebar
+> > \[[1](#abstract)\]
+> >
+> > Originally named “Parenthetically Speaking, We Don’t Need ‘Em”
+
+### [Copyright](#copyright)
+
+This document is placed in the public domain or under the CC0-1.0-Universal license, whichever is more permissive.
+
+## Outside the main content
+
+### Other content outside the main region
+
+Before the main content
+
+#### Python Enhancement Proposals
+
+- [Python](https://www.python.org/ "The Python Programming Language") »
+- [PEP Index](../ "Python Enhancement Proposals (PEPs)") »
+- PEP 758
+
+Toggle light / dark / auto colour theme
+
+### Navigation
+
+After the main content
+
+#### Contents
+
+- [Abstract](#abstract)
+- [Motivation](#motivation)
+- [Rationale](#rationale)
+- [Specification](#specification)
+- [Backwards Compatibility](#backwards-compatibility)
+- [Security Implications](#security-implications)
+- [How to Teach This](#how-to-teach-this)
+- [Reference Implementation](#reference-implementation)
+- [Rejected Ideas](#rejected-ideas)
+- [Deferred Ideas](#deferred-ideas)
+- [Footnotes](#footnotes)
+- [Copyright](#copyright)
+
+[Page Source (GitHub)](https://github.com/python/peps/blob/main/peps/pep-0758.rst?plain=1)
+
+### Other content outside the main region
+
+After the main content
+
+Source: [https://github.com/python/peps/blob/main/peps/pep-0758.rst](https://github.com/python/peps/blob/main/peps/pep-0758.rst)
+
+Last modified: [2025-11-07 04:32:09 UTC](https://github.com/python/peps/commits/main/peps/pep-0758.rst)
+
+## Logic
+
+### Form
+
+| Field | Type | Role | Value | Format | Rule | Reads | Flags |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| colour-scheme-cycler | button |  | Toggle light / dark / auto colour theme |  |  |  |  |
+
+## Embedded
+
+| Kind | Name | Detail | Target |
+| --- | --- | --- | --- |
+| local-resource | local style sheet 1 | /pagefind/pagefind-component-ui.css | `/pagefind/pagefind-component-ui.css` |
+| local-resource | local style sheet 2 | ../\_static/style.css | `../_static/style.css` |
+| local-resource | local style sheet 3 | ../\_static/mq.css | `../_static/mq.css` |
+| local-resource | local style sheet 4 | ../\_static/pygments.css | `../_static/pygments.css` |
+| local-resource | local style sheet 5 | ../\_static/pygments_dark.css | `../_static/pygments_dark.css` |
+| script | script 1 | 111 bytes inline |  |
+| script | ../\_static/colour_scheme.js | local | `../_static/colour_scheme.js` |
+| script | ../\_static/wrap_tables.js | local | `../_static/wrap_tables.js` |
+| script | ../\_static/sticky_banner.js | local | `../_static/sticky_banner.js` |
+| script | https://analytics.python.org/js/script.outbound-links.js | remote | `https://analytics.python.org/js/script.outbound-links.js` |
+| script | /pagefind/pagefind-component-ui.js | type module, local | `/pagefind/pagefind-component-ui.js` |
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| body | 1 hidden part of the page was left out; its text: "Following system colour scheme Selected dark colour scheme Selected light colour..." | unsupported | info |
+| style sheets | 5 style sheets (4 at addresses relative to the page, 1 at an address from the root of the site or disk the page came from, starting with "/") were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
+| body | the page has 6 scripts; content they build when the page is shown is not here; 1 event handler attribute (onclick, onload and the like) is not run | not implemented | info |
+| body | 2 custom elements hold no content in the file (pagefind-searchbox); scripts would build it | not implemented | info |
+| pictures | 3 references to shapes outside the picture, to pictures at other addresses or to data: addresses were left out of the SVG pictures; what they show is missing there | not implemented | info |
+| pictures | 6 parts of the SVG pictures that Rezzer does not write into a picture file (style sheets, style and class attributes, url() values naming other files, unknown elements and attributes) were left out; the drawing may look different | not implemented | info |
+| pictures | 3 inline SVG pictures draw nothing the page holds (they are empty, or hold only references to shapes outside them); no asset was made, their alt text and drawn text are kept | not implemented | info |

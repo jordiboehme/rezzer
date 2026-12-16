@@ -1,0 +1,799 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "assets": [
+    {
+      "id": "pic1",
+      "mime": "image/svg+xml",
+      "needs_vision": false,
+      "sha256": "a4067a96cfc3e0c1e5f437a9e079c6df31ff685bd24b85a5e540529ff794d281"
+    },
+    {
+      "alt": "The Standard Ebooks logo.",
+      "id": "pic2",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "83dec1eba3a239d0025cbd139625bb9621ce600e4d78d241dfaa543c0fdb5604"
+    }
+  ],
+  "body": [
+    {
+      "inlines": [
+        {
+          "anchor": "id:titlepage",
+          "type": "anchor_mark"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:on-liberty",
+      "inlines": [
+        {
+          "text": "On Liberty",
+          "type": "text"
+        }
+      ],
+      "level": 1,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "text": "By ",
+          "type": "text"
+        },
+        {
+          "strong": true,
+          "text": "John Stuart Mill",
+          "type": "text"
+        },
+        {
+          "text": ".",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "asset": "pic1",
+      "type": "media"
+    },
+    {
+      "anchor": "h:table-of-contents",
+      "inlines": [
+        {
+          "text": "Table of Contents",
+          "type": "text"
+        }
+      ],
+      "level": 2,
+      "type": "heading"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Titlepage",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#on-liberty",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Imprint",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#imprint",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Introduction",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#introduction",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "items": [
+              [
+                {
+                  "inlines": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "I",
+                          "type": "text"
+                        }
+                      ],
+                      "internal": true,
+                      "target": "#i",
+                      "type": "link"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              [
+                {
+                  "inlines": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "II",
+                          "type": "text"
+                        }
+                      ],
+                      "internal": true,
+                      "target": "#ii",
+                      "type": "link"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              [
+                {
+                  "inlines": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "III",
+                          "type": "text"
+                        }
+                      ],
+                      "internal": true,
+                      "target": "#iii",
+                      "type": "link"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ]
+            ],
+            "ordered": true,
+            "type": "list"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "text": "Dedication",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "text": "Epigraph",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "On Liberty",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#on-liberty-1",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "items": [
+              [
+                {
+                  "inlines": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "I: Introductory",
+                          "type": "text"
+                        }
+                      ],
+                      "internal": true,
+                      "target": "#i-1",
+                      "type": "link"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              [
+                {
+                  "inlines": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "II: Of the Liberty of Thought and Discussion",
+                          "type": "text"
+                        }
+                      ],
+                      "internal": true,
+                      "target": "#ii-1",
+                      "type": "link"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              [
+                {
+                  "inlines": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "III: Of Individuality, as One of the Elements of Well-Being",
+                          "type": "text"
+                        }
+                      ],
+                      "internal": true,
+                      "target": "#iii-1",
+                      "type": "link"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              [
+                {
+                  "inlines": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "IV: Of the Limits to the Authority of Society Over the Individual",
+                          "type": "text"
+                        }
+                      ],
+                      "internal": true,
+                      "target": "#iv",
+                      "type": "link"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              [
+                {
+                  "inlines": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "V: Applications",
+                          "type": "text"
+                        }
+                      ],
+                      "internal": true,
+                      "target": "#v",
+                      "type": "link"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ]
+            ],
+            "ordered": true,
+            "type": "list"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Endnotes",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#endnotes",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Colophon",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#colophon",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Uncopyright",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#uncopyright",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ]
+      ],
+      "ordered": true,
+      "type": "list"
+    },
+    {
+      "inlines": [
+        {
+          "anchor": "id:imprint",
+          "type": "anchor_mark"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:imprint",
+      "inlines": [
+        {
+          "text": "Imprint",
+          "type": "text"
+        }
+      ],
+      "level": 2,
+      "type": "heading"
+    },
+    {
+      "asset": "pic2",
+      "type": "media"
+    },
+    {
+      "inlines": [
+        {
+          "text": "This ebook is the product of many hours of hard work by volunteers for ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Standard Ebooks",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "https://standardebooks.org/",
+          "type": "link"
+        },
+        {
+          "text": ", and builds on the hard work of other literature lovers made possible by the public domain.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "This particular ebook is based on a transcription from ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Project Gutenberg",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "https://www.gutenberg.org/ebooks/34901",
+          "type": "link"
+        },
+        {
+          "text": " and on digital scans from ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Google Books",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "https://books.google.com/books?id=uWAJAAAAQAAJ",
+          "type": "link"
+        },
+        {
+          "text": ".",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "The source text and artwork in this ebook are believed to be in the United States public domain; that is, they are believed to be free of copyright restrictions in the United States. They may still be copyrighted in other countries, so users located outside of the United States must check their local laws before using this ebook. The creators of, and contributors to, this ebook dedicate their contributions to the worldwide public domain via the terms in the ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "CC0 1.0 Universal Public Domain Dedication",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "https://creativecommons.org/publicdomain/zero/1.0/",
+          "type": "link"
+        },
+        {
+          "text": ". For full license information, see the ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Uncopyright",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "uncopyright",
+          "type": "link"
+        },
+        {
+          "text": " at the end of this ebook.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    "<187 more items>"
+  ],
+  "facets": {
+    "page": {
+      "canonical": "https://standardebooks.org/ebooks/john-stuart-mill/on-liberty/text/single-page",
+      "declared_encoding": "utf-8",
+      "doctype": "html",
+      "encoding_from": "xml-declaration",
+      "landmarks": [
+        {
+          "anchor": "chrome:outside",
+          "characters": 28,
+          "kind": "outside",
+          "moved": true,
+          "section": "h:outside-the-main-content"
+        },
+        {
+          "anchor": "chrome:1",
+          "characters": 28,
+          "kind": "header",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:banner"
+        },
+        {
+          "characters": 309421,
+          "kind": "main"
+        }
+      ],
+      "link_list": [
+        {
+          "href": "/",
+          "target": "/",
+          "text": "Standard Ebooks"
+        },
+        {
+          "href": "/ebooks/john-stuart-mill/on-liberty",
+          "target": "/ebooks/john-stuart-mill/on-liberty",
+          "text": "Back to ebook"
+        },
+        {
+          "anchor": "h:on-liberty",
+          "href": "#titlepage",
+          "target": "#titlepage",
+          "text": "Titlepage"
+        },
+        {
+          "anchor": "h:imprint",
+          "href": "#imprint",
+          "target": "#imprint",
+          "text": "Imprint"
+        },
+        {
+          "anchor": "h:introduction",
+          "href": "#introduction",
+          "target": "#introduction",
+          "text": "Introduction"
+        },
+        {
+          "anchor": "h:i",
+          "href": "#introduction-chapter-1",
+          "target": "#introduction-chapter-1",
+          "text": "I"
+        },
+        {
+          "anchor": "h:ii",
+          "href": "#introduction-chapter-2",
+          "target": "#introduction-chapter-2",
+          "text": "II"
+        },
+        {
+          "anchor": "h:iii",
+          "href": "#introduction-chapter-3",
+          "target": "#introduction-chapter-3",
+          "text": "III"
+        },
+        {
+          "href": "#dedication",
+          "target": "#dedication",
+          "text": "Dedication"
+        },
+        {
+          "href": "#epigraph",
+          "target": "#epigraph",
+          "text": "Epigraph"
+        },
+        {
+          "anchor": "h:on-liberty-1",
+          "href": "#halftitlepage",
+          "target": "#halftitlepage",
+          "text": "On Liberty"
+        },
+        {
+          "anchor": "h:i-1",
+          "href": "#chapter-1",
+          "target": "#chapter-1",
+          "text": "I: Introductory"
+        },
+        "<24 more items>"
+      ],
+      "link_stats": {
+        "by_scheme": [
+          [
+            "https",
+            16
+          ]
+        ],
+        "external": 16,
+        "internal": 20,
+        "top_hosts": [
+          [
+            "standardebooks.org",
+            5
+          ],
+          [
+            "books.google.com",
+            2
+          ],
+          [
+            "creativecommons.org",
+            2
+          ],
+          [
+            "en.wikipedia.org",
+            2
+          ],
+          [
+            "www.gutenberg.org",
+            2
+          ],
+          [
+            "alexcabal.com",
+            1
+          ],
+          [
+            "www.pgdp.net",
+            1
+          ],
+          [
+            "www.theleagueofmoveabletype.com",
+            1
+          ]
+        ]
+      },
+      "links": [
+        {
+          "href": "https://standardebooks.org/ebooks/john-stuart-mill/on-liberty/text/single-page",
+          "rel": "canonical"
+        }
+      ],
+      "meta": [
+        [
+          "viewport",
+          "width=device-width, initial-scale=1"
+        ]
+      ],
+      "parser": "xml",
+      "pictures": [
+        {
+          "decorative": [
+            "alt"
+          ],
+          "kind": "data",
+          "target": "data:image/svg+xml;4658 bytes"
+        },
+        {
+          "alt": "The Standard Ebooks logo.",
+          "kind": "data",
+          "target": "data:image/svg+xml;20401 bytes"
+        },
+        {
+          "alt": "The Standard Ebooks logo.",
+          "kind": "data",
+          "target": "data:image/svg+xml;20401 bytes"
+        }
+      ],
+      "title": "On Liberty"
+    }
+  },
+  "losses": [
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "1 hiding rule of the page's style sheets was not applied (selectors or conditions Rezzer does not read, or rules that would hide the whole page); content it may hide is kept",
+      "why": "uncertain"
+    },
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "2 rules of the page's style sheets position elements (absolute or fixed); they are read in document order",
+      "why": "uncertain"
+    },
+    {
+      "location": "picture 1",
+      "severity": "info",
+      "what": "pictures of a kind not scanned for codes: 2 SVG pictures (pictures 1, 2); only PNG and JPEG pictures are read for barcodes and QR codes",
+      "why": "unsupported"
+    },
+    {
+      "location": "pictures",
+      "severity": "info",
+      "what": "2 parts of the SVG pictures that Rezzer does not write into a picture file (style sheets, style and class attributes, url() values naming other files, unknown elements and attributes) were left out; the drawing may look different",
+      "why": "not_implemented"
+    },
+    {
+      "location": "links",
+      "severity": "info",
+      "what": "2 in-page links point at places whose section has no heading of its own; their text is kept",
+      "why": "uncertain"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Main content",
+        "the main region (309,421 characters, 206 paragraphs)"
+      ],
+      [
+        "Moved after it",
+        "1 header (28 characters)"
+      ],
+      [
+        "Headings",
+        "16 (h1 1, h2 12, h3 3)"
+      ],
+      [
+        "Lists",
+        "3 numbered"
+      ],
+      [
+        "Encoding",
+        "UTF-8 (xml-declaration)"
+      ],
+      [
+        "Parser",
+        "xml, doctype html"
+      ],
+      [
+        "Canonical address",
+        "https://standardebooks.org/ebooks/john-stuart-mill/on-liberty/text/single-page"
+      ],
+      [
+        "Links",
+        "20 internal, 16 external"
+      ],
+      [
+        "Top hosts",
+        "standardebooks.org 5, books.google.com 2, creativecommons.org 2, en.wikipedia.org 2, www.gutenberg.org 2, alexcabal.com 1, www.pgdp.net 1, www.theleagueofmoveabletype.com 1"
+      ],
+      [
+        "Pictures",
+        "3 (3 inline), 2 distinct; 2 carried, 1 needs vision; 1 decorative"
+      ],
+      [
+        "Not read",
+        "2"
+      ]
+    ],
+    "parts": [
+      {
+        "id": "h:outside-the-main-content",
+        "kind": "other",
+        "name": "Outside the main content",
+        "size": "3 paragraphs"
+      }
+    ]
+  },
+  "properties": {
+    "language": "en-GB",
+    "title": "On Liberty"
+  },
+  "source": {
+    "detection": {
+      "confidence": "certain",
+      "evidence": "html doctype"
+    },
+    "encoding": "UTF-8",
+    "format": "html",
+    "modified": "<modified>",
+    "name": "standardebooks-on-liberty.html",
+    "path": "<corpus>/html/standardebooks-on-liberty.html",
+    "reader": {
+      "id": "html",
+      "version": "0.1.1"
+    },
+    "sha256": "c41bdfa5e8e4d9640e8fbadc74aa38333c6ebe2340c48effbd60d55d22896569",
+    "size": 394502
+  }
+}

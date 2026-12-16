@@ -2,16 +2,27 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The `rezzer` command line: `read` (alias `rez`), `inspect`, `formats` and `mcp`.
+//! The `rezzer` command line: `read` (alias `rez`), `convert`, `overview`, `list`, `inspect`, `formats` and `mcp`.
+//!
+//! `convert` turns a folder, a ZIP archive or an mbox file into a collection in an output
+//! folder: one Markdown file per source file (per mail for a mailbox), an overview per folder
+//! and a journal. It shows how far it
+//! is on stderr and prints one summary line on stdout at the end. Ctrl-C stops it after the
+//! files in work; the same command then goes on where it stopped. A second Ctrl-C ends it at
+//! once, which is safe too: the journal and the temporary files keep the output whole.
 //!
 //! Exit codes: 0 complete, 2 partial, 1 failed or any error (usage errors too, so 2 always
-//! means a partial read). Errors go to stderr as one line `rezzer: <message>`.
+//! means a partial result). For `convert`, 2 means a file was read only in part or not at
+//! all, and 1 also means the run was stopped. Errors go to stderr as one line
+//! `rezzer: <message>`.
 
 #![forbid(unsafe_code)]
 
+mod convert;
 mod derez;
 mod formats;
 mod inspect;
+mod nav;
 mod read;
 
 use std::io::Write;
@@ -51,6 +62,15 @@ enum Command {
     /// Read a file and print it as Markdown.
     #[command(alias = "rez")]
     Read(ReadArgs),
+    /// Convert a folder, a ZIP archive or an mbox file into a collection of Markdown files
+    /// with overviews. Stop it with Ctrl-C and run the same command again to resume.
+    Convert(ConvertArgs),
+    /// Show the overview of a converted collection: its runs, or one folder or file in it.
+    /// Works while a run is still going or was stopped.
+    Overview(NavArgs),
+    /// List the children of a converted collection or of a folder in it, with their
+    /// addresses.
+    List(NavArgs),
     /// Show the detected format of a file, its size and hash, without reading it.
     Inspect {
         /// The file to inspect.
@@ -75,11 +95,37 @@ struct DerezArgs {
 }
 
 #[derive(Debug, Args)]
+struct NavArgs {
+    /// The output folder of `rezzer convert`.
+    dir: PathBuf,
+    /// An address from a list, for example docs/sub. Without one: the runs in the folder.
+    address: Option<String>,
+    /// The page to show (1-based).
+    #[arg(long, value_name = "N", default_value_t = 1, value_parser = page_number)]
+    page: usize,
+}
+
+/// A `--page` value of a navigation command: a whole number from 1 on.
+fn page_number(text: &str) -> Result<usize, String> {
+    match text.trim().parse::<usize>() {
+        Ok(n) if n >= 1 => Ok(n),
+        _ => Err(format!("{text:?} is not a page number: pages start at 1")),
+    }
+}
+
+#[derive(Debug, Args)]
 struct ReadArgs {
-    /// The file to read.
+    /// The file to read. With a second argument, the output folder of `rezzer convert`:
+    /// `rezzer read <DIR> <ADDRESS> [--page N]` then prints the converted file at ADDRESS,
+    /// and takes no other option.
     path: PathBuf,
+    /// An address from `rezzer list`. Needs the output folder of `rezzer convert` as the
+    /// first argument.
+    address: Option<String>,
     // The angle brackets are help text for clap, not HTML.
     #[allow(rustdoc::invalid_html_tags)]
+    /// A mail file (.eml, .emlx, mbox) is written as mail/<key>.md and attachment/<key>.md in
+    /// <DIR>, and the answer lists the mail files. --json does not apply to it.
     /// Write <DIR>/<file name>.md (and <file name>.json with --json) instead of printing,
     /// for example budget.xlsx.md. Some names get a short hash added. A document over the
     /// part size is written as <file name>.md plus parts in a folder next to it,
@@ -103,7 +149,8 @@ struct ReadArgs {
     /// Read the password of an encrypted file from the first line of stdin. Needs a file path.
     #[arg(long)]
     password_stdin: bool,
-    /// Print the document model as JSON instead of Markdown.
+    /// Print the document model as JSON instead of Markdown. For a mail file it is the mail
+    /// alone, without its attachments.
     #[arg(long)]
     json: bool,
     /// Print only this page (1-based); the page count goes to stderr.
@@ -136,6 +183,104 @@ struct ReadArgs {
     /// for more sheets. It changes only the Markdown: --json prints all sheets.
     #[arg(long = "sheet", value_name = "SELECTOR")]
     sheets: Vec<String>,
+    /// An address of your own mailbox, to tell sent mail from received mail. Give it more than
+    /// once for more addresses. Used for a mail file (.eml, .emlx, mbox); with it the config
+    /// key mail.account_addresses is not used.
+    #[arg(long = "account-address", value_name = "ADDR")]
+    account_addresses: Vec<Address>,
+}
+
+#[derive(Debug, Args)]
+#[command(
+    after_help = "Exit codes: 0 when every file was read in full, 2 when a file was read \
+only in part or not at all, 1 when the run failed or was stopped. Ctrl-C stops the run after \
+the files in work. Run the same command again to resume. A second Ctrl-C stops at once. The \
+output stays whole either way."
+)]
+struct ConvertArgs {
+    // The angle brackets are help text for clap, not HTML.
+    #[allow(rustdoc::invalid_html_tags)]
+    /// The folder, ZIP archive or mbox file to convert. A folder may hold mail: a Maildir or
+    /// Apple Mail store and mbox files are read as mailboxes, one Markdown file per mail in
+    /// <DIR>/mail and per attachment in <DIR>/attachment.
+    source: PathBuf,
+    // The angle brackets are help text for clap, not HTML.
+    #[allow(rustdoc::invalid_html_tags)]
+    /// The output folder. The collection goes into a folder in it named after the source,
+    /// for example <DIR>/docs for the folder docs. Its run state is in <DIR>/docs/.rezzer. A
+    /// second run with the same source and output reads only new and changed files.
+    #[arg(short = 'o', long = "output-dir", value_name = "DIR")]
+    output_dir: PathBuf,
+    /// How many files are read at once. Default: one less than the number of CPU threads,
+    /// at least 1. At most 256.
+    #[arg(long, value_name = "N", value_parser = jobs)]
+    jobs: Option<usize>,
+    /// Show no progress on stderr. Errors and the summary on stdout are still shown.
+    #[arg(long)]
+    quiet: bool,
+    /// Also convert files and folders whose name starts with a dot. Without it they are
+    /// listed as not read.
+    #[arg(long)]
+    include_hidden: bool,
+    /// Largest part in tokens. A larger document is written as a main document plus parts
+    /// in a folder next to it. 0 writes one file. Default 10000.
+    #[arg(long, value_name = "TOKENS", value_parser = part_size)]
+    part_size: Option<usize>,
+    /// How sheet tables are written: table (Markdown tables) or records (one list item per
+    /// row with the column header of each value). Default from the config file, else table.
+    #[arg(long, value_name = "table|records")]
+    table_style: Option<TableStyle>,
+    /// Which notes the Markdown shows: full, brief or none. Default from the config file,
+    /// else brief. See rezzer read --help.
+    #[arg(long, value_name = "full|brief|none")]
+    notes: Option<NoteLevel>,
+    /// An address of your own mailbox, to tell sent mail from received mail. Give it more than
+    /// once for more addresses. With it the config key mail.account_addresses is not used.
+    #[arg(long = "account-address", value_name = "ADDR")]
+    account_addresses: Vec<Address>,
+}
+
+/// One `--account-address` value. Its Debug never shows the address, so no log line or panic
+/// message that prints the arguments can leak it.
+#[derive(Clone)]
+struct Address(String);
+
+impl std::str::FromStr for Address {
+    type Err = std::convert::Infallible;
+
+    fn from_str(text: &str) -> Result<Address, Self::Err> {
+        Ok(Address(text.to_string()))
+    }
+}
+
+impl std::fmt::Debug for Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<address>")
+    }
+}
+
+/// The `--account-address` values as a request field: `None` without a flag (the config
+/// decides), else the list given.
+fn account_addresses(given: &[Address]) -> Option<Vec<String>> {
+    (!given.is_empty()).then(|| given.iter().map(|a| a.0.clone()).collect())
+}
+
+/// The most workers `--jobs` takes. Each worker is a thread and may hold an archive member
+/// of up to 64 MiB in memory (see the rezzer-collection crate docs), so a typo like
+/// `--jobs 10000` would ask for hundreds of GiB. 256 is more than the threads of any machine
+/// Rezzer runs on today.
+const MAX_JOBS: usize = 256;
+
+/// A `--jobs` value: a whole number from 1 to [`MAX_JOBS`].
+fn jobs(text: &str) -> Result<usize, String> {
+    let n: usize = text
+        .trim()
+        .parse()
+        .map_err(|_| format!("{text:?} is not a whole number"))?;
+    if !(1..=MAX_JOBS).contains(&n) {
+        return Err(format!("give a number from 1 to {MAX_JOBS}"));
+    }
+    Ok(n)
 }
 
 /// A `--part-size` value: a whole number, 0 or at least 2500.
@@ -225,9 +370,21 @@ fn run(cli: Cli, registry: Registry, after_read: fn(&std::path::Path)) -> Result
             if args.no_cache {
                 config.cache = false;
             }
+            if let Some(address) = &args.address {
+                return read::navigate(&config, &args, address).map(|()| ExitCode::SUCCESS);
+            }
             let code = read::run(config, registry, &args)?;
             after_read(&args.path);
             Ok(code)
+        }
+        Command::Convert(args) => convert::run(load_config()?, registry, &args),
+        Command::Overview(args) => {
+            let config = load_config()?;
+            nav::overview(&config, &args.dir, args.address.as_deref(), args.page)
+        }
+        Command::List(args) => {
+            let config = load_config()?;
+            nav::list(&config, &args.dir, args.address.as_deref(), args.page)
         }
         Command::Inspect { path } => inspect::run(load_config()?, registry, &path),
         Command::Formats => formats::run(&registry),
@@ -298,16 +455,62 @@ mod tests {
         assert!(before.contains(&"read".to_string()), "{before:?}");
         assert_eq!(suggested(&hide_suggestion(e)), ["read"]);
 
+        // `dere` is also close to the visible `overview`: that tip stays, `derez` goes. The
+        // control is `overveiw`, for which clap itself suggests only `overview` (no
+        // `hide_suggestion` involved), so the comparison does not depend on the function it
+        // tests.
         let e = Cli::try_parse_from(["rezzer", "dere"]).unwrap_err();
-        assert_eq!(suggested(&e), ["derez"]);
+        let before = suggested(&e);
+        assert!(before.contains(&"derez".to_string()), "{before:?}");
         let e = hide_suggestion(e);
         assert_eq!(e.kind(), ErrorKind::InvalidSubcommand);
-        assert!(suggested(&e).is_empty());
-        let zzzz = Cli::try_parse_from(["rezzer", "zzzz"]).unwrap_err();
+        assert_eq!(suggested(&e), ["overview"]);
+        let control = Cli::try_parse_from(["rezzer", "overveiw"]).unwrap_err();
+        assert_eq!(suggested(&control), ["overview"]);
         assert_eq!(
-            e.render().to_string().replace("dere", "zzzz"),
-            zzzz.render().to_string()
+            e.render().to_string().replace("dere", "overveiw"),
+            control.render().to_string()
         );
+
+        // `deres` is close to `derez` only: clap suggests exactly that, and after the strip
+        // the error must read as the one for a word of the same length that resembles nothing.
+        let e = Cli::try_parse_from(["rezzer", "deres"]).unwrap_err();
+        assert_eq!(suggested(&e), ["derez"]);
+        let e = hide_suggestion(e);
+        assert!(suggested(&e).is_empty());
+        let none = Cli::try_parse_from(["rezzer", "zzzzz"]).unwrap_err();
+        assert!(suggested(&none).is_empty());
+        assert_eq!(
+            e.render().to_string().replace("deres", "zzzzz"),
+            none.render().to_string()
+        );
+    }
+
+    #[test]
+    fn debug_of_the_args_shows_no_account_address() {
+        for args in [
+            vec![
+                "rezzer",
+                "read",
+                "m.eml",
+                "--account-address",
+                "secret.person@example.org",
+            ],
+            vec![
+                "rezzer",
+                "convert",
+                "dir",
+                "-o",
+                "out",
+                "--account-address",
+                "secret.person@example.org",
+            ],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            let shown = format!("{cli:?}");
+            assert!(!shown.contains("secret"), "{shown}");
+            assert!(shown.contains("account_addresses"), "{shown}");
+        }
     }
 
     #[test]

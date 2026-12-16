@@ -1,0 +1,39 @@
+---
+source: crates/rezzer-render/tests/render.rs
+expression: logic
+---
+
+### Form
+
+| Field | Type | Role | Value | Format | Rule | Reads | Flags |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| q | text | input |  |  |  |  |  |
+
+### Entities
+
+| Type | Name | Source | Properties |
+| --- | --- | --- | --- |
+| Article, NewsArticle | Hallo (de) | json-ld | datePublished=2020-01-01 (Date)<br>author=→ Person: Jo \*Doe\*...<br>description=a \| b c (de, rdf:HTML)<br>articleBody=# Start of the...<br>url=https://example.org/a<br>wordCount=120<br>and 5 more |
+| Person | Jo \*Doe\*... | microdata | url=https://example.org/jo |
+|  |  | microdata |  |
+
+### Graph: entities
+
+Kind entity, 3 nodes, 1 edge.
+```mermaid
+flowchart LR
+    n_e1["Article, NewsArticle: Hallo"]
+    n_e2["Person: Jo *Doe*"]
+    n_e3["entity"]
+    n_e1 -->|"author"| n_e2
+```
+
+1 JSON-LD block is not valid JSON; it is kept as written:
+
+`````text
+{"a": "x
+```
+# Heading
+</script><!-- c --><b>LIVE</b>
+````
+`````

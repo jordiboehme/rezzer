@@ -1,0 +1,50 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "Signed notes"
+description: "Mail from mary@example.net to 1 recipient, 2025-12-02T10:00:00+00:00"
+resource: "mid:smime-signed@example.net"
+tags: ["rezzer", "mail", "eml"]
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "58511d10dd8c7a30aee21c0c459696a3fe75aa8d2160d66978346f887f311048"
+source_size: 704
+format: eml
+detected_by: "mail header block with From, Date, Subject"
+reader: "mail/0.1.1"
+completeness: complete
+losses: 1
+mail_id: "smime-signed@example.net"
+mail_key: "62162830bff736ccdbc2d886"
+mail_thread: "62162830bff736ccdbc2d886"
+mail_date: "2025-12-02T10:00:00+00:00"
+mail_from: ["Mary Smith <mary@example.net>"]
+mail_to: ["John Doe <jdoe@machine.example>"]
+---
+
+# Signed notes
+
+## Overview
+
+- Not read: 1
+
+| Field | Value |
+| --- | --- |
+| From | Mary Smith &lt;mary@example.net> |
+| To | John Doe &lt;jdoe@machine.example> |
+| Date | 2025-12-02T10:00:00+00:00 |
+| Subject | Signed notes |
+
+The notes are signed.
+
+| Part | Type | Name | Size | Role |
+| --- | --- | --- | --- | --- |
+| 2 | application/pkcs7-signature | smime.p7s | 59 | signature |
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| body | the note before the first part (for mail programs without MIME) was not read | unsupported | info |

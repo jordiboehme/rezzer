@@ -1,0 +1,98 @@
+[
+  {
+    "input": "<html>hello<br/>world<br/></html>",
+    "expected": "hello\nworld\n"
+  },
+  {
+    "input": "<html>using &lt;><br/></html>",
+    "expected": "using <>\n"
+  },
+  {
+    "input": "test <not br/>tag<br />",
+    "expected": "test tag\n"
+  },
+  {
+    "input": "<>< ><tag\n/>>hello    world< br \n />",
+    "expected": ">hello world\n"
+  },
+  {
+    "input": "<head><title>ignore head</title><not head>xyz</not head></head><h1>&lt;body&gt;</h1>",
+    "expected": "<body>"
+  },
+  {
+    "input": "<p>what is &heartsuit;?</p><p>&#x000DF;&Abreve;&#914;&gamma; don&apos;t hurt me.</p>",
+    "expected": "what is ♥?\nßĂΒγ don't hurt me.\n"
+  },
+  {
+    "input": "<!--[if mso]><style type=\"text/css\">body, table, td, a, p, span, ul, li {font-family: Arial, sans-serif!important;}</style><![endif]-->this is <!-- <> < < < < ignore  > -> here -->the actual<!--> text",
+    "expected": "this is the actual text"
+  },
+  {
+    "input": "   < p >  hello < / p > < p > world < / p >   !!! < br > ",
+    "expected": "hello\nworld\n!!!\n"
+  },
+  {
+    "input": " <p>please unsubscribe <a href=#>here</a>.</p> ",
+    "expected": "please unsubscribe here.\n"
+  },
+  {
+    "input": "<style>body{color:red}</style><div>Hello</div>",
+    "expected": "Hello"
+  },
+  {
+    "input": "<style>body{color:red}</style><div>Hello</div><script>alert('x')</script><div>World</div>",
+    "expected": "HelloWorld"
+  },
+  {
+    "input": "<div>Hello</div><template><div>Hidden</div><style>.x{}</style></template><div>World</div>",
+    "expected": "HelloWorld"
+  },
+  {
+    "input": "<style type=\"text/css\">p { color: red; }</style><p>Hello world</p>",
+    "expected": "Hello world\n"
+  },
+  {
+    "input": "<script type=\"text/javascript\">var x = 1;</script><p>Hello world</p>",
+    "expected": "Hello world\n"
+  },
+  {
+    "input": "<STYLE TYPE=\"text/css\" media=\"screen\">.a{b:c}</STYLE>Hi",
+    "expected": "Hi"
+  },
+  {
+    "input": "<head lang=\"en\"><title>Title</title></head><body class=\"main\">Body</body>",
+    "expected": "Body"
+  },
+  {
+    "input": "<div>Hello</div><template id=\"row\"><div>Hidden</div></template><div>World</div>",
+    "expected": "HelloWorld"
+  },
+  {
+    "input": "line one<br class=\"x\">line two<br style=\"a\" />end",
+    "expected": "line one\nline two\nend"
+  },
+  {
+    "input": "<p class=\"intro\">first</p><p style=\"margin:0\">second</p>",
+    "expected": "first\nsecond\n"
+  },
+  {
+    "input": "<!--[if mso]><style type=\"text/css\">td{}</style><![endif]--><style type=\"text/css\">@media{.a{b:c}}</style><table role=\"presentation\"><tr><td style=\"padding:0\">Sale &amp; more</td></tr></table>",
+    "expected": "Sale & more"
+  },
+  {
+    "input": "<p>Before</p><!----><p>Hello world</p>",
+    "expected": "Before\nHello world\n"
+  },
+  {
+    "input": "a<!-- x --->b<!---->c<!-->d<!--->e<!-- y --!>f",
+    "expected": "abcdef"
+  },
+  {
+    "input": "a<!---!>x--><!--!>y--><!-- z- ->w -->b",
+    "expected": "ab"
+  },
+  {
+    "input": "before<!-- unterminated --",
+    "expected": "before"
+  }
+]

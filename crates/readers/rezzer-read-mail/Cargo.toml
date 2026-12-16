@@ -1,0 +1,26 @@
+[package]
+name = "rezzer-read-mail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The mail reader of Rezzer"
+
+[dependencies]
+rezzer-model = { path = "../../rezzer-model" }
+# The picture type of an attachment declared application/octet-stream comes from its bytes.
+rezzer-detect = { path = "../../rezzer-detect" }
+rezzer-limits = { path = "../../rezzer-limits" }
+mimeparts = { path = "../../formats/mimeparts" }
+mailstore = { path = "../../formats/mailstore" }
+# HTML body parts are read by the HTML reader in place (spec section 5).
+rezzer-html = { path = "../../rezzer-html" }
+htmlparts = { path = "../../formats/htmlparts" }
+percent-encoding.workspace = true
+sha2.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+rezzer-render = { path = "../../rezzer-render" }
+serde_json.workspace = true

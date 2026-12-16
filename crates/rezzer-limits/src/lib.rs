@@ -18,6 +18,12 @@ use serde::{Deserialize, Serialize};
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 
+/// The longest declared MIME type kept, in bytes. RFC 6838 limits the type and the subtype
+/// to 127 characters each; the rest of the 256 leaves room for a charset and a boundary. A
+/// longer value is not a real type and is dropped, so a header of megabytes never reaches
+/// the source, the cache key or the output.
+pub const MAX_MIME_BYTES: usize = 256;
+
 /// Configurable limits. Missing fields in a config file fall back to the defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -48,6 +54,34 @@ pub struct Limits {
     /// model elements, not their size, so one huge paragraph or cell needs its own bound.
     /// See [`Budget::charge_text`].
     pub max_text_bytes: u64,
+    /// The bytes Rezzer reads and unpacks from one container on disk (a ZIP, a mailbox). It
+    /// is not a memory bound, since members are read one at a time, so it is no share of
+    /// anything in memory. For a ZIP archive the total is planned from the sizes its directory
+    /// declares, in archive order, so the same archive is cut the same way on every run; the
+    /// members past it are not read, and each member is held to its declared size. The default, 1 TiB, is 25 times the 40 GB mailbox of the spec, and
+    /// a container above it is far more likely damaged or hostile than real.
+    pub max_container_bytes: u64,
+    /// The entries of one container or one folder walk. For archives inside an archive it also
+    /// bounds, together for one outermost archive, the journal lines they give (units, folder
+    /// levels and not-read lines, the nested archives' own levels included): an archive that is
+    /// skipped as unchanged can only be counted again by its lines. The walk list and the central
+    /// directory are held in memory at about 200 bytes per entry, so 200 MB at the default of
+    /// 1 000 000, ten times the 100 000 files a run is sized for.
+    pub max_container_entries: u64,
+    /// The folder levels a walk goes down. Each level holds one open folder handle while it is
+    /// walked, and output paths stay far below `PATH_MAX`. Real trees seldom pass 20.
+    pub max_walk_depth: u32,
+    /// The archives inside archives that are opened (a ZIP in a ZIP in a ZIP at the default of
+    /// 3), because each nested archive is held in memory.
+    pub max_container_depth: u32,
+    /// The bytes of one archive that is nested in another. With depth 3 the default of
+    /// 512 MiB holds at most 1.5 GiB on the one walker thread, under the 2 GB memory
+    /// orientation.
+    pub max_nested_container_bytes: u64,
+    /// The HTML bytes of one page, MHTML root part or mail HTML part, checked before parsing.
+    /// Over the limit the markup is not parsed and the read says so. The default is 128 MiB
+    /// because SingleFile pages carry every picture as `data:` text. A user may lower it.
+    pub max_markup_bytes: u64,
 }
 
 impl Default for Limits {
@@ -64,6 +98,12 @@ impl Default for Limits {
             part_size: DEFAULT_PART_SIZE,
             max_elements: 2_000_000,
             max_text_bytes: 256 * MIB,
+            max_container_bytes: 1024 * GIB,
+            max_container_entries: 1_000_000,
+            max_walk_depth: 64,
+            max_container_depth: 3,
+            max_nested_container_bytes: 512 * MIB,
+            max_markup_bytes: 128 * MIB,
         }
     }
 }
@@ -151,15 +191,39 @@ impl std::error::Error for LimitHit {}
 /// A cancel flag shared between the one who may cancel (a server, a signal handler) and a
 /// [`Budget`]. Clones share the flag.
 #[derive(Debug, Clone, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken {
+    flag: Arc<AtomicBool>,
+    /// Questions answered "not cancelled" before the token cancels itself: see
+    /// [`CancelToken::after`]. `None` for a token only [`CancelToken::cancel`] cancels.
+    left: Option<Arc<AtomicU64>>,
+}
 
 impl CancelToken {
+    /// A token that answers the first `questions` calls of [`CancelToken::is_cancelled`]
+    /// with false and then cancels itself, so a test can place a cancel at a fixed point of
+    /// the work, the way [`Clock::steps`] places a time limit. For tests only: hidden from the
+    /// documentation, as no reader or caller needs it.
+    #[doc(hidden)]
+    pub fn after(questions: u64) -> CancelToken {
+        CancelToken {
+            flag: Arc::default(),
+            left: Some(Arc::new(AtomicU64::new(questions))),
+        }
+    }
+
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.flag.store(true, Ordering::Relaxed);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        if let Some(left) = &self.left
+            && left
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                .is_err()
+        {
+            self.cancel();
+        }
+        self.flag.load(Ordering::Relaxed)
     }
 }
 
@@ -204,7 +268,7 @@ impl Clock {
     }
 
     /// The time since `start`: on the wall clock, or one reading of a step clock.
-    fn since(&self, start: Instant) -> Duration {
+    pub fn since(&self, start: Instant) -> Duration {
         match self {
             Clock::Real => start.elapsed(),
             Clock::Steps(s) => {
@@ -337,6 +401,13 @@ impl Budget {
     /// [`Budget::note_time_stop`]. It stays true once set.
     pub fn time_stopped(&self) -> bool {
         self.time_stopped.load(Ordering::Relaxed)
+    }
+
+    /// The unpacked bytes still allowed before [`Budget::add_unpacked`] fails.
+    pub fn unpacked_left(&self) -> u64 {
+        self.limits
+            .max_unpacked_bytes
+            .saturating_sub(self.unpacked.load(Ordering::Relaxed))
     }
 
     /// Adds `n` unpacked bytes to the running total and checks the limit.

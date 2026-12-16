@@ -26,13 +26,17 @@
 ))]
 
 mod common;
+#[path = "common/crystalline.rs"]
+mod crystalline;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 use common::{GENERATED_AT, corpus_dir, corpus_files, pipeline};
+use crystalline::{
+    Isolated, assert_no_import_errors, crystalline_on_path, crystalline_version, mail_crystalline,
+    mail_domain, mail_import, mail_read, relation_state, require_version,
+};
 use rezzer_pipeline::{Config, OutputKind, Request, RunResult};
 use saphyr_parser::{Event, Parser};
 use serde_json::Value;
@@ -60,9 +64,6 @@ const NAMED_COPIES: [(&str, &str); 5] = [
 /// Rezzer can know when it sizes the document. So the copy is a file without pictures.
 const DATA_URI_COPY: (&str, &str) = ("pdf/irs-f1040-2025.pdf", "../../x.pdf");
 
-/// Each Crystalline call ends after this long.
-const CALL_TIMEOUT: Duration = Duration::from_secs(300);
-
 fn default_part_size() -> usize {
     Config::default().limits.part_size
 }
@@ -74,7 +75,12 @@ fn part_sizes() -> [usize; 2] {
 
 /// Reads every corpus file, the named copies, an empty file and the invented sources into
 /// `dir` at `part_size`, with `generated.at` fixed. Returns the main documents written.
-fn write_corpus(dir: &Path, part_size: usize) -> Vec<PathBuf> {
+///
+/// A mail file is written as Rezzer writes it with an output folder (the CLI and MCP):
+/// `mail/<key>.md` and `attachment/<key>.md` in `mail_root`. Their links (`[[mail/<key>]]`)
+/// start at the output root, so an import whose root is not `dir` passes its own root here.
+#[cfg_attr(not(feature = "fmt-mail"), allow(unused_variables))]
+fn write_corpus(dir: &Path, mail_root: &Path, part_size: usize) -> Vec<PathBuf> {
     let pipeline = pipeline();
     let req = Request {
         output: OutputKind::Markdown,
@@ -114,12 +120,33 @@ fn write_corpus(dir: &Path, part_size: usize) -> Vec<PathBuf> {
         Some(main) => written.push(main),
         None => panic!("{name}: nothing written: {:?}", res.message),
     };
+    #[cfg_attr(not(feature = "fmt-mail"), allow(unused_mut))]
+    let mut mail_mains: Vec<PathBuf> = Vec::new();
     for path in &paths {
+        #[cfg(feature = "fmt-mail")]
+        if rezzer_mail::is_mail_file(&pipeline, path) {
+            let report = rezzer_mail::convert_file(&pipeline, path, &req, mail_root)
+                .unwrap_or_else(|e| panic!("{}: nothing written: {e}", path.display()));
+            assert!(!report.mails.is_empty(), "{}: no mail", path.display());
+            for file in &report.written {
+                let is_main = file.path.split_once('/').is_some_and(|(top, rest)| {
+                    (top == "mail" || top == "attachment")
+                        && !rest.contains('/')
+                        && rest.ends_with(".md")
+                });
+                let main = mail_root.join(&file.path);
+                if is_main && !mail_mains.contains(&main) {
+                    mail_mains.push(main);
+                }
+            }
+            continue;
+        }
         keep(&path.display().to_string(), pipeline.run_path(path, &req));
     }
     let (from, name) = DATA_URI_COPY;
     let bytes = std::fs::read(corpus_dir().join(from)).unwrap();
     keep(name, pipeline.run_bytes(name, bytes, None, &req));
+    written.extend(mail_mains);
     written
 }
 
@@ -182,7 +209,7 @@ fn frontmatter_rules_hold_on_corpus() {
     let mut problems = Vec::new();
     for part_size in part_sizes() {
         let out = tempfile::tempdir().unwrap();
-        let mains = write_corpus(out.path(), part_size);
+        let mains = write_corpus(out.path(), out.path(), part_size);
         assert!(mains.len() > 100, "{}", mains.len());
         for file in files_under(out.path()) {
             let shown = format!(
@@ -512,7 +539,9 @@ fn body_tokens(root: &Path, file: &Path, body: &str) -> usize {
     let mut chars = body.chars().count();
     for (_, dest) in body_links(body) {
         let path = dest.split('#').next().unwrap();
-        if path.ends_with(".md") || has_scheme(path) || path.is_empty() {
+        // A root-relative address (`/en-US/docs`, kept as an HTML page wrote it) is no
+        // asset: the import leaves it as written and reports it as outside the folder.
+        if path.ends_with(".md") || has_scheme(path) || path.is_empty() || path.starts_with('/') {
             continue;
         }
         let name = path.rsplit('/').next().unwrap();
@@ -974,124 +1003,13 @@ fn relative_links(text: &str) -> Vec<String> {
     out
 }
 
-/// `crystalline` from `PATH`, found without any helper program.
-fn crystalline_on_path() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join("crystalline"))
-        .find(|file| is_executable(file))
-}
-
-#[cfg(unix)]
-fn is_executable(file: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn is_executable(file: &Path) -> bool {
-    file.is_file()
-}
-
-/// A `crystalline` binary whose config, state, data and index all live inside one temp folder.
-struct Isolated {
-    bin: PathBuf,
-    root: PathBuf,
-    db: PathBuf,
-}
-
-impl Isolated {
-    fn new(bin: PathBuf, root: &Path) -> Isolated {
-        for dir in ["home", "config", "state", "data"] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
-        }
-        Isolated {
-            bin,
-            root: root.to_path_buf(),
-            db: root.join("index.db"),
-        }
-    }
-
-    /// Runs `crystalline <args> --db <index>`; returns stdout, fails with stderr on a
-    /// non-zero exit or after [`CALL_TIMEOUT`].
-    fn run(&self, args: &[&str]) -> String {
-        let (ok, stdout, stderr) = self.call(args, true);
-        assert!(ok, "crystalline {}: {stderr}\n{stdout}", args.join(" "));
-        stdout
-    }
-
-    fn call(&self, args: &[&str], db: bool) -> (bool, String, String) {
-        let out = self.root.join("stdout");
-        let err = self.root.join("stderr");
-        let mut cmd = Command::new(&self.bin);
-        cmd.args(args);
-        if db {
-            cmd.arg("--db").arg(&self.db);
-        }
-        cmd.env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", self.root.join("home"))
-            .env("XDG_CONFIG_HOME", self.root.join("config"))
-            .env("XDG_STATE_HOME", self.root.join("state"))
-            .env("XDG_DATA_HOME", self.root.join("data"))
-            .env(
-                "CRYSTALLINE_CONFIG",
-                self.root.join("config/crystalline.toml"),
-            )
-            .env("TMPDIR", &self.root)
-            .current_dir(&self.root)
-            .stdin(Stdio::null())
-            .stdout(std::fs::File::create(&out).unwrap())
-            .stderr(std::fs::File::create(&err).unwrap());
-        let mut child = cmd.spawn().unwrap();
-        let started = Instant::now();
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if started.elapsed() > CALL_TIMEOUT {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("crystalline {} took over {CALL_TIMEOUT:?}", args.join(" "));
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        (
-            status.success(),
-            std::fs::read_to_string(out).unwrap(),
-            std::fs::read_to_string(err).unwrap(),
-        )
-    }
-}
-
-/// The version on the first line of `crystalline --version` (`crystalline X.Y.Z`); a
-/// `-suffix` after the patch number is ignored.
-fn crystalline_version(text: &str) -> Option<(u32, u32, u32)> {
-    let version = text.lines().next()?.strip_prefix("crystalline ")?.trim();
-    let version = version.split_once('-').map_or(version, |(v, _)| v);
-    let mut numbers = version.split('.').map(|n| n.parse::<u32>().ok());
-    let found = (numbers.next()??, numbers.next()??, numbers.next()??);
-    numbers.next().is_none().then_some(found)
-}
-
 /// The oldest Crystalline whose reading of Rezzer's output the tests rely on.
 const MIN_CRYSTALLINE: (u32, u32, u32) = (0, 29, 1);
 
 /// Fails the test when the `crystalline` of `cr` is older than [`MIN_CRYSTALLINE`]; returns
 /// what `crystalline --version` printed.
 fn require_min_version(cr: &Isolated) -> String {
-    let (_, text, _) = cr.call(&["--version"], false);
-    let version = crystalline_version(&text);
-    let found = match version {
-        Some((major, minor, patch)) => format!("{major}.{minor}.{patch}"),
-        None => format!("{:?}", text.lines().next().unwrap_or("")),
-    };
-    assert!(
-        version.is_some_and(|v| v >= MIN_CRYSTALLINE),
-        "crystalline on PATH is {found}; Rezzer's output needs 0.29.1 or later: update it or \
-         take it off PATH"
-    );
-    text
+    require_version(cr, MIN_CRYSTALLINE)
 }
 
 /// Writes `files` (path, text, a path may name a subfolder) into a fresh folder, imports it
@@ -1166,12 +1084,14 @@ fn crystalline_imports_without_errors() {
     let version = require_min_version(&cr);
     println!("found {}", version.trim());
 
-    // Both part sizes, each in its own folder of the one import.
+    // Both part sizes, each in its own folder of the one import. The mail documents are
+    // written at the import root, where their links start; the second part size rewrites
+    // them, its own write is what is imported.
     let out = tmp.path().join("out");
     for part_size in part_sizes() {
         let dir = out.join(format!("size-{part_size}"));
         std::fs::create_dir_all(&dir).unwrap();
-        write_corpus(&dir, part_size);
+        write_corpus(&dir, &out, part_size);
     }
     let written: BTreeSet<String> = files_under(&out)
         .iter()
@@ -1197,6 +1117,20 @@ fn crystalline_imports_without_errors() {
         import["files_copied"],
         import["files_linked"],
         import["not_taken"]
+    );
+    // Every file Rezzer links is one the import takes: a file of a type it does not allow
+    // (`.bin`) is named in code, never linked, so it never leaves a broken link. A missing
+    // target is checked below, link by link: one an HTML page made to a page next to it
+    // (`ch04.html`, kept as written) is the source's, one into Rezzer's folders is an error.
+    let refused: Vec<&Value> = import["not_taken"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| n["reason"] != "outside" && n["reason"] != "missing")
+        .collect();
+    assert!(
+        refused.is_empty(),
+        "linked files the import did not take: {refused:?}"
     );
 
     // Every Markdown file Rezzer wrote got a non-empty permalink, taken from the import's
@@ -1249,7 +1183,22 @@ fn crystalline_imports_without_errors() {
     }
 
     // Every relative link of an imported engram leads to a file in the domain: the import
-    // copied each picture and attachment it links, and rewrote the links.
+    // copied each picture and attachment it links, and rewrote the links. A link the source
+    // itself made to a page next to it (an HTML page without a base keeps `ch04.html` as
+    // written) leads to no file Rezzer wrote; the import reports it as missing, and it is
+    // left out here unless it is a Markdown file or points into Rezzer's asset or part folders.
+    let missing: BTreeSet<(String, String)> = import["not_taken"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| n["reason"] == "missing")
+        .filter_map(|n| {
+            Some((
+                n["note"].as_str()?.to_string(),
+                n["target"].as_str()?.to_string(),
+            ))
+        })
+        .collect();
     let mut attachments = 0;
     for file in files_under(&dom) {
         if file.extension().is_none_or(|e| e != "md") || file.ends_with("MANIFEST.md") {
@@ -1268,6 +1217,24 @@ fn crystalline_imports_without_errors() {
             };
             if !base.join(&target).exists() {
                 let relative = file.strip_prefix(&dom).unwrap().display().to_string();
+                // `attachment/` and `mail/`: the folders of the mail documents.
+                let rezzers = [
+                    ".assets/",
+                    ".parts/",
+                    "attachment-",
+                    "assets/",
+                    "attachment/",
+                    "mail/",
+                ]
+                .iter()
+                .any(|m| target.contains(m));
+                // A part links its siblings as `x.md`: a missing one is Rezzer's.
+                if !rezzers
+                    && !target.ends_with(".md")
+                    && missing.contains(&(relative.clone(), target.clone()))
+                {
+                    continue;
+                }
                 problems.push(format!("{relative}: link {target} leads to no file"));
             }
         }
@@ -1669,4 +1636,122 @@ fn lookalike_bullets_import_as_plain_text() {
         problems.len(),
         problems.join("\n")
     );
+}
+
+const MAIL_K1: &str = "0123456789abcdef01234567";
+const MAIL_K2: &str = "89abcdef0123456789abcdef";
+const MAIL_A1: &str = "fedcba9876543210fedcba98";
+
+fn mail_head(title: &str, extra: &str) -> String {
+    format!(
+        "---\ntype: engram\ntitle: \"{title}\"\ntags: [\"rezzer\", \"mail\", \"eml\"]\n{extra}---\n"
+    )
+}
+
+/// Output folder `out-a`: an original mail and an attachment.
+fn mail_out_a() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "mail/0123456789abcdef01234567.md",
+            format!("{}Original body.\n", mail_head("Original", "")),
+        ),
+        (
+            "attachment/fedcba9876543210fedcba98.md",
+            format!("{}The attachment.\n", mail_head("Attachment", "")),
+        ),
+    ]
+}
+
+/// Output folder `out-b`: a reply that links the original and the attachment.
+fn mail_out_b() -> Vec<(&'static str, String)> {
+    vec![(
+        "mail/89abcdef0123456789abcdef.md",
+        format!(
+            "{}Reply body.\n\nQuoted from [[mail/{MAIL_K1}]]\n\n## Relations\n\n\
+             - replies_to [[mail/{MAIL_K1}]]\n- has_attachment [[attachment/{MAIL_A1}]]\n",
+            mail_head("Reply", "")
+        ),
+    )]
+}
+
+#[test]
+fn mail_wikilinks_resolve_across_two_imports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(cr) = mail_crystalline(tmp.path()) else {
+        return;
+    };
+    mail_domain(&cr);
+    assert_no_import_errors(&mail_import(&cr, "out-a", &mail_out_a()), 2);
+    assert_no_import_errors(&mail_import(&cr, "out-b", &mail_out_b()), 1);
+
+    let k1 = mail_read(&cr, &format!("mail/{MAIL_K1}"));
+    let k2 = mail_read(&cr, &format!("mail/{MAIL_K2}"));
+    let a1 = mail_read(&cr, &format!("attachment/{MAIL_A1}"));
+    assert_eq!(k1["permalink"], format!("mail/{MAIL_K1}"));
+    assert_eq!(k2["permalink"], format!("mail/{MAIL_K2}"));
+    assert_eq!(a1["permalink"], format!("attachment/{MAIL_A1}"));
+    assert_eq!(
+        relation_state(&k2, "replies_to"),
+        Some((format!("mail/{MAIL_K1}"), true))
+    );
+    assert_eq!(
+        relation_state(&k2, "has_attachment"),
+        Some((format!("attachment/{MAIL_A1}"), true))
+    );
+    // Crystalline reports the `Quoted from [[...]]` body line as a body link, not a relation.
+    let quote = k2["links"]
+        .as_array()
+        .and_then(|l| {
+            l.iter()
+                .find(|l| l["target"]["target"] == format!("mail/{MAIL_K1}"))
+        })
+        .unwrap_or_else(|| panic!("no body link to the original: {k2}"));
+    assert_eq!(quote["resolved"], true, "{quote}");
+}
+
+#[test]
+fn mail_unresolved_link_binds_when_its_target_arrives() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(cr) = mail_crystalline(tmp.path()) else {
+        return;
+    };
+    mail_domain(&cr);
+    assert_no_import_errors(&mail_import(&cr, "out-b", &mail_out_b()), 1);
+    let before = mail_read(&cr, &format!("mail/{MAIL_K2}"));
+    let state = relation_state(&before, "replies_to").expect("the relation is kept");
+    assert!(!state.1, "resolved before its target exists: {before}");
+
+    assert_no_import_errors(&mail_import(&cr, "out-a", &mail_out_a()), 2);
+    let after = mail_read(&cr, &format!("mail/{MAIL_K2}"));
+    assert_eq!(
+        relation_state(&after, "replies_to"),
+        Some((format!("mail/{MAIL_K1}"), true))
+    );
+}
+
+#[test]
+fn mail_frontmatter_shapes_import() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(cr) = mail_crystalline(tmp.path()) else {
+        return;
+    };
+    mail_domain(&cr);
+    let head = format!(
+        "---\ntype: engram\ntitle: \"Shapes\"\n\
+         tags: [\"rezzer\", \"mail\", \"eml\", \"received\", \"folder-inbox\"]\n\
+         mail_to: [\"Mary Smith <mary@example.net>\"]\n\
+         mail_attachments:\n  - {{ name: \"a.pdf\", type: \"application/pdf\", size: 12, \
+         link: \"attachment/{MAIL_A1}\" }}\n---\nBody.\n"
+    );
+    let import = mail_import(&cr, "out-s", &[("mail/0123456789abcdef01234567.md", head)]);
+    assert_no_import_errors(&import, 1);
+    let engram = mail_read(&cr, &format!("mail/{MAIL_K1}"));
+    let text = engram.to_string();
+    let attachments = engram["frontmatter"]["extra"]["mail_attachments"]
+        .as_array()
+        .unwrap_or_else(|| panic!("mail_attachments is not a list: {text}"));
+    assert!(attachments[0].is_object(), "not a map: {text}");
+    assert_eq!(attachments[0]["name"], "a.pdf");
+    assert_eq!(attachments[0]["link"], format!("attachment/{MAIL_A1}"));
+    assert_eq!(attachments[0]["size"], 12);
 }

@@ -410,6 +410,10 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
         if text.is_empty() {
             continue;
         }
+        let text = match cite_line(list, k) {
+            Some(line) => format!("{line}\n\n{text}"),
+            None => text,
+        };
         if !out.is_empty() {
             // A list that starts late after a paragraph line needs the blank line; after a
             // list or a task it starts a list of its own.
@@ -428,6 +432,28 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
         prev = now;
     }
     out
+}
+
+/// The paragraph that names where the quote at `list[k]` comes from, once before each run of
+/// consecutive quotes with the same cite: `Quoted from [[mail/<key>]]` when the cite is a
+/// mail Rezzer writes as a wikilink ([`crate::wikilink_target`]), else `Quoted from <cite>`
+/// as escaped text. `None` for a quote without a cite, one that continues a run and any other
+/// block.
+fn cite_line(list: &[Block], k: usize) -> Option<String> {
+    fn cite_of(b: &Block) -> Option<&str> {
+        match b {
+            Block::Quote { cite, .. } => cite.as_deref().filter(|c| !c.trim().is_empty()),
+            _ => None,
+        }
+    }
+    let cite = cite_of(&list[k])?;
+    if k.checked_sub(1).and_then(|p| cite_of(&list[p])) == Some(cite) {
+        return None;
+    }
+    if crate::wikilink_target(cite) == Some("mail") {
+        return Some(format!("Quoted from [[{cite}]]"));
+    }
+    Some(paragraph(&[Inline::plain(format!("Quoted from {cite}"))]))
 }
 
 fn block(b: &Block, ctx: &Ctx, depth: usize, level: u8) -> String {
@@ -1354,6 +1380,45 @@ fn media_inlines(id: &str, place: Option<&str>, ctx: &Ctx) -> Vec<Inline> {
         Some(asset) => {
             let alt = place.or(asset.alt.as_deref());
             match &asset.path {
+                // A file of no type Rezzer can tell: no import takes it, so it is named, not
+                // linked (`rezzer_model::UNTYPED_ASSET_EXTENSION`).
+                Some(path) if rezzer_model::is_untyped_asset_path(path) => {
+                    parts.push(text(format!(
+                        "Picture {} ({}) is written as ",
+                        asset.id, asset.mime
+                    )));
+                    parts.push(Inline::Code { text: path.clone() });
+                    parts.push(text(
+                        ", not linked: its bytes show no type Rezzer can tell.".into(),
+                    ));
+                }
+                // A type the bytes confirm that no import takes (SVG, video): named, not
+                // linked (`rezzer_model::IMPORTED_ASSET_EXTENSIONS`).
+                Some(path) if !rezzer_model::is_imported_asset_path(path) => {
+                    let noun = if asset.mime.starts_with("image/") {
+                        "Picture"
+                    } else {
+                        "File"
+                    };
+                    parts.push(text(format!(
+                        "{noun} {} ({}) is written as ",
+                        asset.id, asset.mime
+                    )));
+                    parts.push(Inline::Code { text: path.clone() });
+                    parts.push(text(
+                        ", not linked: an import into Crystalline takes no file of this type."
+                            .into(),
+                    ));
+                }
+                // The written file is of a type that is no picture (the pipeline names a file
+                // after the type its bytes confirm): a link to the file, never a picture.
+                Some(path) if !asset.mime.starts_with("image/") => parts.push(Inline::Link {
+                    target: format!("{}{}", ctx.link_base, asset_target(path)),
+                    title: None,
+                    internal: false,
+                    wiki: false,
+                    inlines: vec![text(asset.id.clone())],
+                }),
                 Some(path) => parts.push(Inline::Image {
                     target: format!("{}{}", ctx.link_base, asset_target(path)),
                     alt: alt

@@ -46,8 +46,10 @@ fn install() {
     });
 }
 
-/// Runs `f`; a panic becomes `Err("<message> (at <file:line:column>)")`.
-pub(crate) fn contained<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+/// Runs `f`; a panic becomes `Err("<message> (at <file:line:column>)")` and prints nothing.
+/// The pipeline's guard of every stage, also for a caller's own work on file bytes outside a
+/// read (for example a key made before the read).
+pub fn contained<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     install();
     let outer = CAPTURE.with(|c| c.borrow_mut().replace(None));
     let result = rezzer_limits::contain(AssertUnwindSafe(f));

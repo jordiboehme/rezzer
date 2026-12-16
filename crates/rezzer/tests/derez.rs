@@ -25,7 +25,7 @@ use rezzer_pipeline::Request;
 
 /// One sample per format, below `tests/corpus`. A format the binary lists that is missing
 /// here fails the test.
-const SAMPLES: [(&str, &str); 9] = [
+const SAMPLES: [(&str, &str); 11] = [
     ("text", "web-text/text-utf8-gutenberg-faust.txt"),
     (
         "markdown",
@@ -38,7 +38,30 @@ const SAMPLES: [(&str, &str); 9] = [
     ("xlsb", "office/testEXCEL_various.xlsb"),
     ("ods", "office/merged.ods"),
     ("pdf", "pdf/pdfjs-structure-simple.pdf"),
+    ("html", "html/python-pep-758.html"),
+    ("mhtml", "html/python-pep-758.mhtml"),
 ];
+
+/// A mail of a few lines, built in code: the corpus holds no mail files (test mail is never
+/// taken from a real mailbox).
+const MAIL: &str = "From: Barry <barry@example.com>\r\nTo: Anne <anne@example.com>\r\n\
+    Subject: A note\r\nDate: Fri, 20 Apr 2001 19:35:02 -0400\r\n\
+    Message-ID: <note1@example.com>\r\n\r\nHello Anne.\r\n";
+
+/// The bytes of a sample of a mail format, `None` for every other format.
+fn built_sample(format: &str) -> Option<Vec<u8>> {
+    match format {
+        "eml" => Some(MAIL.as_bytes().to_vec()),
+        "emlx" => Some(
+            format!(
+                "{}\n{MAIL}<?xml version=\"1.0\"?>\n<plist version=\"1.0\"><dict/></plist>\n",
+                MAIL.len()
+            )
+            .into_bytes(),
+        ),
+        _ => None,
+    }
+}
 
 /// The formats of `rezzer formats`, with HOME and the config dir in a temp dir.
 fn listed_formats() -> Vec<String> {
@@ -129,14 +152,23 @@ fn every_format_gives_its_own_grid() {
         ..Request::default()
     };
     let corpus = corpus_files();
+    let built = tempfile::tempdir().unwrap();
     let mut failures = Vec::new();
     for format in &formats {
-        let Some(&(_, sample)) = SAMPLES.iter().find(|(f, _)| f == format) else {
-            failures.push(format!("{format}: no sample"));
-            continue;
+        let (sample, path) = if let Some(bytes) = built_sample(format) {
+            let name = format!("sample.{format}");
+            let path = built.path().join(&name);
+            std::fs::write(&path, bytes).unwrap();
+            (name, path)
+        } else {
+            let Some(&(_, sample)) = SAMPLES.iter().find(|(f, _)| f == format) else {
+                failures.push(format!("{format}: no sample"));
+                continue;
+            };
+            let path = corpus_dir().join(sample);
+            assert!(corpus.contains(&path), "{sample} is not a corpus file");
+            (sample.to_string(), path)
         };
-        let path = corpus_dir().join(sample);
-        assert!(corpus.contains(&path), "{sample} is not a corpus file");
         let result = pipeline.run_path(&path, &request);
         let Some(doc) = &result.document else {
             failures.push(format!("{format}: {sample} not read: {:?}", result.message));
@@ -146,6 +178,12 @@ fn every_format_gives_its_own_grid() {
         if read_as != format.as_str() {
             failures.push(format!("{format}: {sample} read as {read_as}"));
             continue;
+        }
+        if built_sample(format).is_some() {
+            assert!(
+                doc.source.reader.as_ref().is_some_and(|r| r.id == "mail"),
+                "{format}: the mail reader did not read the sample"
+            );
         }
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let r = rounds(&name, Some(doc), None);

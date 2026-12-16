@@ -78,6 +78,7 @@ fn source(name: &str, bytes: Vec<u8>) -> Source {
         path: None,
         name: name.to_string(),
         size: bytes.len() as u64,
+        mime: None,
         bytes: Bytes::Owned(Arc::new(bytes)),
         sha256,
         format: FormatId::Pdf,

@@ -12,13 +12,14 @@
 
 use std::collections::HashSet;
 
-use rezzer_model::{Block, Document, FormatId, LayoutKind, SectionKind, Signature};
+use rezzer_model::{Block, Document, FormatId, LayoutKind, MailFacts, SectionKind, Signature};
 
 use crate::blocks::MAX_DEPTH;
 use crate::frontmatter::{format_name, own_date};
 
 /// The tags of a document, in this order: `rezzer`, the format word, the kind words, the
-/// folded document keywords, the folded file system tags. Each tag once, at its first place.
+/// folded document keywords, the folded file system tags. A mail has only its own small set
+/// ([`mail_tags`]). Each tag once, at its first place.
 pub(crate) fn tags(doc: &Document) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -28,6 +29,12 @@ pub(crate) fn tags(doc: &Document) -> Vec<String> {
         }
     };
     add("rezzer".to_string());
+    if let Some(mail) = &doc.facets.mail {
+        for tag in mail_tags(mail) {
+            add(tag);
+        }
+        return out;
+    }
     if let Some(format) = fold_tag(&format_name(doc.source.format)) {
         add(format);
     }
@@ -39,6 +46,33 @@ pub(crate) fn tags(doc: &Document) -> Vec<String> {
         add(tag);
     }
     out
+}
+
+/// The tags of a mail after `rezzer`, in this order: `mail`, the format the mail was read
+/// from (`eml`, `emlx`, `mbox`, `maildir`, in place of the file's format), the direction
+/// (`sent`, `received`), the [`mailstore::folder_tag`] of each folder and `label-<x>` of
+/// each label. Nothing else of the mail makes a tag (no thread, sender or subject), and a
+/// tag Crystalline would not take as it is ([`fold_tag`]) is left out.
+fn mail_tags(mail: &MailFacts) -> Vec<String> {
+    let mut out = vec!["mail".to_string()];
+    out.extend(fold_tag(&mail.source_format));
+    out.extend(mail.direction.as_deref().and_then(fold_tag));
+    for folder in &mail.folders {
+        let path = mailstore::MailboxPath(folder.split('/').map(String::from).collect());
+        out.extend(mailstore::folder_tag(&path));
+    }
+    out.extend(mail.labels.iter().filter_map(|l| label_tag(l)));
+    // `folder_tag` keeps letters of any script; Crystalline takes ASCII only.
+    out.retain(|t| fold_tag(t).as_deref() == Some(t.as_str()));
+    out
+}
+
+/// The tag `label-<x>` of a mail label, or `None` when Crystalline would not take it as it is
+/// ([`fold_tag`]: ASCII letters, digits and `-` only, so a label in Japanese is none). Such a
+/// label is written under `mail_labels` instead.
+pub(crate) fn label_tag(label: &str) -> Option<String> {
+    let tag = format!("label-{}", mailstore::fold_tag(label)?);
+    (fold_tag(&tag).as_deref() == Some(tag.as_str())).then_some(tag)
 }
 
 /// A tag as Crystalline takes it: lowercase, every run of whitespace, `_` and `-` one `-`,
@@ -69,7 +103,7 @@ pub(crate) fn fold_tag(raw: &str) -> Option<String> {
 pub(crate) fn kind_words(doc: &Document) -> Vec<&'static str> {
     let facts = &doc.properties.facts;
     let mut out = Vec::new();
-    if !doc.facets.fields.is_empty() || facts.form_fields.is_some_and(|n| n > 0) {
+    if rezzer_model::main_content_fields(doc) > 0 || facts.form_fields.is_some_and(|n| n > 0) {
         out.push("form");
     }
     let signed = match facts.signed {
@@ -107,6 +141,8 @@ pub(crate) struct Counts {
     /// The revisions the file says it has.
     pub(crate) revisions: usize,
     pub(crate) annotations: usize,
+    /// The headings of a web page's main content (HTML and MHTML only, else 0).
+    pub(crate) headings: usize,
     /// Pictures of the file (assets) that need a look by the calling agent.
     pub(crate) vision: usize,
     /// Pictures of regions of text kept as laid out ([`rezzer_model::Asset::shows`]): the
@@ -123,7 +159,7 @@ pub(crate) fn counts(doc: &Document) -> Counts {
         sheets: sheet_count(doc),
         revisions: facts.revisions.map_or(0, |n| n as usize),
         formulas: doc.facets.formulas.iter().filter(|f| !f.is_name()).count(),
-        form_fields: doc.facets.fields.len(),
+        form_fields: rezzer_model::main_content_fields(doc),
         signatures: doc.facets.signatures.len(),
         annotations: doc.facets.annotations.len(),
         outlines: usize::from(!doc.facets.outline.is_empty()),
@@ -141,6 +177,9 @@ pub(crate) fn counts(doc: &Document) -> Counts {
         ..Counts::default()
     };
     each_table(&doc.body, &mut |_, _, _| counts.tables += 1);
+    if matches!(doc.source.format, FormatId::Html | FormatId::Mhtml) {
+        counts.headings = rezzer_model::main_content(doc).heading_count();
+    }
     counts
 }
 
@@ -255,6 +294,7 @@ pub(crate) fn description(doc: &Document) -> String {
     let mut out = format!("{}.", head.join(", "));
     let c = counts(doc);
     let named: Vec<String> = [
+        (c.headings, "heading", "headings"),
         (c.tables, "table", "tables"),
         (c.outlines, "outline", "outlines"),
         (c.formulas, "formula", "formulas"),
@@ -302,10 +342,31 @@ fn size(doc: &Document) -> String {
         && let [one] = overview.parts.as_slice()
         && !one.size.trim().is_empty()
     {
+        // The one part of a web page can be its moved chrome (the "Outside the main content"
+        // section): the main content, the rest of the body, is what the page is about.
+        let chrome = doc
+            .facets
+            .page
+            .as_ref()
+            .and_then(rezzer_model::Page::moved_chrome_section);
+        if chrome.is_some_and(|s| s == one.id) {
+            return main_size(doc);
+        }
         return one.size.trim().to_string();
     }
     let bytes = usize::try_from(doc.source.size).unwrap_or(usize::MAX);
     counted(bytes, "byte", "bytes")
+}
+
+/// The paragraphs of the main content ([`rezzer_model::main_content`]: the body outside the
+/// moved chrome, paragraphs of only field marks not counted). With none it says so rather than
+/// count the chrome.
+fn main_size(doc: &Document) -> String {
+    let paragraphs = rezzer_model::main_content(doc).paragraphs;
+    if paragraphs == 0 {
+        return "no paragraphs in the main content".into();
+    }
+    counted(paragraphs, "paragraph", "paragraphs")
 }
 
 /// The name of a format in a description, as people write it: `PDF`, `Markdown`, `3MF`,
@@ -338,6 +399,7 @@ pub(crate) fn format_label(format: FormatId) -> String {
         FormatId::Rtf => "RTF",
         FormatId::Eml => "Email",
         FormatId::Mbox => "Mailbox",
+        FormatId::Emlx => "Apple Mail message",
         FormatId::Zip => "ZIP",
         FormatId::Fcstd => "FreeCAD",
         FormatId::Step => "STEP",
@@ -536,6 +598,7 @@ mod tests {
         assert_eq!(format_label(FormatId::PostScript), "PostScript");
         assert_eq!(format_label(FormatId::KicadSch), "KiCad schematic");
         assert_eq!(format_label(FormatId::CreoPrt), "Creo part");
+        assert_eq!(format_label(FormatId::Emlx), "Apple Mail message");
         // The tag word stays the format name.
         assert_eq!(
             fold_tag(&format_name(FormatId::ThreeMf)).as_deref(),

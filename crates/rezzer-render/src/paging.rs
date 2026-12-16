@@ -31,6 +31,11 @@ pub(crate) fn tokens(text: &str) -> usize {
     text.chars().count() / 4
 }
 
+/// The token estimate Rezzer cuts pages and parts by: characters divided by four.
+pub fn estimate_tokens(text: &str) -> usize {
+    tokens(text)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Border {
     None,

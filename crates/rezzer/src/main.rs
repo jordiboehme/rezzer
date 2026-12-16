@@ -30,5 +30,9 @@ fn registry() -> Registry {
     registry.register(Box::new(rezzer_read_sheet::SheetReader));
     #[cfg(feature = "fmt-pdf")]
     registry.register(Box::new(rezzer_read_pdf::PdfReader));
+    #[cfg(feature = "fmt-html")]
+    registry.register(Box::new(rezzer_read_html::HtmlReader));
+    #[cfg(feature = "fmt-mail")]
+    registry.register(Box::new(rezzer_read_mail::MailReader));
     registry
 }

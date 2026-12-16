@@ -49,6 +49,17 @@ pub struct Document {
 }
 
 impl Document {
+    /// Whether the document is a mail (an EML, an Apple Mail message, a mail of an mbox or a
+    /// Maildir, a forwarded mail): it has mail facts or a mail format. An HTML body is then a
+    /// body of the mail, no page: its page addresses do not describe the document.
+    pub fn is_mail(&self) -> bool {
+        self.facets.mail.is_some()
+            || matches!(
+                self.source.format,
+                FormatId::Eml | FormatId::Emlx | FormatId::Mbox
+            )
+    }
+
     /// An empty document of the current [`MODEL_VERSION`].
     pub fn new(source: SourceInfo) -> Document {
         Document {
@@ -167,6 +178,13 @@ pub struct FoundDate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct Asset {
+    /// The asset's id, unique in its document. A convention of the model: an id of the shape
+    /// `attachment-<n>` (`n` decimal digits only) is a file embedded in the document (a PDF's
+    /// embedded file), not a picture: its bytes are the file, its `caption` is the file's own
+    /// name and the document lists it as an `Embedded` entry of kind `attachment`. The mail
+    /// writer reads such an asset as an attachment document of its own and removes it from
+    /// the assets. A reader never gives a picture such an id (picture ids start with
+    /// `page-` or `mail-`, and write the dots of a part id as dashes).
     pub id: String,
     /// Path inside the output bundle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,6 +210,35 @@ pub struct Asset {
     /// it to read what the lines of that block cannot say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shows: Option<Anchor>,
+}
+
+/// The extension of a written picture or file whose bytes show no type Rezzer can tell (the
+/// pipeline names a file after the type its bytes confirm, never after its name or declared
+/// type). Crystalline takes no file with this extension on import, so a link to it would lead
+/// to no file there: the renderer names such a file in code and never links it.
+pub const UNTYPED_ASSET_EXTENSION: &str = "bin";
+
+/// Whether the asset path `path` names a file of [`UNTYPED_ASSET_EXTENSION`].
+pub fn is_untyped_asset_path(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(stem, ext)| !stem.ends_with('/') && ext == UNTYPED_ASSET_EXTENSION)
+}
+
+/// The extensions of the written files a Crystalline import takes: the types of its
+/// `attachment_mime` list (0.29.1) as Rezzer names them. A written file of any other
+/// extension (`.bin`, or a type the bytes confirm such as `.svg` or `.mp4`) would be left out
+/// of an import, so a link to it would lead to no file there: the renderer names it in code
+/// and never links it.
+pub const IMPORTED_ASSET_EXTENSIONS: [&str; 13] = [
+    "png", "jpg", "gif", "webp", "pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp", "json", "txt",
+];
+
+/// Whether the asset path `path` names a file of [`IMPORTED_ASSET_EXTENSIONS`]: only such a
+/// file is linked.
+pub fn is_imported_asset_path(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.ends_with('/') && !stem.is_empty() && IMPORTED_ASSET_EXTENSIONS.contains(&ext)
+    })
 }
 
 /// A barcode or QR code read from a picture. Its payload is data from the file: it is never

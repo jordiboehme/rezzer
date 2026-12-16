@@ -5,7 +5,6 @@
 //! Leaf and container blocks: headings, frontmatter, callouts and the closing of frames.
 
 use pulldown_cmark::BlockQuoteKind;
-use rezzer_model::text::heading_slug;
 use rezzer_model::{
     Anchor, Block, CalloutKind, Cell, Inline, Loss, LossReason, Severity, plain_text,
 };
@@ -83,27 +82,19 @@ impl<'b> Builder<'b> {
         if level == 1 && self.first_h1.is_none() && !text.trim().is_empty() {
             self.first_h1 = Some(text.trim().to_string());
         }
-        let anchor = Anchor(format!("h:{}", self.unique_slug(&text)));
+        let slug = self.heading_slugs.unique(&text);
+        // A link in a later HTML block to an element before that block's first heading lands
+        // here.
+        #[cfg(feature = "html")]
+        if let Some(h) = self.html.as_mut() {
+            h.heading_before(&slug);
+        }
+        let anchor = Anchor(format!("h:{slug}"));
         self.push_block(Block::Heading {
             level,
             inlines,
             anchor: Some(anchor),
         });
-    }
-
-    fn unique_slug(&mut self, text: &str) -> String {
-        let mut slug = heading_slug(text);
-        if slug.is_empty() {
-            slug = "section".into();
-        }
-        let seen = self.heading_slugs.entry(slug.clone()).or_insert(0);
-        let unique = if *seen == 0 {
-            slug
-        } else {
-            format!("{slug}-{seen}")
-        };
-        *seen += 1;
-        unique
     }
 
     /// Reads the frontmatter into the properties. What cannot be read stays visible as a code
@@ -172,6 +163,11 @@ impl<'b> Builder<'b> {
         if !self.charge() {
             return;
         }
+        self.place_block(block);
+    }
+
+    /// Puts a block that is already charged in the open container.
+    pub(super) fn place_block(&mut self, block: Block) {
         match self.stack.last_mut() {
             Some(
                 Frame::Root { blocks }
@@ -232,6 +228,8 @@ impl<'b> Builder<'b> {
                             }
                             Block::Quote {
                                 blocks,
+                                cite: None,
+                                kind: None,
                                 anchor: None,
                             }
                         }

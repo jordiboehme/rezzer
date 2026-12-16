@@ -18,8 +18,10 @@ use sha2::{Digest, Sha256};
 
 use crate::{Detector, OpenError};
 
-/// Files up to this size are read into memory; larger ones are memory-mapped.
-const IN_MEMORY_MAX: u64 = 64 * 1024 * 1024;
+/// Files up to this size are read into memory; larger ones are memory-mapped. A folder run
+/// uses it as the cut for archive members too: a larger member is unpacked to a temporary
+/// file, so a run holds at most a few members of this size in memory.
+pub const IN_MEMORY_MAX: u64 = 64 * 1024 * 1024;
 
 pub(crate) fn open(
     path: &Path,
@@ -27,13 +29,26 @@ pub(crate) fn open(
     detector: &Detector<'_>,
 ) -> Result<Source, OpenError> {
     let shown = path.display().to_string();
-    let file = open_file(path).map_err(|e| {
+    let file = open_by_path(path).map_err(|e| {
         if path.is_dir() {
             OpenError::NotAFile(shown.clone())
         } else {
             io_error(&shown, &e)
         }
     })?;
+    open_file(file, path, None, limits, detector)
+}
+
+/// Reads and detects the already open `file`. `path` names it for messages and the source's
+/// path; `name` replaces the name taken from `path`.
+pub(crate) fn open_file(
+    file: File,
+    path: &Path,
+    name: Option<&str>,
+    limits: &Limits,
+    detector: &Detector<'_>,
+) -> Result<Source, OpenError> {
+    let shown = path.display().to_string();
     // Type and size come from the open handle only, so a path swapped between two calls
     // cannot slip a device, a FIFO or a larger file past the checks.
     let handle_meta = file.metadata().map_err(|e| io_error(&shown, &e))?;
@@ -42,15 +57,36 @@ pub(crate) fn open(
     }
     let size = handle_meta.len();
     check_size(size, limits)?;
+    let bytes = read_or_map(&file, size, &shown, limits)?;
+    let name = match name {
+        Some(name) => name.to_string(),
+        None => path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| shown.clone()),
+    };
+    let facts = FsFacts {
+        modified: handle_meta.modified().ok().and_then(rfc3339),
+        created: handle_meta.created().ok().and_then(rfc3339),
+        downloaded_from: downloaded_from(&file, path),
+        file_tags: file_tags(&file),
+    };
+    Ok(build(Some(path), name, None, bytes, facts, detector))
+}
+
+/// The bytes of the open `file` of `size` bytes (its stat size): read into memory up to
+/// [`IN_MEMORY_MAX`], else mapped.
+fn read_or_map(file: &File, size: u64, shown: &str, limits: &Limits) -> Result<Bytes, OpenError> {
     let bytes = if size <= IN_MEMORY_MAX {
         // Small files are read into memory: no mapping cost, and no fault if another
         // process truncates the file while it is being read. At most the stat size is read;
         // one more byte means the file grew while reading.
         let mut buf = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-        (&file)
+        let reader = file;
+        reader
             .take(size + 1)
             .read_to_end(&mut buf)
-            .map_err(|e| io_error(&shown, &e))?;
+            .map_err(|e| io_error(shown, &e))?;
         if buf.len() as u64 > size {
             return Err(OpenError::Io(format!(
                 "{shown}: file changed while reading"
@@ -63,21 +99,60 @@ pub(crate) fn open(
         // (SIGBUS), and a concurrent write changes the bytes under the `&[u8]`, so the hash,
         // the detection and the later read can disagree. That is the documented cost of
         // memmap and is accepted for large files the user asked us to read.
-        let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| io_error(&shown, &e))?;
+        let map = unsafe { memmap2::Mmap::map(file) }.map_err(|e| io_error(shown, &e))?;
         check_size(map.len() as u64, limits)?;
         Bytes::Mapped(Arc::new(map))
     };
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| shown.clone());
-    let facts = FsFacts {
-        modified: handle_meta.modified().ok().and_then(rfc3339),
-        created: handle_meta.created().ok().and_then(rfc3339),
-        downloaded_from: downloaded_from(&file, path),
-        file_tags: file_tags(&file),
-    };
-    Ok(build(Some(path), name, None, bytes, facts, detector))
+    Ok(bytes)
+}
+
+/// Reads and detects a file Rezzer unpacked itself (an archive member written to a temporary
+/// file): as [`from_bytes`] would, without a path and without the file system's facts, which
+/// are the temporary file's and not the member's.
+pub(crate) fn open_unpacked(
+    file: File,
+    name: &str,
+    limits: &Limits,
+    detector: &Detector<'_>,
+) -> Result<Source, OpenError> {
+    let meta = file.metadata().map_err(|e| io_error(name, &e))?;
+    if !meta.is_file() {
+        return Err(OpenError::NotAFile(name.to_string()));
+    }
+    let size = meta.len();
+    check_size(size, limits)?;
+    let bytes = read_or_map(&file, size, name, limits)?;
+    Ok(build(
+        None,
+        name.to_string(),
+        None,
+        bytes,
+        FsFacts::default(),
+        detector,
+    ))
+}
+
+/// Detects the format of the open `file` without hashing it and without a size limit: read
+/// into memory up to [`IN_MEMORY_MAX`], else mapped, so only the bytes detection looks at are
+/// read (for a ZIP its directory and a few small parts).
+pub(crate) fn detect_file(
+    file: &File,
+    name: &str,
+    detector: &Detector<'_>,
+) -> std::io::Result<(rezzer_model::FormatId, rezzer_model::Detection)> {
+    use std::io::{Seek, SeekFrom};
+    let size = file.metadata()?.len();
+    if size <= IN_MEMORY_MAX {
+        let mut buf = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+        let mut reader = file;
+        reader.seek(SeekFrom::Start(0))?;
+        reader.take(size).read_to_end(&mut buf)?;
+        return Ok(detector(name, None, &buf));
+    }
+    // SAFETY: as in `read_or_map`: a read-only map whose bytes may change under it; detection
+    // reads a bounded part and a wrong answer only changes how the file is read.
+    let map = unsafe { memmap2::Mmap::map(file) }?;
+    Ok(detector(name, None, &map))
 }
 
 /// What the file system knows about a file beside its bytes. Every field is empty when the
@@ -246,7 +321,7 @@ fn is_format_char(c: char) -> bool {
 
 /// Opens for reading. On Unix with `O_NONBLOCK`, so opening a FIFO returns at once instead of
 /// waiting for a writer; regular files ignore the flag.
-fn open_file(path: &Path) -> std::io::Result<File> {
+fn open_by_path(path: &Path) -> std::io::Result<File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -290,6 +365,7 @@ fn build(
     Source {
         path: path.map(Path::to_path_buf),
         name,
+        mime: mime.and_then(declared_mime),
         bytes,
         sha256,
         size,
@@ -300,6 +376,81 @@ fn build(
         downloaded_from: facts.downloaded_from,
         file_tags: facts.file_tags,
     }
+}
+
+/// The declared type as kept on the source: trimmed, type and subtype lowercased, the
+/// parameters (`charset=Shift_JIS`) as written. Consumers compare charset labels ASCII
+/// case-insensitively. None for a value [`check_declared_mime`] refuses: detection then goes
+/// by content alone.
+pub fn declared_mime(mime: &str) -> Option<String> {
+    check_declared_mime(mime).ok()
+}
+
+/// Why a declared type is not used. Each reason is named in a note; the value itself is never
+/// repeated (it is the sender's text, and it can be long).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MimeRefused {
+    /// Longer than [`rezzer_limits::MAX_MIME_BYTES`].
+    TooLong,
+    /// It holds a control or bidi character.
+    Unsafe,
+    /// It is not shaped `type/subtype` with the token characters of RFC 6838.
+    Shape,
+    /// A quoted parameter value is never closed (seen by a caller that splits the parameters,
+    /// such as the parser of a `data:` URI).
+    UnclosedQuote,
+}
+
+impl MimeRefused {
+    /// The reason in words, for a note.
+    pub fn says(self) -> String {
+        match self {
+            MimeRefused::TooLong => {
+                format!("it is longer than {} bytes", rezzer_limits::MAX_MIME_BYTES)
+            }
+            MimeRefused::Unsafe => "it holds a control or bidi character".into(),
+            MimeRefused::Shape => "it is not shaped type/subtype".into(),
+            MimeRefused::UnclosedQuote => "a quoted parameter is not closed".into(),
+        }
+    }
+}
+
+/// The declared type in the form [`declared_mime`] keeps, or why it is not used: a value that
+/// is longer than [`rezzer_limits::MAX_MIME_BYTES`], has a control or bidi character, or is not
+/// shaped `type/subtype` with the token characters of RFC 6838.
+pub fn check_declared_mime(mime: &str) -> Result<String, MimeRefused> {
+    let mime = mime.trim();
+    if mime.len() > rezzer_limits::MAX_MIME_BYTES {
+        return Err(MimeRefused::TooLong);
+    }
+    if mime.chars().any(is_unsafe_char) {
+        return Err(MimeRefused::Unsafe);
+    }
+    let (essence, params) = match mime.split_once(';') {
+        Some((essence, params)) => (essence.trim(), Some(params.trim_start())),
+        None => (mime, None),
+    };
+    let (kind, subtype) = essence.split_once('/').ok_or(MimeRefused::Shape)?;
+    let name_ok = |n: &str| {
+        !n.is_empty()
+            && n.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
+    };
+    if !name_ok(kind) || !name_ok(subtype) {
+        return Err(MimeRefused::Shape);
+    }
+    let essence = essence.to_ascii_lowercase();
+    Ok(match params {
+        Some(p) => format!("{essence};{p}"),
+        None => essence,
+    })
+}
+
+/// Control characters (including DEL and the C1 range) and the invisible bidi and zero-width
+/// marks, which can reorder or hide text in output.
+fn is_unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 
 fn check_size(size: u64, limits: &Limits) -> Result<(), OpenError> {

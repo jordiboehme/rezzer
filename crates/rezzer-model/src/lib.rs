@@ -15,6 +15,7 @@ mod geometry;
 mod inline;
 mod layout;
 mod loss;
+mod main_content;
 mod reader;
 mod region;
 mod registry;
@@ -24,16 +25,20 @@ mod value;
 mod work;
 
 pub use block::{
-    Align, Block, CalloutKind, Cell, CellMedia, SectionKind, SpatialGrid, SpatialLine,
+    Align, Block, CalloutKind, Cell, CellMedia, QuoteKind, SectionKind, SpatialGrid, SpatialLine,
     SpatialPiece, SpatialSpan, TaskState, column_letter, spatial_runs,
 };
 pub use document::{
-    Asset, Barcode, Confidence, Detection, Document, FoundDate, MODEL_VERSION, Overview,
-    OverviewPart, Properties, ReaderInfo, SourceInfo,
+    Asset, Barcode, Confidence, Detection, Document, FoundDate, IMPORTED_ASSET_EXTENSIONS,
+    MODEL_VERSION, Overview, OverviewPart, Properties, ReaderInfo, SourceInfo,
+    UNTYPED_ASSET_EXTENSION, is_imported_asset_path, is_untyped_asset_path,
 };
 pub use facet::{
-    Annotation, Edge, Embedded, Event, Facets, FieldAction, FileFacts, FormField, Formula,
-    FormulaKind, Graph, Node, OutlineEntry, Parameter, Role, Rule, Signature,
+    Annotation, AttachmentFacts, DocLink, Edge, Embedded, Entity, EntityProperty, Event, Facets,
+    FieldAction, FileFacts, FormField, Formula, FormulaKind, Graph, HeadLink, Landmark, LinkStats,
+    MailAddress, MailAttachment, MailCopies, MailFacts, MailRef, MhtmlFacts, Node, OutlineEntry,
+    Page, PageCounts, PageDate, PageLink, Parameter, PictureNote, Refresh, Role, Rule, SavedBy,
+    Signature, SourceUrl, TableNote, is_web_address,
 };
 pub use format::{Completeness, FormatId};
 pub use geometry::{BoxKind, Geometry, MAX_BOXES, MAX_BOXES_PER_PAGE, PageGeometry, PlacedBox};
@@ -47,6 +52,10 @@ pub use loss::{
     FOUND_BY_ROLE, KEPT_AS_LAID_OUT, LAID_OUT_ABOUT_EQUALLY, LAID_OUT_NO_EVIDENCE,
     LAID_OUT_NOT_CLEARLY, Loss, LossReason, MARKED_IN_JSON_ONLY, SIDE_FOUND_BY, STALE_RESULTS,
     STRIP_FOUND_BY, Severity,
+};
+pub use main_content::{
+    MainContent, field_form, is_data_table, is_moved_chrome, main_content, main_content_field_list,
+    main_content_fields, only_field_marks,
 };
 pub use reader::{Blob, Bytes, ReadOptions, ReadOutcome, Reader, Source, source_info};
 pub use region::{RegionAlternative, RegionKind, RegionNote};

@@ -45,7 +45,9 @@
 
 mod blocks;
 mod bullets;
+mod collection;
 mod describe;
+mod entities;
 mod facets;
 mod form;
 mod frontmatter;
@@ -64,6 +66,9 @@ use rezzer_model::{Block, Completeness, Document, Inline, SectionKind, plain_tex
 
 use crate::blocks::{Ctx, MAX_DEPTH, Notes};
 
+pub use crate::collection::*;
+pub use crate::frontmatter::source_date;
+pub use crate::paging::estimate_tokens;
 pub use crate::parts::{Output, PartFile, render_output};
 pub use crate::split::{MAIN_NAME_MAX, Unit, split};
 
@@ -342,6 +347,41 @@ pub struct RenderOptions {
     pub part: Option<PartMeta>,
     /// Set on the main document of a split document: how many parts it has.
     pub parts: Option<usize>,
+    /// Set when this output is one unit of a converted folder or archive: its address in the
+    /// collection and the keys and relation that go with it. `None` writes nothing of it.
+    pub unit: Option<UnitMeta>,
+}
+
+/// A link: a title and a relative destination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub title: String,
+    pub href: String,
+}
+
+/// Where a converted file stands in a collection (a folder or an archive).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitMeta {
+    /// The unit's address in the collection, for example `docs/specs/pump.pdf`.
+    pub address: String,
+    /// The address of the folder the unit lies in; empty for the root.
+    pub parent_address: String,
+    /// The last part of the address, for example `pump.pdf`.
+    pub leaf: String,
+    /// When set, the frontmatter's `resource` (the file's own place, for a member of an
+    /// archive `<archive>#<member path>`) instead of the source's path.
+    pub resource: Option<String>,
+    /// The archive that holds the unit, as `container`.
+    pub container: Option<String>,
+    /// The unit's path inside the archive, as `container_member`.
+    pub member_path: Option<String>,
+    /// How the archive's bytes of `member_path` were read when that was not UTF-8, as
+    /// `name_encoding` (`cp437` for a ZIP name without the UTF-8 flag: the letters may be
+    /// wrong for an archive made on a system with another code page).
+    pub name_encoding: Option<String>,
+    /// The overview this unit is a member of; written as the `member_of` relation of a
+    /// document that is not a part.
+    pub member_of: Option<Link>,
 }
 
 /// Where a part file stands in a split document.
@@ -370,6 +410,7 @@ impl Default for RenderOptions {
             sheets: None,
             part: None,
             parts: None,
+            unit: None,
         }
     }
 }
@@ -396,13 +437,11 @@ pub fn render(doc: &Document, completeness: Completeness, opts: &RenderOptions) 
     // A part has its own title; a leading heading equal to it is the title line.
     let shown = frontmatter::shown_title(doc, opts).trim();
     // The heading that became the title keeps its links.
-    let title_line = match doc.body.first() {
-        Some(Block::Heading {
-            level: 1, inlines, ..
-        }) if plain_text(inlines).trim() == shown => blocks::inlines(inlines, blocks::Mode::Line)
+    let title_line = match title_heading(&doc.body, shown) {
+        Some((_, inlines)) => blocks::inlines(inlines, blocks::Mode::Line)
             .trim()
             .to_string(),
-        _ => blocks::line_text(shown),
+        None => blocks::line_text(shown),
     };
     let heading = format!("\n{}\n", blocks::heading_line(1, &title_line));
 
@@ -489,7 +528,69 @@ pub fn render(doc: &Document, completeness: Completeness, opts: &RenderOptions) 
         out.push_str(&bullets::guard(part));
         out.push('\n');
     }
+    // The renderer's own relations share one section; a `## Relations` heading that comes
+    // from the source text is content and stays where it is.
+    let relations = relation_lines(doc, opts);
+    if !relations.is_empty() {
+        out.push_str("\n## Relations\n\n");
+        out.extend(relations);
+    }
     out
+}
+
+/// The renderer's own relations of a document that is not a part, as bullet lines: the
+/// `member_of` relation, then one `- <kind> [[<target>]]` line for each link of the
+/// document ([`rezzer_model::Facets::links`]), each kind and target once, in model order.
+/// A link whose target is no [`wikilink_target`] or whose kind is no [`relation_kind`]
+/// gives no line. The lines are written after the guarded content, so they stay `- `
+/// bullets that Crystalline reads as relations.
+pub(crate) fn relation_lines(doc: &Document, opts: &RenderOptions) -> Vec<String> {
+    let mut out: Vec<String> = member_of_line(opts).into_iter().collect();
+    if opts.part.is_some() {
+        return out;
+    }
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
+    for link in &doc.facets.links {
+        let (kind, target) = (link.kind.as_str(), link.target.as_str());
+        if !relation_kind(kind) || wikilink_target(target).is_none() {
+            continue;
+        }
+        if seen.insert((kind, target)) {
+            out.push(format!("- {kind} [[{target}]]\n"));
+        }
+    }
+    out
+}
+
+/// A target Rezzer writes as a wikilink: `mail/<key>` or `attachment/<key>` with a key
+/// that [`mailstore::is_key_safe`] takes. Returns the folder (`mail` or `attachment`).
+/// Anything else (another folder, a key with other characters, a path) is never written
+/// as a wikilink.
+pub(crate) fn wikilink_target(target: &str) -> Option<&str> {
+    let (folder, key) = target.split_once('/')?;
+    (matches!(folder, "mail" | "attachment") && mailstore::is_key_safe(key)).then_some(folder)
+}
+
+/// A relation kind Crystalline reads as one token before a wikilink and that names a
+/// relation: ASCII lowercase letters, digits, `_` and `-`, starting with a letter.
+fn relation_kind(kind: &str) -> bool {
+    kind.starts_with(|c: char| c.is_ascii_lowercase())
+        && kind
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
+}
+
+/// The `member_of` relation of a unit that is not a part, as a bullet line.
+pub(crate) fn member_of_line(opts: &RenderOptions) -> Option<String> {
+    let link = opts.unit.as_ref().and_then(|u| u.member_of.as_ref())?;
+    if opts.part.is_some() {
+        return None;
+    }
+    Some(format!(
+        "- member_of [{}]({})\n",
+        parts::label(&link.title, false),
+        parts::destination(&link.href)
+    ))
 }
 
 /// Crystalline's least number of content lines in a body (its rule Q001).
@@ -604,6 +705,19 @@ pub fn paginate(markdown: &str, page_tokens: usize) -> Vec<String> {
     paging::paginate(markdown, page_tokens)
 }
 
+/// The level 1 heading that leads the text and equals the title, with its place: the first
+/// block, or the first after paragraphs that hold only anchor marks (they show nothing, so
+/// the heading still leads what a reader sees).
+pub(crate) fn title_heading<'a>(body: &'a [Block], title: &str) -> Option<(usize, &'a [Inline])> {
+    let at = body.iter().position(|b| !b.marks_only())?;
+    match &body[at] {
+        Block::Heading {
+            level: 1, inlines, ..
+        } if plain_text(inlines).trim() == title => Some((at, inlines)),
+        _ => None,
+    }
+}
+
 fn content(
     doc: &Document,
     title: &str,
@@ -612,12 +726,9 @@ fn content(
     selection: Option<&Selection>,
 ) -> String {
     let mut body: &[Block] = &doc.body;
-    if let Some(Block::Heading {
-        level: 1, inlines, ..
-    }) = body.first()
-        && plain_text(inlines).trim() == title
-    {
-        body = &body[1..];
+    // The paragraphs of marks before it show nothing; they go with the heading.
+    if let Some((at, _)) = title_heading(body, title) {
+        body = &body[at + 1..];
     }
     let min = min_heading(body, 0).unwrap_or(2).max(1);
     let ctx = Ctx {
