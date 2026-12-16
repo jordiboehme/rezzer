@@ -1327,6 +1327,9 @@ hIwDY32hYGCE8MkBA/wOu7d45aUxF4Q0RKJprD3v5Z9K1YcRJ2fve87lMlDlx4Oj
 
 /// The loss of text outside the parts of a multipart.
 const OUTSIDE: &str = "text outside the parts was not read";
+/// The loss of the note before the first part of a multipart.
+const PREAMBLE_NOTE: &str =
+    "the note before the first part (for mail programs without MIME) was not read";
 
 #[test]
 fn text_outside_the_parts_is_an_info_loss() {
@@ -1408,17 +1411,35 @@ Words.
             .cloned()
             .collect()
     };
-    // The usual note and text that looks like damaged structure: one Info loss each, as an
-    // epilogue gets; the read stays complete.
+    let note = |r: &MailRead| -> Vec<Loss> {
+        r.outcome
+            .document
+            .losses
+            .iter()
+            .filter(|l| l.what == PREAMBLE_NOTE)
+            .cloned()
+            .collect()
+    };
+    // Text that looks like damaged structure: the Info loss an epilogue gets, damaged.
+    let r = read(&mail("--bx\nContent-Type: application/pdf\n\nlost\n"));
+    let losses = outside(&r);
+    assert_eq!(losses.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(losses[0].location, "body");
+    assert_eq!(losses[0].severity, Severity::Info);
+    assert_eq!(losses[0].why, LossReason::Damaged);
+    assert!(note(&r).is_empty());
+    // The usual note for readers without MIME is no damage: its own Info loss, unsupported.
     for preamble in [
         "This is a multi-part message in MIME format.\n",
-        "--bx\nContent-Type: application/pdf\n\nlost\n",
+        "Read this with a MIME reader.\nNote: thanks\n",
     ] {
         let r = read(&mail(preamble));
-        let losses = outside(&r);
+        assert!(outside(&r).is_empty(), "{:?}", r.outcome.document.losses);
+        let losses = note(&r);
         assert_eq!(losses.len(), 1, "{:?}", r.outcome.document.losses);
         assert_eq!(losses[0].location, "body");
         assert_eq!(losses[0].severity, Severity::Info);
+        assert_eq!(losses[0].why, LossReason::Unsupported);
         assert_eq!(
             r.outcome.completeness,
             Completeness::Complete,
@@ -1427,6 +1448,7 @@ Words.
     }
     let r = read(&mail(" \n\t\n"));
     assert_eq!(outside(&r), vec![], "white space is no loss");
+    assert_eq!(note(&r), vec![], "white space is no loss");
 }
 
 #[test]

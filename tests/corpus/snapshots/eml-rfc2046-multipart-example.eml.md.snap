@@ -97,7 +97,7 @@ Isn't it\
 
 | Where | What | Why | Severity |
 | --- | --- | --- | --- |
-| body | text outside the parts was not read | damaged | info |
+| body | the note before the first part (for mail programs without MIME) was not read | unsupported | info |
 | part/3.1 | part 3.1 has an unknown or damaged transfer encoding: an unknown one is not read, a damaged one is read by the lenient rules of RFC 2045 | damaged | info |
 | part/3.2 | part 3.2 has an unknown or damaged transfer encoding: an unknown one is not read, a damaged one is read by the lenient rules of RFC 2045 | damaged | info |
 | header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |

@@ -47,4 +47,4 @@ The notes are signed.
 
 | Where | What | Why | Severity |
 | --- | --- | --- | --- |
-| body | text outside the parts was not read | damaged | info |
+| body | the note before the first part (for mail programs without MIME) was not read | unsupported | info |

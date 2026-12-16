@@ -268,8 +268,8 @@ source: crates/rezzer/tests/corpus.rs
     {
       "location": "body",
       "severity": "info",
-      "what": "text outside the parts was not read",
-      "why": "damaged"
+      "what": "the note before the first part (for mail programs without MIME) was not read",
+      "why": "unsupported"
     }
   ],
   "model_version": 1,

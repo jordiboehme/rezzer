@@ -233,7 +233,7 @@ Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
 
 | Where | What | Why | Severity |
 | --- | --- | --- | --- |
-| body | text outside the parts was not read | damaged | info |
+| body | the note before the first part (for mail programs without MIME) was not read | unsupported | info |
 | header/From | From: 1 items are not read as addresses, kept as written | damaged | info |
 | part/3 | part 3 holds a mail with this mail's own key 049ae213ec28f463456aa5ae: kept as a plain attachment, not written as a mail of its own, its document would replace this mail's | damaged | warning |
 | attachment 6010778a07959b6cc54e1cf9: header | the header block is damaged (no_blank_line) and was read leniently | damaged | info |

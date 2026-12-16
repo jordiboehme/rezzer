@@ -1365,25 +1365,27 @@ Inner.
     let outside = |m: &Message| -> Vec<Problem> {
         m.problems
             .iter()
-            .filter(|p| matches!(p, Problem::TextOutside { .. }))
+            .filter(|p| {
+                matches!(
+                    p,
+                    Problem::TextOutside { .. } | Problem::PreambleNote { .. }
+                )
+            })
             .cloned()
             .collect()
     };
     // Blank or whitespace only: nothing.
     assert_eq!(outside(&mail("", "", "")), vec![]);
     assert_eq!(outside(&mail(" \n\t\n", "  \n", "\n \n")), vec![]);
-    // The usual note for readers without MIME (RFC 2046 section 5.1.1) is text outside the
-    // parts too: named, as an epilogue is, so no text goes without a word.
+    // The usual note for readers without MIME (RFC 2046 section 5.1.1) is named too, so no
+    // text goes without a word, but as a note: it is no damage.
     assert_eq!(
         outside(&mail(
             "This is a multi-part message in MIME format.\n",
             "",
             ""
         )),
-        vec![Problem::TextOutside {
-            part: None,
-            place: "preamble"
-        }]
+        vec![Problem::PreambleNote { part: None }]
     );
     // A preamble that looks like damaged structure: a delimiter-like line, or a header field
     // at its start.
@@ -1400,17 +1402,14 @@ Inner.
             "{preamble:?}"
         );
     }
-    // A note with a header-like line later in it: named once.
+    // A note with a header-like line later in it: a note, named once.
     assert_eq!(
         outside(&mail(
             "Read this with a MIME reader.\nNote: thanks\n",
             "",
             ""
         )),
-        vec![Problem::TextOutside {
-            part: None,
-            place: "preamble"
-        }]
+        vec![Problem::PreambleNote { part: None }]
     );
     // Text before the first delimiter and after the close delimiters.
     let named = outside(&mail(

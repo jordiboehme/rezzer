@@ -23,10 +23,15 @@ use sha2::{Digest, Sha256};
 use crate::envelope::{forward_key, header_loss, loss};
 use crate::{DerivedKind, DerivedPart, MAIL_MIME_DEPTH, MessageContext, PartialError};
 
-/// The loss of text a multipart holds outside its parts (its preamble or epilogue, RFC 2046
-/// section 5.1.1), named by `mimeparts` for a preamble or an epilogue that is more than white
-/// space (the usual note for readers without MIME too).
+/// The loss of text a multipart holds outside its parts (RFC 2046 section 5.1.1) that may be
+/// damage, named by `mimeparts`: an epilogue that is more than white space, or a preamble
+/// that looks like structure.
 pub(crate) const OUTSIDE: &str = "text outside the parts was not read";
+
+/// The loss of the note in a multipart's preamble (the usual note for readers without MIME),
+/// named by `mimeparts` as a [`Problem::PreambleNote`]: no damage, but not read.
+pub(crate) const PREAMBLE_NOTE: &str =
+    "the note before the first part (for mail programs without MIME) was not read";
 
 /// The type cell of a part with a `Content-*` field past the cut of its header block
 /// (`Part::content_cut`): the `Content-Type` may lie past the cut, so the type `mimeparts`
@@ -167,7 +172,8 @@ fn inside_forward(id: &str, forwards: &[&str]) -> bool {
 ///
 /// Per-part problems name one part and say nothing about any other: `DepthCut`,
 /// `PartTooLarge`, `BadTransferEncoding`, `HeaderTooLarge`, `SearchCut` (each multipart the
-/// spent budget leaves closed has its own), `Malformed`, `UnknownCharset` and `TextOutside`
+/// spent budget leaves closed has its own), `Malformed`, `UnknownCharset`, `TextOutside` and
+/// `PreambleNote`
 /// (it names the multipart whose preamble or epilogue holds the text: the multipart of a
 /// forward is named by the forward's own id, so text a garbled delimiter leaves after a
 /// forward is reported here, while text in a multipart deeper inside a forward is the
@@ -213,7 +219,7 @@ fn problem_part(problem: &Problem) -> Option<&str> {
         | Problem::HeadersTotalCut { part, .. }
         | Problem::Malformed { part, .. }
         | Problem::UnknownCharset { part, .. } => Some(part),
-        Problem::TextOutside { part, .. } => part.as_deref(),
+        Problem::TextOutside { part, .. } | Problem::PreambleNote { part } => part.as_deref(),
         Problem::PartsCut { .. } | Problem::Unterminated | Problem::ListCut { .. } => None,
     }
 }
@@ -342,6 +348,12 @@ fn part_loss(problem: &Problem, caps: &Caps, forwards: &[&str]) -> Loss {
             &part.as_deref().map_or_else(|| "body".to_string(), at),
             OUTSIDE.to_string(),
             LossReason::Damaged,
+            Severity::Info,
+        ),
+        Problem::PreambleNote { part } => loss(
+            &part.as_deref().map_or_else(|| "body".to_string(), at),
+            PREAMBLE_NOTE.to_string(),
+            LossReason::Unsupported,
             Severity::Info,
         ),
         // Always a header loss; kept here so the match is whole.

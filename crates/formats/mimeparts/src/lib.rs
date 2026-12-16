@@ -186,16 +186,22 @@ pub enum Problem {
         field: String,
         label: String,
     },
-    /// A multipart holds text that is not only white space outside its parts: after its
-    /// close delimiter (`place` is `epilogue`) or before its first delimiter (`preamble`, the
-    /// usual note for readers without MIME too, so no text goes without a word). RFC 2046 section 5.1.1 says such text is to be ignored, so it is in no part; a garbled
-    /// delimiter can leave a whole part there. `part` names the multipart: `None` for the
-    /// message's own, else its id (the id of the `message/rfc822` part for the multipart of a
-    /// nested message).
+    /// A multipart holds text outside its parts that may be damage: after its close delimiter
+    /// (`place` is `epilogue`) text that is not only white space, before its first delimiter
+    /// (`preamble`) text that looks like damaged structure (a line starting with `--`, or a
+    /// header field as its first line that is not blank). RFC 2046 section 5.1.1 says such
+    /// text is to be ignored, so it is in no part; a garbled delimiter can leave a whole part
+    /// there. `part` names the multipart: `None` for the message's own, else its id (the id of
+    /// the `message/rfc822` part for the multipart of a nested message).
     TextOutside {
         part: Option<String>,
         place: &'static str,
     },
+    /// A multipart's preamble holds a note that is not only white space and does not look
+    /// like structure: the usual note for readers without MIME (RFC 2046 section 5.1.1, for
+    /// example "This is a multi-part message in MIME format."). It is no damage, but it is in
+    /// no part, so it is named. `part` as for [`Problem::TextOutside`].
+    PreambleNote { part: Option<String> },
 }
 
 /// A parsed message: its top header fields, its leaf parts in document order, and what was
@@ -596,6 +602,26 @@ struct Walk<'c> {
     total_cut: Option<(String, u64, u64, Vec<String>)>,
 }
 
+/// Whether a preamble looks like damaged structure rather than a note for readers without
+/// MIME (RFC 2046 section 5.1.1, for example "This is a multi-part message in MIME format."):
+/// a line that starts with `--` (a delimiter of some kind), or a header field (`Name: value`,
+/// the name of RFC 5322 section 2.2 characters) as its first line that is not blank.
+fn looks_like_structure(text: &[u8]) -> bool {
+    let mut lines = text.split(|&b| b == b'\n');
+    if lines.clone().any(|line| line.starts_with(b"--")) {
+        return true;
+    }
+    lines
+        .find(|line| line.iter().any(|b| !b.is_ascii_whitespace()))
+        .is_some_and(|line| {
+            let name_len = line
+                .iter()
+                .take_while(|&&b| (33..=126).contains(&b) && b != b':')
+                .count();
+            name_len > 0 && line.get(name_len) == Some(&b':')
+        })
+}
+
 /// The starts of the lines of `hay` (its start and each byte after a `\n`) where `needle`
 /// begins, as a delimiter must (RFC 2046 section 5.1.1). Each line start compares at most
 /// `needle.len()` bytes, which lie inside that line or the next, so the scan reads each byte
@@ -719,7 +745,8 @@ impl Walk<'_> {
     }
 
     /// Names the preamble or the epilogue of the multipart `part` (id `prefix`, empty for the
-    /// message's own) when it holds more than white space. The preamble runs from the body's
+    /// message's own) when it holds more than white space: a preamble that does not look like
+    /// structure as a note ([`Problem::PreambleNote`]), else as text outside the parts. The preamble runs from the body's
     /// start to the first delimiter, the epilogue from the close delimiter to the part's end;
     /// a multipart without children or without its close delimiter is named by its own
     /// problems instead. Each byte is scanned once: the regions of a multipart lie between
@@ -756,12 +783,16 @@ impl Walk<'_> {
                 None => return,
             }
         };
-        if text.iter().any(|b| !b.is_ascii_whitespace()) {
-            self.problems.push(Problem::TextOutside {
-                part: (!prefix.is_empty()).then(|| prefix.to_string()),
-                place,
-            });
+        if text.iter().all(u8::is_ascii_whitespace) {
+            return;
         }
+        let part = (!prefix.is_empty()).then(|| prefix.to_string());
+        self.problems
+            .push(if place == "preamble" && !looks_like_structure(text) {
+                Problem::PreambleNote { part }
+            } else {
+                Problem::TextOutside { part, place }
+            });
     }
 
     fn visit(
