@@ -8,7 +8,7 @@
 
 use htmlparts::Caps;
 use rezzer_html::{Body, BodyInput, BodyState, Chrome, read_body};
-use rezzer_limits::{Budget, Limits};
+use rezzer_limits::{Budget, CancelToken, Clock, Limits};
 use rezzer_model::{Edge, Entity, EntityProperty, LossReason, Severity};
 
 fn input<'a>(bytes: &'a [u8], caps: &'a Caps) -> BodyInput<'a> {
@@ -404,5 +404,59 @@ fn microdata_caps_are_info_losses_without_values() {
         ld_losses(&body)
             .iter()
             .all(|l| l.severity == Severity::Info && l.why == LossReason::Limit)
+    );
+}
+
+/// A page of 40 JSON-LD blocks of 200 entities each and one microdata item, read with a
+/// counted clock that allows `max_steps` readings: the body and the readings.
+fn json_ld_then_microdata(max_steps: u64) -> (Body, u64) {
+    let block = format!("[{}]", vec![r#"{"@type": "T"}"#; 200].join(","));
+    let html = page_with(
+        &vec![block.as_str(); 40],
+        r#"<div itemscope itemtype="https://schema.org/Thing"><b itemprop="name">M</b></div>"#,
+    );
+    let caps = Caps::default();
+    let clock = Clock::steps(std::time::Duration::from_millis(1));
+    let limits = Limits {
+        max_time: std::time::Duration::from_millis(max_steps),
+        ..Limits::default()
+    };
+    let budget = Budget::with_clock(limits, CancelToken::default(), clock.clone());
+    let body = read_body(
+        &input(html.as_bytes(), &caps),
+        &mut BodyState::default(),
+        &budget,
+    );
+    (body, clock.reads())
+}
+
+#[test]
+fn a_json_ld_stop_skips_microdata_with_one_loss() {
+    let (whole, reads) = json_ld_then_microdata(u64::MAX);
+    assert_eq!(whole.page.entities.len(), 8_001);
+    // Find a reading count that stops inside the JSON-LD blocks.
+    let stopped = (1..reads)
+        .rev()
+        .map(json_ld_then_microdata)
+        .map(|(b, _)| b)
+        .find(|b| {
+            b.losses
+                .iter()
+                .any(|l| l.what.contains("while reading the JSON-LD blocks"))
+        })
+        .expect("a stop inside the JSON-LD blocks");
+    let stops: Vec<&str> = ld_losses(&stopped)
+        .iter()
+        .filter(|l| l.what.contains("while reading"))
+        .map(|l| l.what.as_str())
+        .collect();
+    assert_eq!(stops.len(), 1, "{stops:?}");
+    assert!(
+        stops[0].contains("microdata items were not read"),
+        "{stops:?}"
+    );
+    assert!(
+        stopped.page.entities.iter().all(|e| e.source == "json-ld"),
+        "microdata read after the stop"
     );
 }

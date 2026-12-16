@@ -415,8 +415,10 @@ pub struct Caps {
     /// read, the item's own elements still are). Reason: the spec's own cap (21); real pages
     /// point `itemref` at a few small blocks (a shared author box, a price), while every item
     /// of a page may name the same large element, so without a cap the work would be the items
-    /// times that element. 1,000 keeps real references whole and bounds the work of a page to
-    /// [`Caps::max_items`] times this.
+    /// times that element. 1,000 keeps real references whole. It bounds the crawl through
+    /// `itemref`; the text the item reads is bounded by [`Caps::max_item_text_nodes`], so one
+    /// item costs at most this plus that beyond its own elements, and a page at most
+    /// [`Caps::max_items`] times that sum besides one pass over its elements.
     pub max_itemref_steps: usize,
     /// Nodes one microdata item reads for the text of all its values together (`CapHit
     /// "item_text_nodes"`; a value past it keeps what was read, or is left out when nothing

@@ -320,7 +320,8 @@ fn losses(ld: &JsonLd, caps: &Caps, l: &mut Losses) {
         l.info(
             STRUCTURED,
             format!(
-                "{} while reading the JSON-LD blocks; the blocks from that point on were not read",
+                "{} while reading the JSON-LD blocks; the blocks from that point on and the \
+                 page's microdata items were not read",
                 l.stop_reason()
             ),
             LossReason::Limit,

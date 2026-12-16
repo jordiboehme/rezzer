@@ -442,12 +442,21 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             if late { &mut cancel_only } else { &mut tick },
         )
     };
-    let md = htmlparts::microdata(
-        tree,
-        caps,
-        ld.entity_bytes,
-        if late { &mut cancel_only } else { &mut tick },
-    );
+    // A stop in the JSON-LD blocks ends the structured data: the microdata items are not read
+    // (not even the passes over the page that find them), and the one stop loss says so.
+    let md = if ld.stopped {
+        htmlparts::Microdata {
+            entity_bytes: ld.entity_bytes,
+            ..htmlparts::Microdata::default()
+        }
+    } else {
+        htmlparts::microdata(
+            tree,
+            caps,
+            ld.entity_bytes,
+            if late { &mut cancel_only } else { &mut tick },
+        )
+    };
     if ld.stopped || md.stopped {
         if budget.is_cancelled() {
             l.note_stop("cancelled");

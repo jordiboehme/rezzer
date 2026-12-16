@@ -1697,19 +1697,28 @@ fn full_page() -> Page {
             value: "2026-11-01".into(),
             source: "json-ld".into(),
         }],
-        entities: vec![Entity {
-            types: vec!["Article".into()],
-            type_addresses: vec!["https://schema.org/Article".into()],
-            id: Some("#a".into()),
-            name: Some("A page".into()),
-            source: "json-ld".into(),
-            properties: vec![EntityProperty {
-                key: "author".into(),
-                value: String::new(),
-                entity: Some(1),
-            }],
-            more_properties: 3,
-        }],
+        entities: vec![
+            Entity {
+                types: vec!["Article".into()],
+                type_addresses: Vec::new(),
+                id: Some("#a".into()),
+                name: Some("A page".into()),
+                source: "json-ld".into(),
+                properties: vec![EntityProperty {
+                    key: "author".into(),
+                    value: String::new(),
+                    entity: Some(1),
+                }],
+                more_properties: 3,
+            },
+            Entity {
+                types: vec!["Person".into()],
+                type_addresses: vec!["https://schema.org/Person".into()],
+                name: Some("Jo".into()),
+                source: "microdata".into(),
+                ..Entity::default()
+            },
+        ],
         json_ld_raw: vec!["{broken".into()],
         landmarks: vec![Landmark {
             kind: "navigation".into(),
