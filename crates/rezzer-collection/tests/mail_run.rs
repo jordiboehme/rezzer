@@ -6059,7 +6059,12 @@ fn a_spill_grown_past_the_limit_is_a_run_fault() {
 
 /// The value of the frontmatter key `key` in the run's root overview.
 fn root_overview_count(r: &RunReport, key: &str) -> Option<u64> {
-    let md = std::fs::read_to_string(r.run_dir.join("_overview.md")).unwrap();
+    overview_count(&r.run_dir.join("_overview.md"), key)
+}
+
+/// The value of the frontmatter key `key` in the overview at `path`.
+fn overview_count(path: &Path, key: &str) -> Option<u64> {
+    let md = std::fs::read_to_string(path).unwrap();
     let head = md.split("\n---\n").next().unwrap_or_default();
     head.lines()
         .find_map(|l| l.strip_prefix(&format!("{key}: ")))
@@ -6285,7 +6290,82 @@ fn attachment_counts_agree_in_every_store() {
             if got != (2, 2, Some(2), 3) {
                 fails.push(format!("{tag}: (disk, summary, overview, mails) {got:?}"));
             }
+            // Each mailbox level below the root holds all three mails: its own overview counts
+            // the same attachments (review minor 2).
+            let below: Vec<_> = files_under(&r.run_dir)
+                .into_iter()
+                .filter(|p| p.file_name().is_some_and(|n| n == "_overview.md"))
+                .filter(|p| *p != r.run_dir.join("_overview.md"))
+                .filter(|p| overview_count(p, "mails").is_some())
+                .collect();
+            if below.is_empty() {
+                fails.push(format!("{tag}: no mailbox overview below the root"));
+            }
+            for p in below {
+                let level = (
+                    overview_count(&p, "attachments"),
+                    overview_count(&p, "mails"),
+                );
+                if level != (Some(2), Some(3)) {
+                    fails.push(format!(
+                        "{tag}: {} (attachments, mails) {level:?}",
+                        p.display()
+                    ));
+                }
+            }
         }
     }
     assert_no_failures(fails);
+}
+
+/// Final wave C fix 1 (review I1): a copy line whose read line holds no mail document (here a
+/// file Rezzer did not write is in the way at `mail/<key>.md`) gets no link into `mail/` in any
+/// overview, neither relative nor wikilink: it links the not-read page that holds its read
+/// line, at 1 and 4 workers.
+#[test]
+fn a_copy_of_a_mail_not_written_links_the_not_read_page() {
+    let (inbox, sent, _) = review_copies("held-copy@example.org");
+    let key = key_of(&inbox);
+    for workers in [1, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        maildir(&src, "Mail");
+        maildir(&src, "Mail/.Sent");
+        put(&src, "Mail/cur/1.host:2,S", inbox.as_bytes());
+        put(&src, "Mail/.Sent/cur/2.host:2,S", sent.as_bytes());
+        put(&out, &format!("mail/{key}.md"), b"my own notes\n");
+        let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        assert_eq!(
+            std::fs::read(out.join(format!("mail/{key}.md"))).unwrap(),
+            b"my own notes\n"
+        );
+        let mut copy_links = 0;
+        for f in files_under(&r.run_dir) {
+            let name = f.file_name().unwrap().to_string_lossy().to_string();
+            if !(name.starts_with('_') && name.ends_with(".md")) {
+                continue;
+            }
+            let md = std::fs::read_to_string(&f).unwrap();
+            let tag = format!("w{workers} {}", f.display());
+            // No link into mail/ (the not-read page names the path in its reason, as text).
+            assert!(!md.contains("[[mail/"), "{tag}\n{md}");
+            assert!(!md.contains(&format!("mail/{key}.md)")), "{tag}\n{md}");
+            assert!(!md.contains("../mail/"), "{tag}\n{md}");
+            // Every row that names the copy links a not-read page that exists and lists the
+            // read line.
+            for row in md
+                .lines()
+                .filter(|l| l.starts_with("| [") && l.contains(&key))
+            {
+                let href = &row[row.find("](").unwrap() + 2..];
+                let href = &href[..href.find(')').unwrap()];
+                assert!(href.ends_with("_not-read.md"), "{tag}: {row}");
+                let page = std::fs::read_to_string(f.parent().unwrap().join(href))
+                    .unwrap_or_else(|e| panic!("{tag}: {href}: {e}"));
+                assert!(page.contains(&key), "{tag}: {page}");
+                copy_links += 1;
+            }
+        }
+        assert!(copy_links > 0, "w{workers}: the copy is listed somewhere");
+    }
 }

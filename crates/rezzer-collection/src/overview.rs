@@ -517,20 +517,28 @@ impl<'a> Index<'a> {
             .filter(|(path, copy)| *copy || e.outputs.iter().any(|o| o.path == *path))
             .map(|(path, _)| path);
         let read = self.read_of(e);
-        let mut linked = None;
+        // The mail is linked only when its read line holds the document, so the link goes to
+        // a file the run wrote; never by a relative path into `mail/`.
+        let held = mail
+            .as_ref()
+            .filter(|path| read.is_some_and(|r| r.outputs.iter().any(|o| o.path == **path)));
+        let linked = held.and(e.mail.as_ref()).map(|m| MailChild {
+            key: m.key.clone(),
+            subject: read.and_then(|r| r.title.clone()),
+        });
         let href = if e.outputs.iter().any(|o| o.path == main) {
             format!("{rel}.md")
-        } else if let Some(path) = mail {
-            // The wikilink only when the read line holds the document, so it resolves.
-            let held = read.is_some_and(|r| r.outputs.iter().any(|o| o.path == path));
-            linked = e.mail.as_ref().filter(|_| held).map(|m| MailChild {
-                key: m.key.clone(),
-                subject: read.and_then(|r| r.title.clone()),
-            });
+        } else if let Some(path) = held {
             format!("{}{path}", "../".repeat(level.split('/').count()))
         } else {
-            // No file of its own: it is checked on the not-read page that holds its line.
-            let page = self.line_page.get(e.address.as_str()).copied();
+            // No file of its own: it is checked on the not-read page that holds its line. A
+            // copy whose read copy wrote no document is on no page itself: its read line's page.
+            let same_as = e.mail.as_ref().and_then(|m| m.same_as.as_deref());
+            let page = self
+                .line_page
+                .get(e.address.as_str())
+                .or_else(|| same_as.and_then(|a| self.line_page.get(a)))
+                .copied();
             not_read_href(level, page.unwrap_or(1))
         };
         ChildRef {
