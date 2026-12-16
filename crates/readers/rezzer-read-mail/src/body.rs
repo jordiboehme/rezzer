@@ -486,7 +486,7 @@ pub(crate) fn read_html(
         // only finds parts: the page reads as if it had no address, so no link and no page
         // fact holds it.
         let location = part.content_location.as_deref();
-        let web_base = location.filter(|l| is_web_address(l));
+        let web_base = location.filter(|l| rezzer_model::is_web_address(l.trim()));
         let resolver = PrivateBase {
             inner: &resolver,
             private_base: location.filter(|_| web_base.is_none()),
@@ -609,17 +609,6 @@ fn unlink_inlines(list: &mut Vec<Inline>) -> u64 {
         }
     }
     n
-}
-
-/// Whether `address` is an absolute `http` or `https` address (the rule of
-/// `rezzer_model::is_web_address` on the HTML branch, which replaces this at the next merge).
-fn is_web_address(address: &str) -> bool {
-    let t = address.trim();
-    ["http://", "https://"].iter().any(|scheme| {
-        t.get(..scheme.len())
-            .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
-            && t.len() > scheme.len()
-    })
 }
 
 /// The mail's own parts for an HTML part whose Content-Location is no web address: a relative
@@ -1880,16 +1869,6 @@ mod tests {
             &mut refs
         ));
         assert_eq!(refs.len(), MAX_CID_REFS);
-    }
-
-    #[test]
-    fn web_addresses_are_absolute_http() {
-        assert!(is_web_address("https://example.org/a"));
-        assert!(is_web_address(" HTTP://example.org"));
-        assert!(!is_web_address("file:///Users/a/b.html"));
-        assert!(!is_web_address("http://"));
-        assert!(!is_web_address("page.html"));
-        assert!(!is_web_address("cid:x@y"));
     }
 
     #[test]
