@@ -7,7 +7,8 @@
 //! release build); the gate runs in debug.
 
 use htmlparts::{
-    fragment, host, resolve, same_document, scheme, stored_href, without_userinfo, work_steps,
+    Base, fragment, host, resolve, resolve_checked_with, resolve_with, same_document, scheme,
+    stored_href, without_userinfo, work_steps,
 };
 
 const BASE: &str = "http://a/b/c/d;p?q";
@@ -58,7 +59,9 @@ fn rfc_3986_section_5_4_examples() {
         ("g?y/../x", "http://a/b/c/g?y/../x"),
         ("g#s/./x", "http://a/b/c/g#s/./x"),
         ("g#s/../x", "http://a/b/c/g#s/../x"),
-        ("http:g", "http:g"),
+        // RFC 3986 strict keeps `http:g`; a browser (WHATWG) reads a special scheme equal to
+        // the base's, without `//`, as relative.
+        ("http:g", "http://a/b/c/g"),
     ];
     for (r, want) in table {
         assert_eq!(resolve(Some(BASE), r), want, "reference {r:?}");
@@ -339,4 +342,119 @@ fn script_schemes_are_stored_without_their_text() {
     assert_eq!(stored_href(" VBScript:x"), "vbscript:");
     assert_eq!(stored_href("live\tscript:x"), "livescript:");
     assert_eq!(stored_href("javascript:x"), "javascript:");
+}
+
+#[test]
+fn a_prepared_base_is_the_address_in_page_links_resolve_to() {
+    for raw in [
+        BASE,
+        "https:h/d/p",
+        "https:u:pw@h/d/p",
+        "HTTPS://E.org/a/./b/../p?q#f",
+        "http:\\\\h\\a\\p",
+        "foo://u:pw@h/x/y",
+        "mailto:a@b",
+        "file:///d/p",
+        " https://h/p\t ",
+    ] {
+        let b = Base::new(raw).expect(raw);
+        assert_eq!(
+            resolve_with(Some(&b), "#x"),
+            format!("{}#x", b.as_str()),
+            "{raw}"
+        );
+        for r in ["y", "../z?q", "//o/p", "https:/w", "?k", ""] {
+            assert_eq!(
+                resolve_with(Some(&b), r),
+                resolve(Some(raw), r),
+                "{raw} {r}"
+            );
+        }
+    }
+    assert_eq!(
+        Base::new("https:u:pw@h/d/p").unwrap().as_str(),
+        "https://h/d/p"
+    );
+    assert_eq!(
+        Base::new("HTTPS://E.org/a/./b/../p?q#f").unwrap().as_str(),
+        "HTTPS://e.org/a/p?q"
+    );
+    assert!(Base::new("not a base").is_none());
+    assert!(Base::new("/rel").is_none());
+}
+
+#[test]
+fn resolving_against_a_prepared_base_costs_the_reference() {
+    let b = Base::new(&format!("https://h/{}", "a".repeat(100_000))).unwrap();
+    for r in ["//o/x", "https://o/x", "https:/u:pw@o/x", "mailto:m@o"] {
+        let before = work_steps();
+        for _ in 0..100 {
+            let _ = resolve_checked_with(Some(&b), r);
+        }
+        if let (Some(a), Some(z)) = (before, work_steps()) {
+            // One pass over the base per reference would be 10 million steps.
+            assert!(z - a < 100 * 200, "{r}: {}", z - a);
+        }
+    }
+}
+
+#[test]
+fn an_authority_of_dots_is_an_invalid_host() {
+    use htmlparts::{Unusable, resolve_checked, stored_written_href};
+    // A special scheme without `//` on no base, or a base of another scheme, reads its
+    // authority after the slashes, before any dot segment goes: the host is `.` or `..`,
+    // which no address can name, and `u:PW@k` is path text.
+    let forms = [
+        "https:/./u:PW@k/x",
+        "https:/../u:PW@k/x",
+        "http:\\.\\u:PW@k\\x",
+        "https:///./u:PW@k/x",
+        "https://../u:PW@k/x",
+        "https:/%2e/u:PW@k/x",
+        "https:/%2E%2e/u:PW@k/x",
+        "https:/.%2e/u:PW@k/x",
+    ];
+    for base in [None, Some("ftp://e.org/d/p"), Some("foo://e.org/d/p")] {
+        for f in forms {
+            assert_eq!(
+                resolve_checked(base, f),
+                Err(Unusable::BadHost),
+                "{base:?} {f:?}"
+            );
+        }
+    }
+    // A scheme-relative form on a special base reads its authority the same way.
+    for f in ["//./u:PW@k/x", "\\\\..\\u:PW@k\\x", "///./u:PW@k/x"] {
+        assert_eq!(
+            resolve_checked(Some("https://e.org/d/p"), f),
+            Err(Unusable::BadHost),
+            "{f:?}"
+        );
+    }
+    // On a base of the same scheme the form is a path with login text, as before.
+    assert_eq!(
+        resolve_checked(Some("https://e.org/d/p"), "https:/./u:PW@k/x"),
+        Err(Unusable::LoginInPath)
+    );
+    // The authority comes before the dot segments: `a` is the host, `u:PW@k` path text.
+    assert_eq!(
+        resolve_checked(None, "https:/a/../u:PW@k/x").as_deref(),
+        Ok("https://a/u:PW@k/x")
+    );
+    assert_eq!(
+        host(&resolve(None, "https:/a/../u:PW@k/x")).as_deref(),
+        Some("a")
+    );
+    assert_eq!(
+        stored_written_href(None, "https:/a/../u:PW@k/x"),
+        "https:/a/../u:PW@k/x"
+    );
+    // `file` reads its host its own way: its forms stay as before.
+    assert_eq!(resolve(Some("file:///d/p"), "///h/x"), "file:///h/x");
+    assert_eq!(resolve(None, "file:/./x"), "file:/x");
+    // Dots inside a host name are not a dot host.
+    assert_eq!(
+        resolve_checked(None, "https:/a.b/./x").as_deref(),
+        Ok("https://a.b/x")
+    );
 }

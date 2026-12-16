@@ -16,7 +16,7 @@ use html5ever::tendril::StrTendril;
 use html5ever::{Attribute, LocalName, Namespace, QualName, local_name, ns};
 
 use crate::parse::ParseFacts;
-use crate::tree::{Element, NodeId, NodeKind, Ns, Tree};
+use crate::tree::{DataCut, Element, NodeId, NodeKind, Ns, Tree};
 use crate::{Caps, probe, record, record_at, work};
 
 /// Steps the depth pass in `finish` may take per node: one visit in the walk, one when the
@@ -100,6 +100,9 @@ struct Inner {
     node_cut: bool,
     /// Steps of child scans; with [`Sink::steps`] the work the sink has done.
     scans: Cell<u64>,
+    /// The `script` element the parser made last, until it is popped: when the parse is cut
+    /// while it is open, its text is cut ([`Tree::text_cut`]).
+    open_script: Option<NodeId>,
 }
 
 pub(crate) struct Sink {
@@ -148,6 +151,35 @@ fn map_ns(ns: &Namespace) -> Ns {
 }
 
 impl Sink {
+    /// The tree and the facts of the parse. `before` changes the tree before the depth cap
+    /// holds it (the parser reads a frameset page's `noframes` content there).
+    pub(crate) fn finish_with(
+        self,
+        before: impl FnOnce(&mut Tree, &mut ParseFacts),
+    ) -> (Tree, ParseFacts) {
+        self.step(1);
+        let mut inner = self.inner.into_inner();
+        before(&mut inner.tree, &mut inner.facts);
+        if let Some(deepest) = inner.tree.cap_depth(self.max_depth) {
+            record(
+                &mut inner.facts.cut,
+                "depth",
+                deepest,
+                u64::from(self.max_depth),
+            );
+        }
+        inner.tree.mark_roots();
+        if inner.node_cut {
+            record(
+                &mut inner.facts.cut,
+                "nodes",
+                inner.asked,
+                self.max_nodes as u64,
+            );
+        }
+        (inner.tree, inner.facts)
+    }
+
     pub(crate) fn new(caps: &Caps) -> Self {
         let tree = Tree::new();
         Self {
@@ -166,6 +198,7 @@ impl Sink {
                 text_run: false,
                 node_cut: false,
                 scans: Cell::new(0),
+                open_script: None,
             }),
             steps: Cell::new(0),
             moved: Cell::new(0),
@@ -241,17 +274,43 @@ impl Sink {
     /// `"formatting_entries"` or `"pending_table_text"`): the tree is frozen as it is and the
     /// hit recorded with the place from which nothing more reached the tree.
     pub(crate) fn stop(&self, cap: &'static str, value: u64, max: u64, at: u64, unread: u64) {
-        self.inner.borrow_mut().frozen = true;
+        {
+            let mut inner = self.inner.borrow_mut();
+            inner.frozen = true;
+            inner.cut_open(cap);
+        }
         self.cut_at(cap, value, max, at, unread, 0, 0);
+    }
+
+    /// The parse stops before the end of the text (`tick` said stop, or a cap of the reading
+    /// that is no gate cap): a `script` open now has lost the rest of its text. `cap` is the
+    /// cap's name, or `"stopped"`.
+    pub(crate) fn cut_open(&self, cap: &'static str) {
+        self.inner.borrow_mut().cut_open(cap);
+    }
+
+    /// Records that the `noframes` element made last starts its raw text at `at` in the page.
+    pub(crate) fn raw_start(&self, at: u64) {
+        let mut inner = self.inner.borrow_mut();
+        let last = NodeId(u32::try_from(inner.tree.len().saturating_sub(1)).unwrap_or(u32::MAX));
+        if inner
+            .tree
+            .element(last)
+            .is_some_and(|e| e.ns == Ns::Html && e.local == "noframes")
+        {
+            inner.tree.raw_starts.insert(last, at);
+        }
     }
 
     /// The attributes that pass the caps, in source order; `existing` attributes are
     /// already on the element and count toward `max_attrs`.
+    /// A `data:` URL over its cap is dropped too; its name and type go into `cuts`.
     fn keep_attrs(
         &self,
         inner: &mut Inner,
         attrs: &[Attribute],
         existing: usize,
+        cuts: &mut Vec<(String, DataCut)>,
     ) -> Vec<(String, String)> {
         let total = existing + attrs.len();
         let mut out = Vec::with_capacity(attrs.len().min(self.max_attrs.saturating_sub(existing)));
@@ -267,13 +326,19 @@ impl Sink {
                 );
                 continue;
             }
-            let (cap, max) = if may_hold_data_url(&a.name.local) && is_data_url(&a.value) {
+            let data = may_hold_data_url(&a.name.local) && is_data_url(&a.value);
+            let (cap, max) = if data {
                 ("data_url_bytes", self.max_data_url_bytes)
             } else {
                 ("attr_bytes", self.max_attr_bytes)
             };
             if a.value.len() > max {
                 record(&mut inner.facts.cut, cap, a.value.len() as u64, max as u64);
+                if data {
+                    // The header is read, at most `DataCut::MAX_HEADER` bytes.
+                    self.step(1);
+                    cuts.push((attr_name(&a.name), DataCut::of(&a.value)));
+                }
                 continue;
             }
             if existing + out.len() >= self.max_attrs {
@@ -313,9 +378,17 @@ impl Inner {
         if self.tree.len() + n > max_nodes {
             self.frozen = true;
             self.node_cut = true;
+            self.cut_open("nodes");
             return false;
         }
         true
+    }
+
+    /// The text of the open `script`, if any, is cut here by `cap` (the first cut counts).
+    fn cut_open(&mut self, cap: &'static str) {
+        if let Some(id) = self.open_script.take() {
+            self.tree.text_cuts.entry(id).or_insert(cap);
+        }
     }
 
     /// Text that the frozen tree drops; one run of text counts as one asked node.
@@ -378,25 +451,7 @@ impl TreeSink for Sink {
     type ElemName<'a> = Name;
 
     fn finish(self) -> (Tree, ParseFacts) {
-        self.step(1);
-        let mut inner = self.inner.into_inner();
-        if let Some(deepest) = inner.tree.cap_depth(self.max_depth) {
-            record(
-                &mut inner.facts.cut,
-                "depth",
-                deepest,
-                u64::from(self.max_depth),
-            );
-        }
-        if inner.node_cut {
-            record(
-                &mut inner.facts.cut,
-                "nodes",
-                inner.asked,
-                self.max_nodes as u64,
-            );
-        }
-        (inner.tree, inner.facts)
+        self.finish_with(|_, _| {})
     }
 
     fn parse_error(&self, _msg: Cow<'static, str>) {
@@ -435,7 +490,8 @@ impl TreeSink for Sink {
                 contents: template.then(Dead::fragment),
             }));
         }
-        let attrs = self.keep_attrs(&mut inner, &attrs, 0);
+        let mut cuts = Vec::new();
+        let attrs = self.keep_attrs(&mut inner, &attrs, 0, &mut cuts);
         let element = Element {
             ns: map_ns(&name.ns),
             local: name.local.to_string(),
@@ -451,6 +507,12 @@ impl TreeSink for Sink {
                 integration_point,
             }),
         );
+        if !cuts.is_empty() {
+            inner.tree.data_cuts.insert(id, cuts);
+        }
+        if inner.tree.element(id).is_some_and(|e| e.local == "script") {
+            inner.open_script = Some(id);
+        }
         if template {
             let contents = inner.push(NodeKind::Document, None);
             inner.tree.node_mut(contents).parent = Some(id);
@@ -468,13 +530,14 @@ impl TreeSink for Sink {
         Handle::Comment
     }
 
-    fn create_pi(&self, _target: StrTendril, _data: StrTendril) -> Handle {
+    fn create_pi(&self, target: StrTendril, _data: StrTendril) -> Handle {
         self.step(1);
         let mut inner = self.inner.borrow_mut();
         if !inner.room(1, self.max_nodes) {
             return Handle::Dead(Dead::fragment());
         }
-        Handle::Live(inner.push(NodeKind::ProcessingInstruction, None))
+        let target = target.to_string();
+        Handle::Live(inner.push(NodeKind::ProcessingInstruction { target }, None))
     }
 
     fn append(&self, parent: &Handle, child: NodeOrText<Handle>) {
@@ -560,8 +623,14 @@ impl TreeSink for Sink {
         self.step(1);
     }
 
-    fn pop(&self, _node: &Handle) {
+    fn pop(&self, node: &Handle) {
         self.step(1);
+        let mut inner = self.inner.borrow_mut();
+        if let Handle::Live(id) = node
+            && inner.open_script == Some(*id)
+        {
+            inner.open_script = None;
+        }
     }
 
     fn get_template_contents(&self, target: &Handle) -> Handle {
@@ -655,9 +724,13 @@ impl TreeSink for Sink {
                 !existing.iter().any(|(n, _)| *n == name)
             })
             .collect();
-        let added = self.keep_attrs(&mut inner, &missing, count);
+        let mut cuts = Vec::new();
+        let added = self.keep_attrs(&mut inner, &missing, count, &mut cuts);
         if let Some(e) = inner.tree.element_mut(*id) {
             e.attrs.extend(added);
+        }
+        if !cuts.is_empty() {
+            inner.tree.data_cuts.entry(*id).or_default().extend(cuts);
         }
     }
 
@@ -735,12 +808,15 @@ impl TreeSink for Sink {
             return false;
         };
         match inner.tree.element_mut(host) {
-            Some(e) if e.shadow.is_none() => e.shadow = Some(root),
+            // A host takes one shadow root, and only an element that can take one does
+            // (else the template stays an ordinary inert template).
+            Some(e) if e.shadow.is_none() && crate::walk::can_host(e) => e.shadow = Some(root),
             _ => return false,
         }
         // The template element stays out of the tree; html5ever keeps adding the shadow
         // content through it (its contents are the root).
         inner.tree.node_mut(root).parent = Some(host);
+        inner.tree.shadow_roots.insert(root);
         true
     }
 

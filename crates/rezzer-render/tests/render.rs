@@ -9073,3 +9073,259 @@ fn labels_that_cannot_be_tags_are_listed_under_mail_labels() {
     let md = render(&mail_doc(full_mail()), Completeness::Complete, &unit_opts());
     assert!(!md.contains("mail_labels"), "{md}");
 }
+
+#[test]
+fn group_column_only_when_a_field_has_a_group() {
+    // No field has a group (a PDF form): the columns stay as they were.
+    let md = render(&form_document(), Completeness::Complete, &opts());
+    assert!(
+        md.contains("| Field | Type | Role | Value | Format | Rule | Reads | Flags |\n"),
+        "{md}"
+    );
+    assert!(!md.contains("| Group |"), "{md}");
+    // One field has a group (the legend of an HTML fieldset): a Group column after the name,
+    // empty for a field without one.
+    let mut d = doc();
+    let mut mail = form_field("mail", Role::Input, None, &["required"]);
+    mail.pages = Vec::new();
+    mail.group = Some("Account > Contact".into());
+    mail.label = Some("Mail".into());
+    let mut q = form_field("q", Role::Input, None, &[]);
+    q.role = None;
+    q.pages = Vec::new();
+    d.facets.fields = vec![mail, q];
+    let md = render(&d, Completeness::Complete, &opts());
+    let logic = md.split("\n## Logic\n").nth(1).expect("a logic section");
+    assert!(
+        logic.starts_with(
+            "\n### Form\n\n\
+             | Field | Group | Type | Role | Value | Format | Rule | Reads | Flags |\n\
+             | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n\
+             | mail (Mail) | Account > Contact | text | input |  |  |  |  | required |\n\
+             | q |  | text |  |  |  |  |  |  |\n"
+        ),
+        "{logic}"
+    );
+}
+
+#[test]
+fn a_pattern_in_backticks_is_code_in_the_form_table() {
+    let mut d = doc();
+    let mut a = form_field("a", Role::Input, None, &[]);
+    a.format = Some("pattern `[A-Z]{3}`, maximum length 3".into());
+    let mut b = form_field("b", Role::Input, None, &[]);
+    b.format = Some("pattern `` a|`b ``".into());
+    let mut c = form_field("c", Role::Input, None, &[]);
+    c.format = Some("accepts *.txt, one ` alone".into());
+    d.facets.fields = vec![a, b, c];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(
+        md.contains("| input |  | pattern `[A-Z]{3}`, maximum length 3 |"),
+        "{md}"
+    );
+    assert!(md.contains("| pattern ``a\\|`b`` |"), "{md}");
+    // Text around code is escaped as text; a lone backtick is text.
+    assert!(md.contains("| accepts \\*.txt, one \\` alone |"), "{md}");
+}
+
+// ---- Page entities in the logic section (C3c) ----
+
+use rezzer_model::{Entity, EntityProperty, Page};
+
+fn eprop(key: &str, value: &str) -> EntityProperty {
+    EntityProperty {
+        key: key.into(),
+        value: value.into(),
+        ..EntityProperty::default()
+    }
+}
+
+fn eref(key: &str, to: u32) -> EntityProperty {
+    EntityProperty {
+        key: key.into(),
+        entity: Some(to),
+        ..EntityProperty::default()
+    }
+}
+
+/// A raw JSON-LD block that tries every way out of a fence: a backtick fence, the end of a
+/// script, a comment, a tag and Markdown.
+const RAW_BLOCK: &str = "{\"a\": \"x\n```\n# Heading\n</script><!-- c --><b>LIVE</b>\n````";
+
+/// A page with a form field, an article that names its author, the author, a lone thing, a
+/// raw JSON-LD block and the entities graph with its one edge.
+fn entities_document() -> Document {
+    let mut d = doc();
+    let mut q = form_field("q", Role::Input, None, &[]);
+    q.pages = Vec::new();
+    d.facets.fields = vec![q];
+    let article = Entity {
+        types: vec!["Article".into(), "NewsArticle".into()],
+        name: Some("Hallo".into()),
+        source: "json-ld".into(),
+        properties: vec![
+            eprop("name.@language", "de"),
+            eprop("datePublished", "2020-01-01"),
+            eprop("datePublished.@type", "Date"),
+            eref("author", 1),
+            eprop("description", "a | b\nc"),
+            eprop("description.@language", "de"),
+            eprop("description.@type", "rdf:HTML"),
+            EntityProperty {
+                cut: true,
+                ..eprop("articleBody", "# Start of the")
+            },
+            eprop("url", "https://example.org/a"),
+            eprop("wordCount", "120"),
+            eprop("inLanguage", "de"),
+            eprop("keywords", "x"),
+            eprop("keywords.@language", "de"),
+        ],
+        more_properties: 3,
+        ..Entity::default()
+    };
+    let author = Entity {
+        types: vec!["Person".into()],
+        type_addresses: vec!["https://schema.org/Person".into()],
+        name: Some("Jo *Doe*".into()),
+        name_cut: true,
+        source: "microdata".into(),
+        properties: vec![eprop("url", "https://example.org/jo")],
+        ..Entity::default()
+    };
+    let lone = Entity {
+        source: "microdata".into(),
+        ..Entity::default()
+    };
+    d.facets.page = Some(Page {
+        entities: vec![article, author, lone],
+        json_ld_raw: vec![RAW_BLOCK.into()],
+        ..Page::default()
+    });
+    d.facets.graphs = vec![Graph {
+        id: "entities".into(),
+        kind: "entity".into(),
+        nodes: vec![
+            Node {
+                id: "e1".into(),
+                label: "Article, NewsArticle: Hallo".into(),
+                kind: None,
+                anchor: None,
+            },
+            Node {
+                id: "e2".into(),
+                label: "Person: Jo *Doe*".into(),
+                kind: None,
+                anchor: None,
+            },
+            Node {
+                id: "e3".into(),
+                label: "entity".into(),
+                kind: None,
+                anchor: None,
+            },
+        ],
+        edges: vec![Edge {
+            from: "e1".into(),
+            to: "e2".into(),
+            kind: "author".into(),
+            anchor: None,
+        }],
+    }];
+    d
+}
+
+#[test]
+fn entities_render_after_the_form() {
+    let md = render(&entities_document(), Completeness::Complete, &opts());
+    let logic = md.split("\n## Logic\n").nth(1).expect("a logic section");
+    let form = logic.find("### Form").expect("the form");
+    let entities = logic.find("### Entities").expect("the entities");
+    assert!(form < entities, "{logic}");
+    assert!(
+        logic.contains("| Type | Name | Source | Properties |\n| --- | --- | --- | --- |\n"),
+        "{logic}"
+    );
+    // A typed value and a language stand next to their value and do not count toward the
+    // six shown; the name keeps its language.
+    assert!(
+        logic.contains("| Article, NewsArticle | Hallo (de) | json-ld |"),
+        "{logic}"
+    );
+    assert!(logic.contains("datePublished=2020-01-01 (Date)"), "{logic}");
+    assert!(!logic.contains("datePublished.@type"), "{logic}");
+    assert!(
+        logic.contains("description=a \\| b c (de, rdf:HTML)"),
+        "{logic}"
+    );
+    // A reference names the entity it points to.
+    assert!(logic.contains("author=→ Person: Jo \\*Doe\\*"), "{logic}");
+    // A cut value and a cut name say they are partial.
+    assert!(logic.contains("articleBody=# Start of the..."), "{logic}");
+    assert!(
+        logic.contains("| Person | Jo \\*Doe\\*... | microdata |"),
+        "{logic}"
+    );
+    // Six shown (author counts), then the rest: two kept beyond six and three counted.
+    assert!(logic.contains("wordCount=120<br>and 5 more |"), "{logic}");
+    assert!(!logic.contains("inLanguage"), "{logic}");
+    assert!(logic.contains("|  |  | microdata |  |"), "{logic}");
+    // The graph has an edge: it is drawn once, in the entities part.
+    assert_eq!(md.matches("### Graph: entities").count(), 1, "{md}");
+    assert!(
+        entities < logic.find("### Graph: entities").unwrap(),
+        "{logic}"
+    );
+    // The raw block is data in a fence longer than any backtick run inside.
+    assert!(
+        logic.contains("\n`````text\n{\"a\": \"x\n```\n# Heading\n</script>"),
+        "{logic}"
+    );
+    assert!(logic.contains("\n````\n`````"), "{logic}");
+    let mut in_fence = false;
+    for event in Parser::new_ext(&md, Options::all()) {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => in_fence = true,
+            Event::End(TagEnd::CodeBlock) => in_fence = false,
+            Event::Html(h) | Event::InlineHtml(h) => {
+                assert!(
+                    in_fence || !h.contains("script") && !h.contains("LIVE"),
+                    "{h}"
+                )
+            }
+            Event::Start(Tag::Heading { .. }) => assert!(!in_fence),
+            _ => {}
+        }
+    }
+    insta::assert_snapshot!(logic);
+}
+
+#[test]
+fn entities_without_edges_get_no_graph() {
+    let mut d = entities_document();
+    d.facets.graphs[0].edges.clear();
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(md.contains("### Entities"), "{md}");
+    assert!(!md.contains("### Graph: entities"), "{md}");
+    assert!(!md.contains("```mermaid"), "{md}");
+}
+
+#[test]
+fn no_entities_no_section() {
+    // A page facet without entities or raw blocks: no entities part and no logic section.
+    let mut d = doc();
+    d.facets.page = Some(Page::default());
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(!md.contains("### Entities"), "{md}");
+    assert!(!md.contains("## Logic"), "{md}");
+    // Raw blocks alone still show, as data.
+    d.facets.page = Some(Page {
+        json_ld_raw: vec!["{broken".into()],
+        ..Page::default()
+    });
+    let md = render(&d, Completeness::Complete, &opts());
+    let logic = md.split("\n## Logic\n").nth(1).expect("a logic section");
+    assert!(logic.contains("### Entities"), "{logic}");
+    assert!(logic.contains("```text\n{broken\n```"), "{logic}");
+    assert!(!logic.contains("| Type |"), "{logic}");
+}

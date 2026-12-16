@@ -224,7 +224,7 @@ fn inside_forward(id: &str, forwards: &[&str]) -> bool {
 /// forward's own read's). One of a part
 /// inside a forward is the forward's own read's (none here): the forward is read again from
 /// its bytes, which that problem does not touch. Whole-parse problems are always reported:
-/// `PartsCut`, `Unterminated`, `ListCut`, and `HeadersTotalCut`, whose `part` names only the
+/// `PartsCut`, `Unterminated`, `ListCut`, `InnerNamesCut`, and `HeadersTotalCut`, whose `part` names only the
 /// first block of a cut that runs on in document order, past the end of a forward into the
 /// mail's own parts.
 ///
@@ -264,7 +264,10 @@ fn problem_part(problem: &Problem) -> Option<&str> {
         | Problem::Malformed { part, .. }
         | Problem::UnknownCharset { part, .. } => Some(part),
         Problem::TextOutside { part, .. } | Problem::PreambleNote { part } => part.as_deref(),
-        Problem::PartsCut { .. } | Problem::Unterminated | Problem::ListCut { .. } => None,
+        Problem::PartsCut { .. }
+        | Problem::Unterminated
+        | Problem::ListCut { .. }
+        | Problem::InnerNamesCut { .. } => None,
     }
 }
 
@@ -398,6 +401,16 @@ fn part_loss(problem: &Problem, caps: &Caps, forwards: &[&str]) -> Loss {
             &part.as_deref().map_or_else(|| "body".to_string(), at),
             PREAMBLE_NOTE.to_string(),
             LossReason::Unsupported,
+            Severity::Info,
+        ),
+        Problem::InnerNamesCut { kept, more } => loss(
+            "parts",
+            format!(
+                "the parts that were not opened name more than {kept} parts by Content-ID or \
+                 Content-Location: {more} more names were not kept, and a reference to one of \
+                 them reads as a missing part"
+            ),
+            LossReason::Limit,
             Severity::Info,
         ),
         // Always a header loss; kept here so the match is whole.

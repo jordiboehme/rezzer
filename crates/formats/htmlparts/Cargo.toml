@@ -13,3 +13,5 @@ xml5ever.workspace = true
 markup5ever.workspace = true
 encoding_rs.workspace = true
 textenc = { path = "../textenc" }
+serde.workspace = true
+serde_json.workspace = true

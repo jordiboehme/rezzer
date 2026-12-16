@@ -336,10 +336,53 @@ fn size(doc: &Document) -> String {
         && let [one] = overview.parts.as_slice()
         && !one.size.trim().is_empty()
     {
+        // The one part of a web page can be its moved chrome (the "Outside the main content"
+        // section): the main content, the rest of the body, is what the page is about.
+        if moved_chrome(doc).is_some_and(|s| s == one.id) {
+            return main_size(doc, &one.id);
+        }
         return one.size.trim().to_string();
     }
     let bytes = usize::try_from(doc.source.size).unwrap_or(usize::MAX);
     counted(bytes, "byte", "bytes")
+}
+
+/// The anchor of the section that holds a web page's moved chrome (the page facet's
+/// `outside` landmark), if any.
+fn moved_chrome(doc: &Document) -> Option<&str> {
+    doc.facets
+        .page
+        .as_ref()?
+        .landmarks
+        .iter()
+        .find(|l| l.kind == "outside" && l.moved)
+        .and_then(|l| l.section.as_ref())
+        .map(|a| a.0.as_str())
+}
+
+/// The paragraphs of the body outside the moved chrome section `chrome` (lists, quotes and
+/// boxes looked into, with a stack). With none it says so rather than count the chrome.
+fn main_size(doc: &Document, chrome: &str) -> String {
+    let mut stack: Vec<&Block> = doc
+        .body
+        .iter()
+        .filter(|b| !matches!(b, Block::Section { anchor: Some(a), .. } if a.0 == chrome))
+        .collect();
+    let mut paragraphs = 0usize;
+    while let Some(b) = stack.pop() {
+        match b {
+            Block::Paragraph { .. } => paragraphs += 1,
+            Block::Section { blocks, .. }
+            | Block::Quote { blocks, .. }
+            | Block::Callout { blocks, .. } => stack.extend(blocks),
+            Block::List { items, .. } => stack.extend(items.iter().flatten()),
+            _ => {}
+        }
+    }
+    if paragraphs == 0 {
+        return "no paragraphs in the main content".into();
+    }
+    counted(paragraphs, "paragraph", "paragraphs")
 }
 
 /// The name of a format in a description, as people write it: `PDF`, `Markdown`, `3MF`,

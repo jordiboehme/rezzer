@@ -82,7 +82,7 @@ fn dump(tree: &Tree) -> String {
                 format!("<{:?} {} {:?} {:?}>", e.ns, e.local, e.prefix, e.attrs)
             }
             NodeKind::Text(t) => format!("{t:?}"),
-            NodeKind::ProcessingInstruction => "<?pi?>".to_owned(),
+            NodeKind::ProcessingInstruction { .. } => "<?pi?>".to_owned(),
         };
         out.push_str(&pad);
         out.push_str(&line);
@@ -520,6 +520,11 @@ fn caps_default_values_are_pinned() {
     assert_eq!(c.max_css_keys, 64);
     assert_eq!(c.max_css_checks, 2048);
     assert_eq!(c.max_xml_prefix_bytes, 32);
+    assert_eq!(c.max_meta, 200);
+    assert_eq!(c.max_value_chars, 2_000);
+    assert_eq!(c.max_forms, 1_000);
+    assert_eq!(c.max_fields, 10_000);
+    assert_eq!(c.max_options, 10_000);
     assert_eq!(WORK_ALLOWANCE, 1 << 16);
 }
 
@@ -1906,4 +1911,27 @@ fn reparented_children_cost_linear_work_in_debug_builds() {
     }
     println!("reparented children: {per_byte:?} steps per byte");
     assert!(per_byte[1] <= per_byte[0] * 1.1, "{per_byte:?}");
+}
+
+#[test]
+fn a_lifted_node_names_the_element_it_came_from() {
+    let caps = Caps {
+        max_depth: 8,
+        ..Caps::default()
+    };
+    let html = format!(
+        "{}<style>.x{{display:none}}</style><p>y</p>",
+        "<div>".repeat(20)
+    );
+    let p = parse_with(&html, &caps);
+    let tree = &p.tree;
+    let style = elements(tree, "style")[0];
+    let lifted: Vec<NodeId> = walk(tree)
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|&id| tree.lifted_from(id) == Some(style))
+        .collect();
+    assert_eq!(lifted.len(), 1, "{}", dump(tree));
+    assert!(matches!(tree.kind(lifted[0]), NodeKind::Text(t) if t.contains("display:none")));
+    assert_eq!(tree.lifted_from(elements(tree, "body")[0]), None);
 }

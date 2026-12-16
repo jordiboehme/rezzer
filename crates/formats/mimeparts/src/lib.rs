@@ -41,7 +41,10 @@ pub use addr::{Mailbox, parse_ids, parse_mailboxes};
 pub use cid::cid_matches;
 pub use date::{MailDate, parse_date, rfc3339_utc_seconds};
 pub use envelope::Envelope;
+pub use mhtml::location_key;
 pub use work::work_steps;
+
+use std::collections::HashSet;
 
 use mail_parser::{
     Encoding, HeaderForm, MessageParser, MessagePart, PartFlags, PartKind, PartRole as MpRole,
@@ -202,6 +205,10 @@ pub enum Problem {
     /// example "This is a multi-part message in MIME format."). It is no damage, but it is in
     /// no part, so it is named. `part` as for [`Problem::TextOutside`].
     PreambleNote { part: Option<String> },
+    /// The Content-ID and Content-Location names inside multiparts that were not opened
+    /// (cut by depth or by the search budget) passed [`Caps::max_parts`] in all: `kept`
+    /// names were indexed for lookup, `more` past them were not.
+    InnerNamesCut { kept: u64, more: u64 },
 }
 
 /// A parsed message: its top header fields, its leaf parts in document order, and what was
@@ -220,6 +227,12 @@ pub struct Message {
 }
 
 impl Message {
+    /// How many Content-ID and Content-Location names from inside unopened multiparts are
+    /// indexed for lookup (at most [`Caps::max_parts`]).
+    pub fn inner_names(&self) -> usize {
+        self.parts.iter().map(|p| p.inner.len()).sum()
+    }
+
     /// The value of the first top header field with this name (ASCII case-insensitive).
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
@@ -324,10 +337,44 @@ pub struct Part {
     /// direct part of a `multipart/digest` from RFC 2046 5.1.5) and says nothing, and the
     /// part has no bytes. Never true when `header_cut` is false.
     pub content_cut: bool,
+    /// Why the part has no bytes; `None` when it has them.
+    pub cut: Option<Cut>,
     bytes: Option<Vec<u8>>,
+    /// For a multipart that was not opened (nested too deep, or past the search budget): the
+    /// Content-ID and Content-Location values of the header lines inside it, so a lookup
+    /// for one of its parts finds it and says why it was not read.
+    inner: Vec<Inner>,
+}
+
+/// Why a part has no bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Cut {
+    /// The decoded part passes [`Caps::max_part_bytes`] ([`Part::decoded_len`] is its size).
+    TooLarge,
+    /// Its transfer encoding is unknown, or it does not decode.
+    Undecodable,
+    /// A multipart that was not opened: the boundary search reached its budget.
+    NotOpened,
+    /// Its header block passed the header limit and a `Content-*` field lies past the cut
+    /// ([`Part::content_cut`]), so its body is not given.
+    HeaderOver,
+    /// A multipart nested deeper than [`Caps::max_depth`]; not opened.
+    TooDeep,
+}
+
+/// A header value found inside a multipart that was not opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Inner {
+    Id(String),
+    Location(String),
 }
 
 impl Part {
+    /// The Content-ID values of the header lines inside a multipart that was not opened.
+    pub(crate) fn inner(&self) -> &[Inner] {
+        &self.inner
+    }
+
     /// The transfer-decoded bytes (never charset-decoded); `None` when the part was cut or
     /// its transfer encoding is unknown.
     pub fn bytes(&self) -> Option<&[u8]> {
@@ -462,6 +509,8 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
         unterminated: false,
         multipart: None,
         total_cut: None,
+        inner_left: caps.max_parts,
+        inner_dropped: 0,
     };
     if root_cut {
         walk.header_cut("0", &root);
@@ -488,6 +537,12 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
     }
     if walk.unterminated {
         walk.problems.push(Problem::Unterminated);
+    }
+    if walk.inner_dropped > 0 {
+        walk.problems.push(Problem::InnerNamesCut {
+            kept: caps.max_parts as u64,
+            more: walk.inner_dropped,
+        });
     }
     let root_param = |name: &str| {
         root.is_multipart()
@@ -582,6 +637,108 @@ fn kept_raw(raw: Option<&str>, param: &str) -> Option<String> {
     })
 }
 
+/// The Content-ID and Content-Location values in the header blocks inside the body of a
+/// multipart that was not opened. A header block starts after a delimiter line of a known
+/// boundary (`boundary`, the multipart's own, and the boundaries the blocks inside declare
+/// in their Content-Type) and ends at the first empty line, so a line in a part's body is
+/// never taken for a field. Folded fields are unfolded. At most `left` names are kept; the
+/// return value is the names and how many were dropped past that. One pass over the body;
+/// the bodies of the parts cut this way do not overlap, so all the passes together read each
+/// byte of the input once at most.
+fn inner_fields(body: &[u8], boundary: Option<&str>, left: usize) -> (Vec<Inner>, u64) {
+    work::add(body.len() as u64);
+    let mut boundaries: HashSet<Vec<u8>> = boundary
+        .map(|b| b.as_bytes().to_vec())
+        .into_iter()
+        .collect();
+    let mut out = Vec::new();
+    let mut dropped = 0u64;
+    let mut in_header = false;
+    // The header block's current field, joined over its fold lines.
+    let mut field: Vec<u8> = Vec::new();
+    let mut take = |field: &[u8], boundaries: &mut HashSet<Vec<u8>>, out: &mut Vec<Inner>| {
+        let value = |name: &[u8]| {
+            field
+                .get(..name.len())
+                .filter(|n| n.eq_ignore_ascii_case(name))
+                .map(|_| {
+                    String::from_utf8_lossy(&field[name.len()..])
+                        .trim()
+                        .to_string()
+                })
+                .filter(|v| !v.is_empty())
+        };
+        let name = if let Some(v) = value(b"content-id:") {
+            Some(Inner::Id(
+                v.strip_prefix('<')
+                    .and_then(|v| v.strip_suffix('>'))
+                    .map_or_else(|| v.clone(), str::to_string),
+            ))
+        } else if let Some(v) = value(b"content-location:") {
+            Some(Inner::Location(v))
+        } else {
+            if let Some(b) = value(b"content-type:").and_then(|v| boundary_param(&v)) {
+                boundaries.insert(b.into_bytes());
+            }
+            None
+        };
+        if let Some(name) = name {
+            if out.len() < left {
+                out.push(name);
+            } else {
+                dropped += 1;
+            }
+        }
+    };
+    for line in body.split(|&b| b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if in_header {
+            if line.first().is_some_and(|&b| b == b' ' || b == b'\t') {
+                field.extend_from_slice(line);
+                continue;
+            }
+            take(&field, &mut boundaries, &mut out);
+            field.clear();
+            if line.iter().all(u8::is_ascii_whitespace) {
+                in_header = false;
+            } else {
+                field.extend_from_slice(line);
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix(b"--") {
+            let rest = trim_end(rest);
+            if boundaries.contains(rest) {
+                in_header = true;
+            }
+        }
+    }
+    if in_header {
+        take(&field, &mut boundaries, &mut out);
+    }
+    (out, dropped)
+}
+
+/// The bytes without trailing spaces and tabs (a delimiter line may end in them).
+fn trim_end(bytes: &[u8]) -> &[u8] {
+    let end = bytes
+        .iter()
+        .rposition(|&b| b != b' ' && b != b'\t')
+        .map_or(0, |i| i + 1);
+    &bytes[..end]
+}
+
+/// The `boundary` parameter of a Content-Type value, without its quotes.
+fn boundary_param(value: &str) -> Option<String> {
+    value.split(';').skip(1).find_map(|param| {
+        let (name, v) = param.split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case("boundary")
+            .then(|| v.trim().trim_matches('"').to_string())
+            .filter(|v| !v.is_empty())
+    })
+}
+
 /// Unfolds a header value: line breaks go (a field holds them only as folds), the ends
 /// are trimmed.
 fn unfold(value: &str) -> String {
@@ -600,6 +757,11 @@ struct Walk<'c> {
     /// The first part whose header block the total header cap cut, its offset, how many
     /// blocks it cut, and the first [`MAX_LISTED_CUTS`] ids.
     total_cut: Option<(String, u64, u64, Vec<String>)>,
+    /// How many names from inside unopened multiparts may still be kept; the cap is
+    /// [`Caps::max_parts`] for all of them together.
+    inner_left: usize,
+    /// How many such names were dropped past the cap.
+    inner_dropped: u64,
 }
 
 /// Whether a preamble looks like damaged structure rather than a note for readers without
@@ -717,6 +879,15 @@ impl Walk<'_> {
                 vec![id.to_string()],
             ));
         }
+    }
+
+    /// The names inside an unopened multipart, within what is left of the cap.
+    fn inner_names(&mut self, part: &MessagePart<'_>) -> Vec<Inner> {
+        let boundary = part.content_type().and_then(|ct| ct.attribute("boundary"));
+        let (names, dropped) = inner_fields(part.raw_body(), boundary, self.inner_left);
+        self.inner_left -= names.len();
+        self.inner_dropped += dropped;
+        names
     }
 
     /// The children of a multipart, at `depth`, with ids under `prefix`, inside the nested
@@ -910,25 +1081,34 @@ impl Walk<'_> {
             }
         }
         let content_cut = flags.contains(PartFlags::HEADER_LIMIT) && content_fields_cut(&part);
-        let (decoded_len, bytes) = if flags.contains(PartFlags::SEARCH_LIMIT) {
+        let mut inner = Vec::new();
+        let (decoded_len, bytes, cut) = if flags.contains(PartFlags::SEARCH_LIMIT) {
             // Encoded nested messages are off, so every part's offsets are in the input.
             self.problems.push(Problem::SearchCut {
                 part: id.clone(),
                 offset: u64::from(part.offset_header()),
             });
-            (0, None)
+            inner = self.inner_names(&part);
+            (0, None, Some(Cut::NotOpened))
         } else if content_cut {
             // A `Content-*` field past the header cap may have named the transfer encoding,
             // a multipart type or the disposition: the body is not given as if it were
             // decoded. The cut block is named where the part is visited.
-            (0, None)
+            (0, None, Some(Cut::HeaderOver))
         } else if flags.contains(PartFlags::LIMIT_REACHED) {
             // The part cap lets one part more through, so a part within the cap is
             // flagged only by the depth cap.
             self.problems.push(Problem::DepthCut { part: id.clone() });
-            (0, None)
+            inner = self.inner_names(&part);
+            (0, None, Some(Cut::TooDeep))
         } else {
-            self.decode(&part, &id)
+            let (len, bytes) = self.decode(&part, &id);
+            let cut = match &bytes {
+                Some(_) => None,
+                None if len > self.caps.max_part_bytes => Some(Cut::TooLarge),
+                None => Some(Cut::Undecodable),
+            };
+            (len, bytes, cut)
         };
         self.parts.push(Part {
             id,
@@ -949,7 +1129,9 @@ impl Walk<'_> {
             multipart: self.multipart.clone(),
             header_cut: flags.contains(PartFlags::HEADER_LIMIT),
             content_cut,
+            cut,
             bytes,
+            inner,
         });
     }
 

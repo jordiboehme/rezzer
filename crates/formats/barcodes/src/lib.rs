@@ -198,6 +198,31 @@ pub fn decode(picture: &Picture<'_>, limits: &Limits) -> Result<Scan, Stop> {
     scan(picture, limits, &mut read::Inline)
 }
 
+/// Scans `picture` in the calling thread as [`decode`] does, and also ends it before a
+/// decoder call when `stop` says so (a cancel): it ends as at the time limit, with the codes
+/// found until then. One call that runs is not stopped.
+pub fn decode_until(
+    picture: &Picture<'_>,
+    limits: &Limits,
+    stop: &dyn Fn() -> bool,
+) -> Result<Scan, Stop> {
+    scan(picture, limits, &mut Until { stop })
+}
+
+/// Runs each call in the calling thread unless the caller's stop says to end.
+struct Until<'a> {
+    stop: &'a dyn Fn() -> bool,
+}
+
+impl Runner for Until<'_> {
+    fn run(&mut self, job: read::Job, deadline: Instant) -> Result<Vec<read::Hit>, Stop> {
+        if (self.stop)() {
+            return Err(Stop::Time(Scan::default()));
+        }
+        read::Inline.run(job, deadline)
+    }
+}
+
 /// Runs one decoder call on a prepared gray picture; the worker or the calling thread.
 pub(crate) trait Runner {
     fn run(&mut self, job: read::Job, deadline: Instant) -> Result<Vec<read::Hit>, Stop>;

@@ -34,6 +34,7 @@ htmlparts = { path = "../crates/formats/htmlparts" }
 mimeparts = { path = "../crates/formats/mimeparts" }
 mailstore = { path = "../crates/formats/mailstore" }
 rezzer-read-mail = { path = "../crates/readers/rezzer-read-mail" }
+rezzer-read-html = { path = "../crates/readers/rezzer-read-html" }
 sha2 = "=0.11.3"
 # Builds the small packages of the part reader targets (stored entries only).
 zip = { version = "=9.9.0", default-features = false }
@@ -242,6 +243,13 @@ bench = false
 [[bin]]
 name = "mail_read"
 path = "fuzz_targets/mail_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html_read"
+path = "fuzz_targets/html_read.rs"
 test = false
 doc = false
 bench = false

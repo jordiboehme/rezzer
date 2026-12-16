@@ -11,7 +11,9 @@ use std::collections::HashMap;
 
 use rezzer_model::{Document, Formula};
 
-use crate::blocks::{cell_text, fence, finish_lines, heading_line, line_text, pipe_table};
+use crate::blocks::{
+    Mode, cell_text, code_span, fence, finish_lines, heading_line, line_text, pipe_table,
+};
 use crate::facets::{role_name, value_text};
 use crate::mermaid;
 
@@ -33,8 +35,9 @@ fn field_name(anchor: &str) -> &str {
     anchor.strip_prefix("field:").unwrap_or(anchor)
 }
 
-/// `### Form`: one row per field, then the graph `form` and `### Calculations`. `None` for a
-/// document without fields.
+/// `### Form`: one row per field, then the graph `form` and `### Calculations`. A Group column
+/// follows the field's name when any field has a group (an HTML `fieldset` legend). `None`
+/// for a document without fields.
 pub(crate) fn section(doc: &Document) -> Option<String> {
     let fields = &doc.facets.fields;
     if fields.is_empty() {
@@ -44,6 +47,7 @@ pub(crate) fn section(doc: &Document) -> Option<String> {
     for f in doc.facets.formulas.iter().filter(|f| f.dialect == PDF_JS) {
         calcs.entry(f.anchor.0.as_str()).or_insert(f);
     }
+    let grouped = fields.iter().any(|f| f.group.is_some());
     let rows: Vec<Vec<String>> = fields
         .iter()
         .map(|f| {
@@ -72,30 +76,33 @@ pub(crate) fn section(doc: &Document) -> Option<String> {
                 .get(f.anchor.0.as_str())
                 .map(|c| reads_cell(c))
                 .unwrap_or_default();
-            vec![
-                name,
+            let mut row = vec![name];
+            if grouped {
+                row.push(f.group.as_deref().map(cell_text).unwrap_or_default());
+            }
+            row.extend([
                 cell_text(&f.kind),
                 role,
                 f.value
                     .as_ref()
                     .map(|v| cell_text(&value_text(v)))
                     .unwrap_or_default(),
-                f.format.as_deref().map(cell_text).unwrap_or_default(),
+                f.format.as_deref().map(format_cell).unwrap_or_default(),
                 rule,
                 reads,
                 cell_text(&f.flags.join(", ")),
-            ]
+            ]);
+            row
         })
         .collect();
+    let mut cols = vec!["Field"];
+    if grouped {
+        cols.push("Group");
+    }
+    cols.extend(["Type", "Role", "Value", "Format", "Rule", "Reads", "Flags"]);
     let mut parts = vec![
         heading_line(3, "Form"),
-        pipe_table(
-            &header(&[
-                "Field", "Type", "Role", "Value", "Format", "Rule", "Reads", "Flags",
-            ]),
-            &[],
-            &rows,
-        ),
+        pipe_table(&header(&cols), &[], &rows),
     ];
     if let Some(g) = doc.facets.graphs.iter().find(|g| g.id == FORM_GRAPH) {
         parts.push(mermaid::render(g));
@@ -127,6 +134,53 @@ pub(crate) fn section(doc: &Document) -> Option<String> {
         parts.push(entries.join("\n\n"));
     }
     Some(parts.join("\n\n"))
+}
+
+/// A field's format in a table cell: a part in backticks (an HTML `pattern`, written as a
+/// Markdown code span: a run of backticks, the code, a run of the same length) is code, the
+/// rest is text. A backtick run with no closing run of its length is text.
+fn format_cell(format: &str) -> String {
+    let mut out = String::new();
+    let mut text = String::new();
+    let mut rest = format;
+    while let Some(at) = rest.find('`') {
+        let run = rest[at..].bytes().take_while(|&b| b == b'`').count();
+        let after = &rest[at + run..];
+        // The closing run: exactly `run` backticks.
+        let mut close = None;
+        let mut from = 0;
+        while let Some(i) = after[from..].find('`') {
+            let start = from + i;
+            let len = after[start..].bytes().take_while(|&b| b == b'`').count();
+            if len == run {
+                close = Some(start);
+                break;
+            }
+            from = start + len;
+        }
+        match close {
+            Some(end) => {
+                text.push_str(&rest[..at]);
+                out.push_str(&cell_text(&text));
+                text.clear();
+                let code = &after[..end];
+                // One space on both sides pads a code span that starts or ends with a backtick.
+                let code = match code.strip_prefix(' ').and_then(|c| c.strip_suffix(' ')) {
+                    Some(inner) if !inner.trim().is_empty() => inner,
+                    _ => code,
+                };
+                code_span(code, Mode::Cell, &mut out);
+                rest = &after[end + run..];
+            }
+            None => {
+                text.push_str(&rest[..at + run]);
+                rest = after;
+            }
+        }
+    }
+    text.push_str(rest);
+    out.push_str(&cell_text(&text));
+    out
 }
 
 /// The fields a calculation reads, at most [`MAX_READS`] by name, then `unknown, see script`

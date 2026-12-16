@@ -397,3 +397,18 @@ fn the_declared_mime_cap_is_pinned() {
     // RFC 6838: 127 characters for the type, 127 for the subtype, the rest for parameters.
     assert_eq!(rezzer_limits::MAX_MIME_BYTES, 256);
 }
+
+/// A token made with `after(n)` answers n questions with "not cancelled", then cancels
+/// itself and stays cancelled; clones share it.
+#[test]
+fn a_token_cancels_itself_after_its_questions() {
+    let t = rezzer_limits::CancelToken::after(2);
+    let c = t.clone();
+    assert!(!t.is_cancelled());
+    assert!(!c.is_cancelled());
+    assert!(t.is_cancelled());
+    assert!(c.is_cancelled());
+    assert!(t.is_cancelled());
+    let now = rezzer_limits::CancelToken::after(0);
+    assert!(now.is_cancelled());
+}

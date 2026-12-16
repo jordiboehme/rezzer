@@ -263,6 +263,9 @@ pub struct CssFacts {
     pub conditional_skipped: u32,
     /// The targets of `@import`, as written, never fetched. The caller resolves them.
     pub imports: Vec<String>,
+    /// `@import` rules not followed for their condition: a media list Rezzer does not apply
+    /// (print, a width, `prefers-*`, as `@media`) or `supports(not ...)`.
+    pub conditional_imports: u32,
     /// The caps that were reached: `css_bytes`, `css_rules`, `css_depth`, `css_imports`,
     /// `css_parts`.
     pub cut: Vec<CapHit>,
@@ -429,6 +432,14 @@ struct View<'a> {
 }
 
 /// One element's walk over the index, with its checks counted against the cap.
+/// Bytes of an attribute value a rule test compares or lowers per check it is charged. Reason:
+/// a check is one key lookup or one test of a short value, tens of nanoseconds; comparing or
+/// lowering 64 bytes costs about as much. Without a charge per byte, one test of a 1 MiB value
+/// (the attribute cap) costs as much as about 16,000 checks, so the per-element cap
+/// (`Caps::max_css_checks`) would not bound the time of an element. With it an element scans
+/// at most `max_css_checks * 64` bytes in its rule tests (128 KiB with the default caps).
+pub const CSS_BYTES_PER_CHECK: usize = 64;
+
 struct Prober<'a> {
     sheet: &'a StyleSheet,
     view: &'a View<'a>,
@@ -454,18 +465,18 @@ impl Prober<'_> {
             return false;
         };
         for &i in bucket {
-            self.used += 1;
+            let Some(rule) = self.sheet.rules.get(i as usize) else {
+                continue;
+            };
+            // Charged before the test, so a test the element cannot pay for is never run.
+            self.used = self.used.saturating_add(rule.cost(self.view));
             if self.used > self.sheet.max_checks {
+                self.used = self.sheet.max_checks + 1;
                 self.stopped = true;
                 out.not_checked = true;
                 return true;
             }
-            if self
-                .sheet
-                .rules
-                .get(i as usize)
-                .is_some_and(|r| r.matches(self.view))
-            {
+            if rule.matches(self.view) {
                 self.found = true;
                 self.stopped = true;
                 return true;
@@ -555,6 +566,11 @@ fn is_page_root(tag: &str) -> bool {
 
 impl AttrTest {
     fn matches(&self, have: &str) -> bool {
+        if self.op == Op::Exists {
+            return true;
+        }
+        // The bytes compared, and lowered for a value compared without case.
+        work::add(have.len() as u64);
         let have_lower;
         let have = if ci_values(&self.name) {
             have_lower = have.to_ascii_lowercase();
@@ -580,6 +596,18 @@ impl AttrTest {
 }
 
 impl Compound {
+    /// The checks a test of this compound against `view` is charged: 1, and 1 per
+    /// [`CSS_BYTES_PER_CHECK`] bytes of each value its attribute tests compare.
+    fn cost(&self, view: &View<'_>) -> usize {
+        self.attrs
+            .iter()
+            .filter(|t| t.op != Op::Exists)
+            .filter_map(|t| view.attrs.get(&t.name))
+            .fold(1usize, |n, v| {
+                n.saturating_add(v.len() / CSS_BYTES_PER_CHECK)
+            })
+    }
+
     fn matches(&self, view: &View<'_>) -> bool {
         if self.tag.as_deref().is_some_and(|t| t != view.tag) {
             return false;
@@ -634,6 +662,17 @@ struct Scan<'a> {
     /// The deepest nesting seen and its first place, for the `css_depth` cap.
     deepest: usize,
     deepest_at: Option<usize>,
+    /// What closes the comment, string or bare `url(` that the end of the text cut, once one
+    /// was (see [`sheet_end`]).
+    tail: Option<&'static str>,
+}
+
+/// The brackets open at a point of a scan: the closers it waits for, inner last, and those
+/// past `max_depth`, which any closer ends.
+#[derive(Default)]
+struct Open {
+    stack: Vec<u8>,
+    over: usize,
 }
 
 impl<'a> Scan<'a> {
@@ -644,6 +683,7 @@ impl<'a> Scan<'a> {
             max_depth,
             deepest: 0,
             deepest_at: None,
+            tail: None,
         }
     }
 
@@ -671,7 +711,10 @@ impl<'a> Scan<'a> {
         let rest = &self.b[self.pos + 2..];
         self.pos = match rest.windows(2).position(|w| w == b"*/") {
             Some(i) => self.pos + 2 + i + 2,
-            None => self.b.len(),
+            None => {
+                self.tail = Some("*/");
+                self.b.len()
+            }
         };
     }
 
@@ -700,6 +743,7 @@ impl<'a> Scan<'a> {
                 _ => self.pos += 1,
             }
         }
+        self.tail = Some(if q == b'"' { "\"" } else { "'" });
     }
 
     /// At `url(` with an unquoted address: past the `)`.
@@ -729,6 +773,7 @@ impl<'a> Scan<'a> {
                 _ => self.pos += 1,
             }
         }
+        self.tail = Some(")");
     }
 
     /// Moves to the first of `stops` outside any nested bracket, comment or string, and
@@ -736,12 +781,16 @@ impl<'a> Scan<'a> {
     /// open is a stop if it is in `stops`, else an ordinary character. Brackets nest to
     /// `max_depth`; a deeper one is counted, not typed.
     fn skip_to(&mut self, stops: &[u8]) -> Option<u8> {
+        self.skip_to_open(stops, &mut Open::default())
+    }
+
+    /// [`Scan::skip_to`], leaving in `open` the brackets still open where it stopped.
+    fn skip_to_open(&mut self, stops: &[u8], open: &mut Open) -> Option<u8> {
         let start = self.pos;
-        let mut stack: Vec<u8> = Vec::new();
-        let mut over = 0usize;
+        let Open { stack, over } = open;
         let found = loop {
             let Some(c) = self.peek(0) else { break None };
-            let top_level = stack.is_empty() && over == 0;
+            let top_level = stack.is_empty() && *over == 0;
             match c {
                 b'/' if self.peek(1) == Some(b'*') => self.skip_comment(),
                 b'"' | b'\'' => self.skip_string(),
@@ -758,9 +807,9 @@ impl<'a> Scan<'a> {
                             _ => b'}',
                         });
                     } else {
-                        over += 1;
+                        *over += 1;
                     }
-                    let depth = stack.len() + over;
+                    let depth = stack.len() + *over;
                     if depth > self.deepest {
                         self.deepest = depth;
                     }
@@ -770,8 +819,8 @@ impl<'a> Scan<'a> {
                     self.pos += 1;
                 }
                 b')' | b']' | b'}' => {
-                    if over > 0 {
-                        over -= 1;
+                    if *over > 0 {
+                        *over -= 1;
                         self.pos += 1;
                     } else if stack.last() == Some(&c) {
                         stack.pop();
@@ -1163,6 +1212,83 @@ fn media_applies(prelude: &[u8]) -> bool {
     })
 }
 
+/// At-rules a browser keeps as valid rules (besides `@charset`, `@import` and `@layer`
+/// statements): one of them ends the imports. Prefixed names count as their rule.
+fn known_at_rule(name: &str) -> bool {
+    let name = name
+        .strip_prefix("-webkit-")
+        .or_else(|| name.strip_prefix("-moz-"))
+        .unwrap_or(name);
+    matches!(
+        name,
+        "media"
+            | "supports"
+            | "font-face"
+            | "keyframes"
+            | "namespace"
+            | "page"
+            | "layer"
+            | "counter-style"
+            | "property"
+            | "font-feature-values"
+            | "font-palette-values"
+            | "container"
+            | "scope"
+            | "starting-style"
+            | "view-transition"
+            | "position-try"
+            | "document"
+    )
+}
+
+/// Whether an `@import` with what follows its target applies on a screen: an optional
+/// `layer` or `layer(...)`, then an optional `supports(...)` (not applied when it starts with
+/// `not`, as `@supports`), then a media list judged by [`media_applies`] (empty applies).
+fn import_applies(rest: &[u8]) -> bool {
+    let mut r = rest.trim_ascii();
+    // The bytes after a group that opens at `r[open]`, to its closing parenthesis.
+    let after_group = |r: &[u8], open: usize| -> Option<usize> {
+        let mut depth = 0usize;
+        for (i, &c) in r.iter().enumerate().skip(open) {
+            work::add(1);
+            match c {
+                b'(' => depth += 1,
+                b')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(i + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    };
+    let starts = |r: &[u8], w: &[u8]| r.len() >= w.len() && r[..w.len()].eq_ignore_ascii_case(w);
+    if starts(r, b"layer(") {
+        let Some(end) = after_group(r, 5) else {
+            return false;
+        };
+        r = r[end..].trim_ascii();
+    } else if starts(r, b"layer")
+        && r.get(5)
+            .is_none_or(|c| c.is_ascii_whitespace() || *c == b';')
+    {
+        r = r[5..].trim_ascii();
+    }
+    if starts(r, b"supports(") {
+        let Some(end) = after_group(r, 8) else {
+            return false;
+        };
+        let cond = value_text(&r[9..end - 1]).trim_start().to_ascii_lowercase();
+        if cond.starts_with("not") {
+            return false;
+        }
+        r = r[end..].trim_ascii();
+    }
+    r.is_empty() || media_applies(r)
+}
+
 /// Counts the rules of a block that hide, reading its own level only (nested blocks are
 /// stepped over). Used where the depth cap forbids reading further.
 fn hiding_rules_flat(block: &[u8], max_depth: usize) -> u32 {
@@ -1209,6 +1335,9 @@ struct Sheet<'a> {
     stopped: bool,
     /// Above 0 while reading inside a skipped `@media` block: rules are only counted.
     skipping: u32,
+    /// No rule but `@charset`, `@import` and `@layer` statements came yet: an `@import` is
+    /// still taken (CSS Cascade: a browser ignores one after any other rule).
+    imports_open: bool,
 }
 
 impl Sheet<'_> {
@@ -1229,6 +1358,10 @@ impl Sheet<'_> {
                     if level > 0 {
                         return;
                     }
+                    // CSS Syntax: a `}` with nothing open goes into the prelude of the rule
+                    // that follows, which is then no selector (or at-rule), so a browser drops
+                    // that rule. It is skipped unread, to the end of its block.
+                    self.drop_rule();
                 }
                 Some(b'@') => self.at_rule(level),
                 Some(_) => self.qualified_rule(level),
@@ -1236,7 +1369,19 @@ impl Sheet<'_> {
         }
     }
 
+    /// Skips a top-level rule whose prelude is spoilt: to its block and past it.
+    fn drop_rule(&mut self) {
+        if self.s.skip_to(b"{") == Some(b'{') {
+            self.s.pos += 1;
+            self.s.skip_to(b"}");
+            if self.s.peek(0) == Some(b'}') {
+                self.s.pos += 1;
+            }
+        }
+    }
+
     fn qualified_rule(&mut self, level: usize) {
+        self.imports_open = false;
         let start = self.s.pos;
         let stops: &[u8] = if level > 0 { b"{}" } else { b"{" };
         match self.s.skip_to(stops) {
@@ -1362,6 +1507,15 @@ impl Sheet<'_> {
         let start = self.s.pos;
         let stop = self.s.skip_to(b";{}");
         let prelude = &self.s.b[start..self.s.pos.min(self.s.b.len())];
+        let statement = matches!(name.as_str(), "charset" | "import")
+            || (name == "layer" && stop != Some(b'{'));
+        // An import is taken at the top level only, before any other rule.
+        let import_here = name == "import" && level == 0 && self.imports_open && self.skipping == 0;
+        // An at-rule a browser does not know is dropped as invalid and does not end the imports
+        // (CSS Cascade 5: an import after any other valid rule is ignored).
+        if !statement && known_at_rule(&name) {
+            self.imports_open = false;
+        }
         match stop {
             Some(b'{') => {
                 self.s.pos += 1;
@@ -1410,13 +1564,13 @@ impl Sheet<'_> {
             }
             Some(b';') => {
                 self.s.pos += 1;
-                if name == "import" && self.skipping == 0 {
+                if import_here {
                     self.import(prelude);
                 }
             }
             // `}` closes the enclosing block; it is handled by the caller's loop.
             Some(_) | None => {
-                if name == "import" && stop.is_none() {
+                if import_here && stop.is_none() {
                     self.import(prelude);
                 }
             }
@@ -1460,15 +1614,14 @@ impl Sheet<'_> {
             } else {
                 return;
             };
-        // What follows may name layers and conditions; only the media list is judged.
-        let media: Vec<u8> = {
-            let r = String::from_utf8_lossy(rest).to_ascii_lowercase();
-            match r.find("print") {
-                Some(_) if !media_applies(rest) => b"print".to_vec(),
-                _ => Vec::new(),
-            }
-        };
-        if !media.is_empty() || target.is_empty() || target.len() > MAX_IMPORT_BYTES {
+        if target.is_empty() || target.len() > MAX_IMPORT_BYTES {
+            return;
+        }
+        // What follows names a layer, a `supports()` condition and a media list, in that
+        // order. The condition and the list are judged as `@supports` and `@media` are: an
+        // import that applies only on some screens or in print is not followed (counted).
+        if !import_applies(rest) {
+            self.facts.conditional_imports = self.facts.conditional_imports.saturating_add(1);
             return;
         }
         if self.facts.imports.len() >= MAX_IMPORTS {
@@ -1490,6 +1643,98 @@ impl Sheet<'_> {
     }
 }
 
+/// The text that closes what one sheet leaves open at its end (an escape, a comment, a string,
+/// a bare `url(`, brackets), so that a sheet joined after it is read as its own: in a browser
+/// each `style` element is a sheet of its own. `None` when the sheet has a `}` with nothing
+/// open (a stray one, which would close a block the sheet is put in, such as an `@media`
+/// wrapper) or ends with brackets nested past `caps.max_css_depth` (which no closer can
+/// name). A rule the end cuts before its block is closed too, with `;` after an at-rule's
+/// prelude and `{}` after a selector: a rule a browser drops, as it drops a rule without a
+/// block at the end of a sheet, so it cannot take the next sheet's first rule. The tokens are those of [`style_sheet`]'s scanner, so the two agree on every `}`.
+/// Linear in the text.
+pub fn sheet_end(css: &str, caps: &Caps) -> Option<String> {
+    let b = css.as_bytes();
+    let mut s = Scan::new(b, caps.max_css_depth as usize);
+    // The top-level rules, read as the sheet scanner reads them: an at-rule's prelude ends at
+    // `;` or its block, a qualified rule's at its block, and a block at its `}`. What the end
+    // of the text cuts is closed: the open brackets, then the rule start itself.
+    let (open, rule_end) = loop {
+        s.skip_trivia();
+        let Some(first) = s.peek(0) else {
+            break (Open::default(), "");
+        };
+        let at = first == b'@';
+        let mut open = Open::default();
+        let stops: &[u8] = if at { b";{}" } else { b"{}" };
+        match s.skip_to_open(stops, &mut open) {
+            None => break (open, if at { ";" } else { "{}" }),
+            Some(b'}') => return None,
+            Some(b';') => s.pos += 1,
+            Some(_) => {
+                s.pos += 1;
+                let mut block = Open::default();
+                if s.skip_to_open(b"}", &mut block).is_none() {
+                    break (block, "}");
+                }
+                s.pos += 1;
+            }
+        }
+    };
+    if open.over > 0 {
+        return None;
+    }
+    let mut end = String::new();
+    // A backslash at the very end escapes nothing yet; it would take the first closer.
+    let backslashes = b.iter().rev().take_while(|&&c| c == b'\\').count();
+    if backslashes % 2 == 1 {
+        end.push(' ');
+    }
+    if let Some(t) = s.tail {
+        end.push_str(t);
+    }
+    end.extend(open.stack.iter().rev().map(|&c| char::from(c)));
+    end.push_str(rule_end);
+    Some(end)
+}
+
+/// The text of a style sheet file (a part a `link` or an `@import` resolves to), decoded as
+/// CSS Syntax Level 3 says: a byte order mark, else `charset` (the transport's label), else
+/// an `@charset "label";` rule at the very start, else `page` (the encoding of the page that
+/// refers to it), else UTF-8. A label naming UTF-16 in the
+/// `@charset` rule means UTF-8 (the rule is ASCII, so the bytes cannot be UTF-16). Bad
+/// sequences become U+FFFD. Linear in the bytes.
+pub fn decode_css(bytes: &[u8], charset: Option<&str>, page: Option<&str>) -> String {
+    work::add(bytes.len() as u64 / 64 + 1);
+    if let Some((enc, bom)) = encoding_rs::Encoding::for_bom(bytes) {
+        return enc
+            .decode_without_bom_handling(&bytes[bom..])
+            .0
+            .into_owned();
+    }
+    let label = charset
+        .and_then(|c| encoding_rs::Encoding::for_label(c.trim().as_bytes()))
+        .or_else(|| {
+            let rest = bytes.strip_prefix(b"@charset \"")?;
+            // The rule is short: a label of at most 64 bytes (no real label is longer).
+            let end = rest.iter().take(64).position(|&c| c == b'"')?;
+            if rest.get(end + 1) != Some(&b';') {
+                return None;
+            }
+            let enc = encoding_rs::Encoding::for_label(&rest[..end])?;
+            Some(
+                if enc == encoding_rs::UTF_16BE || enc == encoding_rs::UTF_16LE {
+                    encoding_rs::UTF_8
+                } else {
+                    enc
+                },
+            )
+        })
+        // The referring page's encoding, as CSS Syntax 3 says when nothing else names one.
+        .or_else(|| page.and_then(|p| encoding_rs::Encoding::for_label(p.trim().as_bytes())))
+        .unwrap_or(encoding_rs::UTF_8);
+    label.decode_without_bom_handling(bytes).0.into_owned()
+}
+
 /// Scans a style sheet for hiding rules. Over `caps.max_css_bytes` only the first bytes are
 /// read (`css_bytes`); after `caps.max_css_rules` rules the scan stops (`css_rules`); blocks
 /// nested deeper than `caps.max_css_depth` are skipped (`css_depth`). The scan never panics and
@@ -1506,6 +1751,7 @@ pub fn style_sheet(css: &str, caps: &Caps) -> (StyleSheet, CssFacts) {
         facts: CssFacts::default(),
         stopped: false,
         skipping: 0,
+        imports_open: true,
     };
     if end < css.len() {
         record_at(

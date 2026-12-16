@@ -3,9 +3,1182 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Maps the facts of an HTML document into Rezzer's document model.
+//!
+//! [`read_body`] is the one entry point: the HTML reader calls it for a page, the mail reader
+//! for an HTML body part. It runs the `htmlparts` pipeline (prolog, encoding, parse, hidden
+//! check, walk), maps the neutral blocks into model blocks, says what it could not read as
+//! losses and ends with one final pass over the blocks in output order.
 
 #![forbid(unsafe_code)]
 
+mod assets;
+mod chrome;
+#[doc(hidden)]
+pub mod codes;
+mod entities;
+mod finish;
+mod forms;
+mod links;
+mod losses;
+mod map;
+mod notes;
+mod page;
+mod sniff;
+mod styles;
 mod work;
 
+#[doc(hidden)]
+pub use map::{CUSTOM_NAMES_SHOWN, LINK_TIME_EVERY, LISTED_VALUE_BYTES};
+#[doc(hidden)]
+pub use notes::{MAX_LABEL_BYTES, MAX_MARKER_CHARS};
 pub use work::work_steps;
+
+use std::cell::Cell;
+
+use htmlparts::WalkOptions;
+use rezzer_model::LossReason;
+
+use finish::finish;
+use links::IdTargets;
+use losses::Losses;
+
+use rezzer_limits::Budget;
+use rezzer_model::text::SlugState;
+use rezzer_model::{Asset, Blob, Block, Embedded, FormField, Graph, Loss, Page};
+
+/// State a caller owns across `read_body` and `read_fragment` calls, so heading slugs and
+/// picture numbers stay unique in one document.
+#[derive(Debug, Clone, Default)]
+pub struct BodyState {
+    /// Unique heading slugs handed out so far.
+    pub slugs: SlugState,
+    /// Pictures numbered so far.
+    pub pictures: u32,
+    /// `data:` links listed so far (`data link <n>`).
+    pub data_links: u32,
+    /// Video and audio elements listed so far (`video <n>`, `audio <n>`).
+    pub videos: u32,
+    pub audios: u32,
+    /// Scripts, data blocks and frames met so far, by entry kind (`script <n>`, `data block
+    /// <n>`, `iframe <n>` ...).
+    pub listed: std::collections::BTreeMap<&'static str, u32>,
+}
+
+/// What happens to the page chrome (navigation, header, footer, sidebars).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Chrome {
+    /// The main content first, the chrome after it in sections.
+    #[default]
+    Move,
+    /// The regions stay in place, without sections.
+    Off,
+}
+
+/// A part of an archive or mail that a page refers to (a picture, a style sheet, a frame).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartRef<'a> {
+    /// The id the caller lists in [`Body::used_parts`] when the part is used.
+    pub id: String,
+    pub media_type: String,
+    pub charset: Option<String>,
+    pub bytes: &'a [u8],
+    /// The part's own address (`Content-Location`) as written, when it has one: a frame
+    /// part is listed by it.
+    pub location: Option<&'a str>,
+}
+
+/// Why a [`PartResolver`] gave no part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PartMiss {
+    /// No part has this address.
+    NotFound,
+    /// The part exists but its bytes were not kept: it is over the part cap (`size` is its
+    /// decoded size).
+    Cut { size: u64 },
+    /// The part exists but its bytes were not kept for another reason. `part` is its id, so
+    /// two addresses of one part count as one part.
+    Unread { why: PartCut, part: String },
+}
+
+/// Why a part that exists has no bytes, when it is not its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PartCut {
+    /// Its transfer encoding is unknown, or it does not decode.
+    Undecodable,
+    /// It sits in a multipart that was not opened: the boundary search reached its budget.
+    NotOpened,
+    /// Its header block passed the header limit, so its body was not read.
+    HeaderOver,
+    /// It sits in a multipart nested deeper than `levels` levels, which was not opened.
+    TooDeep { levels: u32 },
+}
+
+impl PartCut {
+    /// What the reason says after "parts" in a loss ("3 pictures name 2 parts ...").
+    pub(crate) fn says(self) -> String {
+        match self {
+            PartCut::Undecodable => {
+                "whose transfer encoding is unknown or damaged, so they cannot be decoded".into()
+            }
+            PartCut::NotOpened => "in a multipart that was not opened (the search for its \
+                                   boundaries reached its budget)"
+                .into(),
+            PartCut::HeaderOver => {
+                "whose header block is over the header limit, so their bodies were not read".into()
+            }
+            PartCut::TooDeep { levels } => {
+                format!("nested deeper than {levels} levels in the archive, which were not opened")
+            }
+        }
+    }
+
+    /// The reason of a loss: damage for a part that does not decode, else a limit.
+    pub(crate) fn reason(self) -> LossReason {
+        match self {
+            PartCut::Undecodable => LossReason::Damaged,
+            _ => LossReason::Limit,
+        }
+    }
+
+    /// The reason in a few words, for a listed entry.
+    pub(crate) fn short(self) -> &'static str {
+        match self {
+            PartCut::Undecodable => "part cannot be decoded",
+            PartCut::NotOpened => "part in a multipart not opened",
+            PartCut::HeaderOver => "part header block over the limit",
+            PartCut::TooDeep { .. } => "part nested too deep",
+        }
+    }
+}
+
+/// Finds the parts a page refers to, by the address as written and as resolved.
+pub trait PartResolver {
+    fn resolve(&self, written: &str, resolved: &str) -> Result<PartRef<'_>, PartMiss>;
+}
+
+/// The parts of a MIME message (an MHTML file, a mail), found by [`mimeparts::Message::lookup`]:
+/// a `cid:` address by its Content-ID, any other by its resolved address against the parts'
+/// Content-Location. Nothing is looked up outside the message: no file, no network.
+#[derive(Debug, Clone, Copy)]
+pub struct MimeResolver<'a> {
+    pub message: &'a mimeparts::Message,
+}
+
+impl PartResolver for MimeResolver<'_> {
+    fn resolve(&self, written: &str, resolved: &str) -> Result<PartRef<'_>, PartMiss> {
+        let part = self
+            .message
+            .lookup(written, resolved)
+            .ok_or(PartMiss::NotFound)?;
+        let Some(bytes) = part.bytes() else {
+            return Err(match part.cut {
+                Some(mimeparts::Cut::Undecodable) => PartMiss::Unread {
+                    why: PartCut::Undecodable,
+                    part: part.id.clone(),
+                },
+                Some(mimeparts::Cut::NotOpened) => PartMiss::Unread {
+                    why: PartCut::NotOpened,
+                    part: part.id.clone(),
+                },
+                Some(mimeparts::Cut::HeaderOver) => PartMiss::Unread {
+                    why: PartCut::HeaderOver,
+                    part: part.id.clone(),
+                },
+                Some(mimeparts::Cut::TooDeep) => PartMiss::Unread {
+                    why: PartCut::TooDeep { levels: part.depth },
+                    part: part.id.clone(),
+                },
+                Some(mimeparts::Cut::TooLarge) | None => PartMiss::Cut {
+                    size: part.decoded_len,
+                },
+            });
+        };
+        Ok(PartRef {
+            id: part.id.clone(),
+            media_type: part.media_type.clone(),
+            charset: part.charset.clone(),
+            bytes,
+            location: part.content_location.as_deref(),
+        })
+    }
+}
+
+/// The input of [`read_body`].
+#[derive(Clone, Copy)]
+pub struct BodyInput<'a> {
+    pub bytes: &'a [u8],
+    /// The file name: only the `.xhtml` tie-break of the parser choice reads it.
+    pub name: &'a str,
+    /// The `charset` parameter of the MIME type the bytes came with.
+    pub transport_charset: Option<&'a str>,
+    /// The MIME type the bytes came with, with its parameters.
+    pub declared_mime: Option<&'a str>,
+    /// A part's `Content-Location`, else `None`.
+    pub base: Option<&'a str>,
+    pub resolver: Option<&'a dyn PartResolver>,
+    /// `""` for a page; it goes before `id:`, `field:` and `fn:` anchors, never `h:` ones.
+    pub anchor_prefix: &'a str,
+    /// `""`, or `[a-z0-9-]+` ending in `-`: it goes before asset ids.
+    pub asset_prefix: &'a str,
+    /// `""` for a page; else every loss location starts with it and `": "` (for example
+    /// `"body/html"`).
+    pub loss_prefix: &'a str,
+    pub chrome: Chrome,
+    pub extract_assets: bool,
+    pub caps: &'a htmlparts::Caps,
+}
+
+/// What [`read_body`] read.
+#[derive(Debug, Clone, Default)]
+pub struct Body {
+    pub blocks: Vec<Block>,
+    pub assets: Vec<Asset>,
+    pub blobs: Vec<Blob>,
+    pub losses: Vec<Loss>,
+    pub embedded: Vec<Embedded>,
+    pub fields: Vec<FormField>,
+    pub graphs: Vec<Graph>,
+    pub page: Page,
+    /// The ids of the parts the page used, sorted, each once.
+    pub used_parts: Vec<String>,
+    /// The WHATWG name of the encoding the bytes were decoded with.
+    pub encoding: String,
+    /// A cap or a stop cut content the page shows: the caller's read is partial.
+    pub cut: bool,
+    /// What the page says about itself, for the caller's document properties.
+    pub props: PageProps,
+}
+
+/// What a page says about itself that a reader turns into document properties. The reader
+/// chooses among them: the title element before the first heading, the language by the parser
+/// used ([`Page::parser`]). Each text is trimmed and never empty; a text over
+/// [`rezzer_limits::Limits::max_text_bytes`] is left out with an Info Limit loss.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageProps {
+    /// The text of the first HTML `title` element in `head`, white space folded as a browser
+    /// folds it.
+    pub title: Option<String>,
+    /// The text of the first level 1 heading of the main content (the chrome left out), white
+    /// space folded.
+    pub first_heading: Option<String>,
+    /// `lang` on the root `html` element.
+    pub lang: Option<String>,
+    /// `xml:lang` on the root element. It means something only when the page was parsed as
+    /// XML.
+    pub xml_lang: Option<String>,
+    /// The first tag of the first `meta http-equiv=Content-Language`.
+    pub content_language: Option<String>,
+    /// The page was parsed to its end and its tree holds no element: it is no HTML after all.
+    pub no_element: bool,
+}
+
+/// Reads one HTML page or body part into model blocks, page facts and losses. Never panics on
+/// any input; every cap or stop it meets is a loss.
+///
+/// The run order: the prolog decides the parser; the encoding is sniffed and the save records
+/// read; bytes over [`rezzer_limits::Limits::max_markup_bytes`] are not decoded or parsed (a
+/// Limit Warning and a cut); the text is decoded and parsed, the tree is scanned for the base
+/// address, the in-page link targets and the style sheets; the hidden check and the walk run;
+/// the walk is mapped into blocks; the final pass gives the anchors. The budget's time is
+/// checked between the parser's pieces and before each node of the walk.
+pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) -> Body {
+    let caps = input.caps;
+    let mut out = Body::default();
+    let mut l = Losses::new(input.loss_prefix);
+
+    let view = page::prolog_view(input.bytes);
+    let first = htmlparts::wants_xml(&htmlparts::prolog(&view), input.declared_mime, input.name);
+    let sniffed = htmlparts::sniff(input.bytes, input.transport_charset, first, caps);
+    out.encoding = sniffed.encoding.name().to_string();
+    out.page.encoding_from = sniffed.from.name().to_string();
+    out.page.declared_encoding = sniffed.declared.clone();
+    page::provenance(&htmlparts::provenance(input.bytes), &mut out.page);
+    // The input's base goes through the same guard as a `base href`.
+    // An input base cut for its length leaves the page's address unknown, as a `base href`
+    // cut for its length does: an address that needs it gets no target.
+    let mut input_unknown = None;
+    let input_base = match input.base.map(|b| page::guarded_base(None, b, caps)) {
+        Some(Ok(b)) => b,
+        Some(Err(why)) => {
+            losses::base_dropped(&why, "the input base address", caps, &mut l);
+            if let page::BaseDrop::TooLong { scheme } = why {
+                input_unknown = Some(scheme);
+            }
+            None
+        }
+        None => None,
+    };
+    out.page.base = input_base
+        .as_ref()
+        .map(|b| htmlparts::stored_href(b.as_str()));
+
+    // Checked before decoding, so an oversized page is never copied as text.
+    let max = budget.limits().max_markup_bytes;
+    let size = input.bytes.len() as u64;
+    if size > max {
+        losses::encoding(&sniffed, None, &mut l);
+        l.cut(
+            losses::MARKUP,
+            format!(
+                "the page has {size} bytes of markup, more than the limit of {max}; it was not read"
+            ),
+        );
+        return done(out, l);
+    }
+    let decoded = htmlparts::decode(input.bytes, &sniffed);
+    losses::encoding(&sniffed, Some(&decoded), &mut l);
+    // The parser follows the decoded text, which is the page as a browser reads it.
+    let xml = htmlparts::wants_xml(
+        &htmlparts::prolog(&decoded.text),
+        input.declared_mime,
+        input.name,
+    );
+
+    let stop: Cell<Option<&'static str>> = Cell::new(None);
+    let mut tick = || match budget.check_time() {
+        Ok(()) => true,
+        Err(hit) => {
+            stop.set(Some(hit.limit));
+            false
+        }
+    };
+    let (parsed, used) = htmlparts::parse_page(&decoded.text, xml, caps, &mut tick);
+    drop(decoded);
+    let tree = &parsed.tree;
+    out.page.parser = used.name().to_string();
+    out.page.counts.comments = u64::from(parsed.facts.comments);
+    if let htmlparts::ParserUsed::XmlThenHtml { errors } = used {
+        l.info(
+            losses::MARKUP,
+            format!(
+                "the page is XHTML but not well-formed XML ({errors} errors before the read \
+                 stopped); read as HTML"
+            ),
+            LossReason::Uncertain,
+        );
+    }
+    if parsed.facts.subset_dropped {
+        l.info(
+            losses::MARKUP,
+            "the internal subset of the doctype was ignored; its entities are not expanded".into(),
+            LossReason::Damaged,
+        );
+    }
+    for hit in &parsed.facts.cut {
+        losses::parse_cap(hit, &mut l);
+    }
+    if parsed.stopped {
+        if let Some(s) = stop.get() {
+            l.note_stop(s);
+        }
+        l.stopped("parsing the page");
+    }
+
+    let root = tree
+        .children(tree.document())
+        .iter()
+        .copied()
+        .find(|&c| tree.element(c).is_some());
+    // A stopped parse or a cap may have kept no element of a page that has some: that is a
+    // cut, said by its own loss, not a page without elements.
+    out.props.no_element = root.is_none() && !parsed.stopped && parsed.facts.cut.is_empty();
+    let mut head = htmlparts::head(tree, caps);
+    out.props.lang = page_prop(
+        "the lang attribute of the page",
+        head.lang.as_deref(),
+        budget,
+        &mut l,
+    );
+    out.props.xml_lang = page_prop(
+        "the xml:lang attribute of the page",
+        head.xml_lang.as_deref(),
+        budget,
+        &mut l,
+    );
+
+    let mut scan = page::scan(
+        tree,
+        input_base.as_ref(),
+        input_unknown.as_deref(),
+        caps,
+        &mut tick,
+    );
+    out.page.doctype = scan.doctype.clone();
+    out.props.title = page_prop(
+        "the title of the page",
+        head.title.as_deref(),
+        budget,
+        &mut l,
+    );
+    out.page.title = out.props.title.clone();
+    out.props.content_language = page_prop(
+        "the Content-Language of the page",
+        head.content_language.first().map(String::as_str),
+        budget,
+        &mut l,
+    );
+    page::head_facts(
+        &mut head,
+        scan.base.as_ref(),
+        scan.unknown_base.as_deref(),
+        caps,
+        &mut out.page,
+        &mut l,
+    );
+    out.page.base = scan
+        .base
+        .as_ref()
+        .map(|b| htmlparts::stored_href(b.as_str()));
+    // One sheet per scope: the `style` elements and the style sheet parts the page links or
+    // imports (spec 14, 13.5).
+    let styles = styles::build(
+        &scan.pieces,
+        styles::PageStyle {
+            encoding: Some(out.encoding.as_str()),
+            default_style: scan.default_style.as_deref(),
+            quirks: parsed.facts.quirks,
+        },
+        scan.base.as_ref(),
+        scan.unknown_base.as_deref(),
+        input.resolver,
+        caps,
+    );
+    let sheets = &styles.sheets;
+    let keep = &scan.keep;
+    // The time limit stops what grows past the tree: reading more input, and probing the style
+    // sheets, whose checks cost up to `max_css_checks` an element. After a stop the hidden
+    // check still applies the `hidden` attribute, inline styles and not-content elements (linear
+    // in the tree) and keeps each element unchecked against the sheets ("stopped").
+    let hidden = htmlparts::hidden_with(tree, sheets, &|id| keep.contains(id), &mut tick);
+    work::add(hidden.checks());
+    if budget.is_cancelled() {
+        l.note_stop("cancelled");
+    } else if let Some(s) = stop.get() {
+        l.note_stop(s);
+    }
+    style_losses(
+        &styles.css,
+        &hidden,
+        scan.style_skipped.saturating_add(styles.skipped),
+        &mut l,
+    );
+    // Once the time is out, the walk over the tree already built still runs, stopped only by a
+    // cancel: its work is bounded by the nodes built (which the parse paid for), and what was
+    // built is mapped (spec 21).
+    let mut cancel_only = || !budget.is_cancelled();
+    let late = parsed.stopped
+        || hidden.cut().iter().any(|c| c.cap == "stopped")
+        || budget.check_time().is_err();
+
+    // Form controls are read before the walk (R11): the walk places them by this map.
+    let (forms, controls) =
+        htmlparts::forms(tree, caps, if late { &mut cancel_only } else { &mut tick });
+    if forms.stopped {
+        if budget.is_cancelled() {
+            // A cancel stops the walk too: the content after this point is lost.
+            l.note_stop("cancelled");
+            l.stopped("reading the form controls");
+        } else {
+            if let Some(s) = stop.get() {
+                l.note_stop(s);
+            }
+            // The walk still reads the page's text after this point; only the controls are
+            // lost.
+            l.stopped_losing(
+                "reading the form controls",
+                "the form controls after that point were not read as form controls (the \
+                 page's text is still read)",
+            );
+        }
+    }
+    losses::forms(&forms, &mut l);
+    // Time ran out while the forms were read: the fields and the walk run as after a late
+    // stop, over the tree already built, stopped only by a cancel.
+    let late = late || forms.stopped;
+    let form_out = forms::fields(
+        &forms,
+        input.anchor_prefix,
+        &forms::Bases {
+            base: scan.base.as_ref(),
+            unknown: scan.unknown_base.as_deref(),
+        },
+        if late { &mut cancel_only } else { &mut tick },
+    );
+    if form_out.stopped {
+        if budget.is_cancelled() {
+            l.note_stop("cancelled");
+            l.stopped("writing the form fields");
+        } else {
+            if let Some(s) = stop.get() {
+                l.note_stop(s);
+            }
+            l.stopped_losing(
+                "writing the form fields",
+                "the form controls after that point are not written as form fields (the \
+                 page's text is still read)",
+            );
+        }
+    }
+    let late = late || form_out.stopped;
+    losses::withheld(form_out.withheld, &mut l);
+    out.page.counts.withheld = out.page.counts.withheld.saturating_add(form_out.withheld);
+    // Regions are read only when the chrome moves: with it off the page reads as it did.
+    let regions = input.chrome == Chrome::Move;
+    let walked = htmlparts::walk(
+        tree,
+        &hidden,
+        &controls,
+        &WalkOptions { regions },
+        caps,
+        if late { &mut cancel_only } else { &mut tick },
+    );
+    if budget.is_cancelled() {
+        l.note_stop("cancelled");
+    } else if let Some(s) = stop.get() {
+        l.note_stop(s);
+    }
+    losses::walk(&walked.facts, &mut l);
+    // The JSON-LD blocks the walk kept (spec 6.3), then the microdata items (6.4), which share
+    // the page's total of entity bytes. A page without either asks the clock nothing more.
+    let ld = if walked.json_ld.is_empty() {
+        htmlparts::JsonLd::default()
+    } else {
+        htmlparts::json_ld(
+            &walked.json_ld,
+            caps,
+            if late { &mut cancel_only } else { &mut tick },
+        )
+    };
+    // A stop in the JSON-LD blocks ends the structured data: the microdata items are not read
+    // (not even the passes over the page that find them), and the one stop loss says so.
+    let md = if ld.stopped {
+        htmlparts::Microdata {
+            entity_bytes: ld.entity_bytes,
+            ..htmlparts::Microdata::default()
+        }
+    } else {
+        htmlparts::microdata(
+            tree,
+            caps,
+            ld.entity_bytes,
+            if late { &mut cancel_only } else { &mut tick },
+        )
+    };
+    if ld.stopped || md.stopped {
+        if budget.is_cancelled() {
+            l.note_stop("cancelled");
+        } else if let Some(s) = stop.get() {
+            l.note_stop(s);
+        }
+    }
+    entities::map(ld, md, caps, &mut out.page, &mut out.graphs, &mut l);
+    let chrome_plan = regions.then(|| chrome::plan(&walked.blocks, &walked.facts));
+
+    // The ids the page's in-page links point at: only these get anchors.
+    let mut targets = IdTargets::new(
+        std::mem::take(&mut scan.keep),
+        std::mem::take(&mut scan.present),
+        input.anchor_prefix,
+    );
+    // The notes that become footnotes: a reference may point forward, so all are found first.
+    let note_plan = notes::plan(
+        &walked.blocks,
+        tree,
+        scan.base.as_ref(),
+        scan.unknown_base.as_deref(),
+        &targets,
+        // Always on the clock, a late read too: each lookup may copy the base. A late read
+        // then stops at the first reference and labels nothing.
+        &mut tick,
+    );
+    if note_plan.stopped {
+        if budget.is_cancelled() {
+            l.note_stop("cancelled");
+        } else if let Some(s) = stop.get() {
+            l.note_stop(s);
+        }
+        l.stopped_losing(
+            "looking up the note references",
+            "every note reference stays a link and every note stays in place",
+        );
+    }
+    let book = links::LinkBook::new(caps, scan.base.as_ref());
+    let mut mapper = map::Mapper::new(budget, scan.base.as_ref(), &mut targets, book);
+    mapper.note_plan = note_plan;
+    mapper.anchor_prefix = input.anchor_prefix.to_string();
+    mapper.field_marks = form_out
+        .field_of
+        .iter()
+        .map(|&at| (at, form_out.fields[at].anchor.clone()))
+        .collect();
+    mapper.max_addresses = caps.max_address_bytes;
+    mapper.unknown_base = scan.unknown_base.take();
+    mapper.pics = Some(assets::Pictures::new(
+        input.resolver,
+        caps,
+        budget,
+        input.asset_prefix,
+        input.extract_assets,
+        state.pictures,
+    ));
+    if let Some(p) = &chrome_plan {
+        mapper.region_nest = p.nest();
+        mapper.region_place = *p == chrome::Plan::Move;
+        if *p == chrome::Plan::Move {
+            mapper.loose_nest = 2;
+        }
+    }
+    // A scan stopped by the time has not looked at every in-page link: no link target is read.
+    let scan_stopped = scan.links_stopped;
+    if scan_stopped {
+        mapper.link_stop = Some(stop.get().unwrap_or("time"));
+    }
+    let mut blocks = mapper.blocks(walked.blocks);
+    for (remote, address) in &styles.listed {
+        mapper.list_sheet(*remote, address.clone());
+    }
+    styles.losses(mapper.sheets_over_total, caps, &mut l);
+    mapper.media_before = (state.videos, state.audios);
+    mapper.listed_before = state.listed.clone();
+    mapper.listing(walked.listed);
+    state.videos = state.videos.saturating_add(mapper.videos);
+    state.audios = state.audios.saturating_add(mapper.audios);
+    for (kind, t) in &mapper.tallies {
+        let n = state.listed.entry(kind).or_insert(0);
+        *n = n.saturating_add(t.met);
+    }
+    let listing = losses::Listing {
+        tallies: std::mem::take(&mut mapper.tallies),
+        handlers: walked.facts.handlers,
+        script_links: mapper.script_links,
+        script_addresses: mapper.script_addresses,
+        srcdocs: mapper.srcdocs,
+        custom: walked.facts.custom_empty.clone(),
+        custom_over: walked.facts.custom_names_over,
+        custom_invalid: walked.facts.custom_names_invalid,
+        why_cut: if mapper.stopped {
+            format!(
+                "the read reached the limit of {} model elements",
+                budget.limits().max_elements
+            )
+        } else if let Some(limit) = mapper.listing_stop {
+            l.note_stop(limit);
+            format!("{} while listing them", l.stop_reason())
+        } else {
+            format!(
+                "the addresses the page stores reached the limit of {} bytes",
+                caps.max_address_bytes
+            )
+        },
+    };
+    out.page.counts.scripts = u64::from(listing.met("script"));
+    out.page.counts.data_blocks = u64::from(listing.met("data-block"));
+    out.page.counts.frames = ["iframe", "frame", "portal", "fencedframe"]
+        .iter()
+        .map(|k| u64::from(listing.met(k)))
+        .sum();
+    out.page.counts.handlers = u64::from(walked.facts.handlers);
+    out.page.counts.templates = u64::from(walked.facts.templates);
+    // Each name is an entry of the facet: charged as an element (at most
+    // `htmlparts::MAX_CUSTOM_NAMES` of them); past the limit the loss still counts them.
+    for (name, n) in &walked.facts.custom_empty {
+        if budget.add_elements(1).is_err() {
+            break;
+        }
+        out.page
+            .counts
+            .custom_elements
+            .push((name.clone(), u64::from(*n)));
+    }
+    losses::listing(&listing, &mut l);
+    if mapper.stopped {
+        l.cut(
+            losses::BODY,
+            format!(
+                "the read reached the limit of {} model elements; the content after it was not \
+                 read",
+                budget.limits().max_elements
+            ),
+        );
+    }
+    if mapper.text_cut > 0 {
+        l.cut(
+            losses::BODY,
+            format!(
+                "{} text runs are over the limit of {} bytes (up to {}) and were left out",
+                mapper.text_cut,
+                budget.limits().max_text_bytes,
+                mapper.text_cut_max
+            ),
+        );
+    }
+    if mapper.targets_cut > 0 {
+        l.info(
+            losses::BODY,
+            format!(
+                "{} link targets are over the limit of {} bytes and were left out; the link \
+                 text is kept, the links are left out of the link list and the link statistics",
+                mapper.targets_cut,
+                budget.limits().max_text_bytes
+            ),
+            LossReason::Limit,
+        );
+    }
+    if mapper.targets_over_total > 0 || mapper.cites_over_total > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} link targets and {} quote cites were not stored: the addresses the page \
+                 stores reached the limit of {} bytes; their text is kept, the links are left \
+                 out of the link list and the link statistics",
+                mapper.targets_over_total, mapper.cites_over_total, caps.max_address_bytes
+            ),
+            LossReason::Limit,
+        );
+    }
+    if mapper.flattened > 0 {
+        l.info(
+            losses::BODY,
+            format!(
+                "{} lists, quotes or boxes nested deeper than {} levels were written in place; \
+                 their text and item numbers are kept, their nesting is not",
+                mapper.flattened,
+                map::MAX_NEST
+            ),
+            LossReason::Limit,
+        );
+    }
+
+    let (mut svg_scripts, mut svg_refs_out, mut svg_left_out) = (
+        walked.facts.svg_scripts,
+        walked.facts.svg_refs_out,
+        walked.facts.svg_left_out,
+    );
+    if let Some(pics) = mapper.pics.take() {
+        svg_scripts = svg_scripts.saturating_add(pics.svg_scripts);
+        svg_refs_out = svg_refs_out.saturating_add(pics.svg_refs_out);
+        svg_left_out = svg_left_out.saturating_add(pics.svg_left_out);
+        pics.losses(
+            &mut l,
+            assets::ListingNote {
+                remote: mapper.remote_listed,
+                local: mapper.local_listed,
+                remote_cut: mapper.listing_cut.0,
+                local_cut: mapper.listing_cut.1,
+            },
+        );
+        out.page.counts.spacers = u64::from(pics.spacers);
+        out.page.counts.tracking_pixels = u64::from(pics.tracking);
+        state.pictures = pics.next;
+        out.assets = pics.assets;
+        out.blobs = pics.blobs;
+        out.used_parts = pics.used.into_iter().collect();
+    }
+    // The style sheet parts read are used too.
+    let mut used: std::collections::BTreeSet<String> =
+        std::mem::take(&mut out.used_parts).into_iter().collect();
+    used.extend(styles.used.iter().cloned());
+    out.used_parts = used.into_iter().collect();
+    out.page.pictures = std::mem::take(&mut mapper.notes);
+    out.page.picture_sources = std::mem::take(&mut mapper.picture_lists);
+    out.embedded = std::mem::take(&mut mapper.picture_embedded);
+    losses::svg(svg_scripts, svg_refs_out, svg_left_out, &mut l);
+    if mapper.formula_fallbacks > 0 {
+        l.info(
+            losses::BODY,
+            format!(
+                "{} fallback pictures of formulas with TeX (an img with the TeX as alt text, or \
+                 an altimg) were left out; the TeX is kept",
+                mapper.formula_fallbacks
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+    if mapper.formulas_without_tex > 0 {
+        l.info(
+            losses::BODY,
+            format!(
+                "{} formulas give no TeX and their MathML structure is not converted; their \
+                 characters are kept as code",
+                mapper.formulas_without_tex
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+    if mapper.svg_over_total > 0 {
+        l.info(
+            assets::PICTURES,
+            format!(
+                "{} inline SVG pictures went past the limit of {} SVG bytes per page; they \
+                 were not extracted, their alt text and drawn text are kept",
+                mapper.svg_over_total, caps.max_svg_bytes
+            ),
+            LossReason::Limit,
+        );
+    }
+    if mapper.svg_empty > 0 {
+        l.info(
+            assets::PICTURES,
+            format!(
+                "{} inline SVG pictures draw nothing the page holds (they are empty, or hold \
+                 only references to shapes outside them); no asset was made, their alt text and \
+                 drawn text are kept",
+                mapper.svg_empty
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+    if mapper.videos > 0 || mapper.audios > 0 {
+        let mut what = vec![format!(
+            "the page has {} video and {} audio elements; they are listed, not played",
+            mapper.videos, mapper.audios
+        )];
+        if mapper.media_unusable > 0 {
+            what.push(format!(
+                "{} media addresses cannot be used (blob:, script and other schemes) and are \
+                 not listed",
+                mapper.media_unusable
+            ));
+        }
+        if mapper.media_unread > 0 {
+            what.push(format!(
+                "{} media files were not read or not extracted (the reason is in the list)",
+                mapper.media_unread
+            ));
+        }
+        if mapper.media_over_total > 0 {
+            what.push(format!(
+                "{} media addresses were not listed: the addresses the page stores reached the \
+                 limit of {} bytes",
+                mapper.media_over_total, caps.max_address_bytes
+            ));
+        }
+        what.push(
+            "their fallback content, which a browser shows only when it cannot play them, is \
+             not read"
+                .to_string(),
+        );
+        l.info(losses::BODY, what.join("; "), LossReason::NotImplemented);
+    }
+    if mapper.pictures_over_total > 0 {
+        l.info(
+            assets::PICTURES,
+            format!(
+                "{} picture addresses were not stored: the addresses the page stores reached \
+                 the limit of {} bytes; the pictures keep their alt text",
+                mapper.pictures_over_total, caps.max_address_bytes
+            ),
+            LossReason::Limit,
+        );
+    }
+    let data_links = std::mem::take(&mut mapper.data_links);
+    let mut book = std::mem::replace(&mut mapper.book, links::LinkBook::new(caps, None));
+    out.page.tables = std::mem::take(&mut mapper.tables);
+    let title_links = mapper.title_links;
+    let found = std::mem::take(&mut mapper.regions);
+    let cites_dropped = mapper.cites_dropped;
+    let scan_base_dropped = scan.base_dropped.take();
+    let (link_stop, links_unread, cites_unread) =
+        (mapper.link_stop, mapper.links_unread, mapper.cites_unread);
+    let (unknown_links, unknown_cites) = (mapper.unknown_links, mapper.unknown_cites);
+    let note_refs_kept = mapper.note_refs_kept;
+    let note_markers = std::mem::take(&mut mapper.note_markers);
+    drop(mapper);
+    if let Some(limit) = link_stop {
+        l.note_stop(limit);
+        let why = l.stop_reason();
+        // A stop in the scan comes before any link: every link is unread.
+        let (place, after) = if scan_stopped {
+            ("while gathering the in-page links", "")
+        } else {
+            ("while mapping the links", " after that point")
+        };
+        let mut what = Vec::new();
+        if links_unread > 0 || cites_unread == 0 {
+            what.push(format!(
+                "{links_unread} links{after} keep their text, their targets were not read, they \
+                 are left out of the link list and the link statistics"
+            ));
+        }
+        if cites_unread > 0 {
+            what.push(format!(
+                "{cites_unread} quote cites{after} keep their quote, their addresses were not \
+                 read"
+            ));
+        }
+        l.cut(losses::LINKS, format!("{why} {place}; {}", what.join("; ")));
+    }
+    for target in data_links {
+        state.data_links = state.data_links.saturating_add(1);
+        out.embedded.push(Embedded {
+            kind: "data-link".into(),
+            name: format!("data link {}", state.data_links),
+            detail: None,
+            target: Some(target),
+            text: None,
+        });
+    }
+    // The forms with fields, after the other entries.
+    out.embedded.extend(form_out.embedded);
+    out.fields = form_out.fields;
+
+    // The chrome move, before the final pass: the anchors and the in-page links follow the
+    // order the reader sees.
+    let mut chrome_moved = false;
+    if let Some(p) = &chrome_plan {
+        out.page.landmarks = chrome::apply(&mut blocks, &found, p, &mut l);
+        chrome_moved = out.page.landmarks.iter().any(|m| m.moved);
+    }
+    // The footnotes go to the end, after the chrome: the final pass then gives their section
+    // its slug and finds the ids inside them.
+    let lifted = notes::lift(&mut blocks, &note_markers);
+    if note_refs_kept > 0 {
+        l.info(
+            losses::BODY,
+            format!(
+                "{note_refs_kept} note references name no note that could become a footnote (no \
+                 such element, a hidden one, or a note inside a table, a heading, a caption or \
+                 another note); they stay links"
+            ),
+            LossReason::Uncertain,
+        );
+    }
+    if lifted.items_kept > 0 {
+        l.info(
+            losses::BODY,
+            format!(
+                "{} items of a list with notes that became footnotes hold no such note; they \
+                 stay in the list, and the items whose notes became footnotes point at them",
+                lifted.items_kept
+            ),
+            LossReason::Uncertain,
+        );
+    }
+    // Read before the final pass, while the chrome sections still carry their reserved anchors.
+    // A frameset page's content is its `noframes` content, which a browser that shows the
+    // frames never shows: as its title, `og:title` and other head facts, its headings do not
+    // name the page.
+    if !htmlparts::frameset_page(tree) {
+        out.props.first_heading = chrome::first_heading(&blocks)
+            .and_then(|h| page_prop("the first heading of the page", Some(&h), budget, &mut l));
+    }
+    let plan = finish::Plan {
+        max_internal: caps.max_internal_links,
+        want: book.fragments.iter().map(|(_, f)| f.clone()).collect(),
+        chrome_moved,
+    };
+    let facts = finish(&mut blocks, &targets, state, input.anchor_prefix, &plan);
+    for m in &mut out.page.landmarks {
+        if let Some(slug) = m.anchor.as_ref().and_then(|a| facts.sections.get(&a.0)) {
+            m.section = Some(rezzer_model::Anchor(format!("h:{slug}")));
+        }
+    }
+    for (at, fragment) in std::mem::take(&mut book.fragments) {
+        if let Some(slug) = facts.landed.get(&fragment) {
+            book.list[at].anchor = Some(rezzer_model::Anchor(format!("h:{slug}")));
+        }
+    }
+    out.page.link_stats = book.stats(u64::from(facts.broken), &facts.first);
+    out.page.more_links = book.unlisted;
+    if book.unlisted > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} links are not in the link list (it holds at most {} entries and addresses of \
+                 at most {} bytes); the link statistics count them",
+                book.unlisted, caps.max_links, caps.max_link_bytes
+            ),
+            LossReason::Limit,
+        );
+    }
+    if facts.unchecked > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} in-page links were not checked, past the limit of {} checked; their text is \
+                 kept and they are counted as internal",
+                facts.unchecked, caps.max_internal_links
+            ),
+            LossReason::Limit,
+        );
+    }
+    if book.no_target > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} links held login details in their path; their targets were not stored",
+                book.no_target
+            ),
+            LossReason::Unsupported,
+        );
+    }
+    if book.bad_host > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} links name an invalid host; their targets were not stored, they are left out \
+                 of the link list and the link statistics",
+                book.bad_host
+            ),
+            LossReason::Damaged,
+        );
+    }
+    if cites_dropped > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{cites_dropped} quote cites held login details in their path or named an \
+                 invalid host; they were not stored"
+            ),
+            LossReason::Unsupported,
+        );
+    }
+    if let Some(why) = &scan_base_dropped {
+        losses::base_dropped(why, "the base address", caps, &mut l);
+    }
+    if unknown_links > 0 || unknown_cites > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{unknown_links} links and {unknown_cites} quote cites are relative to a base \
+                 address that was not used; their targets are not known and were not stored, the \
+                 links are left out of the link list and the link statistics"
+            ),
+            LossReason::Limit,
+        );
+    }
+    if title_links > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{title_links} in-page links in captions and summaries were not checked; their \
+                 text is kept and they are counted as internal"
+            ),
+            LossReason::Uncertain,
+        );
+    }
+    if book.other_schemes > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} links use more than {} different schemes or a scheme of over {} bytes; they \
+                 are counted together as \"{}\"",
+                book.other_schemes,
+                links::MAX_SCHEMES,
+                links::MAX_SCHEME_BYTES,
+                links::OTHER_SCHEMES
+            ),
+            LossReason::Limit,
+        );
+    }
+    out.page.link_list = std::mem::take(&mut book.list);
+    if facts.broken > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} in-page links point at anchors that do not exist, first: {}",
+                facts.broken,
+                facts.first.join(", ")
+            ),
+            LossReason::Damaged,
+        );
+    }
+    links::left_out_losses(&facts, tree, &hidden, &mut l);
+    out.blocks = blocks;
+    done(out, l)
+}
+
+/// The losses of the style sheets and the hidden check.
+fn style_losses(
+    css: &htmlparts::CssFacts,
+    hidden: &htmlparts::Hidden,
+    skipped: u32,
+    l: &mut Losses,
+) {
+    let unmatched = css
+        .unmatched_hiding
+        .saturating_add(css.conditional_skipped)
+        .saturating_add(u32::from(hidden.page_root_hidden()))
+        .saturating_add(skipped);
+    if unmatched > 0 {
+        l.info(
+            losses::STYLES,
+            format!(
+                "{unmatched} hiding rules of the page's style sheets were not applied (selectors \
+                 or conditions Rezzer does not read, or rules that would hide the whole page); \
+                 content they may hide is kept"
+            ),
+            LossReason::Uncertain,
+        );
+    }
+    if css.positioned > 0 {
+        l.info(
+            losses::STYLES,
+            format!(
+                "{} rules of the page's style sheets position elements (absolute or fixed); \
+                 they are read in document order",
+                css.positioned
+            ),
+            LossReason::Uncertain,
+        );
+    }
+    if hidden.not_checked() > 0 {
+        l.info(
+            losses::STYLES,
+            format!(
+                "{} elements were not fully checked against the hiding rules (a cap was \
+                 reached); they are kept",
+                hidden.not_checked()
+            ),
+            LossReason::Uncertain,
+        );
+    }
+    for hit in css.cut.iter().chain(hidden.cut()) {
+        losses::style_cap(hit, l);
+    }
+}
+
+/// White space stripped and collapsed: ASCII white space runs become one space (HTML "strip
+/// and collapse ASCII whitespace").
+pub(crate) fn fold(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.split(|c: char| c.is_ascii_whitespace()) {
+        if word.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+/// A page property, trimmed: `None` when empty, and when over the text limit with an Info
+/// Limit loss that says which one.
+fn page_prop(what: &str, value: Option<&str>, budget: &Budget, l: &mut Losses) -> Option<String> {
+    let value = value?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if budget.charge_text(value.len()).is_err() {
+        l.info(
+            losses::HEAD,
+            format!(
+                "{what} has {} bytes, more than the limit of {} for one text; it was left out",
+                value.len(),
+                budget.limits().max_text_bytes
+            ),
+            LossReason::Limit,
+        );
+        return None;
+    }
+    Some(value.to_string())
+}
+
+fn done(mut out: Body, l: Losses) -> Body {
+    let (losses, cut) = l.into_parts();
+    out.losses = losses;
+    out.cut = cut;
+    out
+}

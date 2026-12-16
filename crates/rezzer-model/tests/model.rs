@@ -1700,23 +1700,44 @@ fn full_page() -> Page {
             value: "2026-11-01".into(),
             source: "json-ld".into(),
         }],
-        entities: vec![Entity {
-            types: vec!["Article".into()],
-            id: Some("#a".into()),
-            name: Some("A page".into()),
-            source: "json-ld".into(),
-            properties: vec![EntityProperty {
-                key: "author".into(),
-                value: String::new(),
-                entity: Some(1),
-            }],
-            more_properties: 3,
-        }],
+        entities: vec![
+            Entity {
+                types: vec!["Article".into()],
+                type_addresses: Vec::new(),
+                id: Some("#a".into()),
+                name: Some("A page".into()),
+                source: "json-ld".into(),
+                name_cut: true,
+                properties: vec![
+                    EntityProperty {
+                        key: "author".into(),
+                        value: String::new(),
+                        entity: Some(1),
+                        cut: false,
+                    },
+                    EntityProperty {
+                        key: "description".into(),
+                        value: "The start".into(),
+                        entity: None,
+                        cut: true,
+                    },
+                ],
+                more_properties: 3,
+            },
+            Entity {
+                types: vec!["Person".into()],
+                type_addresses: vec!["https://schema.org/Person".into()],
+                name: Some("Jo".into()),
+                source: "microdata".into(),
+                ..Entity::default()
+            },
+        ],
         json_ld_raw: vec!["{broken".into()],
         landmarks: vec![Landmark {
             kind: "navigation".into(),
             label: Some("Main".into()),
             anchor: Some(Anchor("chrome:1".into())),
+            section: Some(Anchor("h:navigation-main".into())),
             moved: true,
             place: Some("before the article".into()),
             characters: 120,
@@ -1751,7 +1772,11 @@ fn full_page() -> Page {
             height: Some("10".into()),
             kind: "data".into(),
             sources: vec!["a.png 1x".into()],
+            source_list: Some(0),
+            decorative: vec!["alt".into()],
+            dropped: Some("data:image/png".into()),
         }],
+        picture_sources: vec![vec!["b.png".into()]],
         mhtml: Some(MhtmlFacts {
             parts: 4,
             unused_parts: 1,

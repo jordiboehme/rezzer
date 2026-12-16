@@ -1152,3 +1152,95 @@ Source: https://github.com/stalwartlabs/mail-parser/tree/a56d5f1dc0050a9de123df9
     OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
     IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
     DEALINGS IN THE SOFTWARE.
+
+## HTML corpus (`html/`)
+
+The HTML pages were fetched on the dates and from the addresses in `MANIFEST.md` and are
+stored byte for byte unchanged. Only the page itself was fetched, none of the files it points to.
+
+### MDN Web Docs (CC BY-SA 2.5): `html/mdn-details-element.html`
+
+"<details> HTML details disclosure element", MDN Web Docs,
+https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details ,
+by Mozilla Contributors, licensed under CC-BY-SA 2.5
+(https://creativecommons.org/licenses/by-sa/2.5/ ; MDN: "CC-BY-SA, v2.5 or any later version",
+https://developer.mozilla.org/en-US/docs/MDN/Writing_guidelines/Attrib_copyright_license).
+The page footer says: "Portions of this content are (c)1998-2026 by individual mozilla.org
+contributors." The code samples on MDN are public domain (CC0). The file is not changed. The
+share-alike term applies to this file and to adaptations of it, not to Rezzer code that only
+reads it.
+
+### Python Enhancement Proposals (public domain or CC0-1.0): `html/python-pep-758.html`, `html/python-pep-758.mhtml`
+
+`html/python-pep-758.mhtml` is derived: the page below wrapped as an MHTML archive by
+`scripts/corpus/mhtml-from-page.py`, with a style sheet and an icon that the script writes and
+that are dedicated to the public domain (CC0-1.0).
+
+"PEP 758: Allow except and except* expressions without parentheses", by Pablo Galindo Salgado
+and Brett Cannon, https://peps.python.org/pep-0758/ , source
+https://github.com/python/peps/blob/main/peps/pep-0758.rst . The PEP says of itself: "This
+document is placed in the public domain or under the CC0-1.0-Universal license, whichever is
+more permissive." The page template is the PEP theme of the python/peps repository
+(`pep_sphinx_extensions`), whose LICENCE.rst says: "Unless otherwise stated, the files in this
+directory are placed in the public domain or under the CC0-1.0-Universal license, whichever is
+more permissive." The inline icon sprite of the page is marked in the theme as "Adapted from
+Just the Docs" and Furo; both are under the MIT license, with these notices:
+
+    Copyright (c) 2016 Patrick Marsceill (Just the Docs,
+    https://github.com/just-the-docs/just-the-docs)
+
+    Copyright (c) 2020 Pradyun Gedam (Furo, https://github.com/pradyunsg/furo)
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+### The Rust Programming Language (MIT OR Apache-2.0): `html/rust-book-chapter.html`
+
+Chapter 3.2 "Data Types" of "The Rust Programming Language", https://doc.rust-lang.org/book/ch03-02-data-types.html ,
+source https://github.com/rust-lang/book (LICENSE-MIT and LICENSE-APACHE). The text is used
+under the MIT license; text below from
+https://raw.githubusercontent.com/rust-lang/book/main/LICENSE-MIT (fetched 2026-12-14). The
+page is mdBook output: its page template and inline scripts come from mdBook
+(https://github.com/rust-lang/mdBook , MPL-2.0), and its inline icons are Font Awesome Free
+6.2.0 (icons CC BY 4.0, code MIT; the notice is in a comment inside each icon in the file).
+
+    Copyright (c) 2010 The Rust Project Developers
+    
+    Permission is hereby granted, free of charge, to any
+    person obtaining a copy of this software and associated
+    documentation files (the "Software"), to deal in the
+    Software without restriction, including without
+    limitation the rights to use, copy, modify, merge,
+    publish, distribute, sublicense, and/or sell copies of
+    the Software, and to permit persons to whom the Software
+    is furnished to do so, subject to the following
+    conditions:
+    
+    The above copyright notice and this permission notice
+    shall be included in all copies or substantial portions
+    of the Software.
+    
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+    ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+    TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+    PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+    SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+    CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+    OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+    IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.

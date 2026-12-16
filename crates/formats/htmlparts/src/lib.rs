@@ -32,7 +32,13 @@
 
 mod css;
 mod encoding;
+mod forms;
+mod head;
 mod hidden;
+mod jsonld;
+mod landmarks;
+mod microdata;
+mod page_ids;
 mod parse;
 mod probe;
 mod prolog;
@@ -41,25 +47,42 @@ mod scan;
 mod sink;
 mod tree;
 mod url;
+mod walk;
 mod work;
 mod xml;
 mod xmlscan;
 
-pub use css::{CssFacts, HideCheck, StyleSheet, inline_style_hides, style_sheet};
+pub use css::{
+    CSS_BYTES_PER_CHECK, CssFacts, HideCheck, StyleSheet, decode_css, inline_style_hides,
+    sheet_end, style_sheet,
+};
 pub use encoding::{
     Decoded, EncodingFrom, EncodingNote, Sniffed, charset_param, decode, prescan, sniff,
 };
-pub use hidden::{Hidden, ScopedSheet, hidden};
+pub use forms::{Forms, HControl, HForm, forms};
+pub use head::{Head, HeadLinkRaw, WITHHELD, address_form, head};
+pub use hidden::{Hidden, ScopedSheet, frameset_page, hidden, hidden_with};
+pub use jsonld::{HEntity, HValue, JsonLd, json_ld, schema_term};
+pub use landmarks::{LABEL_CHARS, LABEL_READ, LABEL_TARGETS, LandmarkKind, Landmarks, landmark};
+pub use microdata::{MICRODATA_VALUE_CHARS, MICRODATA_VALUE_NODES, Microdata, microdata};
 pub use parse::{
     ParseFacts, Parsed, ParserUsed, WORK_ALLOWANCE, parse_html, parse_page, token_work_bound,
 };
 pub use probe::{Probe, parser_steps, probe, xml_parser_steps};
 pub use prolog::{PROLOG_BYTES, Prolog, prolog, wants_xml};
 pub use provenance::{Provenance, SingleFile, provenance};
-pub use tree::{Element, NodeId, NodeKind, Ns, Tree};
+pub use tree::{DataCut, Element, NodeId, NodeKind, Ns, Tree};
 pub use url::{
-    DataUrl, DataUrlError, data_url, decode_data_url, fragment, host, resolve, same_document,
-    scheme, stored_href, without_userinfo,
+    Base, DataUrl, DataUrlError, Unusable, data_url, decode_data_url, fragment, host, host_invalid,
+    login_in_relative_path, login_in_relative_path_with, needs_base, resolve, resolve_checked,
+    resolve_checked_with, resolve_with, same_document, scheme, stored_href, stored_written_href,
+    stored_written_href_with, without_userinfo,
+};
+pub use walk::{
+    ControlMap, ControlRef, ENDNOTES_CLIMB, HBlock, HCell, HInline, HPicture, HTable, Listed,
+    MAX_CUSTOM_NAME_BYTES, MAX_CUSTOM_NAMES, MAX_REL_WORD_BYTES, MAX_REL_WORDS, NoteMark, SvgFacts,
+    SvgFile, WRAPPER_DEPTH, WRAPPER_SIBLINGS, WalkFacts, WalkOptions, Walked, clean_svg,
+    shows_nothing, walk,
 };
 pub use work::work_steps;
 pub use xml::xml_token_work_bound;
@@ -257,6 +280,158 @@ pub struct Caps {
     /// 50 microseconds, so a page of N elements costs at most N times that: the caller
     /// charges the checks of each element to its work budget, not once per page.
     pub max_css_checks: usize,
+    /// The largest `colspan` of a table cell; a larger one is clamped to it. Reason: the HTML
+    /// standard's own clamp (1,000), which browsers apply, so a cell spans what a browser
+    /// shows. The walk never builds a grid of span slots: its work is linear in the cells, and
+    /// the size of a table is bounded by [`Caps::max_nodes`] only.
+    pub max_col_span: u32,
+    /// The largest `rowspan` of a table cell; a larger one is clamped to it, and every span
+    /// ends at the end of its row group (`rowspan=0` runs to it). Reason: the HTML standard's
+    /// own clamp (65,534), which browsers apply. It is a span clamp, not a table size: a table
+    /// of 70,000 rows is kept whole.
+    pub max_row_span: u32,
+    /// Entries in the page's link list. Reason: the spec's own cap (11.3). Real pages have a
+    /// few hundred to a few thousand links (a long Wikipedia article about 3,000, an index or
+    /// a sitemap page some tens of thousands); 100,000 keeps those whole and bounds the facet
+    /// to some ten MiB. Links over it are counted, not listed, and a loss says so.
+    pub max_links: usize,
+    /// In-page links the reader checks against the ids of the page. Reason: each check is a
+    /// map lookup, linear in the links; 1,000,000 equals [`Caps::max_nodes`], so a page cannot
+    /// hold more `a` elements than that, and the cap only ends a flood the node cap would
+    /// also stop. Links over it are counted unchecked, written as text, and a loss says so.
+    pub max_internal_links: usize,
+    /// Bytes of one address (written or resolved) in the link list. Reason: browsers stop at
+    /// 2 KiB to 64 KiB; 8 KiB keeps every real address, and a hostile page cannot copy a
+    /// megabyte per link into 100,000 entries. A longer address is not cut (a cut address is
+    /// a wrong address): the link is counted with the unlisted ones.
+    pub max_link_bytes: usize,
+    /// Bytes of all the addresses one page stores in its body, added up in page order: link
+    /// targets, quote cites and picture addresses, each counted with its length plus a fixed
+    /// cost for the string that holds it (see the reader). Once an address would pass the
+    /// total, it and every later one
+    /// is not stored (the text stays) and a loss counts them. Reason: each relative address
+    /// copies the base, up to [`Caps::max_link_bytes`], so a few megabytes of short links on a
+    /// long base would make the reader hold gigabytes (330,000 links on an 8 KiB base: 2.7 GB);
+    /// a cap per address does not help, the sum does. Real pages store a few hundred KiB (a
+    /// long Wikipedia article: about 3,000 links of about 100 bytes) and an index or sitemap
+    /// page some MiB (50,000 links of 100 bytes: 5 MB); 16 MiB keeps those whole, three times
+    /// over, and is the most a page can make the body hold in addresses.
+    pub max_address_bytes: usize,
+    /// Bytes of all the captions one page gives its pictures' assets, added up in page
+    /// order. Each asset holds its own copy of its caption, so one long figure caption over
+    /// many distinct pictures would be held once per picture (1,600 pictures and a 1 MB caption:
+    /// 1.6 GB). Past the total a caption is left off its asset (the caption paragraph in the
+    /// text stays) and a loss counts them. Reason: real pages caption a picture with a sentence
+    /// or two; 16 MiB keeps thousands of long captions whole and, as
+    /// [`Caps::max_address_bytes`], is the most a page can make the assets hold.
+    pub max_caption_bytes: usize,
+    /// Bytes of all the inline SVG pictures one page serialises into assets, added up in page
+    /// order. Past the total a picture keeps its alt text, caption and drawn text, not its
+    /// bytes, and a loss counts it. Reason: a serialised picture is at most a few times the
+    /// markup it comes from (escaping `<` and `&` in text), and the markup is bounded by
+    /// `Limits::max_markup_bytes`; without a total a page of many large inline drawings would
+    /// hold their copies besides the tree. Real pages inline icons and charts of a few KiB to
+    /// some hundred KiB; 16 MiB keeps hundreds of charts whole and, as
+    /// [`Caps::max_caption_bytes`], is the most a page can make the assets hold of it.
+    pub max_svg_bytes: usize,
+    /// Entries kept in each of the page's head lists: `meta` pairs, Open Graph pairs, Twitter
+    /// card pairs and head links, the first ones in document order. Reason: the spec's own cap
+    /// (6.1); real pages carry a few dozen `meta` tags (a news page with every social and
+    /// Highwire tag about 80), so 200 keeps them all, and a hostile page cannot make the facet
+    /// hold a list per element. Entries over it are counted and a loss says so.
+    pub max_meta: usize,
+    /// Characters of one text value of the head (a `meta` content, the title, a link title).
+    /// Reason: the spec's own cap (6); real descriptions and titles stay below a few hundred
+    /// characters. A longer text is cut there and a loss counts it. An address is never cut (a
+    /// cut address is a wrong address): one whose stored form is over [`Caps::max_link_bytes`]
+    /// is left out. So each head list holds at most [`Caps::max_meta`] entries of at most
+    /// 2,000 characters or [`Caps::max_link_bytes`] bytes each.
+    pub max_value_chars: usize,
+    /// `form` elements listed per page, the first ones in document order (`CapHit "forms"`).
+    /// The controls of a form over the cap are not read: listed without their form they would
+    /// read as controls outside any form. Reason: real pages hold a few forms (a search box,
+    /// a log-in, a newsletter box); a very long admin page some hundred. 1,000 keeps those
+    /// whole and bounds the form list.
+    pub max_forms: usize,
+    /// Form controls read per page, the first ones in document order (`CapHit "fields"`).
+    /// Reason: real forms have a few dozen fields, long survey or admin pages some thousand
+    /// (a table of rows with a checkbox and an input each); 10,000 keeps those whole and
+    /// bounds the field list to some MiB.
+    pub max_fields: usize,
+    /// Options kept per page, over all `select` and `datalist` lists, the first ones in
+    /// document order (`CapHit "options"`). Reason: a country list has about 250 options, a
+    /// long product or time zone list some thousand; 10,000 keeps those whole, and a
+    /// `select` with a hundred thousand options cannot make the reader copy them all (each
+    /// is also cut at [`Caps::max_value_chars`]).
+    pub max_options: usize,
+    /// Bytes of one JSON-LD block (`CapHit "json_ld_bytes"`; a larger block is not read and
+    /// not kept). Reason: the spec's own cap (21); real blocks are a few KiB (an article with
+    /// its breadcrumbs and publisher), a large product or recipe page some hundred KiB. 4 MiB
+    /// keeps those whole and bounds the parsed tree of one block to some ten MiB.
+    pub max_json_ld_bytes: usize,
+    /// JSON-LD blocks read per page, the first ones in page order (`CapHit "json_ld_blocks"`).
+    /// Reason: the spec's own cap (21); real pages carry one to a few blocks (an article, its
+    /// breadcrumbs, the site search box), 100 is far above that and bounds the work of a page
+    /// of many blocks.
+    pub max_json_ld_blocks: usize,
+    /// Nesting depth of one JSON-LD block, counted by its brackets before serde_json parses it
+    /// (`CapHit "json_depth"`; a deeper block is not read). Reason: the spec's own cap (21);
+    /// real blocks nest a few levels (an article, its author, the author's organisation, its
+    /// logo). serde_json's own limit is 128, so 64 keeps every block that reaches it well away
+    /// from that limit, and the count stops at the first bracket past the cap, so a block
+    /// nested 100,000 deep costs no more than one nested 65 deep.
+    pub max_json_depth: u32,
+    /// Bytes kept of one JSON-LD block that is not valid JSON (`page.json_ld_raw`, R19), cut at
+    /// a character boundary. Reason: the spec's own cut (6.3); a broken block is kept so a
+    /// reader can see what the page meant, and 64 KiB holds every real block whole while a
+    /// page of 100 broken blocks of 4 MiB keeps at most 6.4 MiB.
+    pub max_json_ld_raw_bytes: usize,
+    /// Entities read per page, the first ones in page order (`CapHit "entities"`). Reason: the
+    /// spec's own cap (21); a real page describes a few to some hundred things (a product list
+    /// with its offers), 10,000 keeps those whole and bounds the entity list.
+    pub max_entities: usize,
+    /// Properties kept per entity, the first ones in the order the block writes them (`CapHit
+    /// "properties"`; the others are counted in `more_properties`), and types kept per entity
+    /// (`CapHit "types"`). Reason: the spec's own cap (21); a real entity has a few dozen
+    /// properties, 200 keeps them all and bounds one entity.
+    pub max_properties: usize,
+    /// Bytes of all the text the page's entities hold, added up in page order: each type, id,
+    /// name, property key and text value with its length plus 40 bytes for the string that
+    /// holds it (`CapHit "entity_bytes"`; past it a property is counted in `more_properties`,
+    /// a type, id or name is left out). Reason: every value holds its own copy of its key, so
+    /// 10,000 entities of 200 values under one key of 2,000 characters would hold 4 GB from
+    /// some 24 MB of blocks, inside every other cap. Real pages hold a few KiB to some hundred
+    /// KiB of structured data; 16 MiB keeps them whole many times over and, as
+    /// [`Caps::max_address_bytes`], is the most a page can make the entities hold.
+    pub max_entity_bytes: usize,
+    /// Microdata items read per page, in the order they are reached (`CapHit "items"`; an item
+    /// over it is no entity, and a property whose value it is gives no value). Reason: the
+    /// spec's own cap (21), equal to [`Caps::max_entities`] for JSON-LD: a real page marks up
+    /// a few to some hundred things (a product list with its offers and ratings), 10,000 keeps
+    /// those whole and bounds the item list.
+    pub max_items: usize,
+    /// Elements one microdata item reaches through its `itemref` (each element below a named
+    /// one counted; `CapHit "itemref_steps"`; the rest of what the references reach is not
+    /// read, the item's own elements still are). Reason: the spec's own cap (21); real pages
+    /// point `itemref` at a few small blocks (a shared author box, a price), while every item
+    /// of a page may name the same large element, so without a cap the work would be the items
+    /// times that element. 1,000 keeps real references whole. It bounds the crawl through
+    /// `itemref`; the text the item reads is bounded by [`Caps::max_item_text_nodes`], so one
+    /// item costs at most this plus that beyond its own elements, and a page at most
+    /// [`Caps::max_items`] times that sum besides one pass over its elements.
+    pub max_itemref_steps: usize,
+    /// Nodes one microdata item reads for the text of all its values together (`CapHit
+    /// "item_text_nodes"`; a value past it keeps what was read, or is left out when nothing
+    /// was). Each value also stops at `MICRODATA_VALUE_NODES`, and a text read in full is
+    /// read once per page, so items that share an element through `itemref` do not read it
+    /// again. Reason: nested `itemprop` elements each read the text below them, so without a
+    /// total one item of 200 nested properties reads the same subtree 200 times, and through
+    /// `itemref` every item of a page could do so again. Real items have a few text values of
+    /// a few nodes each; 8,192 is four values of the full budget. With it, one item costs at
+    /// most [`Caps::max_itemref_steps`] plus this in its crawl through `itemref` and its text,
+    /// and a page at most [`Caps::max_items`] times that, besides one pass over its own
+    /// elements.
+    pub max_item_text_nodes: usize,
 }
 
 impl Default for Caps {
@@ -285,6 +460,29 @@ impl Default for Caps {
             max_css_bucket: 256,
             max_css_keys: 64,
             max_css_checks: 2048,
+            max_col_span: 1_000,
+            max_row_span: 65_534,
+            max_links: 100_000,
+            max_internal_links: 1_000_000,
+            max_link_bytes: 8 << 10,
+            max_address_bytes: 16 << 20,
+            max_caption_bytes: 16 << 20,
+            max_svg_bytes: 16 << 20,
+            max_meta: 200,
+            max_value_chars: 2_000,
+            max_forms: 1_000,
+            max_fields: 10_000,
+            max_options: 10_000,
+            max_json_ld_bytes: 4 << 20,
+            max_json_ld_blocks: 100,
+            max_json_depth: 64,
+            max_json_ld_raw_bytes: 64 << 10,
+            max_entities: 10_000,
+            max_properties: 200,
+            max_entity_bytes: 16 << 20,
+            max_items: 10_000,
+            max_itemref_steps: 1_000,
+            max_item_text_nodes: 8_192,
         }
     }
 }

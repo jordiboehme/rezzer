@@ -19,6 +19,9 @@ const MANIFESTS: [(&str, &str, &[&str]); 4] = [
             "encoding_rs",
             "textenc",
             "serde_json",
+            // The visitor that keeps the keys of a JSON-LD object in the order the page writes
+            // them (serde_json's map sorts them).
+            "serde",
             "base64",
             "percent-encoding",
         ],
@@ -40,6 +43,8 @@ const MANIFESTS: [(&str, &str, &[&str]); 4] = [
             "png",
             "zune-jpeg",
             "serde_json",
+            // SHA-256 of picture bytes: one asset per content (spec R44).
+            "sha2",
         ],
     ),
     (

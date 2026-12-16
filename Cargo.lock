@@ -1700,6 +1700,8 @@ dependencies = [
  "encoding_rs",
  "html5ever",
  "markup5ever",
+ "serde",
+ "serde_json",
  "textenc",
  "xml5ever",
 ]
@@ -2997,6 +2999,7 @@ dependencies = [
  "rezzer-model",
  "rezzer-pipeline",
  "rezzer-read-csv",
+ "rezzer-read-html",
  "rezzer-read-mail",
  "rezzer-read-markdown",
  "rezzer-read-pdf",
@@ -3100,10 +3103,16 @@ dependencies = [
 name = "rezzer-html"
 version = "0.1.1"
 dependencies = [
+ "barcodes",
  "htmlparts",
  "mimeparts",
+ "png",
  "rezzer-limits",
  "rezzer-model",
+ "rezzer-render",
+ "serde_json",
+ "sha2",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -3236,6 +3245,8 @@ dependencies = [
  "rezzer-html",
  "rezzer-limits",
  "rezzer-model",
+ "rezzer-pipeline",
+ "serde_json",
 ]
 
 [[package]]

@@ -11,9 +11,13 @@
 //!   a `dialog` without `open`, `noembed`, `noframes` outside a frameset page, and the light
 //!   children of a shadow host that no `slot` takes (or whose slot is hidden). These are left
 //!   out, counted (the outermost element of each hidden part once) and the first part with
-//!   text is named.
-//! - Not content: `head`, `script`, `style`, `template`, `input type=hidden`, `param`,
-//!   `datalist`, `area` and `rp`. Left out like hidden content, but never counted and never
+//!   text is named. Raw text that holds markup (a `<` or a `&` as characters, in an
+//!   `iframe`, `noembed`, `noframes`, `xmp`, `plaintext`, `textarea` or `title`, see
+//!   [`Tree::holds_raw_text`]) never names a part.
+//! - Not content: `head`, `script`, `style`, `template`, `title`, `input type=hidden`, `param`,
+//!   `datalist`, `area` and `rp`, SVG `script` and `style`, and everything inside an element
+//!   whose content never shows as text ([`Tree::hides_text`]) but the raw text of that
+//!   element itself. Left out like hidden content, but never counted and never
 //!   named, so a script's text (a session token) never reaches a loss text.
 //! - Never hidden: a `math` element, everything inside it, and the path to it: each ancestor
 //!   from the nearest block (included) down to the `math` ignores its own hiding cue
@@ -27,12 +31,17 @@
 //!   hiding rule is a script's anti-flicker pattern that would drop the whole page (such a
 //!   page is flagged, see [`Hidden::page_root_hidden`]). `aria-hidden` and the
 //!   visually-hidden clip pattern hide nothing from a reader and are not read. In a frameset
-//!   page `noframes` is content wherever it sits, also in `head`.
+//!   page a `noframes` whose content the parser read again as HTML is content wherever it
+//!   sits, also in `head`; one whose content stayed raw text (inside that content) is left
+//!   out like content that is not content and counted in [`Hidden::noframes_raw`]. Raw text
+//!   is never shown inside a `math` element either.
 //!
 //! A style sheet applies in its scope only: a sheet with `scope: None` to the document tree,
 //! one with a shadow root to that shadow tree. Light children of a host are in the host's
 //! tree, so a shadow root's sheet does not reach them, and a document sheet does not reach
-//! into a shadow tree.
+//! into a shadow tree. A slot that takes light children does not show its own children (its
+//! fallback): they are left out like content that is not content, never counted or named, as
+//! a browser never renders them.
 //!
 //! An element whose sheet check stopped at a cap (`css_checks`, `css_keys`, or the page's
 //! budget of sheet probes, `css_probes`) is kept, counted in [`Hidden::not_checked`] and
@@ -40,21 +49,20 @@
 //! recorded only when no other sheet decided the element.
 //!
 //! Below the depth cap (see `Caps::max_depth`) the tree is flat, and the walk reads each
-//! lifted node's state from its parent in the page. Two things are not kept there:
-//!
-//! - A node lifted out of a shadow tree has no scope any more: no sheet applies to it, and
-//!   an element of it that no own cue hides is counted as not checked (`shadow_depth`).
-//!   Light children of such a host cannot be matched to a slot and are counted the same way.
-//! - The math path is found on the flat tree, so a MediaWiki wrapper lifted below the cap is
-//!   hidden (counted and named, not silent).
+//! lifted node's state from its parent in the page. A node lifted out of a shadow tree keeps
+//! its scope ([`Tree::lifted_scope`]) and a light child of a flattened host its slot
+//! ([`Tree::lifted_slot`]), so both read as above the cap. One thing is not kept there: the
+//! math path is found on the flat tree, so a MediaWiki wrapper lifted below the cap is hidden
+//! (counted and named, not silent).
 //!
 //! The walk visits every node reachable from the document once (shadow roots included,
 //! template contents never) plus each shadow tree once more to find its slots, and charges
 //! one work step per visit; the sheet checks are charged by the sheets.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::tree::inline;
+use crate::walk::assign;
 use crate::{CapHit, NodeId, NodeKind, Ns, StyleSheet, Tree, inline_style_hides, record_at, work};
 
 /// Characters of the first hidden passage kept for its name. Reason: the name only has to
@@ -68,6 +76,10 @@ pub struct ScopedSheet {
     pub sheet: StyleSheet,
     /// The shadow root whose tree the sheet styles; `None` for the document.
     pub scope: Option<NodeId>,
+    /// A sheet of a frameset page's `noframes` content (its `style` elements, which a
+    /// browser that shows the frames never reads): it styles the nodes of that content only
+    /// ([`Tree::from_noframes`]), together with the document's sheets. Its `scope` is `None`.
+    pub noframes: bool,
 }
 
 /// The answer of [`hidden`] for one page.
@@ -82,6 +94,7 @@ pub struct Hidden {
     page_root: bool,
     checks: u64,
     cut: Vec<CapHit>,
+    noframes_raw: u32,
 }
 
 impl Hidden {
@@ -123,6 +136,13 @@ impl Hidden {
         self.page_root
     }
 
+    /// `noframes` elements of a frameset page whose content was not read again as HTML (one
+    /// inside the content of another; see [`Tree::holds_raw_text`]) and that hold more than
+    /// white space. Left out like content that is not content: never shown, never named.
+    pub fn noframes_raw(&self) -> u32 {
+        self.noframes_raw
+    }
+
     /// Keys looked up and rules tested in the style sheets, for the caller's work budget.
     pub fn checks(&self) -> u64 {
         self.checks
@@ -132,9 +152,7 @@ impl Hidden {
     /// `css_checks` (`dropped` counts the elements), `css_keys` (`value` is the most keys one
     /// element had, `dropped` the keys not looked up, summed), `css_probes` (the page's
     /// budget of sheet probes, `Caps::max_nodes`; `dropped` counts the elements) and
-    /// `shadow_depth` (nodes the depth cap lifted out of a shadow tree, and light children
-    /// whose slot was lost with it; `dropped` counts them, `value` and `max` are 0: the depth
-    /// cap itself is in the parse facts).
+    /// `stopped` (elements not probed after a stop of [`hidden_with`]; `dropped` counts them).
     pub fn cut(&self) -> &[CapHit] {
         &self.cut
     }
@@ -167,6 +185,10 @@ struct Inherit {
     /// math path are hidden, as the part with this number (in `Walk::lazy`).
     pending: Option<usize>,
     in_math: bool,
+    /// Inside an element whose content never shows as text ([`Tree::hides_text`]): every
+    /// element below is not content, and so is every text but the raw text of the element
+    /// itself (which the markup rule keeps from naming a part).
+    text_off: bool,
 }
 
 struct Entry {
@@ -188,6 +210,9 @@ struct Walk {
     /// Sheet probes so far, and the page's budget.
     probes: usize,
     budget: usize,
+    /// `noframes` elements left out for their raw text, until text in them is found (then
+    /// counted once in [`Hidden::noframes_raw`]).
+    raw: BTreeSet<NodeId>,
 }
 
 impl Walk {
@@ -250,6 +275,22 @@ impl Walk {
 /// multiply the cost; the page's budget of probes (`Caps::max_nodes`, see [`Hidden::cut`])
 /// bounds a caller that does not join them.
 pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) -> Hidden {
+    hidden_with(tree, sheets, keep, &mut || true)
+}
+
+/// [`hidden`] with a stop: `tick` is asked before each element until it returns false. From
+/// then on no element is probed against the style sheets: each element a sheet of its scope
+/// would have been asked about is kept, counted in [`Hidden::not_checked`] and recorded as
+/// `CapHit "stopped"` (`dropped` counts them). The rest of the check goes on (the `hidden`
+/// attribute, inline styles, elements that are not content), so a script's text never shows
+/// because of a stop; that part is linear in the nodes.
+pub fn hidden_with(
+    tree: &Tree,
+    sheets: &[ScopedSheet],
+    keep: &dyn Fn(&str) -> bool,
+    tick: &mut dyn FnMut() -> bool,
+) -> Hidden {
+    let mut stopped = false;
     let mut out = Hidden {
         marks: vec![false; tree.len()],
         ..Hidden::default()
@@ -257,10 +298,24 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
     let exempt = math_exempt(tree);
     let frameset = frameset_page(tree);
     let mut by_scope: BTreeMap<Option<NodeId>, Vec<&StyleSheet>> = BTreeMap::new();
+    let mut noframes_sheets: Vec<&StyleSheet> = Vec::new();
     for s in sheets {
-        by_scope.entry(s.scope).or_default().push(&s.sheet);
+        if s.noframes {
+            noframes_sheets.push(&s.sheet);
+        } else {
+            by_scope.entry(s.scope).or_default().push(&s.sheet);
+        }
     }
     let none: Vec<&StyleSheet> = Vec::new();
+    // The nodes of a frameset page's `noframes` content take the document's sheets and the
+    // content's own; every other node only the document's.
+    let with_noframes: Vec<&StyleSheet> = by_scope
+        .get(&None)
+        .into_iter()
+        .flatten()
+        .chain(&noframes_sheets)
+        .copied()
+        .collect();
     // Reason for the budget: with one sheet per scope an element is probed once, and a page
     // has at most `Caps::max_nodes` nodes, so a caller that joins its sheets never reaches
     // it; past it, k separate sheets cost what one sheet costs for `max_nodes` elements
@@ -275,26 +330,37 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
         first_full: false,
         probes: 0,
         budget,
+        raw: BTreeSet::new(),
     };
     // What each parent of lifted nodes passed down (see `Tree::lifted`).
     let mut lost: BTreeMap<NodeId, Inherit> = BTreeMap::new();
+    // Slots that take light children (above the depth cap; below it `Tree::filled_slots`).
+    let mut filled: BTreeSet<NodeId> = BTreeSet::new();
     let mut stack = vec![Entry {
         id: tree.document(),
         inherit: Inherit {
             under: Under::Shown,
             pending: None,
             in_math: false,
+            text_off: false,
         },
         scope: None,
         slotted: Slotted::No,
     }];
+    // Light children of a host waiting for their slot, in reverse document order.
+    let mut waiting: BTreeMap<NodeId, Vec<Entry>> = BTreeMap::new();
     while let Some(Entry {
         id,
         inherit,
         scope,
         slotted,
-    }) = stack.pop()
-    {
+    }) = stack.pop().or_else(|| {
+        // A slot the walk never met (none is expected): its light children still get their
+        // answer.
+        let (_, light) = waiting.pop_first()?;
+        stack.extend(light);
+        stack.pop()
+    }) {
         work::add(1);
         // A node the depth cap lifted takes the state its parent in the page passed down.
         let inherit = match tree.lifted.get(&id) {
@@ -305,16 +371,57 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
             mut under,
             mut pending,
             mut in_math,
+            text_off,
         } = inherit;
-        let in_scope = by_scope.get(&scope).unwrap_or(&none);
+        // A node the depth cap lifted out of a shadow tree keeps that tree's sheets, and a
+        // light child of a flattened host the slot that takes it.
+        let scope = tree.lifted_scope(id).or(scope);
+        let slotted = match tree.lifted_slot(id) {
+            Some(Some(s)) => Slotted::To(s),
+            Some(None) => Slotted::Nowhere,
+            None => slotted,
+        };
+        let in_scope = if scope.is_none() && !noframes_sheets.is_empty() && tree.from_noframes(id) {
+            &with_noframes
+        } else {
+            by_scope.get(&scope).unwrap_or(&none)
+        };
         match tree.kind(id) {
             NodeKind::Element(e) => {
+                if !stopped && !tick() {
+                    stopped = true;
+                }
                 let html = e.ns == Ns::Html;
-                if under == Under::Quiet && frameset && html && e.local == "noframes" {
+                if text_off {
+                    // An element inside a script, a style, a form value or raw text (an XHTML
+                    // `iframe` or `textarea` holds elements): never shown, never named.
+                    under = Under::Quiet;
+                }
+                if under == Under::Quiet
+                    && !text_off
+                    && frameset
+                    && html
+                    && e.local == "noframes"
+                    && tree.reread.contains(&id)
+                {
                     // A frameset page's only readable content, also when it sits in `head`.
                     under = Under::Shown;
                 }
-                if under != Under::Quiet && html && not_content(&e.local, tree, id) {
+                let raw_noframes =
+                    frameset && html && e.local == "noframes" && !tree.reread.contains(&id);
+                if under == Under::Shown && (raw_noframes || (in_math && tree.hides_text(id))) {
+                    // A frameset page's `noframes` whose content stayed raw text, and content
+                    // that never shows as text inside a formula (where nothing else hides):
+                    // never shown, never named. The `noframes` is counted (by its text,
+                    // below).
+                    under = Under::Quiet;
+                    if raw_noframes {
+                        w.raw.insert(id);
+                    }
+                } else if under != Under::Quiet
+                    && ((html && not_content(&e.local, tree, id))
+                        || (e.ns == Ns::Svg && matches!(e.local.as_str(), "script" | "style")))
+                {
                     under = Under::Quiet;
                 } else if under == Under::Shown && !in_math {
                     let on_path = exempt[id.0 as usize];
@@ -324,24 +431,22 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
                         let own = if html && e.local == "noscript" {
                             false
                         } else if html && matches!(e.local.as_str(), "html" | "body") {
-                            if !out.page_root {
+                            if !out.page_root && !stopped {
                                 out.page_root = page_root_hides(tree, id, in_scope);
                             }
                             false
                         } else {
-                            let shadowy = tree.lifted_from_shadow(id);
-                            let own =
-                                hides(tree, id, frameset, slotted, &out).unwrap_or_else(|| {
-                                    // Lifted out of a shadow tree, it has lost its scope: no
-                                    // sheet applies to it.
-                                    !shadowy && sheets_hide(tree, id, in_scope, &mut w, &mut out)
-                                });
-                            if !own && (shadowy || tree.slot_lost.contains(&id)) {
-                                undecided(&mut out);
-                            }
-                            own
+                            hides(tree, id, frameset, slotted, &out).unwrap_or_else(|| {
+                                if stopped {
+                                    not_probed(in_scope, &mut out);
+                                    false
+                                } else {
+                                    sheets_hide(tree, id, in_scope, &mut w, &mut out)
+                                }
+                            })
                         };
-                        if own && !kept(tree, id, keep) {
+                        // A fragment names an element of the document tree only.
+                        if own && (scope.is_some() || !kept(tree, id, keep)) {
                             if on_path {
                                 // Shown for the math below; its other children are not.
                                 if pending.is_none() {
@@ -361,35 +466,78 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
                 if under != Under::Shown {
                     out.marks[id.0 as usize] = true;
                 }
+                // The fallback of a slot that takes light children is never rendered.
+                let fallback_off = (filled.contains(&id) || tree.filled_slots.contains(&id))
+                    && crate::walk::is_slot(tree, id);
                 let inherit = Inherit {
-                    under,
+                    under: if fallback_off && under == Under::Shown {
+                        Under::Quiet
+                    } else {
+                        under
+                    },
                     pending,
                     in_math,
+                    text_off: text_off || tree.hides_text(id),
                 };
                 if tree.lifted_parents.contains(&id) {
                     lost.insert(id, inherit);
                 }
-                let assign = match e.shadow {
-                    Some(root) => slots(tree, root),
+                // Light children of a host: the slot each goes to. Nodes the depth cap lifted
+                // into the host (below one of its light children) are not light children.
+                let light: Vec<NodeId> = match e.shadow {
+                    Some(_) => tree
+                        .children(id)
+                        .iter()
+                        .copied()
+                        .filter(|&c| tree.lifted_from(c).is_none())
+                        .collect(),
+                    None => Vec::new(),
+                };
+                let to_slot: BTreeMap<NodeId, NodeId> = match e.shadow {
+                    Some(root) => {
+                        let a = assign(tree, &light, root);
+                        filled.extend(a.slots.keys().copied());
+                        a.slots
+                            .into_iter()
+                            .flat_map(|(s, kids)| kids.into_iter().map(move |k| (k, s)))
+                            .collect()
+                    }
                     None => BTreeMap::new(),
                 };
+                // In the order a browser renders: the shadow tree first, each slot followed by
+                // the light children it takes (they wait in `waiting` for it), then the light
+                // children no slot takes. A slot is decided before its light children.
+                let mut taken: Vec<Entry> = Vec::new();
                 for &c in tree.children(id).iter().rev() {
                     let slotted = match e.shadow {
                         None => Slotted::No,
-                        Some(_) => match assign.get(slot_name(tree, c)) {
+                        Some(_) if tree.lifted_from(c).is_some() => Slotted::No,
+                        Some(_) => match to_slot.get(&c) {
                             Some(&s) => Slotted::To(s),
                             None => Slotted::Nowhere,
                         },
                     };
-                    stack.push(Entry {
+                    let entry = Entry {
                         id: c,
                         inherit,
                         scope,
                         slotted,
-                    });
+                    };
+                    if matches!(slotted, Slotted::To(_)) {
+                        taken.push(entry);
+                    } else {
+                        stack.push(entry);
+                    }
                 }
-                // The shadow tree comes first and is walked before the light children, so
-                // their slots are decided when they are reached.
+                // `taken` is in reverse document order: each slot's list stays so.
+                for entry in taken {
+                    if let Slotted::To(s) = entry.slotted {
+                        waiting.entry(s).or_default().push(entry);
+                    }
+                }
+                if let Some(light) = waiting.remove(&id) {
+                    stack.extend(light);
+                }
                 if let Some(root) = e.shadow {
                     stack.push(Entry {
                         id: root,
@@ -400,13 +548,18 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
                 }
             }
             NodeKind::Text(t) => {
-                if under == Under::Shown
-                    && !in_math
-                    && pending.is_none()
-                    && tree.slot_lost.contains(&id)
+                let raw = tree.raw_text(id);
+                if text_off && !raw {
+                    // The text of a script or style (an SVG one too), or of an element inside
+                    // a form value or raw text: never shown, never named.
+                    under = Under::Quiet;
+                }
+                if raw
                     && !t.trim().is_empty()
+                    && let Some(p) = tree.lifted_from(id).or_else(|| tree.parent(id))
+                    && w.raw.remove(&p)
                 {
-                    undecided(&mut out);
+                    out.noframes_raw = out.noframes_raw.saturating_add(1);
                 }
                 if under == Under::Shown && !in_math {
                     let off = pending.is_some() || unslotted(slotted, &out);
@@ -424,7 +577,11 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
                 if under != Under::Shown {
                     out.marks[id.0 as usize] = true;
                 }
-                if let Under::Author(r) = under {
+                // Raw text with markup in it (tags as characters, a script's text among
+                // them) never names a hidden part; raw text without a `<` or `&` is plain
+                // words and may.
+                let markup = raw && t.contains(['<', '&']);
+                if let (Under::Author(r), false) = (under, markup) {
                     w.text(r, t, &mut out);
                 }
             }
@@ -439,13 +596,14 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
                             under,
                             pending,
                             in_math,
+                            text_off,
                         },
                         scope,
                         slotted: Slotted::No,
                     });
                 }
             }
-            NodeKind::Doctype { .. } | NodeKind::ProcessingInstruction => {
+            NodeKind::Doctype { .. } | NodeKind::ProcessingInstruction { .. } => {
                 if under != Under::Shown {
                     out.marks[id.0 as usize] = true;
                 }
@@ -460,11 +618,14 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
     out
 }
 
-/// A node the depth cap lifted out of its shadow tree, or a light child whose slot is lost
-/// with it: kept, counted as not checked and recorded as `shadow_depth`.
-fn undecided(out: &mut Hidden) {
+/// An element the sheets of its scope were not asked about because the check stopped: kept,
+/// counted as not checked and recorded as `stopped`.
+fn not_probed(sheets: &[&StyleSheet], out: &mut Hidden) {
+    if sheets.is_empty() {
+        return;
+    }
     out.not_checked = out.not_checked.saturating_add(1);
-    record_at(&mut out.cut, "shadow_depth", 0, 0, None, 0, 1, 0);
+    record_at(&mut out.cut, "stopped", 0, 0, None, 0, 1, 0);
 }
 
 /// True when a light child is not shown: no slot takes it, or its slot is hidden.
@@ -474,6 +635,35 @@ fn unslotted(slotted: Slotted, out: &Hidden) -> bool {
         Slotted::Nowhere => true,
         Slotted::To(s) => out.is_hidden(s),
     }
+}
+
+/// Whether the element is hidden by its own cues or those of an ancestor, without style
+/// sheets: the per-element rules of [`hidden`] ([`hides`], elements that are not content),
+/// read up the ancestors, so the work is the depth of the element (and the bytes of the
+/// `style` attributes on the way). As in [`hidden`], cues on `html` and `body` are not read
+/// and `noscript` is shown. Not read here: style sheets, shadow slots, the math path and kept
+/// targets.
+pub(crate) fn hidden_by_own_cues(tree: &Tree, id: NodeId) -> bool {
+    let frameset = frameset_page(tree);
+    let none = Hidden::default();
+    let mut at = Some(id);
+    while let Some(n) = at {
+        work::add(1);
+        if let Some(e) = tree.element(n) {
+            // An inline style is read in time linear in its bytes: counted so.
+            work::add(tree.attr(n, "style").map_or(0, |v| v.len() as u64));
+            let html = e.ns == Ns::Html;
+            let read = !(html && matches!(e.local.as_str(), "html" | "body" | "noscript"));
+            if read
+                && ((html && not_content(&e.local, tree, n))
+                    || hides(tree, n, frameset, Slotted::No, &none) == Some(true))
+            {
+                return true;
+            }
+        }
+        at = tree.parent(n);
+    }
+    false
 }
 
 /// The element's own hiding cues apart from style sheets: `Some(true)` when one hides it,
@@ -494,7 +684,7 @@ fn hides(tree: &Tree, id: NodeId, frameset: bool, slotted: Slotted, out: &Hidden
             && match e.local.as_str() {
                 "dialog" => attr("open").is_none(),
                 "noembed" => true,
-                "noframes" => !frameset,
+                "noframes" => !frameset || !tree.reread.contains(&id),
                 _ => false,
             });
     hit.then_some(true)
@@ -626,7 +816,9 @@ fn kept(tree: &Tree, id: NodeId, keep: &dyn Fn(&str) -> bool) -> bool {
 /// HTML elements that are not content.
 fn not_content(local: &str, tree: &Tree, id: NodeId) -> bool {
     match local {
-        "head" | "script" | "style" | "template" | "param" | "datalist" | "area" | "rp" => true,
+        // A `title` outside `head` is not shown either (a browser's own style sheet hides it).
+        "head" | "script" | "style" | "template" | "title" | "param" | "datalist" | "area"
+        | "rp" => true,
         "input" => tree
             .attr(id, "type")
             .is_some_and(|t| t.trim().eq_ignore_ascii_case("hidden")),
@@ -634,43 +826,21 @@ fn not_content(local: &str, tree: &Tree, id: NodeId) -> bool {
     }
 }
 
-/// The `slot` a light child asks for: an element's `slot` attribute, else the unnamed slot.
-fn slot_name(tree: &Tree, id: NodeId) -> &str {
-    match tree.kind(id) {
-        NodeKind::Element(_) => tree.attr(id, "slot").unwrap_or(""),
-        _ => "",
-    }
-}
-
-/// The `slot` elements of a shadow tree by name, the first of each name. Nested shadow
-/// roots and template contents are other trees and are not entered.
-fn slots(tree: &Tree, root: NodeId) -> BTreeMap<&str, NodeId> {
-    let mut found = BTreeMap::new();
-    let mut stack = vec![root];
-    while let Some(n) = stack.pop() {
-        work::add(1);
-        if let Some(e) = tree.element(n)
-            && e.ns == Ns::Html
-            && e.local == "slot"
-        {
-            found.entry(tree.attr(n, "name").unwrap_or("")).or_insert(n);
-        }
-        stack.extend(tree.children(n).iter().rev());
-    }
-    found
-}
-
 /// True when the root `html` element has a `frameset` child: there `noframes` is the only
 /// readable content.
-fn frameset_page(tree: &Tree) -> bool {
+pub fn frameset_page(tree: &Tree) -> bool {
     let is = |id: NodeId, local: &str| {
         tree.element(id)
             .is_some_and(|e| e.ns == Ns::Html && e.local == local)
     };
-    tree.children(tree.document())
-        .iter()
+    let doc = tree.children(tree.document());
+    doc.iter()
         .filter(|&&h| is(h, "html"))
         .any(|&h| tree.children(h).iter().any(|&c| is(c, "frameset")))
+        // At a depth cap of 1 the cap lifts the `frameset` out of `html`: it stands next to it.
+        || doc
+            .iter()
+            .any(|&c| is(c, "frameset") && tree.lifted_from(c).is_some_and(|p| is(p, "html")))
 }
 
 /// Marks the math paths: each `math` element and its ancestors up to and including the

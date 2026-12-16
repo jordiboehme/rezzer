@@ -40,6 +40,8 @@ fuzz_target!(|data: &[u8]| {
         max_css_bucket: 4,
         max_css_keys: 4,
         max_css_checks: 16,
+        // The caps of the walk (tables, links, forms, metadata) are not used by the tree.
+        ..Caps::default()
     };
     let mut ticks = 0u32;
     let (parsed, used) = parse_page(&text, xml, &caps, &mut || {

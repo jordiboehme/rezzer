@@ -5,7 +5,9 @@
 //! The hiding-rule scanner: which rules hide, which are counted but not applied, the caps and
 //! the work bound on hostile sheets.
 
-use htmlparts::{Caps, CssFacts, StyleSheet, inline_style_hides, style_sheet, work_steps};
+use htmlparts::{
+    Caps, CssFacts, StyleSheet, decode_css, inline_style_hides, sheet_end, style_sheet, work_steps,
+};
 
 fn scan(css: &str) -> (StyleSheet, CssFacts) {
     style_sheet(css, &Caps::default())
@@ -302,8 +304,10 @@ fn hostile_text_ends_at_the_end_of_the_text() {
     );
     let (s, _) = scan("<!-- .a{display:none} -->");
     assert!(hides(&s, "p", &[("class", "a")]));
-    let (s, _) = scan("}}} .a{display:none}");
-    assert!(hides(&s, "p", &[("class", "a")]));
+    // Stray closing braces spoil the prelude of the rule after them, which a browser drops.
+    let (s, _) = scan("}}} .a{display:none} .c{display:none}");
+    assert!(!hides(&s, "p", &[("class", "a")]));
+    assert!(hides(&s, "p", &[("class", "c")]));
     let (s, _) = scan(".a{background:url(a;b}c) } .b{display:none}");
     assert!(hides(&s, "p", &[("class", "b")]));
     assert!(!hides(&s, "p", &[("class", "a")]));
@@ -1056,8 +1060,9 @@ fn a_dash_match_looks_up_a_segment_of_256_bytes_and_not_257() {
     let mut checks = 0;
     let got = s.hides_counted("div", &[("data-x", &format!("{rule}-x"))], &mut checks);
     assert!(got.hidden && got.complete(), "{got:?}");
-    // `<div`, `[data-x`, then `[data-x|...` and the one rule in its bucket.
-    assert_eq!(checks, 4);
+    // `<div`, `[data-x`, then `[data-x|...` and the one rule in its bucket, which is charged
+    // 1 and 1 per 64 bytes of the 258-byte value it compares: 3 + 1 + 4.
+    assert_eq!(checks, 8);
     let mut checks = 0;
     let longer = format!("{rule}a-x");
     let got = s.hides_counted("div", &[("data-x", &longer)], &mut checks);
@@ -1113,4 +1118,196 @@ fn the_work_of_a_probe_grows_with_its_checks_and_its_text() {
         "{spent} steps for {} bytes",
         text.len()
     );
+}
+
+#[test]
+fn a_stray_closing_brace_at_the_top_spoils_the_next_rule() {
+    // CSS Syntax: a `}` with nothing open goes into the next rule's prelude, which is then not
+    // a selector, so a browser drops that rule; the rule after it is read.
+    let (s, _) = scan("} .s{display:none} .t{display:none}");
+    assert!(!hides(&s, "p", &[("class", "s")]));
+    assert!(hides(&s, "p", &[("class", "t")]));
+    let (s, _) = scan(".a{color:red} } @media screen { .s{display:none} } .t{display:none}");
+    assert!(!hides(&s, "p", &[("class", "s")]));
+    assert!(hides(&s, "p", &[("class", "t")]));
+}
+
+/// The answer for a `p` whose `data-x` value is `n` letters and then `zz`, against one rule
+/// that looks for `zz` in it, with 10 checks per element.
+fn substring_check(n: usize) -> htmlparts::HideCheck {
+    let caps = Caps {
+        max_css_checks: 10,
+        ..Caps::default()
+    };
+    let (s, _) = style_sheet("[data-x*=\"zz\"]{display:none}", &caps);
+    let value = "a".repeat(n) + "zz";
+    s.hides_counted("p", &[("data-x", &value)], &mut 0)
+}
+
+#[test]
+fn a_test_on_a_long_value_costs_its_bytes() {
+    // Two lookups (`<p`, `[data-x`), then the rule: 1 check and 1 per 64 bytes of the value.
+    // 3 + 511 / 64 = 10 checks fit, 3 + 512 / 64 = 11 do not.
+    let fits = substring_check(509);
+    assert!(fits.hidden && fits.complete(), "{fits:?}");
+    let over = substring_check(510);
+    assert!(!over.hidden && over.not_checked, "{over:?}");
+}
+
+#[test]
+fn rule_tests_on_huge_attributes_stay_linear() {
+    // 256 rules that each scan the whole `align` value (compared without case, so it is
+    // lowered for each test): without a charge per byte, every test scans 64 KiB.
+    let css: String = (0..256)
+        .map(|k| format!("[align*=\"q{k}\"]{{display:none}}"))
+        .collect();
+    let (s, _) = scan(&css);
+    let value = "a".repeat(64 << 10);
+    let before = work_steps().unwrap_or(0);
+    let got = s.hides_counted("p", &[("align", &value)], &mut 0);
+    let steps = work_steps().unwrap_or(0) - before;
+    assert!(!got.hidden);
+    assert!(steps < 10 * value.len() as u64, "{steps}");
+}
+
+fn end(css: &str) -> Option<String> {
+    sheet_end(css, &Caps::default())
+}
+
+#[test]
+fn a_sheet_end_closes_what_is_open() {
+    assert_eq!(end(".a{color:red").as_deref(), Some("}"));
+    assert_eq!(end("@media x { .a{b:url(c").as_deref(), Some(")}}"));
+    assert_eq!(end(".a{b:url( \"c").as_deref(), Some("\")}"));
+    assert_eq!(end("/* x").as_deref(), Some("*/"));
+    assert_eq!(end("/*/").as_deref(), Some("*/"));
+    assert_eq!(end(".a{content:\"x").as_deref(), Some("\"}"));
+    assert_eq!(end(".a{content:'x").as_deref(), Some("'}"));
+    assert_eq!(end(".a{content:\"x\\").as_deref(), Some(" \"}"));
+    assert_eq!(end(".a{content:\"x\\\\").as_deref(), Some("\"}"));
+    assert_eq!(end(".a{b:url(c\\").as_deref(), Some(" )}"));
+    assert_eq!(end(".a{x:\\").as_deref(), Some(" }"));
+    assert_eq!(end(".a{content:\"}\"}").as_deref(), Some(""));
+    assert_eq!(end(".a{x:(}").as_deref(), Some(")}"));
+    assert_eq!(end("/* } */ .a{}").as_deref(), Some(""));
+    assert_eq!(end(""), Some(String::new()));
+}
+
+#[test]
+fn a_stray_closing_brace_at_the_top_has_no_sheet_end() {
+    assert_eq!(end("} .s{display:none}"), None);
+    assert_eq!(end(".a{} }"), None);
+}
+
+/// The pre-scan reads the tokens as the sheet scanner does: a `}` the scanner sees at the top
+/// is a stray one, also where a scanner without the `url(` token or the string ends of CSS
+/// Syntax would see a string or a comment.
+#[test]
+fn a_sheet_end_reads_tokens_as_the_scanner_does() {
+    // A bare `url(` is one token to its `)`: a quote or `/*` in it opens nothing.
+    assert_eq!(end(".q{x:url(a\")}} .s{display:none}"), None);
+    assert_eq!(end(".q{x:url(a/*)}} .s{display:none}"), None);
+    // A string ends at a line break, a CR or a form feed.
+    assert_eq!(end(".q{x:\"a\u{c}}} .s{display:none}\"}"), None);
+    assert_eq!(end(".q{x:\"a\r}} .s{display:none}\"}"), None);
+    // A quoted `url(` is a function: the string in it is a string.
+    assert_eq!(end(".q{x:url(\"a)}}\")}").as_deref(), Some(""));
+    // The scanner agrees: the second `}` ends the sheet's block in both.
+    let (sheet, _) = scan("@media print {.q{x:url(a\")}} .s{display:none}\n}");
+    assert!(hides(&sheet, "p", &[("class", "s")]));
+}
+
+#[test]
+fn a_sheet_end_is_linear() {
+    let css = "(".repeat(1 << 16) + &"\"".repeat(1 << 16) + &"url(".repeat(1 << 14);
+    let before = work_steps().unwrap_or(0);
+    let _ = end(&css);
+    let steps = work_steps().unwrap_or(0) - before;
+    assert!(steps < 4 * css.len() as u64, "{steps}");
+}
+
+/// Text after the last finished rule is a rule start: the end closes it so that a browser
+/// and the scanner both drop it, and it cannot take the next sheet's first rule.
+#[test]
+fn a_sheet_end_closes_an_unfinished_rule() {
+    assert_eq!(end(".s,").as_deref(), Some("{}"));
+    assert_eq!(end("@media screen,").as_deref(), Some(";"));
+    assert_eq!(end(".a{} .s /* note */").as_deref(), Some("{}"));
+    assert_eq!(end(".s /* note").as_deref(), Some("*/{}"));
+    assert_eq!(end(".a{} .b[x").as_deref(), Some("]{}"));
+    assert_eq!(end("@import url(a").as_deref(), Some(");"));
+    assert_eq!(end("@import 'a'; .a{} /* c */ <!-- ").as_deref(), Some(""));
+    assert_eq!(end("@media x { .s,").as_deref(), Some("}"));
+    // Closed this way, the joined text hides nothing from the start.
+    let (sheet, _) = scan(&format!(
+        ".s,{}\n.t{{display:none}}\n@media screen,{}\n@media print {{.u{{display:none}}}}",
+        end(".s,").unwrap(),
+        end("@media screen,").unwrap()
+    ));
+    assert!(!hides(&sheet, "p", &[("class", "s")]));
+    assert!(hides(&sheet, "p", &[("class", "t")]));
+    assert!(!hides(&sheet, "p", &[("class", "u")]));
+}
+
+/// Review finding 5: a browser takes `@import` only at the top level, before every rule but
+/// `@charset` and `@layer` statements.
+#[test]
+fn imports_after_a_rule_or_inside_a_block_are_ignored() {
+    let (_, f) = scan(
+        "@charset \"utf-8\"; @layer a, b; @import 'ok.css'; .z{color:red} @import 'late.css';",
+    );
+    assert_eq!(f.imports, ["ok.css"]);
+    let (_, f) = scan("@media screen { @import 'in.css'; } @import 'after.css';");
+    assert!(f.imports.is_empty(), "{:?}", f.imports);
+    let (_, f) = scan("@layer x { .a{color:red} } @import 'after-layer-block.css';");
+    assert!(f.imports.is_empty(), "{:?}", f.imports);
+    // An unknown at-rule is dropped and does not end the imports; a known one does.
+    let (_, f) = scan("@foo bar; @import 'h.css';");
+    assert_eq!(f.imports, ["h.css"]);
+    let (_, f) = scan("@namespace svg url(http://www.w3.org/2000/svg); @import 'n.css';");
+    assert!(f.imports.is_empty(), "{:?}", f.imports);
+}
+
+/// Review finding 1: an `@import` media list is judged as an `@media` prelude: `all` and
+/// `screen` are read, print and width queries are not (counted).
+#[test]
+fn import_media_follows_the_media_rules() {
+    let (_, f) = scan(
+        "@import 'a.css' screen; @import url(b.css) all; @import 'c.css' layer(x) screen; \
+         @import 'w.css' (max-width: 600px); @import 'p.css' print; \
+         @import 's.css' screen and (max-width: 600px); @import 'n.css' supports(not (display:grid));",
+    );
+    assert_eq!(f.imports, ["a.css", "b.css", "c.css"]);
+    assert_eq!(f.conditional_imports, 4);
+}
+
+/// Review finding 11 and 12: the decoding of a style sheet file.
+#[test]
+fn decode_css_takes_bom_label_charset_rule_then_the_page() {
+    // A byte order mark wins over every label.
+    assert_eq!(
+        decode_css(b"\xEF\xBB\xBF.\xC3\xA4{}", Some("windows-1252"), None),
+        ".\u{e4}{}"
+    );
+    assert_eq!(decode_css(b"\xFF\xFE.\x00a\x00", None, None), ".a");
+    // The transport label, then the `@charset` rule.
+    assert_eq!(
+        decode_css(b".\xE4{}", Some("windows-1252"), None),
+        ".\u{e4}{}"
+    );
+    assert_eq!(
+        decode_css(b"@charset \"windows-1252\"; .\xE4{}", None, None),
+        "@charset \"windows-1252\"; .\u{e4}{}"
+    );
+    // A UTF-16 label in the rule means UTF-8.
+    assert_eq!(
+        decode_css(b"@charset \"utf-16\"; .\xC3\xA4{}", None, None),
+        "@charset \"utf-16\"; .\u{e4}{}"
+    );
+    // Else the page's encoding, else UTF-8.
+    assert_eq!(
+        decode_css(b".\xE4{}", None, Some("windows-1252")),
+        ".\u{e4}{}"
+    );
+    assert_eq!(decode_css(b".\xC3\xA4{}", None, None), ".\u{e4}{}");
 }

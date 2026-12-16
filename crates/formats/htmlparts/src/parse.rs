@@ -12,7 +12,7 @@ use html5ever::tokenizer::states::RawKind;
 use html5ever::tokenizer::{
     EndTag, StartTag, Tag, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
 };
-use html5ever::tree_builder::{TreeBuilder, TreeBuilderOpts, TreeSink};
+use html5ever::tree_builder::{TreeBuilder, TreeBuilderOpts};
 use html5ever::{LocalName, TokenizerResult};
 
 use crate::scan::{Scan, Stop, Switch};
@@ -247,7 +247,8 @@ const SWITCHES: [&str; 9] = [
 ];
 
 /// Parses `text` as an HTML document (scripting off, so `noscript` holds markup; declarative
-/// shadow roots kept) into a tree within `caps`. The text is fed in pieces of about
+/// shadow roots kept; a frameset page's `noframes` content read as HTML in place of its raw
+/// text, within the node cap and the page's work allowance) into a tree within `caps`. The text is fed in pieces of about
 /// `caps.chunk_bytes`, cut at a character boundary; `tick` is called between two pieces, and
 /// when it returns false nothing more is fed: the tree built so far is returned (the parser
 /// still closes its open elements) with `stopped` set.
@@ -339,19 +340,23 @@ const SWITCHES: [&str; 9] = [
 /// tag with k attributes would cost k * k / 2 steps that no check between tokens could stop.
 /// Memory: the attribute bytes in the tree are at most 1/8 of the count; text is copied once.
 pub fn parse_html(text: &str, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> Parsed {
-    parse_html_within(text, caps, tick, u64::MAX)
+    parse_html_within(text, caps, tick, u64::MAX, true).0
 }
 
 /// [`parse_html`] with a ceiling on the work of the whole parse on top of the per-byte
 /// allowance: the work allowed after `b` bytes is the smaller of `max_work_per_byte * b +`
 /// [`WORK_ALLOWANCE`] and `ceiling`. The fallback after an XML read passes what the page's
-/// allowance has left, so both parses together stay within one allowance.
+/// allowance has left, so both parses together stay within one allowance. With `noframes`,
+/// a frameset page's `noframes` content is read as HTML ([`read_noframes`]) within what the
+/// page's allowance has left. Returns the parse and the work it spent (counted as the gate
+/// counts it, the `noframes` content included).
 fn parse_html_within(
     text: &str,
     caps: &Caps,
     tick: &mut dyn FnMut() -> bool,
     ceiling: u64,
-) -> Parsed {
+    noframes: bool,
+) -> (Parsed, u64) {
     let opts = TreeBuilderOpts {
         scripting_enabled: false,
         iframe_srcdoc: false,
@@ -405,6 +410,7 @@ fn parse_html_within(
                     scan.cdata(gate.adjusted_current_node_present_but_not_in_html_namespace());
                 }
                 Stop::TooMany { attrs } => {
+                    gate.builder.sink.cut_open("tag_attrs");
                     gate.builder.sink.cut_at(
                         "tag_attrs",
                         attrs,
@@ -420,16 +426,51 @@ fn parse_html_within(
         }
         if fed < text.len() && !tick() {
             stopped = true;
+            tokenizer.sink.builder.sink.cut_open("stopped");
             break;
         }
     }
     tokenizer.end();
-    let (tree, facts) = tokenizer.sink.builder.sink.finish();
-    Parsed {
-        tree,
-        facts,
-        stopped,
-    }
+    // The page's whole allowance: the per-byte allowance for all its bytes, under the ceiling.
+    let allowance = caps
+        .max_work_per_byte
+        .saturating_mul(text.len() as u64)
+        .saturating_add(WORK_ALLOWANCE)
+        .min(ceiling);
+    let mut used = tokenizer.sink.spent();
+    let (tree, facts) = tokenizer.sink.builder.sink.finish_with(|tree, facts| {
+        if noframes {
+            let mut read = NoframesRead {
+                caps,
+                tick,
+                stopped,
+                allowance,
+                used: &mut used,
+            };
+            if read_noframes(tree, facts, &mut read) {
+                stopped = true;
+            }
+        }
+    });
+    (
+        Parsed {
+            tree,
+            facts,
+            stopped,
+        },
+        used,
+    )
+}
+
+/// What [`read_noframes`] reads within: the page's caps, its `tick`, whether the page's parse
+/// stopped, the page's whole work allowance and the work spent so far (the page's parse, then
+/// each content parse added).
+struct NoframesRead<'a, 'b> {
+    caps: &'a Caps,
+    tick: &'a mut dyn FnMut() -> bool,
+    stopped: bool,
+    allowance: u64,
+    used: &'b mut u64,
 }
 
 /// Hands one piece to the tokenizer and lets it run until the piece is used up, as
@@ -865,12 +906,14 @@ impl TokenSink for Gate {
         }
         let mut token = token;
         let mut start = false;
+        let mut noframes = false;
         if let Token::TagToken(tag) = &mut token {
             debug_assert!(
                 tag.attrs.len() <= self.caps.max_tag_attrs,
                 "the pre-scan counted fewer attributes than the tokenizer"
             );
             start = tag.kind == StartTag;
+            noframes = start && &*tag.name == "noframes";
             if start && FORMATTING.contains(&&*tag.name) {
                 self.cap_formatting(tag);
             }
@@ -896,6 +939,10 @@ impl TokenSink for Gate {
             self.pending_from.set(None);
         } else if self.pending_from.get().is_none() {
             self.pending_from.set(Some(at));
+        }
+        if noframes && matches!(result, TokenSinkResult::RawData(_)) {
+            // Its raw text starts where this start tag ends.
+            self.builder.sink.raw_start(self.token_end.get());
         }
         if start {
             self.switch.set(match &result {
@@ -937,6 +984,120 @@ impl TokenSink for Gate {
     }
 }
 
+/// Reads the content of a frameset page's `noframes` elements as HTML (spec 12.6): the HTML
+/// parser reads a `noframes` element's content as raw text, but in a frameset page it is the
+/// only content a reader without frames sees, so it is the page's content. Each `noframes`
+/// whose children are all text (as the HTML parser leaves them; an XHTML `noframes` holds
+/// elements and its text is text) gets that text parsed as a page of its own and put in place
+/// of it ([`Tree::graft`]), before the depth cap holds the tree. Nothing of the raw text stays
+/// (markup is never shown as text). A content parse never reads `noframes` again, so the read
+/// does not nest: a `noframes` inside the content stays raw text, which the hidden check
+/// leaves out and counts ([`crate::Hidden::noframes_raw`]).
+///
+/// Bounds: the content parse gets the room the page's tree has left under `Caps::max_nodes`
+/// (a hit is recorded as the page's `"nodes"` cap: the content is an in-order prefix), what
+/// the page's work allowance has left after the page's parse and the content parses before it
+/// (so a frameset page spends at most one allowance in all), and no depth cap of its own: the
+/// page's depth cap holds the grafted content with the rest. The other cap hits of the
+/// content parse are recorded at their place in the page: the offset where the `noframes`
+/// text starts plus the hit's offset in that text (at most the true offset: the parser reads
+/// a CR LF as one character), with no unread bytes at the page's end (the page itself was read
+/// to its end); a `"work"` hit counts the steps of the whole page. `tick` is asked before each
+/// content parse and between its pieces; after a stop the remaining `noframes` elements are
+/// left empty, as all are when the page's parse was stopped. Returns true when `tick` stopped
+/// it.
+fn read_noframes(tree: &mut Tree, facts: &mut ParseFacts, r: &mut NoframesRead<'_, '_>) -> bool {
+    if !crate::hidden::frameset_page(tree) {
+        return false;
+    }
+    let mut found = Vec::new();
+    let mut stack = vec![tree.document()];
+    while let Some(n) = stack.pop() {
+        crate::work::add(1);
+        let raw = tree.element(n).is_some_and(|e| {
+            e.ns == crate::Ns::Html
+                && e.local == "noframes"
+                && tree
+                    .children(n)
+                    .iter()
+                    .all(|&c| matches!(tree.kind(c), crate::NodeKind::Text(_)))
+        });
+        if raw {
+            found.push(n);
+        } else {
+            // Template contents and shadow roots are not entered: inert, or not this
+            // tree's.
+            stack.extend(tree.children(n).iter().rev().copied());
+        }
+    }
+    let caps = r.caps;
+    let max_nodes = caps.max_nodes.min(u32::MAX as usize);
+    let mut stopped = r.stopped;
+    for nf in found {
+        let mut text = String::new();
+        for &c in tree.children(nf) {
+            if let crate::NodeKind::Text(t) = tree.kind(c) {
+                crate::work::add(1 + t.len() as u64 / 64);
+                text.push_str(t);
+            }
+        }
+        if stopped || text.is_empty() {
+            tree.graft(nf, Tree::new());
+            continue;
+        }
+        if !(r.tick)() {
+            stopped = true;
+            tree.graft(nf, Tree::new());
+            continue;
+        }
+        // The content's own document node is not copied.
+        let room = max_nodes.saturating_sub(tree.len());
+        let sub_caps = Caps {
+            max_nodes: room.saturating_add(1),
+            max_depth: u32::MAX,
+            ..caps.clone()
+        };
+        let before = *r.used;
+        let ceiling = r.allowance.saturating_sub(before);
+        let (sub, spent) = parse_html_within(&text, &sub_caps, &mut *r.tick, ceiling, false);
+        *r.used = before.saturating_add(spent);
+        stopped |= sub.stopped;
+        facts.comments = facts.comments.saturating_add(sub.facts.comments);
+        facts.parse_errors = facts.parse_errors.saturating_add(sub.facts.parse_errors);
+        let start = tree.raw_starts.get(&nf).copied();
+        for hit in &sub.facts.cut {
+            if hit.cap == "nodes" {
+                // What the whole page would have made: the page's tree and the content's
+                // nodes besides its document.
+                let asked = (tree.len() as u64).saturating_add(hit.value.saturating_sub(1));
+                crate::record(&mut facts.cut, "nodes", asked, max_nodes as u64);
+            } else {
+                let (value, max) = if hit.cap == "work" {
+                    (
+                        before.saturating_add(hit.value),
+                        before.saturating_add(hit.max),
+                    )
+                } else {
+                    (hit.value, hit.max)
+                };
+                let at = hit.at.and_then(|a| start.map(|s| s.saturating_add(a)));
+                crate::record_at(
+                    &mut facts.cut,
+                    hit.cap,
+                    value,
+                    max,
+                    at,
+                    0,
+                    hit.dropped,
+                    hit.skipped,
+                );
+            }
+        }
+        tree.graft(nf, sub.tree);
+    }
+    stopped
+}
+
 /// The parser that built a page's tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParserUsed {
@@ -974,7 +1135,9 @@ impl ParserUsed {
 /// Both parses share one work budget, the allowance of [`parse_html`] for the page: the
 /// fallback keeps its per-byte allowance but may not spend more than what the XML read left
 /// of the whole page's allowance, so a page cannot double its allowance by failing the XML
-/// read. A cap or a stopped `tick` during the XML read is no XML error: its tree is kept.
+/// read. On the HTML path, a frameset page's `noframes` text is parsed once more within what
+/// the same allowance has left (see [`parse_html`]). A cap or a stopped `tick` during the XML
+/// read is no XML error: its tree is kept.
 pub fn parse_page(
     text: &str,
     xml: bool,
@@ -1000,7 +1163,7 @@ pub fn parse_page(
         .max_work_per_byte
         .saturating_mul(text.len() as u64)
         .saturating_add(WORK_ALLOWANCE);
-    let mut parsed = parse_html_within(text, caps, tick, page.saturating_sub(run.spent));
+    let (mut parsed, _) = parse_html_within(text, caps, tick, page.saturating_sub(run.spent), true);
     parsed.facts.subset_dropped = dropped;
     if let Some(hit) = run.prefix_hit {
         crate::record_at(

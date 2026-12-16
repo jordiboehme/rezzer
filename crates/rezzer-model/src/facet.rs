@@ -391,7 +391,8 @@ pub struct Page {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doctype: Option<String>,
     /// Where the text encoding came from: `bom`, `transport`, `meta`, `xml-declaration`,
-    /// `utf-8` or `detected`.
+    /// `xml-utf-16` (an XML page in UTF-16 without a byte order mark, known by the byte
+    /// pattern of `<?xml`), `utf-8` or `detected`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub encoding_from: String,
     /// The encoding label the page or its transport declared, as written, when one was
@@ -446,7 +447,8 @@ pub struct Page {
     /// The links of the body, in document order, up to a cap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_list: Vec<PageLink>,
-    /// How many links came after the cap and are not in `link_list`.
+    /// How many links are not in `link_list`: they came after its entry cap, or their address is
+    /// over the byte cap.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub more_links: u64,
     /// Counts and groupings over all the links of the body.
@@ -458,6 +460,10 @@ pub struct Page {
     /// The pictures of the body, with how each is stored.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<PictureNote>,
+    /// The candidate addresses of each `picture` element's `source` elements, stored once
+    /// for all its pictures (see [`PictureNote::source_list`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picture_sources: Vec<Vec<String>>,
     /// Facts about the MHTML archive the page came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mhtml: Option<MhtmlFacts>,
@@ -552,7 +558,8 @@ pub struct PageDate {
     /// The date as the page wrote it.
     #[serde(default)]
     pub value: String,
-    /// Where it was found, for example `json-ld`, `meta` or `time`.
+    /// Where it was found: the `meta` name or Open Graph property as the page writes it (for
+    /// example `article:published_time` or `DC.date`), or `json-ld` for structured data.
     #[serde(default)]
     pub source: String,
 }
@@ -564,12 +571,19 @@ pub struct Entity {
     /// The types (`@type` or `itemtype`), for example `Article`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<String>,
+    /// For microdata: the full `itemtype` address of each type, in the order of `types`
+    /// (`https://schema.org/Article`). Empty for JSON-LD.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_addresses: Vec<String>,
     /// The identifier (`@id` or `itemid`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// The name, when the entity has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// True when the name was cut at its cap: it holds only the start of what the page wrote.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub name_cut: bool,
     /// `json-ld` or `microdata`.
     #[serde(default)]
     pub source: String,
@@ -594,6 +608,9 @@ pub struct EntityProperty {
     /// The index into `Page::entities` when the value is another entity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entity: Option<u32>,
+    /// True when the value was cut at its cap: it holds only the start of what the page wrote.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cut: bool,
 }
 
 /// A region of the page (navigation, header, footer, a sidebar) and what was done with it.
@@ -606,9 +623,13 @@ pub struct Landmark {
     /// The accessible label of the region, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// The anchor of the section that holds the region's text (`chrome:<n>`).
+    /// The reserved name of the region (`chrome:outside`, `chrome:<n>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
+    /// The anchor of the section in the body that holds the region's text (`h:<slug>`), so a
+    /// reader of the facts finds the section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<Anchor>,
     /// True when the region was moved from where it stands in the page.
     #[serde(default, skip_serializing_if = "is_false")]
     pub moved: bool,
@@ -628,7 +649,8 @@ pub struct PageLink {
     /// its scheme, a `data:` address reduced to its type and size.
     #[serde(default)]
     pub href: String,
-    /// The address resolved against the base, as written to the output.
+    /// The address resolved against the base, user information removed (the body writes an
+    /// in-page link as the fragment of its heading instead).
     #[serde(default)]
     pub target: String,
     /// The link text.
@@ -646,7 +668,8 @@ pub struct PageLink {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct LinkStats {
-    /// Links to the same page or the same site.
+    /// Links to the same page or the same site (the host of the page's address), and relative
+    /// addresses of a page with no address.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub internal: u64,
     /// Links to other sites.
@@ -658,10 +681,13 @@ pub struct LinkStats {
     /// The first few broken links, as written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub broken_first: Vec<String>,
-    /// Link counts by scheme, as (scheme, count), most used first.
+    /// Link counts by scheme, as (scheme, count), sorted by scheme name. Only the first 32
+    /// schemes met are named, and only schemes of at most 40 bytes; the links of all others are
+    /// summed in a last entry named `other schemes` (after the sorted ones).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by_scheme: Vec<(String, u64)>,
-    /// The hosts linked most, as (host, count), most used first.
+    /// The external hosts linked most, as (host, count), most used first, equal counts by host
+    /// name; at most ten.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub top_hosts: Vec<(String, u64)>,
 }
@@ -677,7 +703,8 @@ impl LinkStats {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct TableNote {
-    /// The anchor of the table block.
+    /// The anchor of the table block: the one a link gave it (`id:<id>`), else `table:<n>`
+    /// (the HTML reader numbers the data tables of the body from 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
     /// True when the first column holds row headers.
@@ -688,7 +715,8 @@ pub struct TableNote {
     /// themselves are not kept; there is no sort direction here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sort_keys: Vec<(String, u64)>,
-    /// Set when the table was used for page layout, not data, and how it was read.
+    /// Set when the table was used for page layout, not data, and how it was read. The HTML
+    /// reader does not fill it: it unwraps layout tables and counts them in a loss.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<String>,
     /// The description the page gives the table (`caption` or `aria-describedby`).
@@ -716,9 +744,22 @@ pub struct PictureNote {
     /// `svg` (inline SVG markup).
     #[serde(default)]
     pub kind: String,
-    /// The candidate addresses of a `srcset` or `picture`, as written.
+    /// The candidate addresses of the picture's own `srcset`, as written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
+    /// The index (0-based) in [`Page::picture_sources`] of the source list of the
+    /// `picture` element the picture stands in, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_list: Option<u32>,
+    /// Why the page marks the picture as decoration, in the page's own terms: `alt` (an
+    /// empty alt text), `role` (`presentation` or `none`), `aria-hidden`. Empty when it does
+    /// not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decorative: Vec<String>,
+    /// A `src` address the reader dropped for its size, reduced to its type (`data:image/png`),
+    /// when the picture was read from another candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<String>,
 }
 
 /// Facts about the MHTML archive a page came from.

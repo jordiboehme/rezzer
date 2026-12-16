@@ -17,6 +17,7 @@ fn sheet(css: &str, scope: Option<NodeId>) -> ScopedSheet {
     ScopedSheet {
         sheet: style_sheet(css, &Caps::default()).0,
         scope,
+        noframes: false,
     }
 }
 
@@ -475,6 +476,7 @@ fn an_element_whose_check_stopped_is_counted_not_hidden() {
         let s = ScopedSheet {
             sheet: style_sheet(&css, &caps).0,
             scope: None,
+            noframes: false,
         };
         check(&t, &[s])
     };
@@ -501,6 +503,7 @@ fn class_words_past_the_key_cap_are_counted() {
         let s = ScopedSheet {
             sheet: style_sheet(".c{display:none}", &caps).0,
             scope: None,
+            noframes: false,
         };
         check(&t, &[s])
     };
@@ -636,6 +639,7 @@ fn a_cap_is_recorded_only_when_the_answer_stayed_incomplete() {
     let stops = ScopedSheet {
         sheet: style_sheet(&css, &caps).0,
         scope: None,
+        noframes: false,
     };
     let t = tree("<div class=x a=zz>Gone</div>");
     let h = check(&t, &[stops.clone(), sheet(".x{display:none}", None)]);
@@ -658,6 +662,7 @@ fn many_sheets(k: usize, max_nodes: usize) -> Vec<ScopedSheet> {
         .map(|i| ScopedSheet {
             sheet: style_sheet(&format!(".a{i}{{display:none}}"), &caps).0,
             scope: None,
+            noframes: false,
         })
         .collect()
 }
@@ -750,8 +755,11 @@ fn shown_text(tree: &Tree, h: &Hidden) -> String {
         .collect()
 }
 
+/// Carry 2 (B3a ruling, B8b): below the depth cap a flattened shadow tree keeps its scope and
+/// its slots, so it reads as above the cap (this replaces the B2b rule that counted such nodes
+/// as not checked).
 #[test]
-fn shadow_content_below_the_depth_cap_is_not_checked() {
+fn shadow_content_below_the_depth_cap_keeps_its_scope_and_slots() {
     let page = format!(
         "<body>{}<my-el id=host><template shadowrootmode=open>\
          <style>.x{{display:none}}</style><p class=\"x y\">SHADOWHIDDEN</p><slot name=s></slot>\
@@ -759,30 +767,28 @@ fn shadow_content_below_the_depth_cap_is_not_checked() {
         "<div>".repeat(300)
     );
     let t = tree(&page);
-    // What `read_body` does: join the `style` elements of the document, leaving out the ones
-    // lifted out of a shadow tree.
-    let css: String = nodes(&t)
-        .into_iter()
-        .filter(|&n| t.element(n).is_some_and(|e| e.local == "style"))
-        .filter(|&n| !t.lifted_from_shadow(n))
-        .flat_map(|n| t.children(n).to_vec())
-        .filter_map(|n| match t.kind(n) {
-            NodeKind::Text(s) => Some(s.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(css, "", "the only style is the shadow one");
-    assert!(t.lifted_from_shadow(first(&t, "style")));
-    // A document rule does not reach the shadow `p` either.
-    let h = check(&t, &[sheet(&format!("{css}.y{{display:none}}"), None)]);
+    let style = first(&t, "style");
+    assert!(t.lifted_from_shadow(style));
+    let root = t.lifted_scope(style).expect("the shadow root");
+    assert_eq!(t.lifted_scope(text_node(&t, "SHADOWHIDDEN")), Some(root));
+    assert_eq!(t.lifted_scope(text_node(&t, "LIGHTX")), None);
+    let h = check(
+        &t,
+        &[
+            sheet(".y{display:none}", None),
+            sheet(".x{display:none}", Some(root)),
+        ],
+    );
+    // The shadow sheet hides inside its tree; a document rule does not reach into it.
+    assert!(h.is_hidden(text_node(&t, "SHADOWHIDDEN")));
     assert!(!h.is_hidden(text_node(&t, "LIGHTX")));
-    assert!(!t.lifted_from_shadow(text_node(&t, "LIGHTX")));
-    // Shadow content and the light children of the host cannot be decided: kept, and
-    // counted as not checked (the shadow `p` and `slot`, the light `i` and `b`).
-    assert_eq!(h.not_checked(), 4);
-    let hit = h.cut().iter().find(|c| c.cap == "shadow_depth").unwrap();
-    assert_eq!(hit.dropped, 4);
-    assert_eq!(h.count(), 0);
+    // The slot takes its light child; the other light child is hidden.
+    assert!(!h.is_hidden(text_node(&t, "SLOTTED")));
+    assert!(h.is_hidden(text_node(&t, "UNSLOTTED")));
+    assert_eq!(h.not_checked(), 0);
+    assert!(h.cut().is_empty(), "{:?}", h.cut());
+    assert_eq!(h.count(), 2);
+    assert_eq!(h.first_hidden_text().as_deref(), Some("SHADOWHIDDEN"));
 }
 
 #[test]
@@ -793,4 +799,52 @@ fn a_hidden_run_below_the_depth_cap_does_not_glue_shown_words() {
         let h = check(&t, &[]);
         assert_eq!(shown_text(&t, &h), "Name\nSmith", "{inner}");
     }
+}
+
+#[test]
+fn a_stop_leaves_the_rest_unchecked_and_keeps_scripts_out() {
+    let t = tree("<p class=x>A</p><p class=x>B</p><script>SECRET</script><p class=x>C</p>");
+    let sheets = [sheet(".x{display:none}", None)];
+    // No stop: all three are hidden.
+    let h = htmlparts::hidden_with(&t, &sheets, &|_| false, &mut || true);
+    assert_eq!(h.count(), 3);
+    // A stop at once: nothing is probed, each `p` is counted as not checked, and the script
+    // stays out.
+    let h = htmlparts::hidden_with(&t, &sheets, &|_| false, &mut || false);
+    assert_eq!(h.count(), 0);
+    assert_eq!(h.not_checked(), 3);
+    let hit = h
+        .cut()
+        .iter()
+        .find(|c| c.cap == "stopped")
+        .expect("a stop hit");
+    assert_eq!(hit.dropped, 3);
+    assert!(!shown_text(&t, &h).contains("SECRET"));
+    assert!(shown_text(&t, &h).contains('C'));
+}
+
+#[test]
+fn raw_text_with_markup_never_names_a_hidden_part() {
+    for page in [
+        "<p>A</p><div hidden><iframe><script>TOKS</script><b>RAWTAG</b></iframe></div>",
+        "<p>A</p><div hidden><noembed><script>TOKS</script></noembed></div>",
+        "<p>A</p><div hidden><textarea>&lt;script>TOKS</textarea></div>",
+        "<p>A</p><div hidden><xmp><script>TOKS</script></xmp></div>",
+        // The text of an SVG script or style never names a part either.
+        "<p>A</p><div hidden><svg><script>TOKS</script></svg></div>",
+        "<p>A</p><div hidden><svg><style>p{}TOKS</style></svg></div>",
+    ] {
+        let t = tree(page);
+        let h = check(&t, &[]);
+        assert_eq!(h.count(), 1, "{page}");
+        assert_eq!(h.first_hidden_text(), None, "{page}");
+    }
+    // Hidden by a style sheet: named by its other text only.
+    let t = tree("<p>A</p><div class=\"h\">x<svg><script>var t='TOKS'</script></svg></div>");
+    let h = check(&t, &[sheet(".h{display:none}", None)]);
+    assert_eq!(h.first_hidden_text().as_deref(), Some("x"));
+    // Plain words in raw text may name the part.
+    let t = tree("<p>A</p><div hidden><iframe>No frames here</iframe></div>");
+    let h = check(&t, &[]);
+    assert_eq!(h.first_hidden_text().as_deref(), Some("No frames here"));
 }

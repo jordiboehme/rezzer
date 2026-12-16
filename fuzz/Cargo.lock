@@ -806,6 +806,8 @@ dependencies = [
  "encoding_rs",
  "html5ever",
  "markup5ever",
+ "serde",
+ "serde_json",
  "textenc",
  "xml5ever",
 ]
@@ -1565,6 +1567,7 @@ dependencies = [
  "rezzer-limits",
  "rezzer-model",
  "rezzer-read-csv",
+ "rezzer-read-html",
  "rezzer-read-mail",
  "rezzer-read-markdown",
  "rezzer-read-pdf",
@@ -1577,6 +1580,20 @@ dependencies = [
  "textenc",
  "zip",
  "zipguard",
+]
+
+[[package]]
+name = "rezzer-html"
+version = "0.1.1"
+dependencies = [
+ "barcodes",
+ "htmlparts",
+ "mimeparts",
+ "png",
+ "rezzer-limits",
+ "rezzer-model",
+ "sha2",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1622,12 +1639,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rezzer-read-html"
+version = "0.1.1"
+dependencies = [
+ "htmlparts",
+ "mimeparts",
+ "rezzer-html",
+ "rezzer-limits",
+ "rezzer-model",
+]
+
+[[package]]
 name = "rezzer-read-mail"
 version = "0.1.1"
 dependencies = [
  "mailstore",
  "mimeparts",
  "percent-encoding",
+ "rezzer-detect",
  "rezzer-limits",
  "rezzer-model",
  "sha2",

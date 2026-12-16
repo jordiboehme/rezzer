@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use crate::{Message, Part, cid};
+use crate::{Inner, Message, Part, cid};
 
 /// The lookup tables of a message. Built from the parts at parse time; the parts of a
 /// [`Message`] are public, so a caller may change them: a lookup then checks that the part
@@ -23,6 +23,12 @@ pub(crate) struct Index {
     by_cid: HashMap<Vec<u8>, usize>,
     /// Content-Location as written to the first part with it.
     by_location: HashMap<String, usize>,
+    /// Content-Location in its serialised form ([`location_key`]) to the first part with it.
+    by_location_key: HashMap<String, usize>,
+    /// The Content-ID keys and the Content-Location keys of the header lines inside a
+    /// multipart that was not opened, to that multipart.
+    inner_cid: HashMap<Vec<u8>, usize>,
+    inner_location: HashMap<String, usize>,
     root: Option<usize>,
 }
 
@@ -32,6 +38,7 @@ impl std::fmt::Debug for Index {
         f.debug_struct("Index")
             .field("cids", &self.by_cid.len())
             .field("locations", &self.by_location.len())
+            .field("inner", &(self.inner_cid.len() + self.inner_location.len()))
             .field("root", &self.root)
             .finish()
     }
@@ -49,6 +56,22 @@ impl Index {
             if let Some(location) = &part.content_location {
                 crate::work::add(location.len() as u64 + 1);
                 index.by_location.entry(location.clone()).or_insert(at);
+                index
+                    .by_location_key
+                    .entry(location_key(location))
+                    .or_insert(at);
+            }
+            for inner in part.inner() {
+                match inner {
+                    Inner::Id(id) => {
+                        if let Some(key) = cid::id_key(id) {
+                            index.inner_cid.entry(key).or_insert(at);
+                        }
+                    }
+                    Inner::Location(l) => {
+                        index.inner_location.entry(location_key(l)).or_insert(at);
+                    }
+                }
             }
         }
         // RFC 2557 section 7: the root is the part `start` names, else the first part;
@@ -85,19 +108,40 @@ impl Message {
     /// The first part whose Content-Location is exactly `location`. The whole string is
     /// compared, so a fragment (`#top`) or a query that the part's address lacks makes it
     /// miss: the caller resolves a reference and strips its fragment before it asks.
+    ///
+    /// When no part has the address exactly, the address is compared in its serialised form
+    /// ([`location_key`]): a page that writes `a b.png`, `ü.png` or an uppercase host finds
+    /// the part a saving tool stored as `a%20b.png`, `%C3%BC.png` or with a lowercase host.
+    /// Last, a multipart that was not opened is found by a Content-Location inside it; it has
+    /// no bytes and its [`Part::cut`] says why.
     pub fn by_location(&self, location: &str) -> Option<&Part> {
         crate::work::add(location.len() as u64 + 1);
-        let part = self.parts.get(*self.index.by_location.get(location)?)?;
-        // A stale index (the public parts changed since parse) finds nothing rather
-        // than the wrong part.
-        (part.content_location.as_deref() == Some(location)).then_some(part)
+        if let Some(&at) = self.index.by_location.get(location) {
+            let part = self.parts.get(at)?;
+            // A stale index (the public parts changed since parse) finds nothing rather
+            // than the wrong part.
+            return (part.content_location.as_deref() == Some(location)).then_some(part);
+        }
+        let key = location_key(location);
+        if let Some(&at) = self.index.by_location_key.get(&key) {
+            let part = self.parts.get(at)?;
+            let current = part.content_location.as_deref().map(location_key);
+            return (current.as_deref() == Some(key.as_str())).then_some(part);
+        }
+        let part = self.parts.get(*self.index.inner_location.get(&key)?)?;
+        part.cut.is_some().then_some(part)
     }
 
-    /// The part the index holds for a Content-ID key, if it still carries that key.
+    /// The part the index holds for a Content-ID key, if it still carries that key; else a
+    /// multipart that was not opened and holds the key in a header line inside it.
     fn by_cid_key(&self, key: &[u8]) -> Option<&Part> {
-        let part = self.parts.get(*self.index.by_cid.get(key)?)?;
-        let current = part.content_id.as_deref().and_then(cid::id_key)?;
-        (current == key).then_some(part)
+        if let Some(&at) = self.index.by_cid.get(key) {
+            let part = self.parts.get(at)?;
+            let current = part.content_id.as_deref().and_then(cid::id_key)?;
+            return (current == key).then_some(part);
+        }
+        let part = self.parts.get(*self.index.inner_cid.get(key)?)?;
+        part.cut.is_some().then_some(part)
     }
 
     /// The part a reference names: a `cid:` address (`written`, the address as the page
@@ -113,5 +157,73 @@ impl Message {
         } else {
             self.by_location(resolved)
         }
+    }
+}
+
+/// An address in the form URL serialisation gives it (WHATWG URL), for comparing a page's
+/// reference with a part's Content-Location: the scheme and the host lowercased, white space,
+/// controls, non-ASCII characters (as UTF-8) and the characters `"<>`{}` percent-encoded, and
+/// the hex digits of every escape uppercased. Nothing is decoded: `%2F` never becomes a path
+/// step, and `%41` stays apart from `A`, as a browser keeps them.
+pub fn location_key(address: &str) -> String {
+    crate::work::add(1 + address.len() as u64 / 16);
+    let t = address.trim();
+    let scheme_end = t.find(':').filter(|&i| {
+        i > 0
+            && t[..i].starts_with(|c: char| c.is_ascii_alphabetic())
+            && t[..i]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    });
+    let mut out = String::with_capacity(t.len());
+    let mut rest = t;
+    if let Some(i) = scheme_end {
+        out.push_str(&t[..=i].to_ascii_lowercase());
+        rest = &t[i + 1..];
+        if let Some(after) = rest.strip_prefix("//") {
+            let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+            let (authority, tail) = after.split_at(end);
+            out.push_str("//");
+            match authority.rsplit_once('@') {
+                Some((user, host)) => {
+                    escape(user, &mut out);
+                    out.push('@');
+                    out.push_str(&host.to_ascii_lowercase());
+                }
+                None => out.push_str(&authority.to_ascii_lowercase()),
+            }
+            rest = tail;
+        }
+    }
+    escape(rest, &mut out);
+    out
+}
+
+/// Percent-encodes what URL serialisation encodes and uppercases the hex of the escapes.
+fn escape(text: &str, out: &mut String) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'%'
+            && i + 2 < b.len()
+            && b[i + 1].is_ascii_hexdigit()
+            && b[i + 2].is_ascii_hexdigit()
+        {
+            out.push('%');
+            out.push(b[i + 1].to_ascii_uppercase() as char);
+            out.push(b[i + 2].to_ascii_uppercase() as char);
+            i += 3;
+            continue;
+        }
+        if c <= b' ' || c >= 0x7f || matches!(c, b'"' | b'<' | b'>' | b'`' | b'{' | b'}') {
+            out.push('%');
+            out.push(HEX[usize::from(c >> 4)] as char);
+            out.push(HEX[usize::from(c & 15)] as char);
+        } else {
+            out.push(c as char);
+        }
+        i += 1;
     }
 }

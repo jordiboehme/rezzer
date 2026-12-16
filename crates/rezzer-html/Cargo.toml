@@ -12,3 +12,12 @@ rezzer-model = { path = "../rezzer-model" }
 rezzer-limits = { path = "../rezzer-limits" }
 htmlparts = { path = "../formats/htmlparts" }
 mimeparts = { path = "../formats/mimeparts" }
+sha2.workspace = true
+barcodes = { path = "../formats/barcodes" }
+png.workspace = true
+zune-jpeg.workspace = true
+
+[dev-dependencies]
+barcodes = { path = "../formats/barcodes", features = ["encode"] }
+rezzer-render = { path = "../rezzer-render" }
+serde_json.workspace = true

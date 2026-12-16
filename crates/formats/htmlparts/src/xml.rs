@@ -9,7 +9,6 @@ use std::cell::Cell;
 
 use markup5ever::TokenizerResult;
 use markup5ever::buffer_queue::BufferQueue;
-use markup5ever::interface::TreeSink;
 use markup5ever::tendril::StrTendril;
 use xml5ever::tokenizer::{ProcessResult, Tag, Token, TokenSink, XmlTokenizer, XmlTokenizerOpts};
 use xml5ever::tree_builder::{XmlTreeBuilder, XmlTreeBuilderOpts};
@@ -190,7 +189,11 @@ pub(crate) fn parse_xml(text: &str, caps: &Caps, tick: &mut dyn FnMut() -> bool)
     let spent = tokenizer.sink.spent();
     let errors = tokenizer.sink.errors.get();
     let prefix_hit = tokenizer.sink.prefix_hit.get();
-    let (tree, facts) = tokenizer.sink.builder.sink.finish();
+    // In XHTML `noframes` and `noembed` hold elements and text, never raw text: their
+    // content is read as it is.
+    let (tree, facts) = tokenizer.sink.builder.sink.finish_with(|tree, _| {
+        tree.mark_read_as_markup();
+    });
     XmlRun {
         parsed: Parsed {
             tree,

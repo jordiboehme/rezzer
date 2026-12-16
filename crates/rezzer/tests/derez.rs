@@ -25,7 +25,7 @@ use rezzer_pipeline::Request;
 
 /// One sample per format, below `tests/corpus`. A format the binary lists that is missing
 /// here fails the test.
-const SAMPLES: [(&str, &str); 9] = [
+const SAMPLES: [(&str, &str); 11] = [
     ("text", "web-text/text-utf8-gutenberg-faust.txt"),
     (
         "markdown",
@@ -38,6 +38,8 @@ const SAMPLES: [(&str, &str); 9] = [
     ("xlsb", "office/testEXCEL_various.xlsb"),
     ("ods", "office/merged.ods"),
     ("pdf", "pdf/pdfjs-structure-simple.pdf"),
+    ("html", "html/python-pep-758.html"),
+    ("mhtml", "html/python-pep-758.mhtml"),
 ];
 
 /// A mail of a few lines, built in code: the corpus holds no mail files (test mail is never

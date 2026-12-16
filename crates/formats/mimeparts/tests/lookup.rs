@@ -246,3 +246,37 @@ fn a_stale_index_finds_nothing_rather_than_the_wrong_part() {
         Some("1")
     );
 }
+
+#[test]
+fn a_location_is_found_in_its_serialised_form_both_ways() {
+    let png = "image/png";
+    let parts = [
+        (
+            "text/html",
+            None,
+            Some("https://example.org/p/"),
+            "<p>x</p>",
+        ),
+        (png, None, Some("https://example.org/p/a%20b.png"), "A"),
+        (png, None, Some("https://example.org/p/%C3%BC.png"), "U"),
+        (png, None, Some("https://EXAMPLE.org/p/c.png"), "C"),
+        (png, None, Some("https://example.org/p/d%2fe.png"), "D"),
+        (png, None, Some("https://example.org/p/x y.png"), "X"),
+    ];
+    let m = read(&related("", &parts));
+    let id = |resolved: &str| m.lookup("x", resolved).map(|p| p.id.as_str());
+    // The page writes the address as typed; the part holds the serialised form.
+    assert_eq!(id("https://example.org/p/a b.png"), Some("2"));
+    assert_eq!(id("https://example.org/p/\u{fc}.png"), Some("3"));
+    assert_eq!(id("https://example.org/p/%c3%bc.png"), Some("3"));
+    assert_eq!(id("HTTPS://example.org/p/c.png"), Some("4"));
+    assert_eq!(id("https://example.org/p/d%2Fe.png"), Some("5"));
+    // And the other way: the part holds the typed form, the page the serialised one.
+    assert_eq!(id("https://example.org/p/x%20y.png"), Some("6"));
+    // A different address still misses: an escaped slash is no path step, the path keeps
+    // its case, a decoded escape is another address.
+    assert_eq!(id("https://example.org/p/d/e.png"), None);
+    assert_eq!(id("https://example.org/p/A b.png"), None);
+    assert_eq!(id("https://example.org/p/a+b.png"), None);
+    assert_eq!(id("https://example.org/q/a b.png"), None);
+}
