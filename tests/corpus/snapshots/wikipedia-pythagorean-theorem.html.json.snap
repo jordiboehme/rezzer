@@ -1288,7 +1288,7 @@ source: crates/rezzer/tests/corpus.rs
     {
       "location": "links",
       "severity": "info",
-      "what": "39 links have no text and no name (no aria-labelledby, aria-label or title); their address is shown as their text",
+      "what": "39 links have no text and no name (no aria-labelledby, aria-label or title), 32 of them only a picture with no alt text; their address is shown as their text",
       "why": "damaged"
     },
     {

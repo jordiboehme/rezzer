@@ -1185,6 +1185,10 @@ impl Walker<'_> {
                     if !shown.is_empty() {
                         if name.is_none() {
                             self.nameless_links = self.nameless_links.saturating_add(1);
+                            if content.iter().any(|i| matches!(i, HInline::Picture(_))) {
+                                self.nameless_picture_links =
+                                    self.nameless_picture_links.saturating_add(1);
+                            }
                         }
                         // The name takes the place of what the link held: a line break in it
                         // would split the name from the text before it.

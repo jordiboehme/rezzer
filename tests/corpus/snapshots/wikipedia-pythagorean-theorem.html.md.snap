@@ -1506,7 +1506,7 @@ flowchart LR
 | style sheets | 8 hiding rules of the page's style sheets were not applied (selectors or conditions Rezzer does not read, or rules that would hide the whole page); content they may hide is kept | uncertain | info |
 | style sheets | 1 rule of the page's style sheets positions elements (absolute or fixed); they are read in document order | uncertain | info |
 | page | 2 form values were withheld: password, hidden and other secret form fields are listed without their values | unsupported | info |
-| links | 39 links have no text and no name (no aria-labelledby, aria-label or title); their address is shown as their text | damaged | info |
+| links | 39 links have no text and no name (no aria-labelledby, aria-label or title), 32 of them only a picture with no alt text; their address is shown as their text | damaged | info |
 | body | 4 hidden parts of the page were left out; the first with text: "Revision as of 15:00, 12 October 2026 by Lemondoge ( talk \| contribs ) ( → Sets ..." | unsupported | info |
 | tables | 2 tables without header cells hold headings, tables, forms or lists, or have one row or one column; read as page layout | uncertain | info |
 | tables | 5 data tables inside table cells were flattened into their cell (cells joined with " / ", rows with "; ") | not implemented | info |

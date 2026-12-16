@@ -739,6 +739,42 @@ fn a_link_without_content_or_name_shows_its_address_and_names_the_loss() {
 }
 
 #[test]
+fn a_picture_link_without_alt_text_is_said_as_such() {
+    let losses = |html: &str| -> Vec<String> {
+        read(html)
+            .losses
+            .iter()
+            .filter(|l| l.what.contains("no name"))
+            .map(|l| l.what.clone())
+            .collect()
+    };
+    // Only picture links: the loss says that they hold a picture with no alt text.
+    assert_eq!(
+        losses("<p><a href=\"https://x.example/a\"><img src=\"https://x.example/a.png\"></a></p>"),
+        [
+            "1 link holds only a picture with no alt text and has no name (no aria-labelledby, \
+             aria-label or title); its address is shown as its text"
+        ]
+    );
+    // Picture links and empty links: both counts.
+    assert_eq!(
+        losses(
+            "<p><a href=\"https://x.example/a\"><img src=\"https://x.example/a.png\"></a>\
+             <a href=\"https://x.example/b\"></a><a href=\"https://x.example/c\"></a></p>"
+        ),
+        [
+            "3 links have no text and no name (no aria-labelledby, aria-label or title), 1 of \
+             them only a picture with no alt text; their address is shown as their text"
+        ]
+    );
+    // A picture with alt text names the link: no loss.
+    assert!(
+        losses("<p><a href=\"https://x.example/a\"><img src=\"a.png\" alt=\"A\"></a></p>")
+            .is_empty()
+    );
+}
+
+#[test]
 fn a_named_link_inside_text_keeps_the_spaces_around_it() {
     // The name takes the place of the link's content: the white space before the link is
     // written before it, as for a link with text (an aria-label name, a title name, an in-page
@@ -819,8 +855,8 @@ fn a_link_that_shows_only_a_picture_without_text_takes_its_name() {
     let losses: Vec<String> = body.losses.iter().map(|l| l.what.clone()).collect();
     assert!(
         losses.contains(
-            &"2 links have no text and no name (no aria-labelledby, aria-label or title); \
-              their address is shown as their text"
+            &"2 links hold only a picture with no alt text and have no name (no \
+              aria-labelledby, aria-label or title); their address is shown as their text"
                 .to_owned()
         ),
         "{losses:?}"
@@ -853,8 +889,8 @@ fn an_svg_link_is_named_by_its_alt_text_not_by_its_drawn_text() {
     let losses: Vec<String> = body.losses.iter().map(|l| l.what.clone()).collect();
     assert!(
         losses.contains(
-            &"1 link has no text and no name (no aria-labelledby, aria-label or title); \
-              its address is shown as its text"
+            &"1 link holds only a picture with no alt text and has no name (no \
+              aria-labelledby, aria-label or title); its address is shown as its text"
                 .to_owned()
         ),
         "{losses:?}"
@@ -891,8 +927,8 @@ fn a_link_without_text_is_named_by_its_labelledby_targets() {
     let losses: Vec<String> = body.losses.iter().map(|l| l.what.clone()).collect();
     assert!(
         losses.contains(
-            &"1 link has no text and no name (no aria-labelledby, aria-label or title); \
-              its address is shown as its text"
+            &"1 link holds only a picture with no alt text and has no name (no \
+              aria-labelledby, aria-label or title); its address is shown as its text"
                 .to_owned()
         ),
         "{losses:?}"

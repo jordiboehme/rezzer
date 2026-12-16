@@ -230,6 +230,8 @@ pub struct WalkFacts {
     /// Link elements that hold nothing to show and have no accessible name (`aria-label`,
     /// `title`): each shows its address as its text.
     pub nameless_links: u32,
+    /// Of [`WalkFacts::nameless_links`], those that hold a picture with no alt text.
+    pub nameless_picture_links: u32,
     /// References inside inline SVG pictures left out of their bytes: `use` of a shape
     /// outside the picture, and `data:` references.
     pub svg_refs_out: u32,
@@ -890,8 +892,9 @@ struct Walker<'a> {
     max_svg_bytes: usize,
     /// [`WalkFacts::svg_scripts`], [`WalkFacts::svg_refs_out`], [`WalkFacts::foreign_parts`].
     svg_scripts: u32,
-    /// [`WalkFacts::nameless_links`].
+    /// [`WalkFacts::nameless_links`], [`WalkFacts::nameless_picture_links`].
     nameless_links: u32,
+    nameless_picture_links: u32,
     svg_refs_out: u32,
     foreign_parts: u32,
     /// [`WalkFacts::svg_left_out`], [`WalkFacts::math_links`],
@@ -1066,6 +1069,7 @@ pub fn walk(
         max_svg_bytes: caps.max_svg_bytes,
         svg_scripts: 0,
         nameless_links: 0,
+        nameless_picture_links: 0,
         svg_refs_out: 0,
         foreign_parts: 0,
         svg_left_out: 0,
@@ -1359,6 +1363,7 @@ pub fn walk(
             foreign_parts: w.foreign_parts,
             svg_scripts: w.svg_scripts,
             nameless_links: w.nameless_links,
+            nameless_picture_links: w.nameless_picture_links,
             svg_refs_out: w.svg_refs_out,
             svg_left_out: w.svg_left_out,
             math_links: w.math_links,

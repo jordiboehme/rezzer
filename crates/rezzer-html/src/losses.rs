@@ -730,19 +730,36 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         slotted_pictures,
         lifted_left_out,
         nameless_links,
+        nameless_picture_links,
     } = facts;
     if *nameless_links > 0 {
-        l.info(
-            LINKS,
+        let n = *nameless_links;
+        let pictures = (*nameless_picture_links).min(n);
+        let what = if pictures == n {
             format!(
-                "{} no text and no name (no aria-labelledby, aria-label or title); {} \
-                 address is shown as {} text",
-                count(*nameless_links, "link has", "links have"),
-                its(*nameless_links),
-                its(*nameless_links)
-            ),
-            LossReason::Damaged,
-        );
+                "{} only a picture with no alt text and {} no name (no aria-labelledby, \
+                 aria-label or title); {} address is shown as {} text",
+                count(n, "link holds", "links hold"),
+                has(n),
+                its(n),
+                its(n)
+            )
+        } else if pictures > 0 {
+            format!(
+                "{} no text and no name (no aria-labelledby, aria-label or title), {pictures} \
+                 of them only a picture with no alt text; their address is shown as their text",
+                count(n, "link has", "links have")
+            )
+        } else {
+            format!(
+                "{} no text and no name (no aria-labelledby, aria-label or title); {} address \
+                 is shown as {} text",
+                count(n, "link has", "links have"),
+                its(n),
+                its(n)
+            )
+        };
+        l.info(LINKS, what, LossReason::Damaged);
     }
     if *lifted_left_out > 0 {
         l.info(
@@ -1030,6 +1047,7 @@ mod tests {
             slotted_pictures: 1,
             lifted_left_out: 1,
             nameless_links: 1,
+            nameless_picture_links: 1,
         }
     }
 

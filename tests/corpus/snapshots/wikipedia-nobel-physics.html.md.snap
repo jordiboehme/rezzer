@@ -1296,7 +1296,7 @@ flowchart LR
 | head | 190 entries were left out: each of the meta, Open Graph, Twitter card, head link and Content-Language lists holds at most 200 | limit | info |
 | style sheets | 7 hiding rules of the page's style sheets were not applied (selectors or conditions Rezzer does not read, or rules that would hide the whole page); content they may hide is kept | uncertain | info |
 | page | 2 form values were withheld: password, hidden and other secret form fields are listed without their values | unsupported | info |
-| links | 240 links have no text and no name (no aria-labelledby, aria-label or title); their address is shown as their text | damaged | info |
+| links | 240 links have no text and no name (no aria-labelledby, aria-label or title), 233 of them only a picture with no alt text; their address is shown as their text | damaged | info |
 | body | 1 hidden part of the page was left out; its text: "Revision as of 20:40, 24 October 2026 by IJVin ( talk \| contribs ) ( → Laureates..." | unsupported | info |
 | tables | 4 data tables inside table cells were flattened into their cell (cells joined with " / ", rows with "; ") | not implemented | info |
 | style sheets | 2 style sheets at addresses from the root of the site or disk the page came from (starting with "/") were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
