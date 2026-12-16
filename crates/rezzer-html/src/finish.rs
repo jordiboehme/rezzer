@@ -125,6 +125,66 @@ pub(crate) fn each_line(block: &mut Block, f: &mut dyn FnMut(&mut Vec<Inline>)) 
     }
 }
 
+/// The fields whose control has no mark in the text (`placeable` leaves out the hidden
+/// inputs, which have none by design), as one Info loss that counts them and names the first
+/// few. A field gets no mark when its control stands in a part of the page that is not shown,
+/// or when a cap or a stop cut the read before its place; the loss names neither cause.
+pub(crate) fn unplaced_fields(
+    blocks: &mut [Block],
+    fields: &[rezzer_model::FormField],
+    placeable: &[bool],
+    l: &mut crate::losses::Losses,
+) {
+    /// The field anchors one loss names. Reason: as the archive's part losses, a few say
+    /// where to look and the count says how many.
+    const NAMED: usize = 5;
+    if !placeable.iter().any(|p| *p) {
+        return;
+    }
+    let mut placed: Vec<String> = Vec::new();
+    each_block(blocks, &mut |b| {
+        each_line(b, &mut |line| marks(line, &mut placed));
+    });
+    let placed: std::collections::HashSet<&str> = placed
+        .iter()
+        .map(String::as_str)
+        .filter(|a| a.starts_with("field:"))
+        .collect();
+    let missing: Vec<&str> = fields
+        .iter()
+        .zip(placeable)
+        .filter(|(f, p)| {
+            work::add(1);
+            **p && !placed.contains(f.anchor.0.as_str())
+        })
+        .map(|(f, _)| f.anchor.0.as_str())
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let n = missing.len();
+    let mut named = missing[..n.min(NAMED)].join(", ");
+    if n > NAMED {
+        named.push_str(&format!(" and {} more", n - NAMED));
+    }
+    let what = if n == 1 {
+        format!(
+            "1 form field not placed: no mark in the text shows where its control stands; it is \
+             listed with the form fields: {named}"
+        )
+    } else {
+        format!(
+            "{n} form fields not placed: no mark in the text shows where their controls stand; \
+             they are listed with the form fields: {named}"
+        )
+    };
+    l.info(
+        crate::losses::FORMS,
+        what,
+        rezzer_model::LossReason::Unsupported,
+    );
+}
+
 /// The anchors of the marks in `list` and its link texts, in order. Link texts nest at most
 /// [`crate::map::MAX_NEST`] levels, which bounds the recursion.
 fn marks(list: &[Inline], out: &mut Vec<String>) {

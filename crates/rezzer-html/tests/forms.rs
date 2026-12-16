@@ -662,3 +662,68 @@ fn a_control_between_two_words_keeps_them_apart() {
         "abcd"
     );
 }
+
+/// The `what` of the loss about fields with no place in the text.
+fn not_placed(body: &Body) -> Option<&str> {
+    body.losses
+        .iter()
+        .find(|l| l.what.contains("not placed"))
+        .map(|l| l.what.as_str())
+}
+
+#[test]
+fn fields_with_no_place_in_the_text_are_counted() {
+    // A control in a part the page does not show is a field with no mark; a hidden input has
+    // no place by design and is not counted.
+    let body = read(
+        "<form><p>Name <input name=a></p><div hidden><input name=b>\
+         <select name=c><option>x</select></div><input type=hidden name=d value=1></form>",
+    );
+    assert_eq!(marks(&body.blocks), ["field:form1/a"]);
+    assert_eq!(body.fields.len(), 4);
+    let what = not_placed(&body).unwrap_or_else(|| panic!("{:?}", body.losses));
+    assert_eq!(
+        what,
+        "2 form fields not placed: no mark in the text shows where their controls stand; they \
+         are listed with the form fields: field:form1/b, field:form1/c"
+    );
+    assert!(!what.contains("hidden"), "{what}");
+    let loss = body.losses.iter().find(|l| l.what == what).unwrap();
+    assert_eq!(
+        (loss.severity, loss.why),
+        (Severity::Info, LossReason::Unsupported)
+    );
+    // One is said in the singular.
+    let body = read("<form><p>Name <input name=a></p><div hidden><input name=b></div></form>");
+    assert_eq!(
+        not_placed(&body),
+        Some(
+            "1 form field not placed: no mark in the text shows where its control stands; it \
+             is listed with the form fields: field:form1/b"
+        )
+    );
+    // Every field placed, or only hidden inputs: nothing to say.
+    assert_eq!(
+        not_placed(&read(
+            "<form><input name=a><input type=hidden name=t></form>"
+        )),
+        None
+    );
+}
+
+#[test]
+fn a_loss_about_unplaced_fields_names_the_first_five() {
+    let shown: String = (0..7).map(|k| format!("<input name=f{k}>")).collect();
+    let body = read(&format!(
+        "<form><div style=\"display:none\">{shown}</div></form>"
+    ));
+    let what = not_placed(&body).unwrap_or_else(|| panic!("{:?}", body.losses));
+    assert!(
+        what.starts_with("7 form fields not placed")
+            && what.ends_with(
+                "field:form1/f0, field:form1/f1, field:form1/f2, field:form1/f3, \
+                 field:form1/f4 and 2 more"
+            ),
+        "{what}"
+    );
+}

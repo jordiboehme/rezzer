@@ -945,6 +945,15 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     }
     // The forms with fields, after the other entries.
     out.embedded.extend(form_out.embedded);
+    // A hidden input has no place in the text by design: only the other fields are counted
+    // when they get no mark.
+    let mut placeable = vec![false; form_out.fields.len()];
+    for (c, &at) in forms.controls.iter().zip(&form_out.field_of) {
+        work::add(1);
+        if c.input_type.as_deref() != Some("hidden") {
+            placeable[at] = true;
+        }
+    }
     out.fields = form_out.fields;
 
     // The chrome move, before the final pass: the anchors and the in-page links follow the
@@ -993,6 +1002,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         chrome_moved,
     };
     let facts = finish(&mut blocks, &targets, state, input.anchor_prefix, &plan);
+    finish::unplaced_fields(&mut blocks, &out.fields, &placeable, &mut l);
     for m in &mut out.page.landmarks {
         if let Some(slug) = m.anchor.as_ref().and_then(|a| facts.sections.get(&a.0)) {
             m.section = Some(rezzer_model::Anchor(format!("h:{slug}")));
