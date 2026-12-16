@@ -123,6 +123,19 @@ fn web_address_path_is_refused_without_a_request() {
             .stdout("")
             .stderr(format!("rezzer: {}\n", rezzer_pipeline::NO_FETCH_TEXT));
     }
+    // Leading white space is trimmed as MCP does, and the address is refused before a
+    // password is read.
+    let address = format!("  https://127.0.0.1:{port}/page.html");
+    env.cmd()
+        .args(["read", &address])
+        .assert()
+        .code(1)
+        .stderr(format!("rezzer: {}\n", rezzer_pipeline::NO_FETCH_TEXT));
+    env.cmd()
+        .args(["read", "--password-stdin", &address])
+        .assert()
+        .code(1)
+        .stderr(format!("rezzer: {}\n", rezzer_pipeline::NO_FETCH_TEXT));
     let err = listener.accept().unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
     assert_eq!(env.cache_entries(), 0);

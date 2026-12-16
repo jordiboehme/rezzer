@@ -63,6 +63,10 @@ pub fn parse_file_uri(uri: String, max: u64) -> Result<FileData, String> {
     if starts_with_ignore_case(trimmed, "mcp-file:") {
         return Err(MCP_FILE_NOT_SUPPORTED.to_string());
     }
+    // Never a request: a web address is answered with how to give the page.
+    if rezzer_pipeline::is_web_address(trimmed.as_bytes()) {
+        return Err(rezzer_pipeline::NO_FETCH_TEXT.to_string());
+    }
     if !starts_with_ignore_case(trimmed, "data:") {
         return Err(
             "file must be a data: URI, for example data:text/csv;name=a.csv;base64,<data>"

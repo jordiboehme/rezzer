@@ -432,6 +432,33 @@ async fn web_address_path_is_refused_without_a_request() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn web_address_in_inspect_or_file_is_refused_without_a_request() {
+    let (listener, port) = quiet_listener();
+    let client = connect(config()).await;
+    for scheme in ["http", "https", "HTTPS"] {
+        let address = format!("{scheme}://127.0.0.1:{port}/page.html");
+        for (tool, args) in [
+            ("inspect", json!({ "path": address })),
+            ("inspect", json!({ "path": format!("  {address}") })),
+            ("rez", json!({ "file": address })),
+            ("rez", json!({ "file": format!(" {address}") })),
+        ] {
+            let result = call(&client, tool, args.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{tool} {args}");
+            let s = structured(&result);
+            assert_eq!(s["status"], "failed", "{s}");
+            assert_eq!(s["message"], rezzer_pipeline::NO_FETCH_TEXT, "{s}");
+        }
+    }
+    let err = listener.accept().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    // Both ways: a data: URI and a path that is no address are still read.
+    let result = call(&client, "inspect", json!({ "path": "/no/such/http://x" })).await;
+    let message = structured(&result)["message"].as_str().unwrap().to_string();
+    assert!(message.contains("not found"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rez_description_points_to_the_content_section() {
     let client = connect(config()).await;
     let tools = client.list_all_tools().await.unwrap();

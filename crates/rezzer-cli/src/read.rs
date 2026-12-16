@@ -13,6 +13,14 @@ use rezzer_pipeline::{Config, OutputKind, Pipeline, Request, RunResult};
 use crate::{ReadArgs, print};
 
 pub(crate) fn run(config: Config, registry: Registry, args: &ReadArgs) -> Result<ExitCode, String> {
+    // Never a request: the page is given as a file. Checked first, before a password is read,
+    // with leading white space trimmed as MCP does.
+    let path = args.path.as_os_str().as_encoded_bytes();
+    let lead =
+        std::str::from_utf8(path).map_or(path.trim_ascii_start(), |p| p.trim_start().as_bytes());
+    if rezzer_pipeline::is_web_address(lead) {
+        return Err(rezzer_pipeline::NO_FETCH_TEXT.to_string());
+    }
     let pipeline = Pipeline::new(config, registry);
     let password = if args.password_stdin {
         if args.path.as_os_str() == "-" {
@@ -38,10 +46,6 @@ pub(crate) fn run(config: Config, registry: Registry, args: &ReadArgs) -> Result
         sheets: args.sheets.clone(),
         ..Request::default()
     };
-    // Never a request: the page is given as a file.
-    if rezzer_pipeline::is_web_address(args.path.as_os_str().as_encoded_bytes()) {
-        return Err(rezzer_pipeline::NO_FETCH_TEXT.to_string());
-    }
     let result = pipeline.run_path(&args.path, &req);
     if result.document.is_none() {
         return Err(result

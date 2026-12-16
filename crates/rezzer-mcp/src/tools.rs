@@ -664,6 +664,10 @@ pub fn inspect(pipeline: &Pipeline, args: Map<String, Value>) -> Answer {
     let Some(path) = params.path else {
         return simple_failed("inspect needs a path".to_string());
     };
+    // Never a request: as for `rez`, a web address is answered with how to give the page.
+    if rezzer_pipeline::is_web_address(path.trim_start().as_bytes()) {
+        return simple_failed(rezzer_pipeline::NO_FETCH_TEXT.to_string());
+    }
     let info = match pipeline.inspect(Path::new(&path)) {
         Ok(info) => info,
         Err(e) => return simple_failed(e.to_string()),
