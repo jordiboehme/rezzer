@@ -12,11 +12,11 @@ Usage (from the repository root):
 `tests/corpus/mail/`). Its first three messages are the reply thread of RFC 5322 Appendix
 A.2; the other messages below are quoted from RFC 5322 Appendix A.1.2, A.1.3, A.3 and A.4
 (https://www.rfc-editor.org/rfc/rfc5322.txt), and the example of RFC 5173 section 5.2
-(https://www.rfc-editor.org/rfc/rfc5173.txt) is written word for word. No other content is
-used: every address is an
-RFC 5322 example name at an RFC 2606 domain, and the fields and lines added here (Bcc, list
-fields and footer, Gmail labels, Thunderbird status fields, From lines in bodies, parts)
-name only those addresses.
+(https://www.rfc-editor.org/rfc/rfc5173.txt) is written word for word. The mails of cjk/
+and secure/ are synthetic (see below). No other content is used: every address is an
+RFC 5322 example name at an RFC 2606 domain (cjk/ adds senderN@example.org), and the fields
+and lines added here (Bcc, list fields and footer, Gmail labels, Thunderbird status fields,
+From lines in bodies, parts) name only those addresses.
 
 The output folder must not exist yet: the script writes every file new, so a re-run gives the
 same bytes. Everything is fixed (names, dates, line ends); nothing depends on the machine,
@@ -44,8 +44,15 @@ Stores written:
   the copies of the mail-parser files are). Every input is read before anything is written.
 - nested/: the example message of RFC 5173 section 5.2 word for word (a multipart/mixed with
   a nested multipart/alternative and a message/rfc822 part whose From holds only a name).
+- cjk/: three synthetic mails whose Subject and sender name are RFC 2047 encoded words in
+  ISO-2022-JP, GB18030 and Big5, with a body line in the same charset. The words are plain
+  phrases written for this script, the names invented.
+- secure/: a multipart/signed mail with an application/pkcs7-signature part (RFC 1847, RFC
+  8551 section 3.5.3) and a multipart/encrypted mail with the OpenPGP parts of RFC 3156
+  section 4. The signature and the encrypted data are placeholder words, no key material.
 """
 
+import base64
 import os
 import sys
 
@@ -392,6 +399,107 @@ def nested(out):
     write(out, "nested/rfc5173-nested-rfc822.eml", RFC_5173)
 
 
+def encoded_word(text, charset, codec):
+    """`text` as one RFC 2047 encoded word in `charset` (B encoding)."""
+    data = base64.b64encode(text.encode(codec)).decode("ascii")
+    return f"=?{charset}?B?{data}?="
+
+
+# Synthetic mails with RFC 2047 encoded words in East Asian charsets (no public file with a
+# fitting licence has them). The words are plain everyday phrases written for this script;
+# names are invented; addresses are RFC 2606 names. (charset label, Python codec, subject,
+# sender name, body line)
+CJK = [
+    ("ISO-2022-JP", "iso2022_jp", "\u4f1a\u8b70\u306e\u8cc7\u6599", "\u5c71\u7530 \u82b1\u5b50",
+     "\u660e\u65e5\u306e\u4f1a\u8b70\u306e\u8cc7\u6599\u3067\u3059\u3002"),
+    ("GB18030", "gb18030", "\u5b63\u5ea6\u62a5\u544a", "\u738b \u5c0f\u660e",
+     "\u8fd9\u662f\u5b63\u5ea6\u62a5\u544a\u3002"),
+    ("Big5", "big5", "\u6703\u8b70\u901a\u77e5", "\u9673 \u5927\u6587",
+     "\u9019\u662f\u6703\u8b70\u901a\u77e5\u3002"),
+]
+
+
+def cjk(out):
+    for n, (charset, codec, subject, name, line) in enumerate(CJK, start=1):
+        label = charset.lower()
+        body = (line + "\n").encode(codec)
+        transfer = "7bit" if codec == "iso2022_jp" else "base64"
+        if transfer == "base64":
+            body = base64.encodebytes(body)
+        head = (
+            f"From: {encoded_word(name, charset, codec)} <sender{n}@example.org>\n"
+            "To: Mary Smith <mary@example.net>\n"
+            f"Subject: {encoded_word(subject, charset, codec)}\n"
+            f"Date: Mon, 0{n} Dec 2025 09:00:00 +0000\n"
+            f"Message-ID: <cjk-{label}@example.org>\n"
+            "MIME-Version: 1.0\n"
+            f"Content-Type: text/plain; charset={charset}\n"
+            f"Content-Transfer-Encoding: {transfer}\n"
+            "\n"
+        )
+        write(out, f"cjk/{label}-encoded-words.eml", head.encode("ascii") + body)
+
+
+# The shapes of a signed and an encrypted mail: RFC 1847 multipart/signed with an S/MIME
+# signature part (RFC 8551 section 3.5.3) and multipart/encrypted with the OpenPGP parts of
+# RFC 3156 section 4. The signature and the encrypted data are placeholder words, plainly no
+# key, signature or cipher text; only the MIME structure is real.
+SIGNED = (
+    "From: Mary Smith <mary@example.net>\n"
+    "To: John Doe <jdoe@machine.example>\n"
+    "Subject: Signed notes\n"
+    "Date: Tue, 02 Dec 2025 10:00:00 +0000\n"
+    "Message-ID: <smime-signed@example.net>\n"
+    "MIME-Version: 1.0\n"
+    'Content-Type: multipart/signed; protocol="application/pkcs7-signature";\n'
+    '  micalg=sha-256; boundary="signed-boundary"\n'
+    "\n"
+    "This is a signed message in MIME format.\n"
+    "\n"
+    "--signed-boundary\n"
+    "Content-Type: text/plain; charset=us-ascii\n"
+    "\n"
+    "The notes are signed.\n"
+    "\n"
+    "--signed-boundary\n"
+    'Content-Type: application/pkcs7-signature; name="smime.p7s"\n'
+    "Content-Transfer-Encoding: base64\n"
+    'Content-Disposition: attachment; filename="smime.p7s"\n'
+    "\n"
+    + base64.encodebytes(b"placeholder: no signature, only the shape of a signed mail\n").decode("ascii")
+    + "\n"
+    "--signed-boundary--\n"
+)
+
+ENCRYPTED = (
+    "From: John Doe <jdoe@machine.example>\n"
+    "To: Mary Smith <mary@example.net>\n"
+    "Subject: Encrypted notes\n"
+    "Date: Tue, 02 Dec 2025 11:00:00 +0000\n"
+    "Message-ID: <pgp-encrypted@machine.example>\n"
+    "MIME-Version: 1.0\n"
+    'Content-Type: multipart/encrypted; protocol="application/pgp-encrypted";\n'
+    '  boundary="encrypted-boundary"\n'
+    "\n"
+    "--encrypted-boundary\n"
+    "Content-Type: application/pgp-encrypted\n"
+    "\n"
+    "Version: 1\n"
+    "\n"
+    "--encrypted-boundary\n"
+    "Content-Type: application/octet-stream\n"
+    "\n"
+    "placeholder: no encrypted data, only the shape of an encrypted mail\n"
+    "\n"
+    "--encrypted-boundary--\n"
+)
+
+
+def secure(out):
+    write(out, "secure/smime-signed.eml", SIGNED)
+    write(out, "secure/pgp-encrypted.eml", ENCRYPTED)
+
+
 def main():
     if len(sys.argv) not in (3, 4):
         sys.exit("usage: make-mail-stores.py <source folder> <output folder> [<mail-parser folder>]")
@@ -409,6 +517,8 @@ def main():
     crlf_mbox(out)
     mime(out, bodies)
     nested(out)
+    cjk(out)
+    secure(out)
 
 
 if __name__ == "__main__":

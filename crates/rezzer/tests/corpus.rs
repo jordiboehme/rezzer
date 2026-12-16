@@ -461,7 +461,7 @@ fn every_mail_corpus_file_is_listed() {
     let mut files = Vec::new();
     walk(&corpus_dir().join("mail"), &mut files);
     files.sort();
-    assert_eq!(listed.len(), 53, "expected 53 mail rows");
+    assert_eq!(listed.len(), 58, "expected 58 mail rows");
     let mut problems = Vec::new();
     for file in &files {
         let rel = relative(file);

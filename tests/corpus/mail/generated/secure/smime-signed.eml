@@ -1,0 +1,25 @@
+From: Mary Smith <mary@example.net>
+To: John Doe <jdoe@machine.example>
+Subject: Signed notes
+Date: Tue, 02 Dec 2025 10:00:00 +0000
+Message-ID: <smime-signed@example.net>
+MIME-Version: 1.0
+Content-Type: multipart/signed; protocol="application/pkcs7-signature";
+  micalg=sha-256; boundary="signed-boundary"
+
+This is a signed message in MIME format.
+
+--signed-boundary
+Content-Type: text/plain; charset=us-ascii
+
+The notes are signed.
+
+--signed-boundary
+Content-Type: application/pkcs7-signature; name="smime.p7s"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="smime.p7s"
+
+cGxhY2Vob2xkZXI6IG5vIHNpZ25hdHVyZSwgb25seSB0aGUgc2hhcGUgb2YgYSBzaWduZWQgbWFp
+bAo=
+
+--signed-boundary--
