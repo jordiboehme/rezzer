@@ -1148,3 +1148,123 @@ fn mailbox_overview_contents_are_list_page_one() {
     // Every mail shown has its date.
     assert!(shown[2..].iter().all(|(_, d)| d.is_some()), "{shown:?}");
 }
+
+/// Navigation over the thread overviews of a real mail run (built with the `mail` feature).
+#[cfg(feature = "mail")]
+mod threads {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use rezzer_collection::{
+        ConvertOptions, ConvertSource, Nav, NavError, ProgressCell, RunReport, TestHooks, convert,
+    };
+    use rezzer_limits::Limits;
+    use rezzer_model::Registry;
+    use rezzer_pipeline::{Config, Pipeline, Request};
+
+    const THREADS: usize = 8;
+
+    /// An mbox of `THREADS` mails, none a reply: every mail is a thread of its own.
+    fn mbox(src: &Path) {
+        std::fs::create_dir_all(src).unwrap();
+        let mut text = String::new();
+        for i in 0..THREADS {
+            text.push_str(&format!(
+                "From anne@example.org Mon Jan  1 10:00:00 2024\n\
+                 From: Anne <anne@example.org>\n\
+                 To: bert@example.org\n\
+                 Subject: Topic {i}\n\
+                 Date: Mon, 1 Jan 2024 10:0{i}:00 +0000\n\
+                 Message-ID: <topic-{i}@example.org>\n\
+                 Content-Type: text/plain; charset=utf-8\n\n\
+                 Body {i}.\n\n"
+            ));
+        }
+        std::fs::write(src.join("Archive"), text).unwrap();
+    }
+
+    fn opts(src: &Path, out: &Path) -> ConvertOptions {
+        ConvertOptions {
+            source: ConvertSource::Path(src.to_path_buf()),
+            output: out.to_path_buf(),
+            request: Request {
+                generated_at: Some("2026-12-07T10:00:00Z".to_string()),
+                ..Request::default()
+            },
+            workers: 1,
+            include_hidden: false,
+            progress: Arc::new(ProgressCell::new()),
+            hooks: TestHooks::default(),
+        }
+    }
+
+    fn pipeline() -> Pipeline {
+        let mut registry = Registry::new();
+        registry.register(Box::new(rezzer_read_text::TextReader));
+        registry.register(Box::new(rezzer_read_mail::MailReader));
+        Pipeline::new(
+            Config {
+                cache: false,
+                ..Config::default()
+            },
+            registry,
+        )
+    }
+
+    /// The thread pages a list of `<run>/_threads` gives, with a navigation that reads no
+    /// more journal lines than the run file allows (a floor of one line).
+    fn listed(out: &Path) -> Vec<String> {
+        let limits = Limits {
+            max_container_entries: 1,
+            ..Limits::default()
+        };
+        let nav = Nav::open(out, &limits).unwrap();
+        let page = nav.list(Some("src/_threads"), 1).unwrap();
+        assert!(!page.journal_cut, "{page:?}");
+        assert_eq!(page.entries_skipped, 0, "{page:?}");
+        let items: Vec<String> = page.items.iter().map(|i| i.address.clone()).collect();
+        // A read checks the run folders of the output root against the entry limit too.
+        let nav = Nav::open(out, &Limits::default()).unwrap();
+        for item in &page.items {
+            assert_eq!(item.kind, "thread", "{item:?}");
+            let md = nav.read(&item.address, 1).unwrap().markdown;
+            assert!(md.contains("flowchart BT"), "{md}");
+        }
+        // The folder of thread pages is no level and no file.
+        assert!(matches!(
+            nav.overview(Some("src/_threads"), 1),
+            Err(NavError::WrongKind { .. })
+        ));
+        assert!(matches!(
+            nav.read("src/_threads", 1),
+            Err(NavError::WrongKind { .. })
+        ));
+        items
+    }
+
+    #[test]
+    fn nav_lists_every_thread_page_after_a_run() {
+        // A crash right before the compaction: the journal holds every line the run appended,
+        // the thread page lines too, and its run file must allow all of them.
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        mbox(&src);
+        let p = pipeline();
+        let mut o = opts(&src, &out);
+        o.hooks.events = Some(Arc::new(|e: &str| {
+            if e == "compact" {
+                panic!("crash");
+            }
+        }));
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert(&p, &o)));
+        assert!(crashed.is_err());
+        let items = listed(&out);
+        assert_eq!(items.len(), THREADS, "{items:?}");
+        assert!(items.iter().all(|a| a.starts_with("src/_threads/")));
+
+        // After a run that ends: the same pages.
+        let r: RunReport = convert(&p, &opts(&src, &out)).unwrap();
+        assert_eq!(r.message, None);
+        assert_eq!(listed(&out), items);
+    }
+}

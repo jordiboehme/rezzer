@@ -300,3 +300,17 @@ fn a_hash_that_makes_a_reserved_slug_is_replaced() {
     let tail = slug.strip_prefix("not-read-").unwrap_or("x");
     assert!(!tail.bytes().all(|b| b.is_ascii_digit()), "{slug}");
 }
+
+#[test]
+fn a_folder_named_threads_gets_the_name_hash() {
+    // A run writes its thread overviews into `_threads/`: a folder or file of the source with
+    // that slug never takes the name.
+    for siblings in [levels(&["threads", "_threads"]), units(&["Threads"])] {
+        for leaf in plan(&siblings, RESERVED_IN_LEVEL) {
+            assert_ne!(crystalline_slug(&leaf), "threads", "{leaf}");
+            assert_eq!(count_hash_suffixes(&leaf), 1, "{leaf}");
+        }
+    }
+    let other = plan(&levels(&["threads-old"]), RESERVED_IN_LEVEL);
+    assert_eq!(other, ["threads-old"]);
+}

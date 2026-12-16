@@ -20,8 +20,9 @@ use rezzer_pipeline::{
 use unicode_normalization::UnicodeNormalization;
 
 /// Slugs a level writes itself: `_overview.md` and `_not-read.md` (and `not-read-<digits>`
-/// for its continuation files). A sibling with one of these slugs always gets the name hash.
-pub const RESERVED_IN_LEVEL: &[&str] = &["overview", "not-read"];
+/// for its continuation files), and the run root's folder of thread overviews `_threads/`. A
+/// sibling with one of these slugs always gets the name hash.
+pub const RESERVED_IN_LEVEL: &[&str] = &["overview", "not-read", "threads"];
 
 /// Slugs that are not free at the output root. A run folder with one of these slugs always gets
 /// the name hash. `mail` and `attachment` belong to the mail design (`<output>/mail/`,

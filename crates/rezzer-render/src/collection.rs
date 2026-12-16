@@ -3,9 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The pages Rezzer writes itself in a converted collection: the overview of each level
-//! (`_overview.md`) and the not-read pages at the run root (`_not-read.md`, then
-//! `_not-read-<n>.md`). Both hold counted facts only, never prose (spec section 6): every body
-//! line is a heading, a table row, a link line or one of the fixed labels below.
+//! (`_overview.md`), the not-read pages at the run root (`_not-read.md`, then
+//! `_not-read-<n>.md`) and the thread overviews of a run (`_threads/<key>.md`). They hold
+//! counted facts only, never prose (spec sections 6 and 7): every body line is a heading, a
+//! table row, a link line or one of the fixed labels below; a thread overview adds its Mermaid
+//! reply graph.
 //!
 //! Every value that comes from a file (a title, an address, a name, a reason) is quoted in the
 //! frontmatter and escaped in the body (link text and table cells through `label`, link
@@ -39,6 +41,9 @@ pub const LABEL_PAGE: &str = "Page {n} of {m}";
 /// The line after the heading of an overview whose level holds mail: the mail facts are those
 /// of the run `{address}` only, never of mails other runs saw (spec section 7).
 pub const LABEL_COUNTED_IN_RUN: &str = "Counted in run {address}.";
+/// The line of a thread overview that says where the whole thread is: its mails of every run
+/// carry the thread key in their frontmatter. `{command}` is the frontmatter line in a code span.
+pub const LABEL_ALL_MAILS_OF_THREAD: &str = "All mails of this thread: frontmatter {command}";
 /// The link text to the next not-read page.
 pub const LABEL_NEXT_PAGE: &str = "Next page";
 /// The link text to the previous not-read page.
@@ -54,10 +59,13 @@ pub const LABELS: &[&str] = &[
     LABEL_PAGE,
     LABEL_NOT_READ_THIS_RUN,
     LABEL_COUNTED_IN_RUN,
+    LABEL_ALL_MAILS_OF_THREAD,
 ];
 
 /// The heading of an overview, before the level's title.
 pub const HEADING_OVERVIEW: &str = "Overview of ";
+/// The heading of a thread overview, before the subject of its first mail (or the thread key).
+pub const HEADING_THREAD: &str = "Thread ";
 /// The heading of a not-read page, before the run's title.
 pub const HEADING_NOT_READ_IN: &str = "Not read in ";
 /// The section headings of an overview, in order.
@@ -74,6 +82,10 @@ pub const SECTION_LARGEST: &str = "Largest";
 pub const SECTION_NEWEST_OLDEST: &str = "Newest and oldest";
 pub const SECTION_CONTENTS: &str = "Contents";
 pub const SECTION_NOT_READ: &str = "Not read";
+/// The sections of a thread overview, in order.
+pub const SECTION_MAILS: &str = "Mails";
+pub const SECTION_PARTICIPANTS: &str = "Participants";
+pub const SECTION_REPLY_GRAPH: &str = "Reply graph";
 
 /// Table labels: column heads and row names.
 pub const COL_FACT: &str = "Fact";
@@ -97,6 +109,9 @@ pub const COL_WHY: &str = "Why";
 pub const COL_MAILS: &str = "Mails";
 pub const COL_TYPE: &str = "Type";
 pub const COL_ATTACHMENTS: &str = "Attachments";
+pub const COL_MAIL: &str = "Mail";
+pub const COL_FROM: &str = "From";
+pub const COL_REPLIES_TO: &str = "Replies to";
 pub const ROW_UNITS: &str = "Units";
 pub const ROW_LEVELS: &str = "Levels";
 pub const ROW_TOTAL_SIZE: &str = "Total size (bytes)";
@@ -234,6 +249,42 @@ pub struct LevelFacts {
     pub contents_unknown: bool,
     /// The mail at and below the level, when it holds any mail unit.
     pub mail: Option<MailLevelFacts>,
+}
+
+/// One mail of a thread overview (see [`ThreadFacts`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadMail {
+    /// The mail's key: its document is `mail/<key>.md`.
+    pub key: String,
+    /// The `Date` as the mail writes it.
+    pub date: Option<String>,
+    /// The first `From` address.
+    pub from: Option<String>,
+    pub subject: Option<String>,
+    /// The key of the mail its `In-Reply-To` names.
+    pub replies_to: Option<String>,
+}
+
+/// What Rezzer counted of one thread in one run (spec section 7): the mails of this run that
+/// carry the thread key, never those of other runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadFacts {
+    /// The thread key (`mail_thread` in the mail documents).
+    pub key: String,
+    /// The run whose journal this counts.
+    pub run: String,
+    /// The mails in date order, at most [`LIST_CAP`].
+    pub mails: Vec<ThreadMail>,
+    /// How many mails of the thread are left out of `mails`.
+    pub more: u64,
+    /// The `From`, `To` and `Cc` addresses, by the number of mails that name them, then
+    /// address bytes; at most [`LIST_CAP`].
+    pub participants: Vec<String>,
+    /// How many addresses are left out of `participants`.
+    pub more_participants: u64,
+    /// The earliest and the latest `Date` by instant, each as the mail writes it.
+    pub first_date: Option<String>,
+    pub last_date: Option<String>,
 }
 
 /// A line of the not-read pages.
@@ -621,6 +672,157 @@ pub fn render_level_overview(
         }
         _ => none(&mut out),
     }
+    out
+}
+
+/// The Mermaid `flowchart BT` of the shown mails of a thread: a node `m<i>` per mail, labelled
+/// `<subject> | <from>` (the key when there is no subject), and an `in-reply-to` edge from a
+/// reply to the mail it answers when both are shown.
+fn reply_graph(out: &mut String, mails: &[ThreadMail]) {
+    out.push_str("```mermaid\nflowchart BT\n");
+    for (i, m) in mails.iter().enumerate() {
+        let subject = m.subject.as_deref().unwrap_or(&m.key);
+        let from = m.from.as_deref().unwrap_or_default();
+        out.push_str(&format!(
+            "  m{i}[\"{} | {}\"]\n",
+            crate::mermaid::label(subject),
+            crate::mermaid::label(from)
+        ));
+        let target = m
+            .replies_to
+            .as_deref()
+            .filter(|r| *r != m.key)
+            .and_then(|r| mails.iter().position(|x| x.key == r));
+        if let Some(j) = target {
+            out.push_str(&format!("  m{i} -->|in-reply-to| m{j}\n"));
+        }
+    }
+    out.push_str("```\n");
+}
+
+/// The overview of one thread in one run, `<run>/_threads/<key>.md`: frontmatter, then the
+/// mails of the run in date order, the participants, the time range and a Mermaid reply graph.
+/// With `finished == false`, [`LABEL_NOT_FINISHED`] is the first body line.
+pub fn render_thread_overview(
+    facts: &ThreadFacts,
+    finished: bool,
+    generated_at: &str,
+    rezzer_version: &str,
+) -> String {
+    let f = facts;
+    let mails = f.mails.len() as u64 + f.more;
+    let participants = f.participants.len() as u64 + f.more_participants;
+    let first_subject = f
+        .mails
+        .first()
+        .and_then(|m| m.subject.as_deref())
+        .filter(|s| !s.trim().is_empty());
+    let title = format!("{HEADING_THREAD}{}", first_subject.unwrap_or(&f.key));
+    let mut out = String::from("---\ntype: source\n");
+    out.push_str(&format!("title: {}\n", quote(&title)));
+    let description = format!(
+        "Counted facts of thread {} in run {}: {mails} mails, {participants} participants",
+        f.key, f.run
+    );
+    out.push_str(&format!("description: {}\n", quote(&description)));
+    out.push_str(&format!("resource: {}\n", quote(&f.run)));
+    out.push_str(&format!(
+        "tags: {}\n",
+        quoted_list(&["overview".to_string(), "mail".to_string()])
+    ));
+    out.push_str(&generated(generated_at, rezzer_version));
+    out.push_str("status: stable\n");
+    out.push_str(&format!("run: {}\n", quote(&f.run)));
+    out.push_str(&format!("thread: {}\n", quote(&f.key)));
+    out.push_str(&format!("mails: {mails}\n"));
+    out.push_str(&format!("participants: {participants}\n"));
+    out.push_str(&format!("run_finished: {finished}\n"));
+    out.push_str("---\n\n");
+    if !finished {
+        out.push_str(LABEL_NOT_FINISHED);
+        out.push_str("\n\n");
+    }
+    out.push_str(&heading_line(1, &label(&title, false)));
+    out.push_str("\n\n");
+    out.push_str(&label_with(
+        LABEL_COUNTED_IN_RUN,
+        &[("{address}", &label(&f.run, false))],
+    ));
+    out.push_str("\n\n");
+    out.push_str(&label_with(
+        LABEL_ALL_MAILS_OF_THREAD,
+        &[("{command}", &code_span(&format!("mail_thread: {}", f.key)))],
+    ));
+    out.push('\n');
+
+    section(&mut out, SECTION_MAILS);
+    if f.mails.is_empty() {
+        none(&mut out);
+    } else {
+        let rows: Vec<Vec<String>> = f
+            .mails
+            .iter()
+            .take(LIST_CAP)
+            .map(|m| {
+                // No `|` text part in a wikilink: in a table cell a bar splits the row.
+                let link = format!("[[mail/{}]]", m.key);
+                let subject = cell(m.subject.as_deref().unwrap_or_default());
+                let subject = subject.trim();
+                vec![
+                    cell(m.date.as_deref().unwrap_or_default()),
+                    if subject.is_empty() {
+                        link
+                    } else {
+                        format!("{link} {subject}")
+                    },
+                    cell(m.from.as_deref().unwrap_or_default()),
+                    m.replies_to
+                        .as_deref()
+                        .map(|r| format!("[[mail/{r}]]"))
+                        .unwrap_or_default(),
+                ]
+            })
+            .collect();
+        table(
+            &mut out,
+            &[COL_DATE, COL_MAIL, COL_FROM, COL_REPLIES_TO],
+            &rows,
+        );
+    }
+    more(&mut out, mails - f.mails.len().min(LIST_CAP) as u64);
+
+    section(&mut out, SECTION_PARTICIPANTS);
+    if f.participants.is_empty() {
+        none(&mut out);
+    } else {
+        let rows: Vec<Vec<String>> = f
+            .participants
+            .iter()
+            .take(LIST_CAP)
+            .map(|a| vec![cell(a)])
+            .collect();
+        table(&mut out, &[COL_ADDRESS], &rows);
+    }
+    more(
+        &mut out,
+        participants - f.participants.len().min(LIST_CAP) as u64,
+    );
+
+    section(&mut out, SECTION_TIME_RANGE);
+    match (&f.first_date, &f.last_date) {
+        (None, None) => none(&mut out),
+        (first, last) => table(
+            &mut out,
+            &[COL_FIRST_DATE, COL_LAST_DATE],
+            &[vec![
+                cell(first.as_deref().unwrap_or_default()),
+                cell(last.as_deref().unwrap_or_default()),
+            ]],
+        ),
+    }
+
+    section(&mut out, SECTION_REPLY_GRAPH);
+    reply_graph(&mut out, &f.mails[..f.mails.len().min(LIST_CAP)]);
     out
 }
 

@@ -6,8 +6,8 @@
 
 use rezzer_render::{
     ChildRef, LABEL_NOT_FINISHED, LABEL_NOT_READ_THIS_RUN, LABELS, LIST_CAP, LevelFacts, MailChild,
-    MailLevelFacts, NotReadLine, OVERVIEW_ITEMS, ROW_REMOVED_NOT_MOVED, estimate_tokens,
-    render_level_overview, render_not_read,
+    MailLevelFacts, NotReadLine, OVERVIEW_ITEMS, ROW_REMOVED_NOT_MOVED, ThreadFacts, ThreadMail,
+    estimate_tokens, render_level_overview, render_not_read, render_thread_overview,
 };
 
 const AT: &str = "2026-01-01T00:00:00Z";
@@ -749,4 +749,255 @@ fn a_worst_case_mail_overview_fits_the_part_size() {
     let md = render_level_overview(&f, false, AT, "0.2.0");
     let tokens = estimate_tokens(&md);
     assert!(tokens < 10_000, "{tokens}");
+}
+
+fn thread_mail(
+    key: &str,
+    date: &str,
+    from: &str,
+    subject: &str,
+    replies_to: Option<&str>,
+) -> ThreadMail {
+    ThreadMail {
+        key: key.to_string(),
+        date: Some(date.to_string()),
+        from: Some(from.to_string()),
+        subject: Some(subject.to_string()),
+        replies_to: replies_to.map(str::to_string),
+    }
+}
+
+/// The thread of RFC 5322 appendix A.2: a mail, a reply to it and a reply to the reply.
+fn rfc5322_a2() -> ThreadFacts {
+    ThreadFacts {
+        key: "0123456789abcdef01234567".to_string(),
+        run: "src".to_string(),
+        mails: vec![
+            thread_mail(
+                "aaaaaaaaaaaaaaaaaaaaaaaa",
+                "1997-11-21T09:55:06-06:00",
+                "jdoe@machine.example",
+                "Saying Hello",
+                None,
+            ),
+            thread_mail(
+                "bbbbbbbbbbbbbbbbbbbbbbbb",
+                "1997-11-21T10:01:10-06:00",
+                "mary@example.net",
+                "Re: Saying Hello",
+                Some("aaaaaaaaaaaaaaaaaaaaaaaa"),
+            ),
+            thread_mail(
+                "cccccccccccccccccccccccc",
+                "1997-11-21T11:00:00-06:00",
+                "jdoe@machine.example",
+                "Re: Saying Hello",
+                Some("bbbbbbbbbbbbbbbbbbbbbbbb"),
+            ),
+        ],
+        more: 0,
+        participants: vec![
+            "jdoe@machine.example".to_string(),
+            "mary@example.net".to_string(),
+        ],
+        more_participants: 0,
+        first_date: Some("1997-11-21T09:55:06-06:00".to_string()),
+        last_date: Some("1997-11-21T11:00:00-06:00".to_string()),
+    }
+}
+
+/// The lines of the Mermaid fence of `md`.
+fn mermaid(md: &str) -> Vec<&str> {
+    let start = md.find("```mermaid\n").unwrap_or_else(|| panic!("{md}"));
+    let rest = &md[start + "```mermaid\n".len()..];
+    rest[..rest.find("```").unwrap()].lines().collect()
+}
+
+#[test]
+fn thread_overview_for_rfc5322_a2() {
+    let md = render_thread_overview(&rfc5322_a2(), true, AT, "0.2.0");
+    assert!(md.starts_with("---\ntype: source\n"), "{md}");
+    assert!(md.contains("\nrun: \"src\"\n"), "{md}");
+    assert!(
+        md.contains("\nthread: \"0123456789abcdef01234567\"\n"),
+        "{md}"
+    );
+    assert!(md.contains("\nmails: 3\n"), "{md}");
+    assert!(md.contains("\nparticipants: 2\n"), "{md}");
+    assert!(md.contains("\nCounted in run src.\n"), "{md}");
+    assert!(
+        md.lines().any(|l| l
+            == "All mails of this thread: frontmatter `mail_thread: 0123456789abcdef01234567`"),
+        "{md}"
+    );
+    assert_eq!(
+        mermaid(&md),
+        [
+            "flowchart BT",
+            "  m0[\"Saying Hello | jdoe@machine.example\"]",
+            "  m1[\"Re: Saying Hello | mary@example.net\"]",
+            "  m1 -->|in-reply-to| m0",
+            "  m2[\"Re: Saying Hello | jdoe@machine.example\"]",
+            "  m2 -->|in-reply-to| m1",
+        ]
+    );
+    // The mails in date order, each linked by wikilink without a bar (a bar splits a row).
+    let rows: Vec<&str> = md
+        .lines()
+        .filter(|l| l.starts_with("| 1997-") && l.contains("[["))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "| 1997-11-21T09:55:06-06:00 | [[mail/aaaaaaaaaaaaaaaaaaaaaaaa]] Saying Hello | jdoe@machine.example |  |",
+            "| 1997-11-21T10:01:10-06:00 | [[mail/bbbbbbbbbbbbbbbbbbbbbbbb]] Re: Saying Hello | mary@example.net | [[mail/aaaaaaaaaaaaaaaaaaaaaaaa]] |",
+            "| 1997-11-21T11:00:00-06:00 | [[mail/cccccccccccccccccccccccc]] Re: Saying Hello | jdoe@machine.example | [[mail/bbbbbbbbbbbbbbbbbbbbbbbb]] |",
+        ],
+        "{md}"
+    );
+    // Nothing but counted facts outside the graph.
+    check_thread_not_prose(&md);
+}
+
+/// Every body line of a thread overview outside its Mermaid fence is structural or a label.
+fn check_thread_not_prose(md: &str) {
+    let b = body(md);
+    let start = b.find("```mermaid\n").unwrap();
+    let end = start + b[start..].find("\n```\n").unwrap() + 5;
+    check_not_prose(&format!("{}{}", &b[..start], &b[end..]));
+}
+
+#[test]
+fn one_mail_thread_gets_an_overview() {
+    let mut f = rfc5322_a2();
+    f.mails.truncate(1);
+    f.participants.truncate(1);
+    f.last_date = f.first_date.clone();
+    let md = render_thread_overview(&f, true, AT, "0.2.0");
+    assert_eq!(
+        mermaid(&md),
+        [
+            "flowchart BT",
+            "  m0[\"Saying Hello | jdoe@machine.example\"]"
+        ]
+    );
+    assert!(md.contains("\nmails: 1\n"), "{md}");
+    check_thread_not_prose(&md);
+    // A mail without subject, sender or date still has a node, labelled by its key.
+    f.mails[0] = ThreadMail {
+        key: "aaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+        date: None,
+        from: None,
+        subject: None,
+        replies_to: None,
+    };
+    (f.first_date, f.last_date) = (None, None);
+    f.participants.clear();
+    let md = render_thread_overview(&f, false, AT, "0.2.0");
+    assert_eq!(first_body_line(&md), LABEL_NOT_FINISHED, "{md}");
+    assert_eq!(
+        mermaid(&md),
+        ["flowchart BT", "  m0[\"aaaaaaaaaaaaaaaaaaaaaaaa | \"]"]
+    );
+    check_thread_not_prose(&md);
+}
+
+fn first_body_line(md: &str) -> &str {
+    body(md).lines().find(|l| !l.is_empty()).unwrap_or_default()
+}
+
+#[test]
+fn reply_edges_only_between_shown_mails() {
+    let mut f = rfc5322_a2();
+    // A reply to a mail not shown, and a mail that names itself: no edge.
+    f.mails[1].replies_to = Some("dddddddddddddddddddddddd".to_string());
+    f.mails[2].replies_to = Some("cccccccccccccccccccccccc".to_string());
+    let md = render_thread_overview(&f, true, AT, "0.2.0");
+    assert!(!mermaid(&md).iter().any(|l| l.contains("-->")), "{md}");
+}
+
+#[test]
+fn mermaid_labels_are_escaped() {
+    let mut f = rfc5322_a2();
+    f.mails[0].subject = Some("Re: \"50% off\" <b>#1</b> `x` $$a$$\nnext".to_string());
+    f.mails[0].from = Some("a\"]-->x@example.org".to_string());
+    let md = render_thread_overview(&f, true, AT, "0.2.0");
+    let graph = mermaid(&md);
+    assert_eq!(
+        graph[1],
+        "  m0[\"Re: #quot;50#37; off#quot; #lt;b#gt;#35;1#lt;/b#gt; #96;x#96; #36;#36;a#36;#36; next | a#quot;]--#gt;x@example.org\"]",
+        "{md}"
+    );
+    // The fence holds no line that could end it or start another node.
+    assert_eq!(graph.len(), 6, "{md}");
+    // In the table the subject is escaped as any text from a file.
+    assert!(
+        body(&md).contains("]] Re: \"50% off\" \\<b>#1\\</b> "),
+        "{md}"
+    );
+    check_thread_not_prose(&md);
+}
+
+#[test]
+fn thread_lists_are_capped_with_a_count() {
+    let mut f = rfc5322_a2();
+    f.mails = (0..LIST_CAP)
+        .map(|i| {
+            thread_mail(
+                &format!("{i:024}"),
+                "2024-01-01T00:00:00+00:00",
+                "a@example.org",
+                "S",
+                None,
+            )
+        })
+        .collect();
+    f.more = 7;
+    f.participants = (0..LIST_CAP)
+        .map(|i| format!("p{i:02}@example.org"))
+        .collect();
+    f.more_participants = 3;
+    let md = render_thread_overview(&f, true, AT, "0.2.0");
+    assert!(md.contains("\nmails: 27\n"), "{md}");
+    assert!(md.contains("\nparticipants: 23\n"), "{md}");
+    assert!(md.lines().any(|l| l == "and 7 more"), "{md}");
+    assert!(md.lines().any(|l| l == "and 3 more"), "{md}");
+    check_thread_not_prose(&md);
+}
+
+#[test]
+fn thread_overview_stays_under_the_part_size() {
+    // Review Focus 5: a thread of 5,000 mails with 120-byte subjects and 300 participants. The
+    // facts hold the first LIST_CAP of each, as the collection gives them.
+    let long = |i: usize| {
+        let mut s = format!("{i:05} {}", "Re: ".repeat(40));
+        s.truncate(120);
+        s
+    };
+    let address = |i: usize| {
+        let mut a = format!("{i:03}{}", "x_".repeat(60));
+        a.truncate(110);
+        format!("{a}@example.org")
+    };
+    let f = ThreadFacts {
+        key: "f".repeat(24),
+        run: long(99_999),
+        mails: (0..LIST_CAP)
+            .map(|i| ThreadMail {
+                key: format!("{i:024}"),
+                date: Some("2026-01-01T00:00:00+00:00".to_string()),
+                from: Some(address(i)),
+                subject: Some(long(i)),
+                replies_to: (i > 0).then(|| format!("{:024}", i - 1)),
+            })
+            .collect(),
+        more: 5_000 - LIST_CAP as u64,
+        participants: (0..LIST_CAP).map(address).collect(),
+        more_participants: 300 - LIST_CAP as u64,
+        first_date: Some("2000-01-01T00:00:00+00:00".to_string()),
+        last_date: Some("2026-01-01T00:00:00+00:00".to_string()),
+    };
+    let md = render_thread_overview(&f, false, AT, "0.2.0");
+    let tokens = estimate_tokens(&md);
+    assert!(tokens < rezzer_limits::DEFAULT_PART_SIZE, "{tokens}");
 }

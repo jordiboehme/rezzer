@@ -1142,7 +1142,7 @@ enum MessageLine {
 fn is_message_line(k: &str, e: &Entry, level_source: &str) -> MessageLine {
     let message_stamp = e.stamp.starts_with("m:") || e.stamp.starts_with("e:");
     match e.kind {
-        JournalKind::Level => MessageLine::No,
+        JournalKind::Level | JournalKind::Page => MessageLine::No,
         JournalKind::Unit if message_stamp => MessageLine::Unit,
         JournalKind::Unit => MessageLine::No,
         JournalKind::NotRead if is_removed_marker(e) => MessageLine::No,
@@ -3331,7 +3331,7 @@ impl Run<'_> {
                 JournalKind::Level if k != address && e.stamp.starts_with("z:") => {
                     bytes = bytes.saturating_add(e.size);
                 }
-                JournalKind::Level => {}
+                JournalKind::Level | JournalKind::Page => {}
                 JournalKind::NotRead => {
                     let why = e.why.as_deref().unwrap_or_default();
                     if e.settled && !k.contains("//") {
@@ -3391,6 +3391,8 @@ impl Run<'_> {
             .filter(|(k, _)| !lost.iter().any(|l| at_or_under(k, l)))
             .all(|(k, e)| match e.kind {
                 JournalKind::Level => e.settings == ctx.settings,
+                // A thread overview of the run root is written again at the end of every run.
+                JournalKind::Page => true,
                 // A mail's outputs are under the output root, outside the level: one that is
                 // gone reads the mailbox again, as for a carried mailbox.
                 JournalKind::Unit => {
@@ -3489,7 +3491,7 @@ impl Run<'_> {
             match e.kind {
                 JournalKind::Unit => carried.units += 1,
                 JournalKind::NotRead => carried.not_read += 1,
-                JournalKind::Level => {}
+                JournalKind::Level | JournalKind::Page => {}
             }
         }
     }
@@ -3731,6 +3733,9 @@ impl Run<'_> {
     ///   [`Run::end`]); the level lines are the old ones and the walk's;
     /// - a removed-file line per old line that the walk no longer gives.
     ///
+    /// The lines of the thread overviews are not counted here: [`Run::write_overviews`] raises
+    /// the bound by their number before it appends them, when the threads are known.
+    ///
     /// A walk key and an old key of the same address are both counted, so the bound is never
     /// short; it is exact only after the compaction at the end, which stores the line count.
     fn allow_appends(&mut self, walked: &Walked) -> Result<(), String> {
@@ -3968,6 +3973,7 @@ impl Run<'_> {
                 }
             }
         }
+        self.drop_dead_pages();
         journal.finish().map_err(journal_error)?;
         // The moves are durable by now: only now does the journal stop naming them.
         self.ctx.event(|| "compact".to_string());
@@ -3979,23 +3985,30 @@ impl Run<'_> {
     }
 
     /// Drops the lines whose key the walk no longer gives, except those at or under a level
-    /// whose contents are unknown; gives them.
+    /// whose contents are unknown; gives them. The lines of the thread overviews are no walk's:
+    /// [`Run::write_overviews`] keeps them as the threads are.
     fn drop_absent(&mut self, seen: &Seen) -> BTreeMap<String, Entry> {
         let gone: Vec<String> = self
             .entries
-            .keys()
-            .filter(|k| !seen.present.contains(k.as_str()) && !seen.unknown_at(k))
-            .cloned()
+            .iter()
+            .filter(|(k, e)| {
+                e.kind != JournalKind::Page
+                    && !seen.present.contains(k.as_str())
+                    && !seen.unknown_at(k)
+            })
+            .map(|(k, _)| k.clone())
             .collect();
         gone.into_iter()
             .filter_map(|k| self.entries.remove_entry(&k))
             .collect()
     }
 
-    /// Writes the overviews and the not-read pages (counts so far unless `finished`), and
-    /// makes each level line name its pages: what the line named before and no longer does
-    /// (a not-read page that is not written any more) goes into its `pending` list, for the
-    /// removal step.
+    /// Writes the overviews, the not-read pages and the thread overviews (counts so far unless
+    /// `finished`), and makes each level line name its pages: what the line named before and
+    /// no longer does (a not-read page that is not written any more) goes into its `pending`
+    /// list, for the removal step. Each thread overview has a line of its own
+    /// ([`JournalKind::Page`]); the line of a thread that is gone names its page as pending, and
+    /// once the page moved the line goes (see [`Run::drop_dead_pages`]).
     ///
     /// A page that cannot be written (a level folder that is a link in the output, a full
     /// disk) does not stop the end of the run: overviews are counted again on every run, so the
@@ -4022,11 +4035,32 @@ impl Run<'_> {
             unknown,
         };
         let prepared = pages.prepare(&self.entries, expected);
+        let threads_at = overview::threads_address(&self.leaf);
+        let page_lines = self.page_lines(&prepared, &threads_at);
+        // The page lines are appended past the bound the run file says so far: it grows first,
+        // so navigation reads every line the journal may hold, also after a crash.
+        if !page_lines.is_empty() {
+            let bound = self.journal_lines.saturating_add(page_lines.len() as u64);
+            self.run_file.journal_lines = Some(bound);
+            self.run_file
+                .store(self.state)
+                .map_err(|e| format!("cannot write the run file: {e}"))?;
+            self.journal_lines = bound;
+        }
         // Write-ahead: a page name no line names yet goes into its level line's `pending`
         // list, journalled and synced before the page is written. A crash before the
         // compaction then leaves it named, and the next complete run moves it if no line
-        // names it as an output any more.
+        // names it as an output any more. A thread overview's line is written the same way,
+        // and so is the line of a thread that is gone, its page pending.
         let mut appended = false;
+        for e in page_lines {
+            if let Err(err) = journal.append(&e) {
+                self.journal_broken = true;
+                return Err(format!("cannot write the journal: {err}"));
+            }
+            self.entries.insert(e.address.clone(), e);
+            appended = true;
+        }
         for (address, paths) in prepared.planned() {
             let Some(previous) = self.entries.get(address) else {
                 continue;
@@ -4073,6 +4107,20 @@ impl Run<'_> {
             ));
         }
         for (address, outputs) in written {
+            if address == threads_at {
+                // Each thread overview is the one output of its own line.
+                for o in outputs {
+                    let line = o.path.strip_suffix(".md").unwrap_or(&o.path).to_string();
+                    let Some(previous) = self.entries.get(&line) else {
+                        continue;
+                    };
+                    let mut e = previous.clone();
+                    e.outputs = vec![o];
+                    self.carry_pending(&mut e);
+                    self.entries.insert(line, e);
+                }
+                continue;
+            }
             let Some(previous) = self.entries.get(&address) else {
                 continue;
             };
@@ -4082,6 +4130,69 @@ impl Run<'_> {
             self.entries.insert(address, e);
         }
         Ok(())
+    }
+
+    /// The thread overview lines to append before the pages of `prepared` are written: a line
+    /// for each planned page (under `threads_at`) that no line names yet, its page pending;
+    /// and each old line whose page is not planned any more (its thread is gone), that page
+    /// moved from its outputs to its pending list, for the removal step.
+    fn page_lines(&self, prepared: &overview::Prepared, threads_at: &str) -> Vec<Entry> {
+        let planned: BTreeSet<String> = prepared
+            .planned()
+            .filter(|(address, _)| *address == threads_at)
+            .flat_map(|(_, paths)| paths)
+            .collect();
+        let mut lines = Vec::new();
+        for path in &planned {
+            let address = path.strip_suffix(".md").unwrap_or(path);
+            let named = self.entries.get(address).is_some_and(|e| {
+                e.kind == JournalKind::Page && e.named_paths().any(|p| p == path.as_str())
+            });
+            if named {
+                continue;
+            }
+            let mut e = self.ctx.entry(
+                JournalKind::Page,
+                address.to_string(),
+                threads_at.to_string(),
+                String::new(),
+            );
+            e.pending = vec![Output {
+                path: path.clone(),
+                sha256: String::new(),
+            }];
+            lines.push(e);
+        }
+        for e in self
+            .entries
+            .values()
+            .filter(|e| e.kind == JournalKind::Page)
+        {
+            if e.outputs.iter().all(|o| planned.contains(&o.path)) {
+                continue;
+            }
+            let mut stale = e.clone();
+            let (kept, gone): (Vec<Output>, Vec<Output>) = std::mem::take(&mut stale.outputs)
+                .into_iter()
+                .partition(|o| planned.contains(&o.path));
+            stale.outputs = kept;
+            for o in gone {
+                if !stale.pending.iter().any(|p| p.path == o.path) {
+                    stale.pending.push(o);
+                }
+            }
+            stale.pending.sort_by(|a, b| a.path.cmp(&b.path));
+            lines.push(stale);
+        }
+        lines
+    }
+
+    /// Drops the thread overview lines that name nothing any more: their thread is gone and
+    /// the removal step moved their page.
+    fn drop_dead_pages(&mut self) {
+        self.entries.retain(|_, e| {
+            e.kind != JournalKind::Page || !(e.outputs.is_empty() && e.pending.is_empty())
+        });
     }
 }
 

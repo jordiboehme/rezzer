@@ -17,6 +17,11 @@
 //! The pages are written with `WriteMode::ReplaceIfChanged`: a page that is the same but for
 //! its `generated:` line keeps its old bytes and time. The run root's overview and the not-read
 //! pages are outputs of the run root's level line, every other overview of its own level line.
+//!
+//! A thread overview (`<run>/_threads/<thread key>.md`, spec section 7) is written for every
+//! thread of the mails the journal holds: the run's own reads and the lines it carried, so an
+//! incremental run writes the pages a fresh run would. Each is the output of a line of its
+//! own, of kind [`JournalKind::Page`], at its address without `.md`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
@@ -24,8 +29,9 @@ use std::io::{self, Read};
 
 use rezzer_pipeline::{ATTACHMENT_DIR, Folder, MAIL_DIR, WriteMode, Written};
 use rezzer_render::{
-    ChildRef, LevelFacts, MailChild, MailLevelFacts, NotReadLine, format_name, not_read_file,
-    not_read_row, render_level_overview, render_not_read,
+    ChildRef, LevelFacts, MailChild, MailLevelFacts, NotReadLine, ThreadFacts, ThreadMail,
+    format_name, not_read_file, not_read_row, render_level_overview, render_not_read,
+    render_thread_overview,
 };
 use sha2::{Digest, Sha256};
 
@@ -39,6 +45,26 @@ pub const PAGE_ITEMS: usize = 100;
 
 /// The file name of every level's overview.
 pub const OVERVIEW_FILE: &str = "_overview.md";
+
+/// The folder of the thread overviews in the run root (`threads` is a reserved slug, see
+/// [`crate::RESERVED_IN_LEVEL`]).
+pub const THREADS_DIR: &str = "_threads";
+
+/// The longest thread key that names a page. Rezzer's keys have 24 characters
+/// (`mailstore::KEY_HEX`); a journal on disk may hold anything, and a longer key is no key
+/// Rezzer made.
+const THREAD_KEY_MAX: usize = 64;
+
+/// Whether `key` may name a thread page: a key as Rezzer makes it, lower case ASCII letters
+/// and digits only, so it is one plain path component that no file system folds onto another.
+/// A thread line of a journal edited by hand gets no page.
+fn is_thread_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= THREAD_KEY_MAX
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+}
 
 /// Why a unit or level line stays after its source is gone: its outputs could not all move to
 /// `.rezzer/removed/` yet. Such a line is no unit or level of the collection; it is counted as
@@ -422,7 +448,7 @@ impl<'a> Index<'a> {
                         }
                     }
                 }
-                JournalKind::NotRead => {}
+                JournalKind::NotRead | JournalKind::Page => {}
             }
         }
         for list in children.values_mut() {
@@ -582,6 +608,107 @@ impl<'a> Index<'a> {
 pub fn facts(entries: &BTreeMap<String, Entry>, level: &str, page_items: usize) -> LevelFacts {
     let list: Vec<&Entry> = entries.values().collect();
     Index::build(&list).facts(level, page_items)
+}
+
+/// The mails of one thread, each key once, from its read line.
+#[derive(Default)]
+struct ThreadAgg<'a> {
+    /// The read lines by mail key.
+    mails: BTreeMap<&'a str, &'a Entry>,
+}
+
+impl ThreadAgg<'_> {
+    fn facts(&self, key: &str, run: &str) -> ThreadFacts {
+        let mut lines: Vec<&Entry> = self.mails.values().copied().collect();
+        lines.sort_by_key(|e| date_order(e, Some(e)));
+        let mut first: Option<(i64, &str, &str)> = None;
+        let mut last: Option<(i64, &str, &str)> = None;
+        let mut people: BTreeMap<&str, u64> = BTreeMap::new();
+        for e in &lines {
+            let Some(mail) = e.mail.as_ref() else {
+                continue;
+            };
+            if let (Some(at), Some(date)) = (mail.utc_seconds, mail.date.as_deref()) {
+                let this = (at, e.address.as_str(), date);
+                // Ties go to the smaller address, as in the level overviews.
+                if first.is_none_or(|f| (at, this.1) < (f.0, f.1)) {
+                    first = Some(this);
+                }
+                if last.is_none_or(|l| at > l.0 || (at == l.0 && this.1 < l.1)) {
+                    last = Some(this);
+                }
+            }
+            // Each address once per mail.
+            let once: BTreeSet<&str> = mail
+                .from
+                .iter()
+                .chain(&mail.to)
+                .map(String::as_str)
+                .collect();
+            for address in once {
+                *people.entry(address).or_default() += 1;
+            }
+        }
+        let mails: Vec<ThreadMail> = lines
+            .iter()
+            .take(LIST_CAP)
+            .filter_map(|e| {
+                let mail = e.mail.as_ref()?;
+                Some(ThreadMail {
+                    key: mail.key.clone(),
+                    date: mail.date.clone(),
+                    from: mail.from.first().cloned(),
+                    subject: e.title.clone(),
+                    replies_to: mail.replies_to.clone(),
+                })
+            })
+            .collect();
+        let participants: Vec<String> =
+            top(&people, LIST_CAP).into_iter().map(|(a, _)| a).collect();
+        ThreadFacts {
+            key: key.to_string(),
+            run: run.to_string(),
+            more: (lines.len() - mails.len()) as u64,
+            more_participants: (people.len() - participants.len()) as u64,
+            mails,
+            participants,
+            first_date: first.map(|f| f.2.to_string()),
+            last_date: last.map(|l| l.2.to_string()),
+        }
+    }
+}
+
+/// The threads of the mail read lines of `entries`, by thread key: each mail key once (a copy
+/// line's mail is its read line's). Lines without a thread key, or with one that may not name
+/// a file ([`is_thread_key`]), are in no thread.
+fn threads<'a>(entries: &[&'a Entry]) -> BTreeMap<&'a str, ThreadAgg<'a>> {
+    let mut threads: BTreeMap<&str, ThreadAgg> = BTreeMap::new();
+    for &e in entries {
+        let Some((Some(mail), _)) = mail_count(e) else {
+            continue;
+        };
+        let Some(thread) = mail.thread.as_deref().filter(|t| is_thread_key(t)) else {
+            continue;
+        };
+        // Lines come in key order: the first read line of a key is the one listed.
+        threads
+            .entry(thread)
+            .or_default()
+            .mails
+            .entry(mail.key.as_str())
+            .or_insert(e);
+    }
+    threads
+}
+
+/// The facts of every thread of the mails in `entries` (see [`THREADS_DIR`]), counted in the
+/// run `run`, by thread key.
+pub fn thread_facts(entries: &BTreeMap<String, Entry>, run: &str) -> Vec<ThreadFacts> {
+    let list: Vec<&Entry> = entries.values().collect();
+    threads(&list)
+        .iter()
+        .map(|(key, agg)| agg.facts(key, run))
+        .collect()
 }
 
 /// One page of the direct children of `level` (units and levels, in list order), `page`
@@ -818,6 +945,12 @@ pub fn write_overviews(
     }
 }
 
+/// The address of the folder of thread overviews of the run `run_leaf`; the pages in it are
+/// `<that>/<key>.md`, each the output of the [`JournalKind::Page`] line `<that>/<key>`.
+pub(crate) fn threads_address(run_leaf: &str) -> String {
+    format!("{run_leaf}/{THREADS_DIR}")
+}
+
 /// Where and how the pages of a run are written.
 pub(crate) struct Pages<'a> {
     pub(crate) out_root: &'a Folder,
@@ -834,7 +967,7 @@ pub(crate) struct Pages<'a> {
 }
 
 /// The pages of a run, rendered and not written yet: per level address, the file names and
-/// their Markdown.
+/// their Markdown. The thread overviews are under [`threads_address`], which is no level.
 pub(crate) struct Prepared {
     files: BTreeMap<String, Vec<(String, String)>>,
 }
@@ -854,8 +987,9 @@ impl Prepared {
 }
 
 impl Pages<'_> {
-    /// Counts and renders every page: an overview per level and the not-read pages at the run
-    /// root. A level's not-read link goes to the first page that holds a line of it.
+    /// Counts and renders every page: an overview per level, the not-read pages at the run
+    /// root and a thread overview per thread. A level's not-read link goes to the first page
+    /// that holds a line of it.
     ///
     /// `extra` holds lines that are not in `entries` but count as if they were (the lines of
     /// removed files that are expected to stay in place, see the engine); their keys are not
@@ -902,6 +1036,14 @@ impl Pages<'_> {
                 .entry(self.run_leaf.to_string())
                 .or_default()
                 .push((not_read_file(i + 1), md));
+        }
+        for (key, agg) in threads(entries) {
+            let facts = agg.facts(key, self.run_leaf);
+            let md = render_thread_overview(&facts, self.finished, self.generated_at, version);
+            files
+                .entry(threads_address(self.run_leaf))
+                .or_default()
+                .push((format!("{key}.md"), md));
         }
         Prepared { files }
     }

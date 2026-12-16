@@ -49,6 +49,10 @@ pub enum JournalKind {
     Level,
     /// Something that was not read.
     NotRead,
+    /// A page the run writes itself that belongs to no level: a thread overview,
+    /// `<run>/_threads/<thread key>`, its one output the page. Counted nowhere; written again
+    /// at the end of every run, and moved like the run's other pages when its thread is gone.
+    Page,
 }
 
 /// An output file of a unit, relative to the output root (so mail outputs at `mail/<key>.md`

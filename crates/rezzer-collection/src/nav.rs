@@ -40,7 +40,7 @@ use serde::Serialize;
 
 use crate::journal::{BoundedLoad, Entry, JournalKind, load_bounded};
 use crate::overview::{
-    OVERVIEW_FILE, PAGE_ITEMS, child_page, facts, is_removed_marker, not_read_pages,
+    OVERVIEW_FILE, PAGE_ITEMS, THREADS_DIR, child_page, facts, is_removed_marker, not_read_pages,
 };
 use crate::state::{RUN_FILE, RunFile, RunStatus, STATE_DIR};
 
@@ -184,6 +184,9 @@ pub enum Target {
     /// A not-read page of a run: `<run>/_not-read`, `<run>/_not-read-2` and so on (the file
     /// name without `.md`, as the overview links it).
     NotReadPage(String),
+    /// The thread overviews of a run, `<run>/_threads`: a list of pages, no level. Each page,
+    /// `<run>/_threads/<thread key>`, is read as a [`Target::Unit`].
+    Threads(String),
 }
 
 /// One page of Markdown.
@@ -203,7 +206,7 @@ pub struct Paged {
 #[derive(Debug, Clone, Serialize)]
 pub struct ListItem {
     pub address: String,
-    /// `run`, `level`, `unit` or `part`.
+    /// `run`, `level`, `unit`, `part` or `thread`.
     pub kind: String,
     pub name: String,
     pub size: u64,
@@ -496,9 +499,14 @@ fn safe(e: &Entry) -> bool {
 }
 
 /// The main Markdown file of a unit: `<address>.md` when it is an output, else the first
-/// Markdown output that is in no parts folder (a mail document's file lives in `mail/`).
+/// Markdown output that is in no parts folder (a mail document's file lives in `mail/`). A
+/// thread overview's page is `<address>.md`, also while its line names it as pending only:
+/// from the write-ahead before the page is written to the end of the run.
 fn main_output(e: &Entry) -> Option<&str> {
     let own = format!("{}.md", e.address);
+    if e.kind == JournalKind::Page {
+        return e.named_paths().find(|p| *p == own);
+    }
     let in_parts = |p: &str| {
         p.rsplit_once('/')
             .is_some_and(|(dir, _)| dir.ends_with(&parts_folder("")))
@@ -761,11 +769,17 @@ impl Nav {
             }
             return match e.kind {
                 JournalKind::Level => Ok(Target::Level(address.to_string())),
-                JournalKind::Unit => Ok(Target::Unit(address.to_string())),
+                // A thread overview reads as a file: its page is its one output.
+                JournalKind::Unit | JournalKind::Page => Ok(Target::Unit(address.to_string())),
                 JournalKind::NotRead => Err(not_converted(address, e)),
             };
         }
         let (parent, leaf) = address.rsplit_once('/').unwrap_or_default();
+        // The folder of the thread overviews lives at the run root; no level has its name (it
+        // is reserved, see `crate::RESERVED_IN_LEVEL`).
+        if !parent.contains('/') && leaf == THREADS_DIR {
+            return Ok(Target::Threads(address.to_string()));
+        }
         // The not-read pages live at the run root; a unit never has their name (it is
         // reserved, see `crate::RESERVED_IN_LEVEL`).
         if !parent.contains('/') && not_read_page_number(leaf).is_some() {
@@ -849,6 +863,11 @@ impl Nav {
                 address: a,
                 is: "a not-read page, not a level",
                 advice: "it has no overview; read it with read",
+            }),
+            Target::Threads(a) => Err(NavError::WrongKind {
+                address: a,
+                is: "the folder of the run's thread overviews, not a level",
+                advice: "list it with list and read a thread overview with read",
             }),
             Target::Root => unreachable_root(address),
         }
@@ -1206,6 +1225,49 @@ impl Nav {
                 is: "a not-read page",
                 advice: "it has no children; read it with read",
             }),
+            Target::Threads(a) => {
+                let view = view.unwrap_or(View {
+                    entries: BTreeMap::new(),
+                    cut: false,
+                    skipped: 0,
+                });
+                // The pages in address order, which is thread key order.
+                let all: Vec<&Entry> = view
+                    .entries
+                    .values()
+                    .filter(|e| {
+                        e.kind == JournalKind::Page && e.parent == a && main_output(e).is_some()
+                    })
+                    .collect();
+                let total = all.len();
+                let pages = page_count(total, PAGE_ITEMS);
+                if page == 0 || page > pages {
+                    return Err(bad_page(&a, pages));
+                }
+                let items = all
+                    .into_iter()
+                    .skip((page - 1) * PAGE_ITEMS)
+                    .take(PAGE_ITEMS)
+                    .map(|e| ListItem {
+                        address: e.address.clone(),
+                        kind: "thread".to_string(),
+                        name: e.address.rsplit('/').next().unwrap_or_default().to_string(),
+                        size: main_output(e).map_or(0, |p| self.file_size(p)),
+                        date: None,
+                        losses: 0,
+                    })
+                    .collect();
+                Ok(ListPage {
+                    address: a,
+                    page,
+                    pages,
+                    total: total as u64,
+                    items,
+                    journal_cut: view.cut,
+                    entries_skipped: view.skipped,
+                    not_read: None,
+                })
+            }
         }
     }
 
@@ -1234,6 +1296,13 @@ impl Nav {
             }
             Target::Part(a) => format!("{a}.md"),
             Target::NotReadPage(a) => return self.not_read_page(run, &view, &a, page),
+            Target::Threads(a) => {
+                return Err(NavError::WrongKind {
+                    address: a,
+                    is: "the folder of the run's thread overviews, not a file",
+                    advice: "list it with list and read a thread overview with read",
+                });
+            }
             Target::Level(_) | Target::Root => {
                 return Err(NavError::WrongKind {
                     address: address.to_string(),

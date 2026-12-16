@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use common::{counting_pipeline, counting_pipeline_with};
-use rezzer_collection::overview::{LIST_CAP, PAGE_ITEMS, facts, write_overviews};
+use rezzer_collection::overview::{
+    LIST_CAP, PAGE_ITEMS, THREADS_DIR, facts, thread_facts, write_overviews,
+};
 use rezzer_collection::{
     ConvertOptions, ConvertSource, Entry, JournalKind, LinePart, MailLine, Output, PartRank,
     ProgressCell, RunStatus, TestHooks, convert, load,
@@ -21,7 +23,8 @@ use rezzer_collection::{
 use rezzer_model::FormatId;
 use rezzer_pipeline::{Config, Folder, Request};
 use rezzer_render::{
-    LABEL_NOT_FINISHED, MailChild, MailLevelFacts, OVERVIEW_ITEMS, estimate_tokens,
+    LABEL_NOT_FINISHED, MailChild, MailLevelFacts, OVERVIEW_ITEMS, ThreadFacts, ThreadMail,
+    estimate_tokens, render_thread_overview,
 };
 use sha2::{Digest, Sha256};
 
@@ -1324,6 +1327,190 @@ fn same_instant_dates_tie_to_the_smaller_address() {
     assert_eq!(pick("2.eml", "1.eml"), (utc.clone(), utc));
 }
 
+fn thread_mail(
+    key: &str,
+    date: Option<&str>,
+    from: Option<&str>,
+    subject: Option<&str>,
+) -> ThreadMail {
+    ThreadMail {
+        key: key.to_string(),
+        date: date.map(str::to_string),
+        from: from.map(str::to_string),
+        subject: subject.map(str::to_string),
+        replies_to: None,
+    }
+}
+
+#[test]
+fn every_thread_of_the_run_gets_its_facts() {
+    let mut entries = mail_journal();
+    entries
+        .get_mut("src/Mail/INBOX/2.eml")
+        .and_then(|e| e.mail.as_mut())
+        .unwrap()
+        .replies_to = Some("k1".to_string());
+    let threads = thread_facts(&entries, "src");
+    let mut k2 = thread_mail(
+        "k2",
+        Some("2024-01-01T09:00:00+00:00"),
+        Some("bert@example.org"),
+        Some("Re: The plan"),
+    );
+    k2.replies_to = Some("k1".to_string());
+    let strings = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        threads,
+        [
+            ThreadFacts {
+                key: "t1".to_string(),
+                run: "src".to_string(),
+                // By instant: 08:00Z before 09:00Z, though the text sorts the other way.
+                mails: vec![
+                    thread_mail(
+                        "k1",
+                        Some("2024-01-01T10:00:00+02:00"),
+                        Some("anne@example.org"),
+                        Some("The plan"),
+                    ),
+                    k2,
+                ],
+                more: 0,
+                participants: strings(&[
+                    "anne@example.org",
+                    "bert@example.org",
+                    "carl@example.net"
+                ]),
+                more_participants: 0,
+                first_date: Some("2024-01-01T10:00:00+02:00".to_string()),
+                last_date: Some("2024-01-01T09:00:00+00:00".to_string()),
+            },
+            ThreadFacts {
+                key: "t2".to_string(),
+                run: "src".to_string(),
+                mails: vec![thread_mail("k3", None, Some("dora@example.org"), None)],
+                more: 0,
+                participants: strings(&["dora@example.org"]),
+                more_participants: 0,
+                first_date: None,
+                last_date: None,
+            },
+            // The copy of k4 in INBOX is the same mail: listed once.
+            ThreadFacts {
+                key: "t3".to_string(),
+                run: "src".to_string(),
+                mails: vec![thread_mail(
+                    "k4",
+                    Some("2023-12-31T23:30:00-02:00"),
+                    Some("anne@example.org"),
+                    Some("Sent one"),
+                )],
+                more: 0,
+                participants: strings(&["anne@example.org", "erik@example.org"]),
+                more_participants: 0,
+                first_date: Some("2023-12-31T23:30:00-02:00".to_string()),
+                last_date: Some("2023-12-31T23:30:00-02:00".to_string()),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_thread_key_that_is_no_safe_file_name_gets_no_page() {
+    // A journal is a file on disk: a thread key from it names a file only when it is a key
+    // Rezzer makes (lower case letters and digits).
+    let mut entries = mail_journal();
+    for (address, thread) in [
+        ("src/Mail/INBOX/1.eml", "../x"),
+        ("src/Mail/INBOX/2.eml", "T1"),
+        ("src/Mail/INBOX/3.eml", ""),
+    ] {
+        entries
+            .get_mut(address)
+            .and_then(|e| e.mail.as_mut())
+            .unwrap()
+            .thread = Some(thread.to_string());
+    }
+    let keys: Vec<String> = thread_facts(&entries, "src")
+        .into_iter()
+        .map(|t| t.key)
+        .collect();
+    assert_eq!(keys, ["t3"]);
+}
+
+#[test]
+fn a_long_thread_is_capped_under_the_part_size() {
+    // Review Focus 5: 5,000 mails of one thread with 120-byte subjects and 300 participants.
+    let subject = |i: usize| {
+        let mut s = format!("{i:05} {}", "Re: ".repeat(40));
+        s.truncate(120);
+        s
+    };
+    let mut list = vec![level("src", ""), level("src/box", "src")];
+    for i in 0..5_000 {
+        let from = format!("p{:03}@example.org", i % 300);
+        let to = format!("p{:03}@example.org", (i + 1) % 300);
+        let mut line = dated(
+            mail_line(&format!("k{i:05}"), "t", &[&from], &[&to]),
+            "2024-01-01T00:00:00+00:00",
+            1_704_067_200 + i as i64,
+        );
+        line.replies_to = (i > 0).then(|| format!("k{:05}", i - 1));
+        list.push(mail_unit(
+            &format!("src/box/{i:05}.eml"),
+            Some(&subject(i)),
+            line,
+        ));
+    }
+    let threads = thread_facts(&map(list), "src");
+    assert_eq!(threads.len(), 1);
+    let t = &threads[0];
+    assert_eq!(t.mails.len(), LIST_CAP);
+    assert_eq!(t.more, 5_000 - LIST_CAP as u64);
+    assert_eq!(t.mails[0].key, "k00000");
+    assert_eq!(t.participants.len(), LIST_CAP);
+    assert_eq!(t.more_participants, 300 - LIST_CAP as u64);
+    let md = render_thread_overview(t, true, AT, "0.2.0");
+    let tokens = estimate_tokens(&md);
+    assert!(tokens < rezzer_limits::DEFAULT_PART_SIZE, "{tokens}");
+}
+
+#[test]
+fn thread_overviews_are_written_in_the_run_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("out")).unwrap();
+    let entries = mail_journal();
+    let outputs = write_overviews(&out, "src", &entries, 10_000, AT, true).unwrap();
+    let dir_address = format!("src/{THREADS_DIR}");
+    let paths: Vec<&str> = outputs[&dir_address]
+        .iter()
+        .map(|o| o.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "src/_threads/t1.md",
+            "src/_threads/t2.md",
+            "src/_threads/t3.md"
+        ]
+    );
+    let md = read(&dir.path().join("out/src/_threads/t1.md"));
+    assert!(md.contains("\nthread: \"t1\"\n"), "{md}");
+    assert!(md.contains("[[mail/k1]] The plan"), "{md}");
+    // Nothing under the shared mail folder.
+    assert!(!dir.path().join("out/mail").exists());
+    // A folder without mail: no thread folder.
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("out")).unwrap();
+    let plain = map(vec![
+        level("src", ""),
+        unit("src/a.txt", 5, FormatId::Text, None),
+    ]);
+    let outputs = write_overviews(&out, "src", &plain, 10_000, AT, true).unwrap();
+    assert!(!outputs.contains_key(&dir_address), "{outputs:?}");
+    assert!(!dir.path().join("out/src/_threads").exists());
+}
+
 /// The root overview of a real store counts the mails as the run's summary does, at 1 and 4
 /// workers, fresh, after a run that adds to an earlier one and after one over a store that lost
 /// mails, and every overview is the bytes of a fresh run of the same store (built with the
@@ -1462,9 +1649,23 @@ mod mail_runs {
         convert(&pipeline, &opts).unwrap()
     }
 
-    /// Every overview of the run, by relative path.
+    /// Every overview of the run, the thread overviews too, by relative path.
     fn overviews(run_dir: &Path) -> BTreeMap<String, String> {
-        super::overviews(run_dir).into_iter().collect()
+        let mut all: BTreeMap<String, String> = super::overviews(run_dir).into_iter().collect();
+        all.extend(threads(run_dir));
+        all
+    }
+
+    /// The thread overviews of the run, by relative path.
+    fn threads(run_dir: &Path) -> BTreeMap<String, String> {
+        super::files(run_dir)
+            .into_iter()
+            .filter(|f| f.starts_with("_threads/"))
+            .map(|f| {
+                let md = super::read(&run_dir.join(&f));
+                (f, md)
+            })
+            .collect()
     }
 
     /// The value of the frontmatter key `key` of `md`.
@@ -1596,5 +1797,72 @@ mod mail_runs {
 
     fn at9() -> String {
         "Tue, 2 Jan 2024 09:00:00 +0000".to_string()
+    }
+
+    #[test]
+    fn every_mail_of_the_run_is_in_a_thread_overview() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        store(&src, true);
+        let r = run(&src, &out, 1);
+        let pages = threads(&r.run_dir);
+        // No mail names another: every mail is a thread of its own.
+        assert_eq!(pages.len() as u64, r.summary.mails, "{pages:?}");
+        for md in pages.values() {
+            assert!(md.contains("\nmails: 1\n"), "{md}");
+            assert!(
+                md.contains("\n```mermaid\nflowchart BT\n  m0[\"Notes "),
+                "{md}"
+            );
+        }
+        // The pages are outputs of their own journal lines, never of a unit.
+        let entries = super::entries(&r.run_dir);
+        for path in pages.keys() {
+            let address = format!("src/{}", path.strip_suffix(".md").unwrap());
+            let e = &entries[&address];
+            assert_eq!(e.kind, super::JournalKind::Page, "{e:?}");
+            assert_eq!(e.outputs.len(), 1, "{e:?}");
+            assert_eq!(e.outputs[0].path, format!("src/{path}"));
+        }
+    }
+
+    #[test]
+    fn stale_thread_overview_is_removed_on_rerun() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        store(&src, true);
+        let first = run(&src, &out, 1);
+        let before = threads(&first.run_dir);
+        let root = std::fs::read_to_string(first.run_dir.join("_overview.md")).unwrap();
+        // The mail `two` is the only one of its thread; `plan` has a copy in Sent.
+        std::fs::remove_file(src.join("Mail/cur/4.host:2,S")).unwrap();
+        let again = run(&src, &out, 1);
+        assert_eq!(again.status, super::RunStatus::Done, "{again:?}");
+        assert_eq!(again.message, None);
+        let after = threads(&again.run_dir);
+        let gone: Vec<&String> = before.keys().filter(|k| !after.contains_key(*k)).collect();
+        assert_eq!(gone.len(), 1, "{before:?} {after:?}");
+        assert_eq!(after.len(), before.len() - 1);
+        // The other pages stay as they were, with their lines.
+        for (path, md) in &after {
+            assert_eq!(Some(md), before.get(path), "{path}");
+        }
+        // The stale page moved into `.rezzer/removed/` like the run's other pages, and is no
+        // line of the journal any more.
+        let removed = super::files(&again.run_dir.join(".rezzer/removed"));
+        assert!(removed.contains(&format!("src/{}", gone[0])), "{removed:?}");
+        let entries = super::entries(&again.run_dir);
+        let stale = format!("src/{}", gone[0].strip_suffix(".md").unwrap());
+        assert!(!entries.contains_key(&stale), "{:?}", entries.get(&stale));
+        // Nothing is said to be not read, and the root counts only the mail that went.
+        assert!(!again.run_dir.join("_not-read.md").exists());
+        let now = std::fs::read_to_string(again.run_dir.join("_overview.md")).unwrap();
+        assert_eq!(key(&now, "mails"), key(&root, "mails") - 1, "{now}");
+        assert_eq!(key(&now, "not_read"), 0, "{now}");
+        assert_eq!(key(&now, "units"), key(&root, "units") - 1, "{now}");
+        // A run with nothing changed keeps every page and line.
+        let same = run(&src, &out, 1);
+        assert_eq!(threads(&same.run_dir), after);
+        assert_eq!(super::files(&same.run_dir.join(".rezzer/removed")), removed);
     }
 }
