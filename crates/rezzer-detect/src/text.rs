@@ -444,8 +444,18 @@ fn html_structure(t: &str, lines: &[&str]) -> bool {
         return false;
     }
     let (mut shown, mut tags) = (0usize, 0usize);
+    // The element whose raw lines are being skipped: the text inside `style`, `script` and
+    // `pre` is CSS, code or preformatted text, not the page's own lines (a CSS comment's
+    // ` * ` is no Markdown list).
+    let mut inside: Option<&str> = None;
     for l in lines {
         let t = l.trim_start();
+        if let Some(name) = inside {
+            if close_of(&t.to_ascii_lowercase(), name) {
+                inside = None;
+            }
+            continue;
+        }
         if t.is_empty() {
             continue;
         }
@@ -467,8 +477,29 @@ fn html_structure(t: &str, lines: &[&str]) -> bool {
         }
         shown += 1;
         tags += usize::from(t.starts_with('<'));
+        let lower = t.to_ascii_lowercase();
+        inside = RAW_BLOCKS.into_iter().find(|name| {
+            lower.match_indices('<').any(|(i, _)| {
+                let rest = &lower[i + 1..];
+                rest.strip_prefix(name)
+                    .is_some_and(|r| r.starts_with(['>', ' ', '\t']) || r.is_empty())
+                    && !close_of(&lower[i..], name)
+            })
+        });
     }
     !pipe_table(lines) && tags * 3 >= shown * 2
+}
+
+/// The elements whose lines [`html_structure`] skips up to their end tag.
+const RAW_BLOCKS: [&str; 3] = ["style", "script", "pre"];
+
+/// Whether lowercase `line` holds the end tag of `name`.
+fn close_of(line: &str, name: &str) -> bool {
+    line.match_indices("</").any(|(i, _)| {
+        line[i + 2..]
+            .strip_prefix(name)
+            .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric()))
+    })
 }
 
 /// Walks the prolog of decoded text (spec 4.2): white space, a BOM, comments, processing

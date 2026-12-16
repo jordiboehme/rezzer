@@ -2669,3 +2669,23 @@ fn text_or_markdown_that_starts_with_a_tag_is_not_html() {
                   A tool.\n\n- fast\n- small\n";
     assert_eq!(html_of(readme.as_bytes()).0, FormatId::Markdown);
 }
+
+#[test]
+fn the_lines_inside_style_script_and_pre_do_not_judge_the_file() {
+    // A generated report: a CSS block comment (" * Report styles" reads like a list line) and
+    // a long style block. Only the page's own lines count, and they are tags.
+    let mut css = String::from("/*\n * Report styles\n * Generated\n */\n");
+    for k in 0..60 {
+        css.push_str(&format!("td.c{k} {{ color: #{k:03}; padding: 2px; }}\n"));
+    }
+    let page = format!(
+        "<meta charset=\"utf-8\">\n<title>Report</title>\n<style>\n{css}</style>\n\
+         <script>\nconst rows = 3;\n- rows;\n</script>\n<pre>\n# not a heading\nplain lines\n</pre>\n\
+         <h1>Report</h1>\n<table><tr><td>1</td></tr></table>\n"
+    );
+    let (f, c, _) = html_of(page.as_bytes());
+    assert_eq!((f, c), (FormatId::Html, Confidence::Likely), "{page}");
+    // Both ways: the same lines outside a style block keep the file from being HTML.
+    let loose = format!("<meta charset=\"utf-8\">\n<title>Report</title>\n{css}</div>\n");
+    assert_ne!(html_of(loose.as_bytes()).0, FormatId::Html);
+}
