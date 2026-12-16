@@ -192,6 +192,9 @@ pub(super) enum OpenKind {
         href: String,
         title: Option<String>,
         rel: Vec<String>,
+        /// Its accessible name (`aria-label`, else `title`): the text it shows when nothing
+        /// in it shows anything; without one it shows its address.
+        name: Option<String>,
     },
     Sub,
     Sup,
@@ -276,6 +279,8 @@ pub(super) struct Open {
     parts: String,
     /// For an `abbr`: its full form was decided at an earlier part with text.
     decided: bool,
+    /// For a link: an earlier part (before a block split it) showed something.
+    showed: bool,
     /// For `time` and `data`: where the last part with text ended, a paragraph emitted by
     /// that container (its index and its emit count then).
     tail: Option<(usize, u32)>,
@@ -289,6 +294,7 @@ impl Open {
             suspended: false,
             parts: String::new(),
             decided: false,
+            showed: false,
             tail: None,
         }
     }
@@ -699,11 +705,23 @@ impl Walker<'_> {
             "s" | "strike" | "del" => OpenKind::Mark(Mark::Strike),
             "code" | "kbd" | "samp" => OpenKind::Mark(Mark::Code),
             "a" => match attr("href") {
-                Some(href) => OpenKind::Link {
-                    href: href.to_owned(),
-                    title: attr("title").map(collapse).filter(|t| !t.is_empty()),
-                    rel: rel_words(attr("rel")),
-                },
+                Some(href) => {
+                    let title = attr("title").map(collapse).filter(|t| !t.is_empty());
+                    // A link that shows nothing (an icon link drawn by its style sheet) shows
+                    // its accessible name, else its address: never nothing. Decided at its end
+                    // by what the walk saw in it, so the depth cap and block splits do not
+                    // change it.
+                    let name = attr("aria-label")
+                        .map(collapse)
+                        .filter(|t| !t.is_empty())
+                        .or_else(|| title.clone());
+                    OpenKind::Link {
+                        href: href.to_owned(),
+                        title,
+                        rel: rel_words(attr("rel")),
+                        name,
+                    }
+                }
                 None => return false,
             },
             "sub" => OpenKind::Sub,
@@ -990,12 +1008,40 @@ impl Walker<'_> {
             }
             return had_text;
         }
+        let showed_before = open.showed;
+        let mut showed_now = false;
         let kind = &open.kind;
         match kind {
-            OpenKind::Link { href, title, rel } => {
-                let content = self.frames[last].inl.items.split_off(start);
+            OpenKind::Link {
+                href,
+                title,
+                rel,
+                name,
+            } => {
+                let mut content = self.frames[last].inl.items.split_off(start);
+                let empty = !content.iter().any(|i| !matches!(i, HInline::Id(_)));
+                // A table value mark (a cell's `data` value, written or not when the table
+                // is built) shows nothing of the link's own.
+                showed_now = content
+                    .iter()
+                    .any(|i| !matches!(i, HInline::Id(_)) && !super::layout::is_mark(i));
+                // A link element that holds nothing to show gives its name at its end, when
+                // no part of it showed anything (a link split by a block, or one whose content
+                // the depth cap put beside it in the tree).
+                let mut named = false;
+                if !showed_now && !showed_before && end {
+                    let shown = name.clone().unwrap_or_else(|| collapse(href));
+                    // An empty address (`href=""`) gives no text: the link reads as before.
+                    if !shown.is_empty() {
+                        if name.is_none() {
+                            self.nameless_links = self.nameless_links.saturating_add(1);
+                        }
+                        content.push(plain(&shown));
+                        named = true;
+                    }
+                }
                 let inl = &mut self.frames[last].inl;
-                if content.iter().any(|i| !matches!(i, HInline::Id(_))) {
+                if !empty || named {
                     inl.push(HInline::Link {
                         href: href.clone(),
                         title: title.clone(),
@@ -1035,6 +1081,9 @@ impl Walker<'_> {
                 }
             }
             _ => {}
+        }
+        if showed_now {
+            open.showed = true;
         }
         had_text
     }

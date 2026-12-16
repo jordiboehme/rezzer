@@ -212,9 +212,20 @@ pub(crate) fn parse_cap(hit: &CapHit, l: &mut Losses) {
             ),
             LossReason::Limit,
         ),
-        "attr_bytes" | "formatting_attr_bytes" => l.info(
+        "attr_bytes" => l.info(
             MARKUP,
-            format!("attributes over {max} bytes (up to {value}) were dropped; the text is kept"),
+            format!(
+                "attributes over {max} bytes each (up to {value}) were dropped; the text is kept"
+            ),
+            LossReason::Limit,
+        ),
+        // A running total over all attributes of one formatting start tag.
+        "formatting_attr_bytes" => l.info(
+            MARKUP,
+            format!(
+                "attributes of formatting elements (a, b, i, em ...) past {max} bytes in total \
+                 on one element (up to {value}) were dropped; the text is kept"
+            ),
             LossReason::Limit,
         ),
         "xml_prefix_bytes" => l.info(
@@ -572,7 +583,18 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         slotted_left_out,
         slotted_pictures,
         lifted_left_out,
+        nameless_links,
     } = facts;
+    if *nameless_links > 0 {
+        l.info(
+            LINKS,
+            format!(
+                "{nameless_links} links have no text and no name (no aria-label or title); \
+                 their address is shown as their text"
+            ),
+            LossReason::Damaged,
+        );
+    }
     if *lifted_left_out > 0 {
         l.info(
             BODY,
@@ -783,6 +805,7 @@ mod tests {
             slotted_left_out: 1,
             slotted_pictures: 1,
             lifted_left_out: 1,
+            nameless_links: 1,
         }
     }
 
@@ -799,7 +822,7 @@ mod tests {
         let all = losses_of(&full);
         // `hidden` and `hidden_first` share one loss, as do the two landmark counts.
         // The three SVG counts are said by `svg` with the files' counts.
-        assert_eq!(all.len(), 17, "{all:#?}");
+        assert_eq!(all.len(), 18, "{all:#?}");
         let mut seen = std::collections::BTreeSet::new();
         for l in &all {
             assert!(seen.insert(l.what.clone()), "{l:?}");
@@ -827,6 +850,7 @@ mod tests {
         assert_eq!(one(|w| w.noframes_raw = 1), 1);
         assert_eq!(one(|w| w.slotted_left_out = 1), 1);
         assert_eq!(one(|w| w.lifted_left_out = 1), 1);
+        assert_eq!(one(|w| w.nameless_links = 1), 1);
         // Said with the light children it is a part of.
         assert_eq!(one(|w| w.slotted_pictures = 1), 0);
         assert_eq!(one(|w| w.stopped = true), 1);
@@ -871,6 +895,26 @@ mod tests {
             dropped: 0,
             skipped: 0,
         }
+    }
+
+    #[test]
+    fn each_attribute_byte_cap_names_its_own_limit() {
+        // One attribute over the cap, against the attributes of one formatting element (`a`,
+        // `b` ...) over the cap in total: the two read differently.
+        let what = |cap| {
+            let mut l = Losses::new("");
+            parse_cap(&hit(cap), &mut l);
+            l.into_parts().0.remove(0).what
+        };
+        assert_eq!(
+            what("attr_bytes"),
+            "attributes over 8 bytes each (up to 9) were dropped; the text is kept"
+        );
+        assert_eq!(
+            what("formatting_attr_bytes"),
+            "attributes of formatting elements (a, b, i, em ...) past 8 bytes in total on one \
+             element (up to 9) were dropped; the text is kept"
+        );
     }
 
     #[test]

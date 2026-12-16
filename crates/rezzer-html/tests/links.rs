@@ -679,3 +679,58 @@ fn a_hidden_target_says_hidden() {
     assert!(!body.losses.iter().any(|l| l.what.contains("a limit")));
     assert!(links(&body.blocks).is_empty());
 }
+
+#[test]
+fn a_link_without_content_shows_its_accessible_name() {
+    // An icon link: no content, so it shows its `aria-label`, else its `title`; the label
+    // wins over the title, and content wins over both. No loss: nothing is missing.
+    let body = read(
+        "<ul><li><a href=\"https://x.example/a\" aria-label=\"On A\"></a></li>\
+         <li><a href=\"https://x.example/b\" title=\"Feed B\"> </a></li>\
+         <li><a href=\"https://x.example/c\" aria-label=\"Label C\" title=\"Title C\"></a></li>\
+         <li><a href=\"https://x.example/d\" aria-label=\"Label D\">Text D</a></li></ul>",
+    );
+    assert_eq!(
+        links(&body.blocks),
+        [
+            link("On A", "https://x.example/a", false),
+            link("Feed B", "https://x.example/b", false),
+            link("Label C", "https://x.example/c", false),
+            link("Text D", "https://x.example/d", false),
+        ]
+    );
+    assert!(body.losses.is_empty(), "{:?}", body.losses);
+    let targets: Vec<&str> = body
+        .page
+        .link_list
+        .iter()
+        .map(|l| l.href.as_str())
+        .collect();
+    assert_eq!(targets.len(), 4, "{targets:?}");
+}
+
+#[test]
+fn a_link_without_content_or_name_shows_its_address_and_names_the_loss() {
+    // An empty `aria-label` is no name. The link is never an empty item: its address is its
+    // text, and one loss counts such links. An empty address gives no text to show.
+    let body = read(
+        "<ul><li><a href=\"https://x.example/a\"></a></li>\
+         <li><a href=\"https://x.example/b\" aria-label=\" \"></a></li>\
+         <li><a href=\"\"></a>T</li></ul>",
+    );
+    assert_eq!(
+        links(&body.blocks),
+        [
+            link("https://x.example/a", "https://x.example/a", false),
+            link("https://x.example/b", "https://x.example/b", false),
+        ]
+    );
+    let losses: Vec<String> = body.losses.iter().map(|l| l.what.clone()).collect();
+    assert_eq!(
+        losses,
+        [
+            "2 links have no text and no name (no aria-label or title); their address is shown \
+          as their text"
+        ]
+    );
+}

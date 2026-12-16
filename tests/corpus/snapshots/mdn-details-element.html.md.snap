@@ -4,7 +4,7 @@ source: crates/rezzer/tests/corpus.rs
 ---
 type: source
 title: "<details> HTML details disclosure element - HTML | MDN"
-description: "HTML, 425 paragraphs, \"<details> HTML details disclosure element - HTML | MDN\". 2 tables, 10 pictures that need vision, 7 parts not read."
+description: "HTML, 51 paragraphs, \"<details> HTML details disclosure element - HTML | MDN\". 2 tables, 10 pictures that need vision, 7 parts not read."
 resource: "<corpus>/html/mdn-details-element.html"
 tags: ["rezzer", "html"]
 generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
@@ -29,7 +29,7 @@ language: "en-US"
 
 | Part | Kind | Size | Role | Reads from |
 | --- | --- | --- | --- | --- |
-| Outside the main content | other | 425 paragraphs |  |  |
+| Outside the main content | other | 430 paragraphs |  |  |
 
 - Images: 11 (10 distinct)
 - Scripts: 7
@@ -810,11 +810,11 @@ Picture pic9 (image/svg+xml, MDN) is not extracted. :status[Needs vision]{yellow
 
 Your blueprint for a better internet.
 
--
--
--
--
--
+- [MDN on GitHub](https://github.com/mdn/)
+- [MDN on Bluesky](https://bsky.app/profile/developer.mozilla.org)
+- [MDN on X](https://x.com/mozdevnet)
+- [MDN on Mastodon](https://mastodon.social/@mdn)
+- [MDN blog RSS feed](/en-US/blog/rss.xml)
 
 * MDN:
   - [About](/en-US/about)

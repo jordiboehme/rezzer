@@ -26,5 +26,7 @@
   { "contains": "### Sidebar" },
   { "pointer": "/losses", "contains": "the page has 7 scripts" },
   { "pointer": "/losses", "contains": "4 frames are not loaded" },
-  { "pointer": "/losses", "contains": "\"why\":\"not_implemented\"" }
+  { "pointer": "/losses", "contains": "\"why\":\"not_implemented\"" },
+  { "contains": "[MDN on Bluesky](https://bsky.app/profile/developer.mozilla.org)" },
+  { "contains": "[MDN blog RSS feed](" }
 ]

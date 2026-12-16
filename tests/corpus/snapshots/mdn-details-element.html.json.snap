@@ -795,7 +795,7 @@ source: crates/rezzer/tests/corpus.rs
       "landmarks": [
         {
           "anchor": "chrome:outside",
-          "characters": 4908,
+          "characters": 4975,
           "kind": "outside",
           "moved": true,
           "section": "h:outside-the-main-content"
@@ -830,7 +830,7 @@ source: crates/rezzer/tests/corpus.rs
         },
         {
           "anchor": "chrome:4",
-          "characters": 488,
+          "characters": 555,
           "kind": "footer",
           "moved": true,
           "place": "After the main content",
@@ -900,25 +900,29 @@ source: crates/rezzer/tests/corpus.rs
           "target": "/en-US/docs/Web/HTML/Guides",
           "text": "See all…"
         },
-        "<436 more items>"
+        "<441 more items>"
       ],
       "link_stats": {
         "by_scheme": [
           [
             "https",
-            15
+            19
           ]
         ],
-        "external": 15,
-        "internal": 433,
+        "external": 19,
+        "internal": 434,
         "top_hosts": [
+          [
+            "github.com",
+            6
+          ],
           [
             "www.mozilla.org",
             6
           ],
           [
-            "github.com",
-            5
+            "bsky.app",
+            1
           ],
           [
             "hacks.mozilla.org",
@@ -929,11 +933,19 @@ source: crates/rezzer/tests/corpus.rs
             1
           ],
           [
+            "mastodon.social",
+            1
+          ],
+          [
             "scrimba.com",
             1
           ],
           [
             "support.mozilla.org",
+            1
+          ],
+          [
+            "x.com",
             1
           ]
         ]
@@ -1099,7 +1111,7 @@ source: crates/rezzer/tests/corpus.rs
         "id": "h:outside-the-main-content",
         "kind": "other",
         "name": "Outside the main content",
-        "size": "425 paragraphs"
+        "size": "430 paragraphs"
       }
     ]
   },

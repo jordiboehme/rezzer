@@ -2319,7 +2319,11 @@ fn hostile_html_pages_end_within_their_caps() {
     drop(id);
     assert_eq!(r.completeness(), Completeness::Complete);
     assert!(r.text.contains("Target.") && r.text.contains("to it"));
-    assert!(r.has_loss("attributes over 4096 bytes"), "{:?}", r.losses);
+    assert!(
+        r.has_loss("past 4096 bytes in total on one element"),
+        "{:?}",
+        r.losses
+    );
     assert!(r.json.len() < 64 * 1024, "{}", r.json.len());
 
     // 1,000,001 in-page links make two million nodes: the node cap stops the tree first.

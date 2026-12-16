@@ -86,12 +86,13 @@ const GOLDEN_PDF: [&str; 9] = [
 ];
 
 /// The HTML pages with golden files: a reference page with a disclosure widget, code
-/// examples and a sidebar inside its main region, a blog post in an article with a banner,
-/// breadcrumbs and a footer around it, and a book chapter (mdBook) with Rust code blocks,
-/// tables and a table of contents in a navigation region.
+/// examples and a sidebar inside its main region, a standards document (a PEP) with a field
+/// list of terms ending in colons, a site title and breadcrumbs before its main region and a
+/// sidebar and footer after it, and a book chapter (mdBook) with Rust code blocks, tables and
+/// a table of contents in a navigation region.
 const GOLDEN_HTML: [&str; 3] = [
     "mdn-details-element.html",
-    "w3c-blog-post.html",
+    "python-pep-758.html",
     "rust-book-chapter.html",
 ];
 

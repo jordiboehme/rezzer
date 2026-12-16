@@ -156,6 +156,46 @@ fn dl_is_a_list_of_term_definition_items() {
 }
 
 #[test]
+fn a_term_that_ends_in_a_colon_gets_no_second_one() {
+    // The text of the first paragraph of each item of the first list.
+    let firsts = |html: &str| -> Vec<String> {
+        let Some(HBlock::List { items, .. }) = blocks(html).into_iter().next() else {
+            panic!("no list");
+        };
+        items
+            .iter()
+            .map(|item| match &item[0] {
+                HBlock::Paragraph { inlines, .. } => inlines
+                    .iter()
+                    .map(|i| match i {
+                        HInline::Text { text, .. } => text.as_str(),
+                        _ => "",
+                    })
+                    .collect(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    // "By:" stays "By: Ann", not "By:: Ann"; a full-width colon counts too, and so does a
+    // colon in a marked run with white space after it. A term without a colon gets one.
+    assert_eq!(
+        firsts(
+            "<dl><dt>By:</dt><dd>Ann</dd><dt>Date\u{ff1a}</dt><dd>today</dd>\
+             <dt><b>Tags: </b></dt><dd>x</dd><dt>Plain</dt><dd>y</dd></dl>"
+        ),
+        ["By: Ann", "Date\u{ff1a} today", "Tags: x", "Plain: y"]
+    );
+    // Before a block definition the term keeps its own colon and gets none added.
+    assert_eq!(
+        firsts(
+            "<dl><dt>Parts:</dt><dd><ul><li>a</li></ul></dd>\
+             <dt>Rest</dt><dd><ul><li>b</li></ul></dd></dl>"
+        ),
+        ["Parts:", "Rest:"]
+    );
+}
+
+#[test]
 fn a_term_without_definition_is_an_item() {
     assert_eq!(
         blocks("<dl><dt>Term</dt></dl>"),

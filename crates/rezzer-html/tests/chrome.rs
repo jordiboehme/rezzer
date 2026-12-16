@@ -1077,3 +1077,68 @@ fn a_limit_stop_with_an_empty_main_gives_no_inside_loss() {
         assert_eq!(what(&w), what(&o), "{max}");
     }
 }
+
+/// The headings of the blocks in order, as `h<level> <text>`, at any depth.
+fn heading_levels(body: &Body) -> Vec<String> {
+    outline(&body.blocks)
+        .into_iter()
+        .map(|l| l.trim_start().to_string())
+        .filter(|l| l.starts_with('h') && l.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
+        .collect()
+}
+
+#[test]
+fn headings_in_moved_chrome_nest_below_their_section() {
+    // A site title (h1) in the banner would stand at the level of the chrome sections and
+    // take the sections after it. Each moved section's headings shift down together so the
+    // shallowest is level 4, below the section titles whatever offset the renderer uses;
+    // their order is kept. The main content keeps its levels as written.
+    let page = "<body><header><h1>Site</h1><h2>Menu</h2><p>x</p></header>\
+        <main><h2>Topic</h2><p>Body</p><h3>Detail</h3><p>More</p></main>\
+        <footer><h3>Links</h3><h5>Small</h5><p>y</p></footer>\
+        <aside><h5>Deep</h5><p>z</p></aside></body>";
+    assert_eq!(
+        heading_levels(&read(page)),
+        [
+            "h2 Topic",
+            "h3 Detail",
+            "h4 Site",
+            "h5 Menu",
+            "h4 Links",
+            "h6 Small",
+            // Already below the sections: kept as written.
+            "h5 Deep",
+        ]
+    );
+    // A level 1 heading inside the main content (not its first block, which the renderer
+    // may take as the title) gives an offset of one: level 3 already renders below them.
+    let page = "<body><header><h2>Site</h2><p>x</p></header>\
+        <main><p>Intro</p><h1>Topic</h1><p>Body</p></main></body>";
+    assert_eq!(heading_levels(&read(page)), ["h1 Topic", "h3 Site"]);
+    // Nothing moves without a main region: the chrome keeps its levels.
+    let page = "<body><header><h1>Site</h1><p>x</p></header><h2>Topic</h2><p>Body</p></body>";
+    assert_eq!(heading_levels(&read(page)), ["h1 Site", "h2 Topic"]);
+}
+
+#[test]
+fn a_chrome_heading_does_not_take_the_sections_after_it_in_markdown() {
+    // The rendered outline: every heading of the banner lies below its section's title, and
+    // the footer section stays a sibling of the banner section.
+    let page = "<!DOCTYPE html><html><head><title>T</title></head><body>\
+        <header><h1>Site</h1><p>x</p></header>\
+        <main><h2>Topic</h2><p>Body</p></main><footer><p>y</p></footer></body></html>";
+    let md = rezzer_render::render(
+        &doc(read(page).blocks),
+        rezzer_model::Completeness::Complete,
+        &split_opts(),
+    );
+    let heads: Vec<&str> = md.lines().filter(|l| l.starts_with('#')).collect();
+    let at = |s: &str| heads.iter().position(|h| h.ends_with(s)).unwrap();
+    let level = |s: &str| heads[at(s)].chars().take_while(|c| *c == '#').count();
+    assert!(level("Site") > level("Banner"), "{heads:#?}");
+    assert_eq!(level("Footer"), level("Banner"), "{heads:#?}");
+    assert!(
+        level("Banner") > level("Outside the main content"),
+        "{heads:#?}"
+    );
+}

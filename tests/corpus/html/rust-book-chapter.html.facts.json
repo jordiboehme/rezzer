@@ -13,10 +13,10 @@
   { "pointer": "/facets/page/landmarks/5/label", "equals": "Page navigation" },
   { "pointer": "/facets/page/landmarks/6/label", "equals": "Page navigation" },
   { "pointer": "/facets/page/landmarks/6/place", "equals": "After the main content" },
-  { "contains": "### [Data Types](#data-types)" },
-  { "contains": "#### [Scalar Types](#scalar-types)" },
-  { "contains": "##### [Invalid Array Element Access](#invalid-array-element-access)" },
-  { "contains": "###### [Integer Overflow](#integer-overflow)" },
+  { "contains": "## [Data Types](#data-types)" },
+  { "contains": "### [Scalar Types](#scalar-types)" },
+  { "contains": "#### [Invalid Array Element Access](#invalid-array-element-access)" },
+  { "contains": "##### [Integer Overflow](#integer-overflow)" },
   { "contains": "```rust\n#![allow(unused)]\nfn main() {\nlet guess: u32 = \"42\".parse().expect(\"Not a number!\");\n}\n```" },
   { "contains": "```console\n$ cargo build\n" },
   { "contains": "| Length | Signed | Unsigned |" },
@@ -25,5 +25,8 @@
   { "contains": "### Keyboard shortcuts" },
   { "contains": "### Navigation: Table of contents" },
   { "pointer": "/losses", "contains": "the page has 14 scripts" },
-  { "pointer": "/losses", "contains": "1 frames are not loaded" }
+  { "pointer": "/losses", "contains": "1 frames are not loaded" },
+  { "pointer": "/facets/page/landmarks/2/moved", "equals": true },
+  { "contains": "#### The Rust Programming Language" },
+  { "pointer": "/losses", "contains": "\"why\":\"not_implemented\"" }
 ]

@@ -1066,8 +1066,8 @@ NOTICE of the Mustang project (section 4(d) of the license), source: https://raw
 
 ## HTML corpus (`html/`)
 
-The HTML pages were fetched on 2026-12-14 from the addresses in `MANIFEST.md` and are stored
-byte for byte unchanged. Only the page itself was fetched, none of the files it points to.
+The HTML pages were fetched on the dates and from the addresses in `MANIFEST.md` and are
+stored byte for byte unchanged. Only the page itself was fetched, none of the files it points to.
 
 ### MDN Web Docs (CC BY-SA 2.5): `html/mdn-details-element.html`
 
@@ -1081,16 +1081,40 @@ contributors." The code samples on MDN are public domain (CC0). The file is not 
 share-alike term applies to this file and to adaptations of it, not to Rezzer code that only
 reads it.
 
-### W3C Document License: `html/w3c-blog-post.html`
+### Python Enhancement Proposals (public domain or CC0-1.0): `html/python-pep-758.html`
 
-"Crafting WCAG 3 for more accessible user experiences", W3C blog, 25 September 2026,
-https://www.w3.org/blog/2026/crafting-wcag-3-for-more-accessible-user-experiences/ .
-Copyright (c) 2026 World Wide Web Consortium, https://www.w3.org/ . Used under the W3C Document
-License, https://www.w3.org/copyright/document-license-2023/ , which the page links as its
-"permissive license" (rel=license). The license allows copying and distributing the document in
-any medium for any purpose, with a link to the original, its copyright notice and its status (a
-blog post has none). It grants no right to make modifications, so the file is kept unchanged;
-its own footer carries the copyright notice and the license link.
+"PEP 758: Allow except and except* expressions without parentheses", by Pablo Galindo Salgado
+and Brett Cannon, https://peps.python.org/pep-0758/ , source
+https://github.com/python/peps/blob/main/peps/pep-0758.rst . The PEP says of itself: "This
+document is placed in the public domain or under the CC0-1.0-Universal license, whichever is
+more permissive." The page template is the PEP theme of the python/peps repository
+(`pep_sphinx_extensions`), whose LICENCE.rst says: "Unless otherwise stated, the files in this
+directory are placed in the public domain or under the CC0-1.0-Universal license, whichever is
+more permissive." The inline icon sprite of the page is marked in the theme as "Adapted from
+Just the Docs" and Furo; both are under the MIT license, with these notices:
+
+    Copyright (c) 2016 Patrick Marsceill (Just the Docs,
+    https://github.com/just-the-docs/just-the-docs)
+
+    Copyright (c) 2020 Pradyun Gedam (Furo, https://github.com/pradyunsg/furo)
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
 
 ### The Rust Programming Language (MIT OR Apache-2.0): `html/rust-book-chapter.html`
 

@@ -201,6 +201,9 @@ pub struct WalkFacts {
     /// and style code that can load other files or run code, left out of the serialised
     /// inline SVG pictures.
     pub svg_scripts: u32,
+    /// Link elements that hold nothing to show and have no accessible name (`aria-label`,
+    /// `title`): each shows its address as its text.
+    pub nameless_links: u32,
     /// References inside inline SVG pictures left out of their bytes: `use` of a shape
     /// outside the picture, and `data:` references.
     pub svg_refs_out: u32,
@@ -834,6 +837,8 @@ struct Walker<'a> {
     max_svg_bytes: usize,
     /// [`WalkFacts::svg_scripts`], [`WalkFacts::svg_refs_out`], [`WalkFacts::foreign_parts`].
     svg_scripts: u32,
+    /// [`WalkFacts::nameless_links`].
+    nameless_links: u32,
     svg_refs_out: u32,
     foreign_parts: u32,
     /// [`WalkFacts::svg_left_out`], [`WalkFacts::math_links`],
@@ -1000,6 +1005,7 @@ pub fn walk(
         svg_bytes: 0,
         max_svg_bytes: caps.max_svg_bytes,
         svg_scripts: 0,
+        nameless_links: 0,
         svg_refs_out: 0,
         foreign_parts: 0,
         svg_left_out: 0,
@@ -1271,6 +1277,7 @@ pub fn walk(
             not_read: w.not_read,
             foreign_parts: w.foreign_parts,
             svg_scripts: w.svg_scripts,
+            nameless_links: w.nameless_links,
             svg_refs_out: w.svg_refs_out,
             svg_left_out: w.svg_left_out,
             math_links: w.math_links,
@@ -2781,7 +2788,8 @@ fn id_paragraph(id: String) -> HBlock {
     }
 }
 
-/// One item of a `dl`: "term: definition", the later definitions as further blocks.
+/// One item of a `dl`: "term: definition", the later definitions as further blocks. A term that
+/// ends in a colon of its own keeps it and gets none added.
 fn dl_item(g: Group) -> Option<Vec<HBlock>> {
     let mut term: Vec<HInline> = Vec::new();
     for (i, t) in g.terms.into_iter().enumerate() {
@@ -2796,16 +2804,22 @@ fn dl_item(g: Group) -> Option<Vec<HBlock>> {
     if term.is_empty() {
         return (!blocks.is_empty()).then_some(blocks);
     }
+    // A term that already ends in a colon ("By:") gets no second one.
+    let colon = inline::text_of(&term)
+        .trim_end()
+        .ends_with([':', '\u{ff1a}']);
     match blocks.first_mut() {
         Some(HBlock::Paragraph { inlines, .. }) => {
-            append(&mut term, plain(": "));
+            append(&mut term, plain(if colon { " " } else { ": " }));
             for inl in std::mem::take(inlines) {
                 append(&mut term, inl);
             }
             *inlines = term;
         }
         Some(_) => {
-            append(&mut term, plain(":"));
+            if !colon {
+                append(&mut term, plain(":"));
+            }
             blocks.insert(
                 0,
                 HBlock::Paragraph {

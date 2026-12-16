@@ -405,3 +405,52 @@ fn a_title_outside_head_is_no_title() {
         Some("first heading")
     );
 }
+
+/// The `description` line of the frontmatter of a read.
+fn description(html: &str) -> String {
+    let out = pipeline().run_bytes(
+        "page.html",
+        html.as_bytes().to_vec(),
+        None,
+        &Request::default(),
+    );
+    let md = out.markdown_pages.concat();
+    md.lines()
+        .find_map(|l| l.strip_prefix("description: "))
+        .expect("a description")
+        .to_string()
+}
+
+#[test]
+fn the_description_counts_the_main_content_not_the_moved_chrome() {
+    // The chrome is the only part of the overview, and it has more paragraphs than the main
+    // content: the size counts the main content's two paragraphs.
+    let chrome: String = (0..9).map(|i| format!("<p>Menu {i}</p>")).collect();
+    let page = format!(
+        "<!DOCTYPE html><html><head><title>T</title></head><body><nav>{chrome}</nav>\
+         <main><h1>Topic</h1><p>One</p><p>Two</p></main></body></html>"
+    );
+    let d = description(&page);
+    assert!(d.starts_with("\"HTML, 2 paragraphs, "), "{d}");
+    // Without a main region the chrome is wrapped where it stands and nothing moves: the one
+    // part's size is used as before.
+    let page = format!(
+        "<!DOCTYPE html><html><head><title>T</title></head><body><nav>{chrome}</nav></body></html>"
+    );
+    let d = description(&page);
+    assert!(d.starts_with("\"HTML, 9 paragraphs, "), "{d}");
+}
+
+#[test]
+fn the_description_says_when_no_main_content_is_left() {
+    // A main region that shows only a table: no paragraph of its own, so the chrome's are
+    // not counted in its place.
+    let page = "<!DOCTYPE html><html><head><title>T</title></head><body>\
+        <nav><p>Menu 1</p><p>Menu 2</p></nav><main><table><tr><th>K</th></tr>\
+        <tr><td>1</td></tr></table></main></body></html>";
+    let d = description(page);
+    assert!(
+        d.starts_with("\"HTML, no paragraphs in the main content, "),
+        "{d}"
+    );
+}

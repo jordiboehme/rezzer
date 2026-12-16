@@ -16,10 +16,12 @@
 //!   go, in page order, into one trailing `Section { title: "Outside the main content" }`: each
 //!   chrome region as `Section { title: "<Words>: <label>" }`, each run of other content as
 //!   `Section { title: "Other content outside the main region" }`, each opening with a `place`
-//!   paragraph ("Before the main content" or "After the main content"). A run of other content
-//!   that holds only id marks and rules (`<a name="top"></a>`, an `hr`) shows nothing to move:
-//!   it stays where it is, before or after the main content, so a link to it does not land in
-//!   the chrome
+//!   paragraph ("Before the main content" or "After the main content"). The headings of a
+//!   moved section shift down together so they nest below its title (a site title `h1` in the
+//!   banner would otherwise take the sections after it); the main content keeps its levels.
+//!   A run of other content that holds only id marks and rules (`<a name="top"></a>`, an
+//!   `hr`) shows nothing to move: it stays where it is, before or after the main content, so a
+//!   link to it does not land in the chrome
 //! - No main region: nothing moves; each top-level chrome region is wrapped where it stands
 //! - Several main regions, a main region read in place, or the one main region inside other
 //!   content (a quote, a list, a box, another region): nothing moves, the chrome is wrapped where
@@ -302,6 +304,10 @@ fn move_chrome(blocks: &mut Vec<Block>, at: usize, found: &[Found]) -> Vec<Landm
         &mut numbered,
     );
     blocks.append(&mut kept_after);
+    let target = chrome_heading_level(blocks);
+    for section in &mut moved {
+        nest_headings(section, target);
+    }
     if !moved.is_empty() {
         let total = marks
             .iter()
@@ -328,6 +334,67 @@ fn move_chrome(blocks: &mut Vec<Block>, at: usize, found: &[Found]) -> Vec<Landm
         });
     }
     marks
+}
+
+/// The level the shallowest heading of a moved section gets, so it renders below the
+/// section's title. The renderer writes the top sections at level 2, the moved sections at 3,
+/// and a heading at its level plus one when the body's shallowest heading is level 1, else at
+/// its level (a leading level 1 heading may be the title line and is not counted). So level 3
+/// is enough when the main content has a counted level 1 heading, else 4. Main content is
+/// never shifted (spec 8.2, levels as written).
+fn chrome_heading_level(main: &[Block]) -> u8 {
+    let counted = match main.first() {
+        Some(Block::Heading { level: 1, .. }) => &main[1..],
+        _ => main,
+    };
+    let mut stack: Vec<&Block> = counted.iter().collect();
+    while let Some(b) = stack.pop() {
+        work::add(1);
+        match b {
+            Block::Heading { level: 1, .. } => return 3,
+            Block::Section { blocks, .. }
+            | Block::Quote { blocks, .. }
+            | Block::Callout { blocks, .. } => stack.extend(blocks),
+            Block::List { items, .. } => stack.extend(items.iter().flatten()),
+            _ => {}
+        }
+    }
+    4
+}
+
+/// Shifts the headings inside a moved section down together so the shallowest is at
+/// `target` (at most level 6; deeper ones stop at 6), keeping their order. A section whose
+/// headings already lie at `target` or deeper keeps them as written.
+fn nest_headings(section: &mut Block, target: u8) {
+    let mut min: Option<u8> = None;
+    let mut stack: Vec<&Block> = vec![section];
+    while let Some(b) = stack.pop() {
+        work::add(1);
+        match b {
+            Block::Heading { level, .. } => min = Some(min.map_or(*level, |m| m.min(*level))),
+            Block::Section { blocks, .. }
+            | Block::Quote { blocks, .. }
+            | Block::Callout { blocks, .. } => stack.extend(blocks),
+            Block::List { items, .. } => stack.extend(items.iter().flatten()),
+            _ => {}
+        }
+    }
+    let Some(min) = min.filter(|m| *m < target) else {
+        return;
+    };
+    let shift = target - min;
+    let mut stack: Vec<&mut Block> = vec![section];
+    while let Some(b) = stack.pop() {
+        work::add(1);
+        match b {
+            Block::Heading { level, .. } => *level = level.saturating_add(shift).min(6),
+            Block::Section { blocks, .. }
+            | Block::Quote { blocks, .. }
+            | Block::Callout { blocks, .. } => stack.extend(blocks.iter_mut()),
+            Block::List { items, .. } => stack.extend(items.iter_mut().flatten()),
+            _ => {}
+        }
+    }
 }
 
 fn place_words(before: bool) -> &'static str {

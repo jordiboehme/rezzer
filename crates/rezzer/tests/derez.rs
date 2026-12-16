@@ -38,7 +38,7 @@ const SAMPLES: [(&str, &str); 10] = [
     ("xlsb", "office/testEXCEL_various.xlsb"),
     ("ods", "office/merged.ods"),
     ("pdf", "pdf/pdfjs-structure-simple.pdf"),
-    ("html", "html/w3c-blog-post.html"),
+    ("html", "html/python-pep-758.html"),
 ];
 
 /// The formats of `rezzer formats`, with HOME and the config dir in a temp dir.

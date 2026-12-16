@@ -127,12 +127,12 @@ The PDF files are downloaded unchanged from the pinned commit of their source (t
 
 ## HTML pages (`html/`)
 
-The HTML pages were fetched with curl on 2026-12-14 from the address in the row and are stored byte for byte unchanged. Their content at these addresses changes over time, so the stored bytes are pinned by the SHA-256 and the fetch date only. Scripts, style sheets, pictures and frames the pages point to were not fetched. Attributions and license notices are in `LICENSES.md`.
+The HTML pages were fetched with curl on the date in the row from the address in the row and are stored byte for byte unchanged. Their content at these addresses changes over time, so the stored bytes are pinned by the SHA-256 and the fetch date only. Scripts, style sheets, pictures and frames the pages point to were not fetched. Attributions and license notices are in `LICENSES.md`.
 
 | File | Source | License | SHA-256 |
 |---|---|---|---|
 | html/mdn-details-element.html | https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details (fetched 2026-12-14; built from mdn/content commit 7484d45816002fbf082a59c5d95c38a1eb2b2e4b, page last modified 2026-11-12) | CC-BY-SA-2.5 or later (prose, Mozilla Contributors); code samples CC0-1.0 | e988e9856eb8e0c8e2fc47e13126bf532b4ddc79d75c3167a63b9c7b38052e9f |
-| html/w3c-blog-post.html | https://www.w3.org/blog/2026/crafting-wcag-3-for-more-accessible-user-experiences/ (fetched 2026-12-14; published 2026-09-25) | W3C Document License (2023 version), unchanged copy | e013692e99e8b4d6afdcefc4dee8c1d3a54efc4205abc6d9b6cb78bc32ed8064 |
+| html/python-pep-758.html | https://peps.python.org/pep-0758/ (fetched 2026-12-16; source https://github.com/python/peps/blob/main/peps/pep-0758.rst, last modified as the page footer says) | Public domain or CC0-1.0 (PEP text and the PEP page theme of python/peps); icon sprite adapted from Just the Docs and Furo, MIT | 79b2ce31c5db90ab13bf84c3461cba0e6a0d439f1ade0536705208b2802c06e0 |
 | html/rust-book-chapter.html | https://doc.rust-lang.org/book/ch03-02-data-types.html (fetched 2026-12-14; the book of the stable Rust release of that day, the page changes with each release) | MIT OR Apache-2.0 (The Rust Programming Language); mdBook page template and scripts MPL-2.0; Font Awesome icons CC-BY-4.0 | 0fbe2bf88d8cf03446ddbcf956097b0e41c34def9e3c990b960b254438da22ea |
 
 ## Vision test pages (`vision/`)
