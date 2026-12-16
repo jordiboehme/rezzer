@@ -1106,8 +1106,10 @@ fn forwards_past_the_depth_limit_are_a_loss() {
             .losses
             .iter()
             .any(|l| l.severity == rezzer_model::Severity::Warning
+                && l.why == rezzer_model::LossReason::Limit
                 && l.what
-                    .contains("1 part it holds is not read as a document of its own")),
+                    .contains("1 part it holds is not read as a document of its own")
+                && l.what.contains("read as an attachment")),
         "{:#?}",
         deep_doc.losses
     );

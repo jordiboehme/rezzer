@@ -1714,6 +1714,37 @@ async fn rez_eml_as_file_says_to_use_path() {
     assert!(!text(&plain).contains("give it as path"));
 }
 
+/// RFC 2046's example sent as data with output_dir: its forwarded mail is not written, so the
+/// file links no part (no `[[mail/`, no `[[attachment/`, no `link:`), and a loss counts it.
+/// (Without a reader for parts the plain read derives only the forward.)
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_mail_as_file_links_no_unwritten_forward() {
+    let client = connect_mail().await;
+    let out = tempfile::tempdir().unwrap();
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/mail/eml-rfc2046-multipart-example.eml");
+    let data = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        std::fs::read(corpus).unwrap(),
+    );
+    let file = format!("data:message/rfc822;name=example.eml;base64,{data}");
+    let result = call(
+        &client,
+        "rez",
+        json!({ "file": file, "output_dir": out.path() }),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    let md = std::fs::read_to_string(out.path().join("example.eml.md")).unwrap();
+    for absent in ["[[mail/", "[[attachment/", "link: "] {
+        assert!(!md.contains(absent), "{absent} in {md}");
+    }
+    assert!(
+        md.contains("1 part it holds is not read as a document of its own"),
+        "{md}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rez_eml_takes_account_addresses() {
     let client = connect_mail().await;

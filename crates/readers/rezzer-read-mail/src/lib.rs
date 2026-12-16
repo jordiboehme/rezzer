@@ -274,6 +274,10 @@ impl Reader for MailReader {
     }
 }
 
+/// Why [`unlink_unwritten_parts`] gives its loss: the end of the loss text, after the count of
+/// parts, so a caller that knows a more exact reason can find the loss and say it.
+pub const UNWRITTEN_PARTS: &str = "this read of the mail writes no documents for its parts";
+
 /// The relation of a link to a part of a mail: an attachment or a forwarded mail.
 const HAS_ATTACHMENT: &str = "has_attachment";
 
@@ -301,7 +305,7 @@ pub fn unlink_unwritten_parts(outcome: &mut ReadOutcome) {
     };
     document.losses.push(Loss {
         location: "document".to_string(),
-        what: format!("{parts}: this read of the mail writes no documents for its parts"),
+        what: format!("{parts}: {UNWRITTEN_PARTS}"),
         why: LossReason::Unsupported,
         severity: Severity::Warning,
     });

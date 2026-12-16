@@ -563,8 +563,18 @@ fn derived_read(
         } else {
             // A mail read as an attachment (past the depth limit) links none of its parts:
             // the registry's mail reader writes no documents for them
-            // (`rezzer_read_mail::unlink_unwritten_parts`).
-            p.read_registered(src, opts, budget)
+            // (`rezzer_read_mail::unlink_unwritten_parts`). Here the depth limit is why.
+            let mut outcome = p.read_registered(src, opts, budget);
+            for loss in &mut outcome.document.losses {
+                if let Some(parts) = loss.what.strip_suffix(rezzer_read_mail::UNWRITTEN_PARTS) {
+                    loss.what = format!(
+                        "{parts}this file is read as an attachment, which writes no documents \
+                         for its parts"
+                    );
+                    loss.why = LossReason::Limit;
+                }
+            }
+            outcome
         };
         embedded_files(p, &mut outcome, d.depth, &d.chain, budget, &mut parts);
         let document = &mut outcome.document;
