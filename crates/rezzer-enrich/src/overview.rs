@@ -436,7 +436,15 @@ fn facts(doc: &Document) -> Vec<(String, String)> {
     count("Pages", doc.body.iter().filter(|b| is_page(b)).count());
     if !workbook {
         count("Formulas", doc.facets.formulas.len());
-        count("Graphs", doc.facets.graphs.len());
+        // A page's entities graph is counted in its Entities fact.
+        count(
+            "Graphs",
+            doc.facets
+                .graphs
+                .iter()
+                .filter(|g| page.is_none() || g.id != "entities")
+                .count(),
+        );
     }
     if page.is_none() {
         count(

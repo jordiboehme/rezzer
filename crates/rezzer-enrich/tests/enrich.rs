@@ -1744,3 +1744,42 @@ fn overview_page_facts_work_grows_linearly() {
         assert!(big >= small * 3, "{small} then {big}");
     }
 }
+
+/// When the chrome moved but the facet names no main landmark, the main content is still the
+/// main region (never "nothing moved" beside a list of moved regions), without a character
+/// count.
+#[test]
+fn overview_main_content_agrees_with_what_moved() {
+    let mut d = html_doc();
+    d.facets
+        .page
+        .as_mut()
+        .unwrap()
+        .landmarks
+        .retain(|l| l.kind != "main");
+    enrich(&mut d, &only(&["language"]));
+    let facts = facts_of(&d);
+    assert_eq!(
+        fact(&facts, "Main content"),
+        Some("the main region (2 paragraphs)")
+    );
+    assert!(fact(&facts, "Moved after it").is_some());
+}
+
+/// A page's entities graph is counted in its Entities fact, not again as a graph.
+#[test]
+fn overview_page_counts_no_entities_graph() {
+    let mut d = html_doc();
+    d.facets.graphs.push(Graph {
+        id: "entities".into(),
+        kind: "entity".into(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+    });
+    enrich(&mut d, &only(&["language"]));
+    assert_eq!(fact(&facts_of(&d), "Graphs"), None);
+    // Without the page facet it is a graph like any other.
+    d.facets.page = None;
+    enrich(&mut d, &only(&["language"]));
+    assert_eq!(fact(&facts_of(&d), "Graphs"), Some("1"));
+}

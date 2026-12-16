@@ -164,7 +164,10 @@ fn main_content(doc: &Document, page: &Page, chrome: Option<&str>) -> String {
             "the main region ({}, {paras})",
             counted(m.characters, "character", "characters")
         ),
-        _ => format!("the whole page, nothing moved ({paras})"),
+        // The chrome moved, but the facet holds no main landmark: still the main region, its
+        // size in characters unknown.
+        (Some(_), None) => format!("the main region ({paras})"),
+        (None, _) => format!("the whole page, nothing moved ({paras})"),
     }
 }
 
