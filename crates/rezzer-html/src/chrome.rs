@@ -339,12 +339,16 @@ fn move_chrome(blocks: &mut Vec<Block>, at: usize, found: &[Found]) -> Vec<Landm
 /// The level the shallowest heading of a moved section gets, so it renders below the
 /// section's title. The renderer writes the top sections at level 2, the moved sections at 3,
 /// and a heading at its level plus one when the body's shallowest heading is level 1, else at
-/// its level (a leading level 1 heading may be the title line and is not counted). So level 3
-/// is enough when the main content has a counted level 1 heading, else 4. Main content is
-/// never shifted (spec 8.2, levels as written).
+/// its level (a leading level 1 heading, after paragraphs of anchor marks only, may be the
+/// title line and is not counted). So level 3 is enough when the main content has a counted
+/// level 1 heading, else 4. Main content is never shifted (spec 8.2, levels as written).
 fn chrome_heading_level(main: &[Block]) -> u8 {
-    let counted = match main.first() {
-        Some(Block::Heading { level: 1, .. }) => &main[1..],
+    let lead = main
+        .iter()
+        .position(|b| !b.marks_only())
+        .unwrap_or(main.len());
+    let counted = match main.get(lead) {
+        Some(Block::Heading { level: 1, .. }) => &main[lead + 1..],
         _ => main,
     };
     let mut stack: Vec<&Block> = counted.iter().collect();
@@ -681,4 +685,33 @@ pub(crate) fn first_heading(blocks: &[Block]) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use rezzer_model::{Anchor, Block, Inline};
+
+    use super::chrome_heading_level;
+
+    fn h(level: u8) -> Block {
+        Block::Heading {
+            level,
+            inlines: vec![Inline::plain("T")],
+            anchor: None,
+        }
+    }
+
+    #[test]
+    fn a_leading_title_heading_after_marks_is_not_counted() {
+        let marks = Block::paragraph(vec![Inline::AnchorMark {
+            anchor: Anchor("id:top".into()),
+        }]);
+        // The leading level 1 heading is the title line: the moved headings go to level 4.
+        assert_eq!(chrome_heading_level(&[h(1), h(2)]), 4);
+        assert_eq!(chrome_heading_level(&[marks.clone(), h(1), h(2)]), 4);
+        // Text before it: the heading is counted, level 3 is enough.
+        let text = Block::paragraph(vec![Inline::plain("x")]);
+        assert_eq!(chrome_heading_level(&[text, h(1), h(2)]), 3);
+        assert_eq!(chrome_heading_level(&[marks, h(1), h(1)]), 3);
+    }
 }

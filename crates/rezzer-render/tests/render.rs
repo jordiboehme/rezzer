@@ -1140,6 +1140,30 @@ fn headings_shift_below_the_title() {
 }
 
 #[test]
+fn a_title_heading_after_marks_only_is_the_title_line() {
+    // A paragraph of anchor marks shows nothing: the level 1 heading after it still leads the
+    // text, so it is the title line and is not written twice.
+    let heading = |level, text: &str| Block::Heading {
+        level,
+        inlines: vec![txt(text)],
+        anchor: None,
+    };
+    let marks = Block::paragraph(vec![Inline::AnchorMark {
+        anchor: Anchor("id:top".into()),
+    }]);
+    let mut d = doc();
+    d.properties.title = Some("Report".into());
+    d.body = vec![marks.clone(), heading(1, "Report"), heading(2, "A")];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert_eq!(md.matches("# Report\n").count(), 1, "{md}");
+    assert!(!md.contains("## Report") && md.contains("\n## A\n"), "{md}");
+    // Both ways: a paragraph with text before the heading keeps it in the text.
+    d.body = vec![para("Intro"), heading(1, "Report"), heading(2, "A")];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(md.contains("Intro\n\n## Report\n\n### A\n"), "{md}");
+}
+
+#[test]
 fn deep_nesting_is_cut_visibly() {
     let mut block = para("core");
     for _ in 0..1000 {
