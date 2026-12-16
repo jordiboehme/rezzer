@@ -10,7 +10,7 @@
 
 #![cfg(feature = "mail")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -5807,4 +5807,161 @@ fn a_stop_with_the_holder_in_a_carried_archive_resumes_to_a_fresh_run() {
         },
         &[Box::new(a_drops_its_attachment)],
     );
+}
+
+// Final wave B fix round 1: a fault in the run's own spill is a run fault.
+
+/// A fault in the spill files of run 1 (their bytes changed, or they are gone) at the first
+/// derived read: the part is never written as a stub, the mail's line is not committed, and
+/// run 2 (without the fault) equals a fresh run, then a stable run and all gone follow. The
+/// mail holds an attachment and a forward, so both kinds of part meet the fault.
+#[test]
+fn a_spill_fault_is_a_run_fault_and_the_next_run_equals_fresh() {
+    let mut fails = Vec::new();
+    for gone in [false, true] {
+        for (workers, swap) in [(1, false), (4, true)] {
+            let tag = format!("gone {gone} w{workers} swap {swap}");
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            let inner = fw_mail("spill-in@example.org", "sib", "Inner.", &[], &[]);
+            let m = fw_mail(
+                "spill@example.org",
+                "sb",
+                "Spill.",
+                &[("notes.txt", "Spill notes.")],
+                &[&inner],
+            );
+            sw_put(&src, swap, "Box/a.eml", m.as_bytes());
+            let mut o = opts(&src, &out, workers);
+            let spills = out.join("src/.rezzer/tmp/derived");
+            let met = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            {
+                let met = met.clone();
+                o.hooks.events = Some(Arc::new(move |w: &str| {
+                    if !w.starts_with("derived ") {
+                        return;
+                    }
+                    for e in std::fs::read_dir(&spills).into_iter().flatten() {
+                        let path = e.unwrap().path();
+                        if gone {
+                            let _ = std::fs::remove_file(&path);
+                        } else {
+                            std::fs::write(&path, b"Other bytes.").unwrap();
+                        }
+                        met.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }));
+            }
+            let r = convert(&mail_pipeline(), &o).unwrap();
+            if !met.load(std::sync::atomic::Ordering::SeqCst) {
+                fails.push(format!("{tag}: no spill was met"));
+                continue;
+            }
+            if r.status == RunStatus::Done {
+                fails.push(format!("{tag}: run 1 ended done: {r:?}"));
+            }
+            let stubs: Vec<String> = files_under(&out)
+                .into_iter()
+                .filter(|p| p.extension().is_some_and(|x| x == "md"))
+                .filter(|p| {
+                    std::fs::read_to_string(p).is_ok_and(|t| t.contains("since its mail was read"))
+                })
+                .map(|p| p.display().to_string())
+                .collect();
+            if !stubs.is_empty() {
+                fails.push(format!("{tag}: run 1 wrote stubs {stubs:?}"));
+            }
+            let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            if r.status != RunStatus::Done {
+                fails.push(format!("{tag}: run 2 {:?}", r.status));
+            }
+            if let Err(e) = owned_check(&r, &out) {
+                fails.push(format!("{tag}: run 2: {e}"));
+            }
+            let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+            if !d.is_empty() {
+                fails.push(format!("{tag}: run 2 differs from fresh:\n{}", short(&d)));
+            }
+            fails.extend(stable_run(&src, &out, &r.run_dir, workers, &tag));
+            fails.extend(all_gone(&src, &out, workers, &tag));
+        }
+    }
+    assert_no_failures(fails);
+}
+
+/// A mail with one attachment `name` of the type `mime` holding `bytes` (base64).
+fn mail_with_binary(id: &str, name: &str, mime: &str, bytes: &[u8]) -> String {
+    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut b64 = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.len();
+        let v = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= n {
+                b64.push(ABC[((v >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                b64.push('=');
+            }
+        }
+    }
+    format!(
+        "From: Anne <anne@example.org>\r\nTo: bert@example.org\r\nSubject: Probe {id}\r\n\
+         Date: Mon, 1 Jan 2024 10:00:00 +0200\r\nMessage-ID: <{id}>\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"bb\"\r\n\r\n--bb\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\nSee the file.\r\n--bb\r\n\
+         Content-Type: {mime}; name=\"{name}\"\r\n\
+         Content-Disposition: attachment; filename=\"{name}\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{b64}\r\n--bb--\r\n"
+    )
+}
+
+/// Real damage in the mail itself (an attachment that is a broken ZIP archive) still gives the
+/// attachment's failed document that names the damage, and it stays: a stable run reads
+/// nothing, and the output equals a fresh run. The failed document is an output of the mail's
+/// line like any other part (named, on disk, nothing unnamed). (A changed spill file no longer
+/// gives a failed document: it is a fault of the run, see the test above.)
+#[test]
+fn a_broken_attachment_in_the_mail_keeps_its_damaged_document() {
+    let mut fails = Vec::new();
+    for (workers, swap) in [(1, false), (4, true)] {
+        let tag = format!("w{workers} swap {swap}");
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        let broken = b"PK\x03\x04\x14\x00\x00\x00junk junk junk";
+        let m = mail_with_binary("damaged@example.org", "x.zip", "application/zip", broken);
+        sw_put(&src, swap, "Box/a.eml", m.as_bytes());
+        let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        if r.status != RunStatus::Done {
+            fails.push(format!("{tag}: run 1 {:?}", r.status));
+        }
+        let docs: Vec<String> = files_under(&out.join("attachment"))
+            .iter()
+            .map(|p| std::fs::read_to_string(p).unwrap_or_default())
+            .collect();
+        if docs.len() != 1 || !docs[0].contains("not a ZIP archive | damaged") {
+            fails.push(format!("{tag}: attachment documents {docs:?}"));
+        }
+        let line = &final_lines(&r.run_dir)[&format!("src/{}", swapped(swap, "Box/a.eml"))];
+        let named: BTreeSet<String> = line.outputs.iter().map(|o| o.path.clone()).collect();
+        let on_disk: BTreeSet<String> = files_under(&out.join("attachment"))
+            .into_iter()
+            .chain(files_under(&out.join("mail")))
+            .map(|p| p.strip_prefix(&out).unwrap().to_string_lossy().into_owned())
+            .collect();
+        if named != on_disk || !named.iter().any(|n| n.starts_with("attachment/")) {
+            fails.push(format!("{tag}: named {named:?} on disk {on_disk:?}"));
+        }
+        if let Err(e) = owned_check(&r, &out) {
+            fails.push(format!("{tag}: {e}"));
+        }
+        let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+        if !d.is_empty() {
+            fails.push(format!("{tag}: differs from fresh:\n{}", short(&d)));
+        }
+        fails.extend(stable_run(&src, &out, &r.run_dir, workers, &tag));
+        fails.extend(all_gone(&src, &out, workers, &tag));
+    }
+    assert_no_failures(fails);
 }

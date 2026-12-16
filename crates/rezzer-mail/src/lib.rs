@@ -300,10 +300,12 @@ fn message_source(source: &mut SourceInfo, key: &MessageKey) {
 /// `d.depth`, in `d.mail_format`, in the mails `d.chain`) into `<out.root>/mail/<key>.md`; its
 /// own parts come back.
 ///
-/// A part that is not read (its bytes changed or are gone, it is over a limit, it lies past the
-/// depth limit, its key is not the key the read gives) still leaves a target for the link to it:
+/// A part that is not read (it is over a limit, it lies past the depth limit, its key is not the
+/// key the read gives, its bytes are not the part's) still leaves a target for the link to it:
 /// a failed document at its key that names the reason, unless a document is there already
-/// (that one is kept). The result is failed and says why.
+/// (that one is kept). The result is failed and says why. A part read from the run's spill file
+/// that fails (gone, unreadable, other bytes) is a fault of the run: no document is written,
+/// and the result's `write_error` says so (see [`spill_fault`]).
 pub fn read_derived(
     p: &Pipeline,
     d: Derived,
@@ -483,14 +485,16 @@ fn derived_read(
 ) -> Result<DerivedDone, Unread> {
     let max_file = p.config().limits.max_file_bytes;
     let shown = all.first().cloned().unwrap_or_else(|| d.key.clone());
+    let from_spill = matches!(d.bytes, DerivedBytes::Spilled { .. });
     let bytes = match d.bytes {
         DerivedBytes::Memory(bytes) => bytes,
         DerivedBytes::Spilled { folder, name } => match spilled(&folder, &name, max_file) {
             Ok(bytes) => bytes,
-            Err(message) => {
+            Err(SpillError::Fault(message)) => return Ok(spill_fault(message)),
+            Err(SpillError::TooLarge(message)) => {
                 return Err(Unread {
                     message,
-                    why: LossReason::Damaged,
+                    why: LossReason::Limit,
                 });
             }
         },
@@ -504,6 +508,7 @@ fn derived_read(
             format,
             chain: &d.chain,
             partial,
+            from_spill,
         };
         return read_forward(p, at, bytes, req, out);
     }
@@ -525,6 +530,12 @@ fn derived_read(
     // The key names these bytes: other bytes (a spill file that changed) would put a wrong
     // document at this key.
     if opened.source().sha256 != d.sha256 {
+        if from_spill {
+            return Ok(spill_fault(format!(
+                "the spill file of attachment {} does not hold its bytes",
+                d.key
+            )));
+        }
         return Err(Unread {
             message: format!(
                 "the bytes of attachment {} changed since its mail was read: not read",
@@ -616,6 +627,8 @@ struct ForwardAt<'a> {
     format: SourceFormat,
     chain: &'a [String],
     partial: Option<&'a (dyn PartialFiles + Sync)>,
+    /// The bytes came from the run's spill file (see [`spill_fault`]).
+    from_spill: bool,
 }
 
 /// Reads the forward `at.key` (`bytes`) as a mail `at.depth` levels deep into
@@ -665,6 +678,11 @@ fn read_forward(
         );
     }
     if sha256_hex(&bytes) != at.sha256 {
+        if at.from_spill {
+            return Ok(spill_fault(format!(
+                "the spill file of the forwarded mail {key} does not hold its bytes"
+            )));
+        }
         return unread(
             format!(
                 "the bytes of the forwarded mail {key} changed since its mail was read: not read"
@@ -1536,25 +1554,51 @@ fn clear_file_facts(source: &mut SourceInfo) {
     source.file_tags = Vec::new();
 }
 
+/// Why the bytes of a spill file were not read.
+enum SpillError {
+    /// The run's own file failed: it is gone or cannot be read (see [`spill_fault`]).
+    Fault(String),
+    /// It holds more than the file limit: a fact of the part, which a fresh run meets too.
+    TooLarge(String),
+}
+
 /// The bytes of the spill file `name` in `folder`, at most `max` of them.
-fn spilled(folder: &Folder, name: &str, max: u64) -> Result<Vec<u8>, String> {
+fn spilled(folder: &Folder, name: &str, max: u64) -> Result<Vec<u8>, SpillError> {
     let shown = || folder.path().join(name).display().to_string();
     let file = match folder.open_file(OsStr::new(name)) {
         Ok(Some(file)) => file,
-        Ok(None) => return Err(format!("cannot read {}: it is gone", shown())),
-        Err(e) => return Err(format!("cannot read {}: {e}", shown())),
+        Ok(None) => {
+            return Err(SpillError::Fault(format!(
+                "cannot read {}: it is gone",
+                shown()
+            )));
+        }
+        Err(e) => return Err(SpillError::Fault(format!("cannot read {}: {e}", shown()))),
     };
     let mut bytes = Vec::new();
     file.take(max.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("cannot read {}: {e}", shown()))?;
+        .map_err(|e| SpillError::Fault(format!("cannot read {}: {e}", shown())))?;
     if bytes.len() as u64 > max {
-        return Err(format!(
+        return Err(SpillError::TooLarge(format!(
             "{} is larger than the file limit of {max} bytes: not read",
             shown()
-        ));
+        )));
     }
     Ok(bytes)
+}
+
+/// The result of a part whose spill file failed: the run wrote that file itself, so a file
+/// that is gone, cannot be read or holds other bytes than the part's is a fault of the run, not
+/// a fact of the mail. No stub is written; the result names the fault as its `write_error`, so
+/// the caller stops the run as for a failed write, the mail's line is not committed, and the
+/// next run reads the mail again.
+fn spill_fault(message: String) -> DerivedDone {
+    let message = format!("{message}: a fault of the run, the mail is read again next run");
+    DerivedDone {
+        result: failed(message.clone(), Some(message)),
+        derived: Vec::new(),
+    }
 }
 
 /// A mail result that failed before the read.
