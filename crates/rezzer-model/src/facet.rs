@@ -446,8 +446,8 @@ pub struct Page {
     /// The links of the body, in document order, up to a cap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_list: Vec<PageLink>,
-    /// How many links are not in `link_list`: they came after its entry cap, or their address is
-    /// over the byte cap.
+    /// How many links are not in `link_list`: they came after its entry cap, their address is
+    /// over the byte cap, or they came after the list's addresses reached their total.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub more_links: u64,
     /// Counts and groupings over all the links of the body.

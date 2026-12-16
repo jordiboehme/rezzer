@@ -230,3 +230,93 @@ fn caption_links_do_not_use_up_the_total() {
     assert_eq!(targets(&body), ["https://e.example/x"]);
     assert!(address_loss(&body).is_empty(), "{:?}", body.losses);
 }
+
+/// The bytes the link list holds in addresses: each entry's target plus 40 for its string.
+fn list_held(body: &Body) -> usize {
+    body.page
+        .link_list
+        .iter()
+        .map(|l| l.target.len() + 40)
+        .sum()
+}
+
+fn list_loss(body: &Body) -> Vec<String> {
+    body.losses
+        .iter()
+        .filter(|l| l.what.contains("the link list stores"))
+        .inspect(|l| assert_eq!((l.severity, l.why), (Severity::Info, LossReason::Limit)))
+        .map(|l| l.what.clone())
+        .collect()
+}
+
+#[test]
+fn the_link_list_holds_no_more_addresses_than_the_total() {
+    // Two shapes whose body keeps a short target or none, while the list entry would copy
+    // the base: in-page links (`#xN`, the entry holds the page address and the fragment) and
+    // relative links in a summary (plain text in the body, a full address in the list).
+    let cap = 64 << 10;
+    let caps = Caps {
+        max_address_bytes: cap,
+        ..Caps::default()
+    };
+    let base = format!("https://h/{}/", "a".repeat(8 * 1024 - 20));
+    for n in [200, 800] {
+        let in_page = (0..n)
+            .map(|i| format!("<p><a href=\"#x{i}\">t</a></p>"))
+            .collect::<String>();
+        let summaries = (0..n)
+            .map(|i| format!("<details><summary><a href=\"p{i}\">s</a></summary>d</details>"))
+            .collect::<String>();
+        for body_html in [in_page, summaries] {
+            let html = format!("<head><base href=\"{base}\"></head><body>{body_html}</body>");
+            let body = read_with(&html, &caps);
+            assert!(list_held(&body) <= cap, "{n}: {}", list_held(&body));
+            let listed = body.page.link_list.len();
+            assert!(listed > 0 && listed < n, "{n}: {listed}");
+            // The written addresses are short: they hold no copy of the base.
+            assert!(body.page.link_list.iter().all(|l| l.href.len() < 8));
+            assert_eq!(body.page.more_links, (n - listed) as u64);
+            assert_eq!(list_loss(&body).len(), 1, "{:?}", body.losses);
+        }
+    }
+}
+
+#[test]
+fn the_link_list_total_holds_both_ways() {
+    let html = "<head><base href=\"https://h.example/dir/\"></head><body>\
+                <p><a href=\"#a\">a</a> <a href=\"#b\">b</a> <a href=\"c\">c</a></p>\
+                <h2 id=a>A</h2><h2 id=b>B</h2></body>";
+    let whole = read_with(html, &Caps::default());
+    assert_eq!(whole.page.link_list.len(), 3);
+    let total = list_held(&whole);
+    // The body holds `#a`, `#b` and the full third address: less than the list.
+    assert!(held(&whole) < total, "{} {total}", held(&whole));
+    let at = read_with(
+        html,
+        &Caps {
+            max_address_bytes: total,
+            ..Caps::default()
+        },
+    );
+    assert_eq!(at.page.link_list.len(), 3);
+    assert!(list_loss(&at).is_empty(), "{:?}", at.losses);
+    let under = read_with(
+        html,
+        &Caps {
+            max_address_bytes: total - 1,
+            ..Caps::default()
+        },
+    );
+    assert_eq!(under.page.link_list.len(), 2);
+    assert_eq!(under.page.more_links, 1);
+    // The body keeps every link: only the list entry goes.
+    assert_eq!(targets(&under), targets(&whole));
+    assert_eq!(
+        list_loss(&under),
+        [format!(
+            "1 link is not in the link list: the addresses the link list stores reached the \
+             limit of {} bytes; the link statistics count it",
+            total - 1
+        )]
+    );
+}

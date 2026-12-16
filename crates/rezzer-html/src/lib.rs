@@ -1254,16 +1254,30 @@ fn read_tree(
     }
     out.page.link_stats = book.stats(u64::from(facts.broken), &facts.first);
     out.page.more_links = book.unlisted;
-    if book.unlisted > 0 {
+    let capped = book.unlisted - book.over_total;
+    if capped > 0 {
         l.info(
             losses::LINKS,
             format!(
                 "{} not in the link list (it holds at most {} entries and addresses of at most \
                  {} bytes); the link statistics count {}",
-                count(book.unlisted, "link is", "links are"),
+                count(capped, "link is", "links are"),
                 caps.max_links,
                 caps.max_link_bytes,
-                pick(book.unlisted, "it", "them")
+                pick(capped, "it", "them")
+            ),
+            LossReason::Limit,
+        );
+    }
+    if book.over_total > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} not in the link list: the addresses the link list stores reached the limit \
+                 of {} bytes; the link statistics count {}",
+                count(book.over_total, "link is", "links are"),
+                caps.max_address_bytes,
+                pick(book.over_total, "it", "them")
             ),
             LossReason::Limit,
         );

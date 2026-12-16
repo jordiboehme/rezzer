@@ -133,8 +133,22 @@ pub(crate) struct LinkBook {
     pub(crate) list: Vec<PageLink>,
     /// The fragment of each in-page entry of `list`, by its index.
     pub(crate) fragments: Vec<(usize, String)>,
-    /// Links that are not in the list: over the entry cap or with an address over the byte cap.
+    /// Links that are not in the list: over the entry cap, with an address over the byte cap,
+    /// or past the list's address total.
     pub(crate) unlisted: u64,
+    /// `Caps::max_address_bytes`: the most bytes of targets the list stores, each with
+    /// [`crate::map::STORED_ADDRESS_COST`]. The body's own total does not bound the list: an
+    /// in-page link keeps `#id` in the body but the page address and the fragment in its
+    /// entry, and a link in a caption or summary keeps no address in the body at all, so
+    /// under a long base each entry would copy the base with nothing counting it.
+    max_addresses: usize,
+    /// The bytes of the list's targets so far, each with its string cost.
+    addresses: usize,
+    /// True once an entry did not fit the total: no later entry is listed, so the list holds
+    /// the links of the page up to a point.
+    addresses_full: bool,
+    /// Links left out of the list because of the address total (also counted in `unlisted`).
+    pub(crate) over_total: u64,
     internal: u64,
     external: u64,
     schemes: BTreeMap<String, u64>,
@@ -159,6 +173,10 @@ impl LinkBook {
             list: Vec::new(),
             fragments: Vec::new(),
             unlisted: 0,
+            max_addresses: caps.max_address_bytes,
+            addresses: 0,
+            addresses_full: false,
+            over_total: 0,
             internal: 0,
             external: 0,
             schemes: BTreeMap::new(),
@@ -227,6 +245,11 @@ impl LinkBook {
             self.unlisted = self.unlisted.saturating_add(1);
             return;
         }
+        if !self.store_address(target.len()) {
+            self.unlisted = self.unlisted.saturating_add(1);
+            self.over_total = self.over_total.saturating_add(1);
+            return;
+        }
         // A link past the check cap was not looked up: it has no place, whatever its fragment
         // gave for the links before it.
         if let (Kind::InPage, Some(f)) = (l.kind, l.fragment)
@@ -241,6 +264,27 @@ impl LinkBook {
             rel: l.rel.to_vec(),
             anchor: None,
         });
+    }
+
+    /// Adds a target of `len` bytes, and its string cost, to the list's total; false (and
+    /// nothing added) when it would pass the total, and for every later target.
+    fn store_address(&mut self, len: usize) -> bool {
+        if self.addresses_full {
+            return false;
+        }
+        match self
+            .addresses
+            .checked_add(len.saturating_add(crate::map::STORED_ADDRESS_COST))
+        {
+            Some(t) if t <= self.max_addresses => {
+                self.addresses = t;
+                true
+            }
+            _ => {
+                self.addresses_full = true;
+                false
+            }
+        }
     }
 
     /// Counts a link whose target is not stored: a path with login text counts internal, an
