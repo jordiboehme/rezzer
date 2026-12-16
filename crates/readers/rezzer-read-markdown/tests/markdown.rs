@@ -416,13 +416,14 @@ fn footnotes_become_a_section() {
 }
 
 #[test]
-#[cfg(not(feature = "html"))]
 fn liquid_tags_and_html_stay_text() {
     let out = read("{% if x %}Hello {{ name }}{% endif %}\n\n<div>raw</div>\n");
     assert!(matches!(
         &out.document.body[0],
         Block::Paragraph { inlines, .. } if plain(inlines) == "{% if x %}Hello {{ name }}{% endif %}"
     ));
+    // With the `html` feature the balanced block is read as HTML (see `html_blocks`).
+    #[cfg(not(feature = "html"))]
     assert!(matches!(
         &out.document.body[1],
         Block::Code { lang: Some(l), text, .. } if l == "html" && text == "<div>raw</div>"
@@ -1580,6 +1581,20 @@ mod html_blocks {
     }
 
     #[test]
+    fn processing_instructions_declarations_and_cdata_stay_code() {
+        // HTML reads these as comments or drops them; their text would vanish.
+        for block in [
+            "<?php echo \"hi\"; ?>",
+            "<!DOCTYPE html>",
+            "<![CDATA[x < y]]>",
+            "<div><?php echo 1; ?></div>",
+        ] {
+            let out = read(&format!("{block}\n"));
+            assert_eq!(html_codes(&out.document.body), [block], "{block}");
+        }
+    }
+
+    #[test]
     fn an_html_h1_names_the_file_as_a_markdown_one_does() {
         let out = read("<h1 align=\"center\">Tool</h1>\n\n# Later\n");
         assert_eq!(out.document.properties.title.as_deref(), Some("Tool"));
@@ -1756,6 +1771,7 @@ mod html_blocks {
                      <a href=\"#n\" role=\"doc-noteref\">1</a>.</p>\
                      <table id=\"t\"><caption>T</caption><tr><th>K</th><th>V</th></tr>\
                      <tr><th>a</th><td>1</td></tr></table>\
+                     <table><tr><th>K</th><th>V</th></tr><tr><th>b</th><td>2</td></tr></table>\
                      <form><input name=\"q\"></form>\
                      <div id=\"n\" role=\"doc-footnote\"><p>Note.</p></div></div>";
         let text = format!("## Part\n\n{block}\n\n{block}\n\nText[^n].\n\n[^n]: Md.\n");
@@ -1770,7 +1786,9 @@ mod html_blocks {
                 "{a} twice in {anchors:?}"
             );
         }
-        for prefix in ["h:", "fn:", "id:", "field:"] {
+        // The second block numbers its table on past the first block's `table:2`.
+        assert!(anchors.iter().any(|a| a == "table:3"), "{anchors:?}");
+        for prefix in ["h:", "fn:", "id:", "field:", "table:"] {
             assert!(
                 anchors.iter().filter(|a| a.starts_with(prefix)).count() >= 2,
                 "{prefix} in {anchors:?}"

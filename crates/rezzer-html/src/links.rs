@@ -338,7 +338,10 @@ impl IdTargets {
     /// Takes the anchor names other bodies of the document gave (the caller's
     /// [`crate::BodyState::anchors`]): no anchor of this body takes one of them.
     pub(crate) fn reserve(&mut self, taken: BTreeSet<String>) {
-        self.used.extend(taken);
+        // Called before any claim: the set moves in, so a document of many bodies does not
+        // copy it once per body.
+        debug_assert!(self.used.is_empty());
+        self.used = taken;
     }
 
     /// True when the anchor name is given, in this body or before it.

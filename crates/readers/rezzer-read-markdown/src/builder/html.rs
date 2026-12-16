@@ -123,6 +123,9 @@ impl Builder<'_> {
             html.comment_blocks = html.comment_blocks.saturating_add(1);
             return true;
         }
+        if hides_text(text) {
+            return false;
+        }
         let line = self.html_line;
         // The Markdown headings and the HTML ones share one set of slugs.
         html.state.slugs = std::mem::take(&mut self.heading_slugs);
@@ -249,6 +252,18 @@ fn only_comments(text: &str) -> bool {
     }
 }
 
+/// True when `text` holds markup HTML reads as a comment or drops, whose text it never shows:
+/// a processing instruction (`<?php ... ?>`), a declaration (`<!DOCTYPE ...>`) or a CDATA
+/// section outside SVG and MathML (`<![CDATA[ ... ]]>`), CommonMark's HTML block types 3 to
+/// 5. Such a block stays code, so its text is not lost. A `<?` or `<!` in a script or an
+/// attribute counts too; that only keeps the block as code.
+fn hides_text(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.windows(2)
+        .enumerate()
+        .any(|(i, w)| w == b"<?" || (w == b"<!" && !b[i + 2..].starts_with(b"--")))
+}
+
 /// The inline a single `<br>` or `<img ...>` tag stands for: parsed as HTML, it must be one
 /// element of that name and nothing else.
 fn inline_tag(tag: &str, caps: &htmlparts::Caps) -> Option<Inline> {
@@ -304,6 +319,22 @@ mod tests {
         assert!(!only_comments("<!-- a --> b"));
         assert!(!only_comments("<div><!-- a --></div>"));
         assert!(!only_comments(""));
+    }
+
+    #[test]
+    fn markup_whose_text_html_hides() {
+        for hidden in [
+            "<?php x ?>",
+            "<!DOCTYPE html>",
+            "<![CDATA[x]]>",
+            "<p><!x></p>",
+            "<!",
+        ] {
+            assert!(hides_text(hidden), "{hidden}");
+        }
+        for shown in ["<p>a</p>", "<!-- c --><p>a</p>", "<p>a < b</p>"] {
+            assert!(!hides_text(shown), "{shown}");
+        }
     }
 
     #[test]
