@@ -1072,3 +1072,62 @@ fn links_in_title_and_desc_are_counted() {
     clean_of(&b, &["TOKT", "TOKD"]);
     counted(&b, "event handler", 2);
 }
+
+/// Pin: no accepted media file starts with white space or `<`. Every media type is read by
+/// its own leading signature, so text (an SVG, an HTML page, a script) that is also a media
+/// file by a later signature never becomes a media asset. Each sample is accepted as it
+/// stands; with a white space or `<` before it, or in place of its first byte, it is not.
+#[test]
+fn no_accepted_media_file_starts_with_white_space_or_a_tag() {
+    let mut ogg = b"OggS\x00\x02".to_vec();
+    ogg.extend([0u8; 20]);
+    ogg.extend([1, 3, 0, 0, 0]);
+    let mut flac = b"fLaC\x80\x00\x00\x22".to_vec();
+    flac.extend([0u8; 34]);
+    let mut wav = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00".to_vec();
+    wav.extend([0u8; 16]);
+    let mut tagged = b"ID3\x03\x00\x00\x00\x00\x00\x0a".to_vec();
+    tagged.extend([0u8; 10]);
+    tagged.extend(mp3_frame());
+    let samples: Vec<(&str, Vec<u8>)> = vec![
+        ("audio", [mp3_frame(), mp3_frame()].concat()),
+        ("audio", tagged),
+        ("audio", [adts_frame(), adts_frame()].concat()),
+        ("audio", ogg.clone()),
+        ("video", ogg),
+        ("audio", flac),
+        ("audio", wav),
+        ("video", b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm".to_vec()),
+        ("video", ftyp(24, b"isom")),
+        ("audio", ftyp(24, b"M4A ")),
+    ];
+    let accepted =
+        |kind: &str, bytes: &[u8]| !media_asset(kind, "video/mp4", bytes).assets.is_empty();
+    let track = |bytes: &[u8]| {
+        !read(&format!(
+            "<video src=\"https://v.example/a.mp4\"><track src=\"data:text/vtt;base64,{}\"></video>",
+            b64(bytes)
+        ))
+        .assets
+        .is_empty()
+    };
+    let vtt = b"WEBVTT\n\n00:00.000 --> 00:01.000\nHi\n".to_vec();
+    assert!(track(&vtt), "the caption sample is accepted");
+    for (kind, bytes) in &samples {
+        assert!(accepted(kind, bytes), "{kind} sample {:02x?}", &bytes[..8]);
+    }
+    for lead in [b' ', b'\t', b'\n', b'\r', 0x0c, b'<'] {
+        for (kind, bytes) in &samples {
+            let before = [&[lead][..], bytes].concat();
+            let mut instead = bytes.clone();
+            instead[0] = lead;
+            for b in [&before, &instead] {
+                assert!(
+                    !accepted("audio", b) && !accepted("video", b),
+                    "{lead:#x} {kind}"
+                );
+            }
+        }
+        assert!(!track(&[&[lead][..], &vtt].concat()), "{lead:#x} vtt");
+    }
+}
