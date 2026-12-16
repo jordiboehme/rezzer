@@ -30,7 +30,7 @@
   { "pointer": "/facets/fields", "contains": "hidden field" },
   { "pointer": "/facets/fields", "contains": "value withheld" },
   { "pointer": "/facets/embedded", "contains": "/contact/govuk/problem_reports" },
-  { "contains": "\n### Banner: The Highway Code\n" },
+  { "contains": "\n### Banner: The Highway Code\n", "known_limit": "GOV.UK puts the page h1 and its metadata (from, published, updated) in a header before main. The landmark rule moves that header after the main text, so the title heading reads outside the main content. Spec-conform today; if the spec later keeps a page-title header with the main text, this fact and the next one change on purpose" },
   { "contains": "\n#### The Highway Code\n" },
   { "contains": "- Published: 1 October 2015" },
   { "contains": "Department for Transport" },

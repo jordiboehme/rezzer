@@ -1176,9 +1176,10 @@ authors of each revision are listed in its history:
 The files are the pages as Wikipedia served them on 2026-12-16, not changed. The share-alike
 term applies to these files and to adaptations of them, not to Rezzer code that only reads
 them. The page template, its style rules and its short inline scripts come from MediaWiki
-(https://www.mediawiki.org/ , GPL-2.0-or-later). They are kept in the files as data: they are
-never run, and no part of them is linked into Rezzer. Pictures the pages point to were not
-fetched.
+(https://www.mediawiki.org/ , GPL-2.0-or-later). The Wikipedia pages carry these MediaWiki
+scripts under the GNU General Public License as inert data: they are never run, and no part
+of them is linked into Rezzer. The licence text: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html .
+Pictures the pages point to were not fetched.
 
 ### GOV.UK (Open Government Licence v3.0): `html/govuk-highway-code.html`
 
