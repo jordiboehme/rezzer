@@ -156,6 +156,7 @@ fn references_resolve_through_every_anchor_place() {
                 anchor: None,
             }],
             cite: None,
+            kind: None,
             anchor: Some(a("q1")),
         },
     ];

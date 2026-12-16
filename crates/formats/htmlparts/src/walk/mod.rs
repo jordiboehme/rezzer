@@ -95,10 +95,13 @@ pub enum HBlock {
         items: Vec<Vec<HBlock>>,
         id: Option<String>,
     },
-    /// `cite` is the attribute as written, not resolved.
+    /// `cite` is the attribute as written, not resolved. `mail` is set for
+    /// `type="cite"` (any case, white space trimmed), the mark mail programs put on quoted
+    /// mail.
     Quote {
         blocks: Vec<HBlock>,
         cite: Option<String>,
+        mail: bool,
         id: Option<String>,
     },
     /// `pre`: the text exactly as shown, highlight spans unwrapped.
@@ -548,6 +551,7 @@ enum Kind {
     Root,
     Quote {
         cite: Option<String>,
+        mail: bool,
         id: Option<String>,
     },
     Aside {
@@ -2258,6 +2262,9 @@ impl Walker<'_> {
                         id,
                         Kind::Quote {
                             cite: tree.attr(id, "cite").map(str::to_owned),
+                            mail: tree
+                                .attr(id, "type")
+                                .is_some_and(|t| t.trim().eq_ignore_ascii_case("cite")),
                             id: own.clone(),
                         },
                     ),
@@ -2700,9 +2707,14 @@ impl Walker<'_> {
                     parent.emit(id_paragraph(id));
                 }
             }
-            Kind::Quote { cite, id } => {
+            Kind::Quote { cite, mail, id } => {
                 if !blocks.is_empty() {
-                    parent.emit(HBlock::Quote { blocks, cite, id });
+                    parent.emit(HBlock::Quote {
+                        blocks,
+                        cite,
+                        mail,
+                        id,
+                    });
                 } else if let Some(id) = id {
                     parent.emit(id_paragraph(id));
                 }

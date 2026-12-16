@@ -564,10 +564,12 @@ fn unwrap(blocks: Vec<Block>) -> Vec<Block> {
             Block::Quote {
                 blocks,
                 cite,
+                kind,
                 anchor,
             } => Block::Quote {
                 blocks: unwrap(blocks),
                 cite,
+                kind,
                 anchor,
             },
             Block::Callout {

@@ -765,7 +765,9 @@ impl<'a> Mapper<'a> {
                 items,
                 ..
             } => self.list(ordered, start, numbers, items, depth, out),
-            HBlock::Quote { blocks, cite, .. } => {
+            HBlock::Quote {
+                blocks, cite, mail, ..
+            } => {
                 if !self.charge() {
                     return;
                 }
@@ -774,6 +776,7 @@ impl<'a> Mapper<'a> {
                     out.push(Block::Quote {
                         blocks,
                         cite,
+                        kind: mail.then_some(rezzer_model::QuoteKind::Cite),
                         anchor: None,
                     });
                 }
@@ -2483,6 +2486,7 @@ mod tests {
         HBlock::Quote {
             blocks: vec![inner],
             cite: None,
+            mail: false,
             id: None,
         }
     }

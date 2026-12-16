@@ -242,6 +242,7 @@ fn full_document() -> Document {
                 anchor: None,
             }],
             cite: None,
+            kind: None,
             anchor: None,
         },
         Block::Math {
@@ -1631,6 +1632,7 @@ fn old_json_without_page_cite_or_group_still_reads() {
     let q = Block::Quote {
         blocks: vec![],
         cite: None,
+        kind: None,
         anchor: None,
     };
     assert!(!serde_json::to_string(&q).unwrap().contains("cite"));
@@ -1642,6 +1644,7 @@ fn quote_cite_and_field_group_round_trip() {
     let q = Block::Quote {
         blocks: vec![],
         cite: Some("https://example.com/source".into()),
+        kind: None,
         anchor: None,
     };
     let json = serde_json::to_string(&q).unwrap();
@@ -2131,4 +2134,27 @@ fn main_content_field_list_matches_the_count() {
     assert_eq!(list.len(), main_content_fields(&doc));
     assert_eq!(list[0].anchor.0, "field:form1/q");
     assert_eq!(list.len(), 1);
+}
+
+#[test]
+fn a_quote_kind_is_optional_in_json() {
+    let plain: Block = serde_json::from_str(r#"{"type":"quote","blocks":[]}"#).unwrap();
+    assert!(matches!(plain, Block::Quote { kind: None, .. }));
+    let q = Block::Quote {
+        blocks: Vec::new(),
+        cite: Some("mail/abc".into()),
+        kind: Some(rezzer_model::QuoteKind::Cite),
+        anchor: None,
+    };
+    let json = serde_json::to_string(&q).unwrap();
+    assert!(json.contains(r#""kind":"cite""#), "{json}");
+    assert_eq!(serde_json::from_str::<Block>(&json).unwrap(), q);
+    // Without a kind nothing is written: earlier JSON stays the same.
+    let none = Block::Quote {
+        blocks: Vec::new(),
+        cite: None,
+        kind: None,
+        anchor: None,
+    };
+    assert!(!serde_json::to_string(&none).unwrap().contains("kind"));
 }

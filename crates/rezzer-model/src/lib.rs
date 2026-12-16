@@ -25,7 +25,7 @@ mod value;
 mod work;
 
 pub use block::{
-    Align, Block, CalloutKind, Cell, CellMedia, SectionKind, SpatialGrid, SpatialLine,
+    Align, Block, CalloutKind, Cell, CellMedia, QuoteKind, SectionKind, SpatialGrid, SpatialLine,
     SpatialPiece, SpatialSpan, TaskState, column_letter, spatial_runs,
 };
 pub use document::{

@@ -297,6 +297,7 @@ fn outlook_reply_header_stays_a_paragraph_before_the_quote() {
             Block::Quote {
                 blocks: vec![para("Original text")],
                 cite: None,
+                kind: Some(rezzer_model::QuoteKind::Cite),
                 anchor: None,
             },
         ]
@@ -1165,4 +1166,30 @@ fn a_cancel_while_reading_forms_says_the_content_is_lost() {
         "{l:?}"
     );
     assert!(!l.what.contains("still read"), "{l:?}");
+}
+
+#[test]
+fn a_mail_quote_keeps_its_kind_in_the_model() {
+    let body = read(
+        "<p>Thanks!</p><blockquote type=\"cite\"><p>Earlier</p>\
+         <blockquote><p>Quoted line</p></blockquote></blockquote>",
+    );
+    let quote = body
+        .blocks
+        .iter()
+        .find(|b| matches!(b, Block::Quote { .. }))
+        .expect("a quote");
+    let Block::Quote { kind, blocks, .. } = quote else {
+        unreachable!()
+    };
+    assert_eq!(*kind, Some(rezzer_model::QuoteKind::Cite));
+    // A plain quote inside it is no mail quote of its own.
+    let inner = blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Quote { kind, .. } => Some(*kind),
+            _ => None,
+        })
+        .expect("the inner quote");
+    assert_eq!(inner, None);
 }

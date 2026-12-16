@@ -211,6 +211,9 @@ pub enum Block {
         /// document link the mail reader sets.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cite: Option<String>,
+        /// What kind of quote the source marks it as; `None` when it says nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<QuoteKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         anchor: Option<Anchor>,
     },
@@ -294,6 +297,16 @@ pub enum SectionKind {
     Part,
     Layer,
     Other,
+}
+
+/// What kind of quote a [`Block::Quote`] is, when its source marks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuoteKind {
+    /// Quoted mail: the text of an earlier message in a reply or a forward, as mail programs
+    /// mark it in HTML (`blockquote type="cite"`). A mail reader can name the message it
+    /// quotes.
+    Cite,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

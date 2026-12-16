@@ -557,6 +557,7 @@ fn blockquote_cite_goes_into_the_quote() {
         vec![HBlock::Quote {
             blocks: vec![p("Said")],
             cite: Some("https://example.org/a".into()),
+            mail: false,
             id: Some("q".into())
         }]
     );
@@ -589,6 +590,7 @@ fn gmail_reply_header_div_stays_its_own_paragraph_before_the_blockquote() {
             HBlock::Quote {
                 blocks: vec![p("Original")],
                 cite: None,
+                mail: false,
                 id: None
             },
         ]
@@ -601,6 +603,7 @@ fn gmail_reply_header_div_stays_its_own_paragraph_before_the_blockquote() {
             HBlock::Quote {
                 blocks: vec![p("Original")],
                 cite: None,
+                mail: false,
                 id: None
             },
         ]
@@ -1221,4 +1224,21 @@ fn a_data_value_in_a_data_cell_is_not_written() {
             "{case}"
         );
     }
+}
+
+#[test]
+fn a_blockquote_of_type_cite_is_marked_as_mail() {
+    let mail = |html: &str| match blocks(html).as_slice() {
+        [HBlock::Quote { mail, .. }] => *mail,
+        other => panic!("{other:?}"),
+    };
+    assert!(mail(
+        "<blockquote type=\"cite\"><p>Earlier</p></blockquote>"
+    ));
+    assert!(mail(
+        "<blockquote type=\" CITE \"><p>Earlier</p></blockquote>"
+    ));
+    assert!(!mail("<blockquote><p>Said</p></blockquote>"));
+    assert!(!mail("<blockquote type=\"quote\"><p>Said</p></blockquote>"));
+    assert!(!mail("<blockquote cite=\"cite\"><p>Said</p></blockquote>"));
 }

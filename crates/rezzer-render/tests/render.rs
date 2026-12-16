@@ -848,6 +848,7 @@ fn rich_document() -> Document {
         Block::Quote {
             blocks: vec![para("Quoted words.")],
             cite: None,
+            kind: None,
             anchor: None,
         },
         Block::Task {
@@ -1145,6 +1146,7 @@ fn deep_nesting_is_cut_visibly() {
         block = Block::Quote {
             blocks: vec![block],
             cite: None,
+            kind: None,
             anchor: None,
         };
     }
@@ -3642,6 +3644,7 @@ fn a_note_too_deep_for_its_passage_stays_in_the_list() {
         inner = Block::Quote {
             blocks: vec![inner],
             cite: None,
+            kind: None,
             anchor: None,
         };
     }
@@ -7427,6 +7430,7 @@ fn spatial_empty_lines_and_nesting() {
     let md = body_of(vec![Block::Quote {
         blocks: vec![spatial(&[&[(0, "a"), (3, "b")], &[(0, "c")]])],
         cite: None,
+        kind: None,
         anchor: None,
     }]);
     assert!(md.contains("> a   b\\\n> c"), "{md}");

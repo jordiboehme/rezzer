@@ -217,6 +217,7 @@ impl<'b> Builder<'b> {
                             Block::Quote {
                                 blocks,
                                 cite: None,
+                                kind: None,
                                 anchor: None,
                             }
                         }
