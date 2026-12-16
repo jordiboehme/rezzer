@@ -1308,6 +1308,19 @@ fn media_inlines(id: &str, place: Option<&str>, ctx: &Ctx) -> Vec<Inline> {
                         ", not linked: its bytes show no type Rezzer can tell.".into(),
                     ));
                 }
+                // A type the bytes confirm that no import takes (SVG, video): named, not
+                // linked (`rezzer_model::IMPORTED_ASSET_EXTENSIONS`).
+                Some(path) if !rezzer_model::is_imported_asset_path(path) => {
+                    parts.push(text(format!(
+                        "Picture {} ({}) is written as ",
+                        asset.id, asset.mime
+                    )));
+                    parts.push(Inline::Code { text: path.clone() });
+                    parts.push(text(
+                        ", not linked: an import into Crystalline takes no file of this type."
+                            .into(),
+                    ));
+                }
                 // The written file is of a type that is no picture (the pipeline names a file
                 // after the type its bytes confirm): a link to the file, never a picture.
                 Some(path) if !asset.mime.starts_with("image/") => parts.push(Inline::Link {

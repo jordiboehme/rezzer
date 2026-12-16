@@ -9647,3 +9647,45 @@ fn same_named_fields_show_their_anchor() {
     assert!(md.contains("\n| form2/a | text |"), "{md}");
     assert!(md.contains("\n| b | text |"), "{md}");
 }
+
+/// A file whose bytes confirm a type no Crystalline import takes (an SVG picture, an MP4
+/// video) keeps its own extension, but is named in code and never linked: a link would lead
+/// to no file after an import. A PNG is linked as before.
+#[test]
+fn a_file_no_import_takes_is_named_not_linked() {
+    let mut d = doc();
+    d.body = ["pic1", "media1", "pic2"]
+        .into_iter()
+        .map(|id| Block::Media {
+            asset: id.into(),
+            alt: None,
+            anchor: None,
+        })
+        .collect();
+    d.assets = vec![
+        asset("pic1", Some("a.assets/pic1.svg"), "image/svg+xml", true),
+        asset("media1", Some("a.assets/media1.mp4"), "video/mp4", false),
+        asset("pic2", Some("a.assets/pic2.png"), "image/png", true),
+    ];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert_eq!(
+        destinations(&md)
+            .iter()
+            .filter(|t| !t.ends_with("pic2.png"))
+            .count(),
+        0,
+        "{md}"
+    );
+    assert!(
+        destinations(&md).iter().any(|t| t == "a.assets/pic2.png"),
+        "{md}"
+    );
+    assert!(
+        md.contains(
+            "Picture pic1 (image/svg+xml) is written as `a.assets/pic1.svg`, not linked: an \
+             import into Crystalline takes no file of this type."
+        ),
+        "{md}"
+    );
+    assert!(md.contains("`a.assets/media1.mp4`"), "{md}");
+}

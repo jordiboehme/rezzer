@@ -1561,5 +1561,16 @@ fn an_html_svg_picture_is_written_as_svg() {
         .code(0);
     assert_eq!(names_in(&dir.join("page.html.assets")), ["pic1.svg"]);
     let md = std::fs::read_to_string(dir.join("page.html.md")).unwrap();
-    assert!(md.contains("page.html.assets/pic1.svg"), "{md}");
+    // No Crystalline import takes an SVG file: it is named in code, never linked, and a note
+    // says so.
+    assert!(md.contains("`page.html.assets/pic1.svg`"), "{md}");
+    assert!(!md.contains("](page.html.assets/pic1.svg"), "{md}");
+    assert!(
+        md.contains("an import into Crystalline takes no file of this type"),
+        "{md}"
+    );
+    assert!(
+        md.contains("not linked, since an import into Crystalline takes no image/svg+xml file"),
+        "{md}"
+    );
 }

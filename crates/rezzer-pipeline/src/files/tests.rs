@@ -26,6 +26,15 @@ fn every_confirmed_type_has_its_extension() {
         assert!(is_asset_name(&format!("page-2-pic-3.{ext}")), "{ext}");
         assert!(!is_asset_name(&format!("logo.{ext}")), "{ext}");
     }
+    // The renderer links exactly the extensions of ASSET_TYPES, none of SIGNED_TYPES.
+    let imported: Vec<&str> = ASSET_TYPES.iter().map(|(_, e)| *e).collect();
+    assert_eq!(imported, rezzer_model::IMPORTED_ASSET_EXTENSIONS);
+    for (_, ext) in SIGNED_TYPES {
+        assert!(
+            !rezzer_model::is_imported_asset_path(&format!("a/pic1.{ext}")),
+            "{ext}"
+        );
+    }
     assert!(is_asset_name("page-1.bin"));
     assert!(is_asset_name("page-12-code-1.png"));
     // The HTML reader's pictures and media files.

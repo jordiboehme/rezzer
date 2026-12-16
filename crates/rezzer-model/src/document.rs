@@ -213,6 +213,23 @@ pub fn is_untyped_asset_path(path: &str) -> bool {
         .is_some_and(|(stem, ext)| !stem.ends_with('/') && ext == UNTYPED_ASSET_EXTENSION)
 }
 
+/// The extensions of the written files a Crystalline import takes: the types of its
+/// `attachment_mime` list (0.29.1) as Rezzer names them. A written file of any other
+/// extension (`.bin`, or a type the bytes confirm such as `.svg` or `.mp4`) would be left out
+/// of an import, so a link to it would lead to no file there: the renderer names it in code
+/// and never links it.
+pub const IMPORTED_ASSET_EXTENSIONS: [&str; 13] = [
+    "png", "jpg", "gif", "webp", "pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp", "json", "txt",
+];
+
+/// Whether the asset path `path` names a file of [`IMPORTED_ASSET_EXTENSIONS`]: only such a
+/// file is linked.
+pub fn is_imported_asset_path(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.ends_with('/') && !stem.is_empty() && IMPORTED_ASSET_EXTENSIONS.contains(&ext)
+    })
+}
+
 /// A barcode or QR code read from a picture. Its payload is data from the file: it is never
 /// followed or run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

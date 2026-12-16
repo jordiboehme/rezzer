@@ -451,7 +451,8 @@ fn canonical_type(declared: &str) -> &str {
 
 /// What the written file of `asset` says against its declared type, after
 /// [`plan_assets`] named the file after the type its bytes confirm (`confirmed`): an Info loss
-/// when the bytes show no type Rezzer can tell (the file is `.bin`, named and not linked), or
+/// when the bytes show no type Rezzer can tell (the file is `.bin`, named and not linked),
+/// when they confirm a type no import takes (an SVG keeps `.svg`, named and not linked), or
 /// when a picture's bytes are another type than declared (the asset takes the type of its
 /// bytes, so the renderer shows it as a picture only when it is one). A file of a document
 /// (`attachment-<n>`) brings the type its document declares, which is often a loose one
@@ -479,6 +480,15 @@ fn type_loss(
                 "{what} is declared {declared}, but its bytes show no type Rezzer can tell: it \
                  is written as {file} and not linked, since an import into Crystalline takes \
                  no file of an unknown type"
+            ),
+            LossReason::Unsupported,
+        )),
+        // A type the bytes confirm that is off the import list (SVG, audio, video, captions):
+        // the file keeps its own extension, but the renderer does not link it.
+        Some((mime, ext)) if !rezzer_model::IMPORTED_ASSET_EXTENSIONS.contains(&ext) => Some(loss(
+            format!(
+                "{what} is written as {file} and not linked, since an import into Crystalline \
+                 takes no {mime} file"
             ),
             LossReason::Unsupported,
         )),

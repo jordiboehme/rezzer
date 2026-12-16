@@ -29,9 +29,9 @@ pub use block::{
     SpatialPiece, SpatialSpan, TaskState, column_letter, spatial_runs,
 };
 pub use document::{
-    Asset, Barcode, Confidence, Detection, Document, FoundDate, MODEL_VERSION, Overview,
-    OverviewPart, Properties, ReaderInfo, SourceInfo, UNTYPED_ASSET_EXTENSION,
-    is_untyped_asset_path,
+    Asset, Barcode, Confidence, Detection, Document, FoundDate, IMPORTED_ASSET_EXTENSIONS,
+    MODEL_VERSION, Overview, OverviewPart, Properties, ReaderInfo, SourceInfo,
+    UNTYPED_ASSET_EXTENSION, is_imported_asset_path, is_untyped_asset_path,
 };
 pub use facet::{
     Annotation, AttachmentFacts, DocLink, Edge, Embedded, Entity, EntityProperty, Event, Facets,
