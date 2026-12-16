@@ -208,6 +208,9 @@ pub struct WalkFacts {
     pub hidden_first: Option<String>,
     /// The hidden parts left out ([`Hidden::count`]).
     pub hidden: u32,
+    /// The hidden parts whose only text is raw text with markup
+    /// ([`Hidden::parts_with_markup`]).
+    pub hidden_markup: u32,
     /// `noframes` elements of a frameset page whose content was not read again as HTML (a
     /// `noframes` inside the content of another, whose content stays raw text for every
     /// parser). Left out: never shown, its text never named. Only counted when it holds more
@@ -1350,6 +1353,7 @@ pub fn walk(
         facts: WalkFacts {
             hidden_first: hidden.first_hidden_text(),
             hidden: hidden.count(),
+            hidden_markup: hidden.parts_with_markup(),
             noframes_raw: hidden.noframes_raw().saturating_add(w.raw_left_out),
             not_read: w.not_read,
             foreign_parts: w.foreign_parts,

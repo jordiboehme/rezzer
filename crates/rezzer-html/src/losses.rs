@@ -692,6 +692,7 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
     let WalkFacts {
         hidden_first,
         hidden,
+        hidden_markup,
         noframes_raw,
         not_read,
         stopped,
@@ -850,6 +851,20 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
                      \"{first}\""
                 ),
             },
+            None if *hidden_markup > 0 => match hidden {
+                1 => "1 hidden part of the page was left out; its text holds markup, which is \
+                      not read"
+                    .to_string(),
+                _ if hidden_markup == hidden => format!(
+                    "{hidden} hidden parts of the page were left out; their text holds markup, \
+                     which is not read"
+                ),
+                _ => format!(
+                    "{hidden} hidden parts of the page were left out; {hidden_markup} {} text \
+                     with markup, which is not read, and none other has text",
+                    pick(*hidden_markup, "holds", "hold")
+                ),
+            },
             None => match hidden {
                 1 => "1 hidden part of the page, with no text, was left out".to_string(),
                 _ => format!("{hidden} hidden parts of the page, none with text, were left out"),
@@ -983,6 +998,7 @@ mod tests {
         WalkFacts {
             hidden_first: Some("first".into()),
             hidden: 1,
+            hidden_markup: 1,
             not_read: 1,
             stopped: true,
             descriptions_left_out: 1,
@@ -1027,7 +1043,8 @@ mod tests {
         assert!(losses_of(&WalkFacts::default()).is_empty());
         let full = all_set();
         let all = losses_of(&full);
-        // `hidden` and `hidden_first` share one loss, as do the two landmark counts.
+        // `hidden`, `hidden_first` and `hidden_markup` share one loss, as do the two landmark
+        // counts.
         // The three SVG counts are said by `svg` with the files' counts.
         assert_eq!(all.len(), 18, "{all:#?}");
         let mut seen = std::collections::BTreeSet::new();
