@@ -31,7 +31,9 @@
 //! A `data` element inside a cell of a data table is the cell's sort key: its value is not
 //! written into the cell (the visible text is the content), and a key that differs from the
 //! cell's text is counted per column in [`HTable::sort_keys`]. In a layout table it is written
-//! as in flow.
+//! as in flow. A `data-sort-value` on an element inside a cell (MediaWiki's sort templates put
+//! it on a `span`) is a sort key the same way; the cell's own `data-sort-value` comes first,
+//! then the first of these in the cell.
 //!
 //! A data table inside a cell of a data table is flattened into the cell: its caption, then
 //! its cells joined with " / " and its rows with "; " (R18); its other facts (description,
@@ -68,7 +70,8 @@ pub struct HTable {
     /// (a header cell spanning rows down starts the rows it covers).
     pub header_column: bool,
     /// Per grid column, the shown cells whose sort key (`data-sort-value` on the cell, else
-    /// the `value` of a `data` element in it) differs from their text. Sorted by column.
+    /// the first `value` of a `data` element or `data-sort-value` of an element in it)
+    /// differs from their text. Sorted by column.
     pub sort_keys: Vec<(usize, u64)>,
     /// The `summary` attribute and the text of the elements `aria-describedby` names.
     pub description: Option<String>,
@@ -569,6 +572,31 @@ impl Walker<'_> {
             }
         }
         false
+    }
+
+    /// A `data-sort-value` on a shown element inside a table cell (not the cell itself): the
+    /// cell's sort key when it has none yet, as a `data` value is. MediaWiki's sort templates
+    /// put it on a `span` in the cell. The nearest open cell takes it; outside a cell it says
+    /// nothing. The value stays an attribute: no text changes.
+    pub(super) fn sort_value_in_cell(&mut self, value: &str) {
+        for f in self.frames.iter_mut().rev() {
+            work::add(1);
+            match &mut f.kind {
+                Kind::Cell(c) => {
+                    if c.sort_key.is_none() {
+                        c.sort_key = Some(value.to_owned());
+                        c.sort_attr = true;
+                    }
+                    return;
+                }
+                Kind::Table(_)
+                | Kind::Group(_)
+                | Kind::Row(_)
+                | Kind::TableCaption
+                | Kind::Root => return,
+                _ => {}
+            }
+        }
     }
 }
 

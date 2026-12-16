@@ -1217,6 +1217,13 @@ pub fn walk(
                     ""
                 };
                 w.apply_pending();
+                // A sort value inside a cell (the cell's own is read when the cell opens).
+                if w.open_cells > 0
+                    && !matches!(local, "td" | "th")
+                    && let Some(v) = tree.attr(id, "data-sort-value")
+                {
+                    w.sort_value_in_cell(v);
+                }
                 let flow = w.mode() == Mode::Flow;
                 let kind = w.landmark_kind(id, local);
                 if flow && (is_block(local) || local == "hr") {

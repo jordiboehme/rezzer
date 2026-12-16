@@ -302,6 +302,42 @@ fn sort_value_differences_are_counted_per_column() {
     assert!(format!("{b:?}").contains("(1901)"), "{b:?}");
 }
 
+/// The shape of a Wikipedia list (MediaWiki's sort templates): the sort value stands on an
+/// element inside the cell, not on the cell, as a `data` value does.
+#[test]
+fn sort_value_on_an_element_inside_the_cell_counts() {
+    let t = table(
+        "<table><tr><th>Year</th><th>Name</th></tr>\
+         <tr><td>1901</td><td><span data-sort-value=\"Röntgen, Wilhelm\"><a href=/w>Wilhelm Röntgen</a></span></td></tr>\
+         <tr><td>1902</td><td><span data-sort-value=\"Zeeman\">Zeeman</span></td></tr></table>",
+    );
+    // Only the value that differs from the shown text is counted.
+    assert_eq!(t.sort_keys, vec![(1, 1)]);
+    // The cell's own value wins over one inside it; the first one inside it wins over later
+    // ones, a `data` value counted the same.
+    let t = table(
+        "<table><tr><th>A</th><th>B</th><th>C</th><th>D</th></tr>\
+         <tr><td data-sort-value=\"a\"><span data-sort-value=\"zz\">a</span></td>\
+         <td><span data-sort-value=\"bc\">b</span><span data-sort-value=\"zz\">c</span></td>\
+         <td><data value=\"cd\">c</data><span data-sort-value=\"zz\">d</span></td>\
+         <td><span data-sort-value=\"q\">r</span></td></tr></table>",
+    );
+    assert_eq!(t.sort_keys, vec![(3, 1)]);
+    // A value in a hidden part of the cell is not shown and not counted; a value inside a
+    // table nested in a cell belongs to the inner cell, not to the outer one.
+    let t = table(
+        "<table><tr><th>K</th><th>L</th></tr>\
+         <tr><td><span hidden data-sort-value=\"x\">y</span>z</td><td>w</td></tr></table>",
+    );
+    assert!(t.sort_keys.is_empty());
+    let t = table(
+        "<table><tr><th>K</th><th>L</th></tr><tr><td><table><tr><th>I</th><th>J</th></tr>\
+         <tr><td><span data-sort-value=\"x\">y</span></td><td>v</td></tr></table></td>\
+         <td>w</td></tr></table>",
+    );
+    assert!(t.sort_keys.is_empty());
+}
+
 #[test]
 fn overlapping_spans_keep_their_spans_and_drop_column_facts() {
     // Row 2's colspan runs into the slot that b still holds: a table model error. The spans
