@@ -1273,6 +1273,14 @@ fn a_mail_with_its_holders_key_is_not_derived() {
         .find(|l| l.what.contains("own key") && l.what.contains("kept as a plain attachment"))
         .unwrap_or_else(|| panic!("no own-key loss: {:#?}", doc.losses));
     assert_eq!(loss.severity, rezzer_model::Severity::Warning);
+    // The mail reader did read the attached mail (its fields are shown); what does not happen
+    // is a mail document of its own, and the loss says so.
+    assert!(
+        loss.what.contains("not written as a mail of its own"),
+        "{}",
+        loss.what
+    );
+    assert!(!loss.what.contains("not read as a mail"), "{}", loss.what);
     let md = text(&dir.path().join(MAIL_DIR).join(format!("{key}.md")));
     assert!(md.contains("See attached."), "{md}");
     assert!(!md.contains(&format!("[[mail/{key}]]")), "{md}");

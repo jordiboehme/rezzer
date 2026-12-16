@@ -840,7 +840,7 @@ fn route_parts(
                     location: format!("part/{}", part.part),
                     what: format!(
                         "{} holds a mail with {whose} {key}: kept as a plain attachment, not \
-                         read as a mail, its document would replace {replaced}",
+                         written as a mail of its own, its document would replace {replaced}",
                         part_shown(&part)
                     ),
                     why: LossReason::Damaged,
@@ -1074,7 +1074,8 @@ fn in_chain_loss(location: String, shown: &str, key: &str) -> Loss {
         location,
         what: format!(
             "{shown} is a mail with the key {key} of a mail this file lies in: kept as a plain \
-             attachment, not read as a mail, its document would replace that mail's"
+             attachment, not written as a mail of its own, its document would replace that \
+             mail's"
         ),
         why: LossReason::Damaged,
         severity: Severity::Warning,
@@ -1903,5 +1904,18 @@ mod tests {
         assert!(parts.is_empty());
         assert_eq!(outcome.completeness, Completeness::Failed);
         assert!(outcome.document.losses[0].what.contains("cannot be listed"));
+    }
+
+    /// The attached mail of an in-chain loss was read (its fields are shown in the holder);
+    /// only no document of its own is written, and the text says that.
+    #[test]
+    fn in_chain_loss_says_no_document_is_written() {
+        let loss = in_chain_loss("embedded".into(), "Attachment a.eml", "k");
+        assert!(
+            loss.what.contains("not written as a mail of its own"),
+            "{}",
+            loss.what
+        );
+        assert!(!loss.what.contains("not read as a mail"), "{}", loss.what);
     }
 }

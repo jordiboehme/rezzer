@@ -1033,7 +1033,8 @@ fn a_mail_with_the_key_of_an_outer_mail_is_not_derived() {
     let middle_md = text(&out.join(format!("{middle_target}.md")));
     assert!(
         middle_md.contains("the key of a mail this mail lies in")
-            && middle_md.contains("kept as a plain attachment"),
+            && middle_md.contains("kept as a plain attachment")
+            && middle_md.contains("not written as a mail of its own"),
         "{middle_md}"
     );
     // Ruled concern 4: the attached copy is kept as a plain attachment, without mail identity.

@@ -28,6 +28,6 @@
   },
   {
     "pointer": "/losses",
-    "contains": "kept as a plain attachment, not read as a mail"
+    "contains": "kept as a plain attachment, not written as a mail of its own"
   }
 ]
