@@ -638,10 +638,12 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
     if outside.n > 0 {
         push(
             format!(
-                "{} text outside {} parts that may be damaged structure; it is in no part and \
-                 was not read: {}",
+                "{} text outside {} parts that may be damaged structure; {} in no part and \
+                 {} not read: {}",
                 plural::count(outside.n, "multipart holds", "multiparts hold"),
                 plural::its(outside.n),
+                plural::pick(outside.n, "it is", "they are"),
+                plural::was(outside.n),
                 outside.named()
             ),
             LossReason::Damaged,
@@ -650,10 +652,11 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
     if note.n > 0 {
         push(
             format!(
-                "{} a note before {} first part (for mail programs without MIME); it was not \
+                "{} a note before {} first part (for mail programs without MIME); {} not \
                  read: {}",
                 plural::count(note.n, "multipart has", "multiparts have"),
                 plural::its(note.n),
+                plural::pick(note.n, "it was", "they were"),
                 note.named()
             ),
             LossReason::Unsupported,

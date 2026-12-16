@@ -96,7 +96,8 @@ impl MainContent<'_> {
 
 /// Walks the body once: headings and paragraphs of the main content, field marks of both
 /// parts. A part section ([`SectionKind::Part`], a forwarded mail or an attachment read
-/// inline) is skipped whole: it is no content of the page. Each block and each inline looked at is one step of work.
+/// inline) is skipped whole: it is no content of the page. Each block and each inline looked
+/// at is one step of work.
 pub fn main_content(doc: &Document) -> MainContent<'_> {
     let chrome = doc
         .facets

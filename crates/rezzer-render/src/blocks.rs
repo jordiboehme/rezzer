@@ -1311,8 +1311,13 @@ fn media_inlines(id: &str, place: Option<&str>, ctx: &Ctx) -> Vec<Inline> {
                 // A type the bytes confirm that no import takes (SVG, video): named, not
                 // linked (`rezzer_model::IMPORTED_ASSET_EXTENSIONS`).
                 Some(path) if !rezzer_model::is_imported_asset_path(path) => {
+                    let noun = if asset.mime.starts_with("image/") {
+                        "Picture"
+                    } else {
+                        "File"
+                    };
                     parts.push(text(format!(
-                        "Picture {} ({}) is written as ",
+                        "{noun} {} ({}) is written as ",
                         asset.id, asset.mime
                     )));
                     parts.push(Inline::Code { text: path.clone() });

@@ -9688,4 +9688,9 @@ fn a_file_no_import_takes_is_named_not_linked() {
         "{md}"
     );
     assert!(md.contains("`a.assets/media1.mp4`"), "{md}");
+    // A video is a file, no picture.
+    assert!(
+        md.contains("File media1 (video/mp4) is written as `a.assets/media1.mp4`, not linked"),
+        "{md}"
+    );
 }

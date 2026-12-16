@@ -1213,6 +1213,13 @@ fn text_after_the_close_delimiter_is_one_damaged_loss() {
         "{}",
         found[0].what
     );
+    assert!(
+        found[0]
+            .what
+            .contains("; they are in no part and were not read"),
+        "{}",
+        found[0].what
+    );
 }
 
 /// The note saving tools write before the first part, for readers without MIME, is no
@@ -1287,6 +1294,11 @@ fn another_preamble_text_is_one_info_loss() {
         found[0]
             .what
             .starts_with("2 multiparts have a note before their first part"),
+        "{}",
+        found[0].what
+    );
+    assert!(
+        found[0].what.contains("; they were not read"),
         "{}",
         found[0].what
     );

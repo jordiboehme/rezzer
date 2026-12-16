@@ -434,11 +434,11 @@ fn inside_forward(id: &str, forwards: &[&str]) -> bool {
 /// (it names the multipart whose preamble or epilogue holds the text: the multipart of a
 /// forward is named by the forward's own id, so text a garbled delimiter leaves after a
 /// forward is reported here, while text in a multipart deeper inside a forward is the
-/// forward's own read's). One of a part
-/// inside a forward is the forward's own read's (none here): the forward is read again from
-/// its bytes, which that problem does not touch. Whole-parse problems are always reported:
-/// `PartsCut`, `Unterminated`, `ListCut`, `InnerNamesCut`, `InnerBoundariesCut`, and
-/// `HeadersTotalCut`, whose `part` names only the first block of a cut that runs on in document order, past the end of a forward into the
+/// forward's own read's). One of a part inside a forward is the forward's own read's (none
+/// here): the forward is read again from its bytes, which that problem does not touch.
+/// Whole-parse problems are always reported: `PartsCut`, `Unterminated`, `ListCut`,
+/// `InnerNamesCut`, `InnerBoundariesCut`, and `HeadersTotalCut`, whose `part` names only the
+/// first block of a cut that runs on in document order, past the end of a forward into the
 /// mail's own parts.
 ///
 /// A mail whose body is one part (no multipart) has that part as `1` at depth 0, and its
@@ -634,7 +634,8 @@ fn part_loss(problem: &Problem, caps: &Caps, forwards: &[&str]) -> Loss {
             format!(
                 "the parts that were not opened declare more than {kept} boundaries: {more} \
                  more {} not learned and the part names under {} were not looked for, so a \
-                 reference of the HTML body to one of those parts reads as a missing part",
+                 cid: reference of the HTML body to one of those parts reads as a missing part \
+                 and an address reference as a remote address",
                 if *more == 1 { "was" } else { "were" },
                 if *more == 1 { "it" } else { "them" },
             ),
@@ -1255,6 +1256,37 @@ mod tests {
         let read = caps(&Limits::default()).max_header_bytes;
         assert_eq!(rezzer_detect::MAIL_HEAD_BYTES, read);
         assert_eq!(crate::envelope::key_caps().max_header_bytes, read);
+    }
+
+    /// A boundaries cut in parts that were not opened says what a reference to a part under
+    /// them reads as: a `cid:` one as a missing part, an address one as a remote address.
+    #[test]
+    fn a_boundaries_cut_says_how_references_read() {
+        let caps = Caps::default();
+        for (more, words) in [
+            (1, "1 more was not learned"),
+            (3, "3 more were not learned"),
+        ] {
+            let l = part_loss(&Problem::InnerBoundariesCut { kept: 50, more }, &caps, &[]);
+            assert_eq!(l.location, "parts");
+            assert_eq!((l.why, l.severity), (LossReason::Limit, Severity::Info));
+            assert!(
+                l.what.starts_with(
+                    "the parts that were not opened declare more than 50 boundaries: "
+                ),
+                "{}",
+                l.what
+            );
+            assert!(l.what.contains(words), "{}", l.what);
+            assert!(
+                l.what.ends_with(
+                    "a cid: reference of the HTML body to one of those parts reads as a missing \
+                     part and an address reference as a remote address"
+                ),
+                "{}",
+                l.what
+            );
+        }
     }
 
     #[test]
