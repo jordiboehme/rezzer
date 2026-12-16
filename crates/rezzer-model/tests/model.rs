@@ -1730,6 +1730,7 @@ fn full_page() -> Page {
                 ..Entity::default()
             },
         ],
+        main_entity: Some(0),
         json_ld_raw: vec!["{broken".into()],
         landmarks: vec![Landmark {
             kind: "navigation".into(),
@@ -1788,6 +1789,7 @@ fn full_page() -> Page {
             comments: 4,
             browser_links: 3,
             templates: 1,
+            layout_tables: 2,
             frames: 1,
             tracking_pixels: 1,
             spacers: 2,
@@ -1862,4 +1864,109 @@ fn json_schema_names_page_and_cite() {
     for field in ["\"cite\"", "\"group\"", "\"json_ld_raw\"", "\"more_links\""] {
         assert!(text.contains(field), "{field} missing");
     }
+}
+
+// The main content rule the description and the Overview share.
+
+#[test]
+fn field_form_reads_only_form_anchors() {
+    use rezzer_model::field_form;
+    assert_eq!(field_form("field:form2/s"), Some("field:form2/"));
+    assert_eq!(field_form("field:p-form12/a/b"), Some("field:p-form12/"));
+    assert_eq!(field_form("field:a/b"), None);
+    assert_eq!(field_form("field:form/x"), None);
+    assert_eq!(field_form("field:q"), None);
+}
+
+#[test]
+fn main_content_counts_apart_from_the_moved_chrome() {
+    use rezzer_model::{
+        Anchor, Block, Inline, Landmark, Page, main_content, main_content_fields, only_field_marks,
+    };
+    let mark = |a: &str| Block::Paragraph {
+        inlines: vec![Inline::AnchorMark {
+            anchor: Anchor(a.into()),
+        }],
+        role: None,
+        anchor: None,
+    };
+    let text = |t: &str| Inline::Text {
+        text: t.into(),
+        emphasis: false,
+        strong: false,
+        strike: false,
+    };
+    assert!(!only_field_marks(&[text(" ")]));
+    assert!(!only_field_marks(&[
+        Inline::AnchorMark {
+            anchor: Anchor("field:a".into())
+        },
+        text("x")
+    ]));
+    let mut doc = Document::new(src());
+    doc.body = vec![
+        Block::Heading {
+            level: 2,
+            inlines: vec![text("H")],
+            anchor: None,
+        },
+        Block::Paragraph {
+            inlines: vec![text("Body.")],
+            role: None,
+            anchor: None,
+        },
+        mark("field:form1/q"),
+        Block::Section {
+            kind: rezzer_model::SectionKind::Other,
+            title: None,
+            anchor: Some(Anchor("h:outside".into())),
+            blocks: vec![
+                Block::Heading {
+                    level: 9,
+                    inlines: vec![text("Menu")],
+                    anchor: None,
+                },
+                mark("field:form2/s"),
+            ],
+        },
+    ];
+    let field = |a: &str| rezzer_model::FormField {
+        anchor: Anchor(a.into()),
+        name: a.into(),
+        label: None,
+        kind: "text".into(),
+        value: None,
+        role: None,
+        format: None,
+        calc_order: None,
+        actions: Vec::new(),
+        flags: Vec::new(),
+        options: Vec::new(),
+        pages: Vec::new(),
+        group: None,
+    };
+    doc.facets.fields = vec![
+        field("field:form1/q"),
+        field("field:form1/token"),
+        field("field:form2/s"),
+        field("field:form2/token"),
+        field("field:lone"),
+    ];
+    // Without moved chrome every field counts and the section is main content too.
+    assert_eq!(main_content_fields(&doc), 5);
+    assert_eq!(main_content(&doc).heading_count(), 2);
+    doc.facets.page = Some(Page {
+        landmarks: vec![Landmark {
+            kind: "outside".into(),
+            moved: true,
+            section: Some(Anchor("h:outside".into())),
+            ..Landmark::default()
+        }],
+        ..Page::default()
+    });
+    let mc = main_content(&doc);
+    assert_eq!(mc.headings, [0, 1, 0, 0, 0, 0]);
+    assert_eq!(mc.paragraphs, 1);
+    // q and its form's hidden token, and the field outside any form; not the chrome's two.
+    assert_eq!(main_content_fields(&doc), 3);
 }

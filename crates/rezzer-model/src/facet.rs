@@ -399,7 +399,9 @@ pub struct Page {
     /// links open (`_blank`, a frame name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_target: Option<String>,
-    /// The address the page claims for itself (`link rel=canonical`, else `og:url`).
+    /// The address the page claims for itself (`link rel=canonical`, else `og:url`): only an
+    /// absolute http(s) address, or a relative one resolved against an http(s) base, login
+    /// removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical: Option<String>,
     /// The address the page was saved from, with the record it comes from.
@@ -431,6 +433,10 @@ pub struct Page {
     /// Things the page describes as structured data (JSON-LD and microdata).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entities: Vec<Entity>,
+    /// The index in `entities` of the page's main entity (spec 6.6: the article, posting or
+    /// other creative work the page is), when the page has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_entity: Option<u32>,
     /// JSON-LD blocks that did not parse, as written, each cut at 64 KiB.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub json_ld_raw: Vec<String>,
@@ -798,6 +804,9 @@ pub struct PageCounts {
     /// `template` elements.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub templates: u64,
+    /// Tables used for page layout: unwrapped, their cells read as text (spec 9.2).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub layout_tables: u64,
     /// Frames (`iframe`, `frame`).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub frames: u64,

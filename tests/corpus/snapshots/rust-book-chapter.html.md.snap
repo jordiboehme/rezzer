@@ -33,11 +33,13 @@ language: "en"
 
 - Main content: the main region (15,681 characters, 61 paragraphs)
 - Moved after it: 2 runs of other content, 3 navigation regions (286 characters)
+- Headings: 13 (h2 1, h3 2, h4 9, h5 1)
+- Tables: 2 data tables
 - Encoding: UTF-8 (meta)
 - Parser: html, doctype html
 - Links: 25 internal, 2 external
 - Top hosts: en.wikipedia.org 1, github.com 1
-- Pictures: 10 (10 inline SVG)
+- Pictures: 10 (10 inline SVG), 8 distinct
 - Scripts: 14, not run
 - Frames: 1
 - Templates: 5, not shown

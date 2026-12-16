@@ -1379,15 +1379,32 @@ fn html_doc() -> Document {
     d.source.format = FormatId::Html;
     d.source.name = "p.html".into();
     d.source.encoding = Some("windows-1252".into());
+    let heading = |level: u8| Block::Heading {
+        level,
+        inlines: vec![txt("H")],
+        anchor: None,
+    };
     d.body = vec![
+        heading(1),
         para("One.", None),
+        heading(2),
+        heading(2),
         para("Two.", None),
         field_mark("field:form1/q"),
+        Block::Table {
+            caption: None,
+            header_rows: 1,
+            role: None,
+            rows: vec![vec![Cell::new(vec![txt("x")])]],
+            alignments: vec![],
+            anchor: None,
+            layout: None,
+        },
         Block::Section {
             kind: SectionKind::Other,
             title: Some("Outside the main content".into()),
             anchor: Some(a("h:outside-the-main-content")),
-            blocks: vec![para("Menu", None), field_mark("field:form2/s")],
+            blocks: vec![heading(3), para("Menu", None), field_mark("field:form2/s")],
         },
     ];
     d.facets.fields = vec![form_field("field:form1/q"), form_field("field:form2/s")];
@@ -1439,13 +1456,32 @@ fn html_doc() -> Document {
             },
         ],
         entities: vec![
-            entity(
-                &["Article"],
-                vec![prop("@context", "https://example.org/ctx")],
-            ),
-            entity(&["Organization"], Vec::new()),
+            Entity {
+                name: Some("The Code".into()),
+                ..entity(
+                    &["Article"],
+                    vec![
+                        prop("@context", "https://example.org/ctx"),
+                        EntityProperty {
+                            key: "publisher".into(),
+                            entity: Some(1),
+                            ..EntityProperty::default()
+                        },
+                    ],
+                )
+            },
+            Entity {
+                name: Some("DfT".into()),
+                ..entity(&["Organization"], Vec::new())
+            },
             entity(&["Organization"], Vec::new()),
         ],
+        main_entity: Some(0),
+        meta: vec![
+            ("generator".into(), "Hugo 0.120".into()),
+            ("robots".into(), "noindex".into()),
+        ],
+        open_graph: vec![("og:site_name".into(), "Example".into())],
         landmarks: vec![
             Landmark {
                 anchor: Some(a("chrome:outside")),
@@ -1458,14 +1494,22 @@ fn html_doc() -> Document {
             landmark("navigation", 400, true),
             landmark("footer", 100, true),
         ],
-        links: vec![HeadLink {
-            rel: "alternate".into(),
-            href: "/feed.xml".into(),
-            resolved: Some("https://example.com/feed.xml".into()),
-            media_type: Some("application/rss+xml".into()),
-            title: Some("News".into()),
-            ..HeadLink::default()
-        }],
+        links: vec![
+            HeadLink {
+                rel: "alternate".into(),
+                href: "/feed.xml".into(),
+                resolved: Some("https://example.com/feed.xml".into()),
+                media_type: Some("application/rss+xml".into()),
+                title: Some("News".into()),
+                ..HeadLink::default()
+            },
+            HeadLink {
+                rel: "alternate".into(),
+                href: "https://example.de/a".into(),
+                hreflang: Some("de".into()),
+                ..HeadLink::default()
+            },
+        ],
         link_stats: LinkStats {
             internal: 40,
             external: 3,
@@ -1494,6 +1538,7 @@ fn html_doc() -> Document {
             handlers: 3,
             comments: 14,
             templates: 8,
+            layout_tables: 1,
             frames: 1,
             withheld: 2,
             custom_elements: vec![("app-root".into(), 1), ("cookie-consent".into(), 2)],
@@ -1526,19 +1571,26 @@ fn overview_html_facts_in_order() {
         [
             "Main content",
             "Moved after it",
+            "Headings",
+            "Tables",
             "Encoding",
             "Parser",
+            "Site name",
             "Source address",
             "Canonical address",
             "Saved",
+            "Generator",
+            "Robots",
             "Redirect",
             "Published",
             "Modified",
             "Entities",
+            "Main entity",
             "JSON-LD context",
             "Links",
             "Top hosts",
             "Feeds",
+            "Alternates",
             "Pictures",
             "Scripts",
             "Data blocks",
@@ -1561,6 +1613,17 @@ fn overview_html_facts_in_order() {
         v("Moved after it"),
         "1 header, 2 navigation regions, 1 footer (2,100 characters)"
     );
+    // Only the main content's headings, by level.
+    assert_eq!(v("Headings"), "3 (h1 1, h2 2)");
+    assert_eq!(
+        v("Tables"),
+        "1 data table, 1 layout table (unwrapped, read as text)"
+    );
+    assert_eq!(v("Site name"), "Example");
+    assert_eq!(v("Generator"), "Hugo 0.120");
+    assert_eq!(v("Robots"), "noindex");
+    assert_eq!(v("Main entity"), "Article: The Code, publisher DfT");
+    assert_eq!(v("Alternates"), "de https://example.de/a");
     assert_eq!(v("Encoding"), "windows-1252 (meta)");
     assert_eq!(v("Parser"), "html, doctype html");
     assert_eq!(
@@ -1592,7 +1655,8 @@ fn overview_html_facts_in_order() {
     assert_eq!(v("Scripts"), "7, not run; 3 event handler attributes");
     assert_eq!(
         v("Data blocks"),
-        "2; the largest, __NEXT_DATA__ (240,000 bytes), may hold content a script would show"
+        "2; the largest listed, __NEXT_DATA__ (240,000 bytes), may hold content a script would \
+         show"
     );
     assert_eq!(v("Frames"), "1");
     assert_eq!(v("Templates"), "8, not shown");
@@ -1673,7 +1737,7 @@ fn overview_data_block_named_only_over_100_kb() {
     assert_eq!(at(100_000), "2");
     assert_eq!(
         at(100_001),
-        "2; the largest, big (100,001 bytes), may hold content a script would show"
+        "2; the largest listed, big (100,001 bytes), may hold content a script would show"
     );
 }
 
@@ -1713,35 +1777,132 @@ fn overview_without_page_facet_has_no_page_facts() {
     assert_eq!(fact(&facts, "Form fields"), Some("2"));
 }
 
+/// The page facts' work grows linearly in each thing the page holds, one at a time so no
+/// part hides behind another: dates, entities (with contexts and references), hosts, form
+/// fields with their marks in the main content and the chrome, pictures, feeds and alternates,
+/// landmarks, custom elements, meta pairs. Steps are enrich's and the model's (the shared
+/// main content walk), at two sizes.
 #[test]
 fn overview_page_facts_work_grows_linearly() {
-    let steps = |n: usize| {
+    type Grow = fn(&mut Document, usize);
+    let grows: [(&str, Grow); 9] = [
+        ("dates", |d, n| {
+            d.facets.page.as_mut().unwrap().dates = (0..n)
+                .map(|i| PageDate {
+                    key: "published".into(),
+                    value: format!("2026-01-{:02}", i % 28 + 1),
+                    source: format!("s{i}"),
+                })
+                .collect();
+        }),
+        ("entities", |d, n| {
+            let page = d.facets.page.as_mut().unwrap();
+            page.entities = (0..n)
+                .map(|i| Entity {
+                    types: vec![format!("T{i}")],
+                    source: "json-ld".into(),
+                    properties: vec![
+                        EntityProperty {
+                            key: "@context".into(),
+                            value: format!("https://ctx{i}.example/"),
+                            ..EntityProperty::default()
+                        },
+                        EntityProperty {
+                            key: "publisher".into(),
+                            entity: Some(0),
+                            ..EntityProperty::default()
+                        },
+                    ],
+                    ..Entity::default()
+                })
+                .collect();
+            page.main_entity = Some(0);
+        }),
+        ("hosts", |d, n| {
+            d.facets.page.as_mut().unwrap().link_stats.top_hosts =
+                (0..n).map(|i| (format!("h{i}.org"), 1)).collect();
+        }),
+        ("fields", |d, n| {
+            let mut main: Vec<Block> = (0..n)
+                .map(|i| field_mark(&format!("field:form1/m{i}")))
+                .collect();
+            let chrome: Vec<Block> = (0..n)
+                .map(|i| field_mark(&format!("field:form2/c{i}")))
+                .collect();
+            main.push(Block::Section {
+                kind: SectionKind::Other,
+                title: Some("Outside the main content".into()),
+                anchor: Some(a("h:outside-the-main-content")),
+                blocks: chrome,
+            });
+            d.body = main;
+            d.facets.fields = (0..n)
+                .flat_map(|i| {
+                    [
+                        form_field(&format!("field:form1/m{i}")),
+                        form_field(&format!("field:form2/c{i}")),
+                        form_field(&format!("field:form2/h{i}")),
+                    ]
+                })
+                .collect();
+        }),
+        ("pictures", |d, n| {
+            d.facets.page.as_mut().unwrap().pictures = (0..n)
+                .map(|i| PictureNote {
+                    target: format!("https://e.org/{i}.png"),
+                    kind: if i % 2 == 0 { "remote" } else { "odd" }.into(),
+                    ..PictureNote::default()
+                })
+                .collect();
+        }),
+        ("head links", |d, n| {
+            d.facets.page.as_mut().unwrap().links = (0..n)
+                .map(|i| HeadLink {
+                    rel: "alternate".into(),
+                    href: format!("https://e.org/{i}"),
+                    media_type: (i % 2 == 0).then(|| "application/rss+xml".into()),
+                    hreflang: (i % 2 == 1).then(|| "de".into()),
+                    ..HeadLink::default()
+                })
+                .collect();
+        }),
+        ("landmarks", |d, n| {
+            let page = d.facets.page.as_mut().unwrap();
+            page.landmarks
+                .extend((0..n).map(|i| landmark(&format!("k{i}"), 1, true)));
+        }),
+        ("custom elements", |d, n| {
+            d.facets.page.as_mut().unwrap().counts.custom_elements =
+                (0..n).map(|i| (format!("x-e{i}"), 1)).collect();
+        }),
+        ("meta", |d, n| {
+            let page = d.facets.page.as_mut().unwrap();
+            page.meta = (0..n).map(|i| (format!("m{i}"), "v".into())).collect();
+            page.open_graph = (0..n).map(|i| (format!("og:x{i}"), "v".into())).collect();
+        }),
+    ];
+    let steps = |grow: Grow, n: usize| {
         let mut d = html_doc();
-        let page = d.facets.page.as_mut().unwrap();
-        page.dates = (0..n)
-            .map(|i| PageDate {
-                key: "published".into(),
-                value: format!("2026-01-{:02}", i % 28 + 1),
-                source: format!("s{i}"),
-            })
-            .collect();
-        page.entities = (0..n)
-            .map(|i| Entity {
-                types: vec![format!("T{i}")],
-                source: "json-ld".into(),
-                ..Entity::default()
-            })
-            .collect();
-        page.link_stats.top_hosts = (0..n).map(|i| (format!("h{i}.org"), 1)).collect();
-        d.body = (0..n).map(|_| para("x", None)).collect();
-        let before = rezzer_enrich::work_steps();
+        grow(&mut d, n);
+        let before = rezzer_enrich::work_steps().zip(rezzer_model::work_steps());
         enrich(&mut d, &only(&["language"]));
-        before.zip(rezzer_enrich::work_steps()).map(|(b, a)| a - b)
+        let after = rezzer_enrich::work_steps().zip(rezzer_model::work_steps());
+        before
+            .zip(after)
+            .map(|((e0, m0), (e1, m1))| (e1 - e0) + (m1 - m0))
     };
-    if let (Some(small), Some(big)) = (steps(1_000), steps(4_000)) {
+    for (what, grow) in grows {
+        // The fixed part of the page is measured at size 0 and taken off.
+        let (Some(base), Some(small), Some(big)) =
+            (steps(grow, 0), steps(grow, 1_000), steps(grow, 4_000))
+        else {
+            continue;
+        };
+        let (small, big) = (small.saturating_sub(base), big.saturating_sub(base));
         // Four times the input takes about four times the steps, never sixteen.
-        assert!(big <= small * 5, "{small} then {big}");
-        assert!(big >= small * 3, "{small} then {big}");
+        assert!(small > 0, "{what}: no steps counted");
+        assert!(big <= small * 5, "{what}: {small} then {big}");
+        assert!(big >= small * 3, "{what}: {small} then {big}");
     }
 }
 
@@ -1782,4 +1943,71 @@ fn overview_page_counts_no_entities_graph() {
     d.facets.page = None;
     enrich(&mut d, &only(&["language"]));
     assert_eq!(fact(&facts_of(&d), "Graphs"), Some("1"));
+}
+
+/// A save date that could not be read as one is shown as the record wrote it, and says so.
+#[test]
+fn overview_saved_date_as_written_says_so() {
+    let mut d = html_doc();
+    d.facets.page.as_mut().unwrap().saved = Some(SavedBy {
+        tool: Some("SingleFile".into()),
+        date: None,
+        date_written: Some("Mon Feb 30 2025".into()),
+    });
+    enrich(&mut d, &only(&["language"]));
+    assert_eq!(
+        fact(&facts_of(&d), "Saved"),
+        Some("Mon Feb 30 2025 (as written, not read as a date) by SingleFile")
+    );
+}
+
+/// One picture at several places of the body is counted once among the distinct pictures.
+#[test]
+fn overview_pictures_say_how_many_are_distinct() {
+    let mut d = html_doc();
+    d.assets.push(Asset {
+        id: "img1".into(),
+        path: None,
+        sha256: "00".into(),
+        mime: "image/png".into(),
+        caption: None,
+        alt: None,
+        needs_vision: false,
+        codes: Vec::new(),
+        code_unread: false,
+        shows: None,
+    });
+    let media = Block::Media {
+        asset: "img1".into(),
+        alt: None,
+        anchor: None,
+    };
+    d.body.insert(0, media.clone());
+    d.body.insert(0, media);
+    enrich(&mut d, &only(&["language"]));
+    assert_eq!(
+        fact(&facts_of(&d), "Pictures"),
+        Some("2 (1 remote, 1 inline SVG), 1 distinct; 1 decorative")
+    );
+    // Every place its own picture: no distinct count.
+    let mut d = html_doc();
+    enrich(&mut d, &only(&["language"]));
+    assert_eq!(
+        fact(&facts_of(&d), "Pictures"),
+        Some("2 (1 remote, 1 inline SVG); 1 decorative")
+    );
+}
+
+/// The main entity is named by its types and name; without the index there is no line.
+#[test]
+fn overview_main_entity_only_when_the_page_names_one() {
+    let mut d = html_doc();
+    d.facets.page.as_mut().unwrap().main_entity = None;
+    enrich(&mut d, &only(&["language"]));
+    assert_eq!(fact(&facts_of(&d), "Main entity"), None);
+    // An index past the list names nothing.
+    let mut d = html_doc();
+    d.facets.page.as_mut().unwrap().main_entity = Some(99);
+    enrich(&mut d, &only(&["language"]));
+    assert_eq!(fact(&facts_of(&d), "Main entity"), None);
 }

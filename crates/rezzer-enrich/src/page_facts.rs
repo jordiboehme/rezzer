@@ -8,9 +8,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rezzer_model::{Block, Document, Inline, Page};
+use rezzer_model::{Block, Document, LayoutKind, MainContent, Page};
 
-use crate::overview::paragraphs;
 use crate::{walk, work};
 
 /// Names shown in one Overview line of a page (top hosts, custom elements, feeds, entity
@@ -32,21 +31,27 @@ const FEED_TYPES: [&str; 3] = [
     "application/feed+json",
 ];
 
-/// Adds the page's facts to `out` in this order: Main content, Moved after it, Encoding,
-/// Parser, Source address, Canonical address, Saved, Redirect, Published, Modified, Entities,
-/// JSON-LD context, Links, Top hosts, Feeds, Pictures, Scripts, Data blocks, Frames,
-/// Templates, Custom elements, Source comments, Withheld values.
+/// Adds the page's facts to `out` in the brief's order, with the further facts of spec 19.2
+/// (call 44) placed next to their neighbours in the spec: Main content, Moved after it,
+/// Headings, Tables, Encoding, Parser, Site name, Source address, Canonical address, Saved,
+/// Generator, Robots, Redirect, Published, Modified, Entities, Main entity, JSON-LD context,
+/// Links, Top hosts, Feeds, Alternates, Pictures, Scripts, Data blocks, Frames, Templates,
+/// Custom elements, Source comments, Withheld values. Every value from the file goes into the
+/// Overview as text; the renderer escapes it.
 pub(crate) fn facts(doc: &Document, page: &Page, out: &mut Vec<(String, String)>) {
     let mut put = |label: &str, value: String| {
         if !value.trim().is_empty() {
             out.push((label.to_string(), value));
         }
     };
-    let chrome = chrome_section(page);
-    put("Main content", main_content(doc, page, chrome));
+    let mc = rezzer_model::main_content(doc);
+    put("Main content", main_region(page, &mc));
     put("Moved after it", moved(page));
+    put("Headings", headings(&mc));
+    put("Tables", tables(doc, page));
     put("Encoding", encoding(doc, page));
     put("Parser", parser(page));
+    put("Site name", first(&page.open_graph, "og:site_name"));
     if let Some(su) = page
         .source_url
         .as_ref()
@@ -66,15 +71,19 @@ pub(crate) fn facts(doc: &Document, page: &Page, out: &mut Vec<(String, String)>
         page.canonical.clone().unwrap_or_default(),
     );
     put("Saved", saved(page));
+    put("Generator", first(&page.meta, "generator"));
+    put("Robots", first(&page.meta, "robots"));
     put("Redirect", redirect(page));
     put("Published", dates(page, "published"));
     put("Modified", dates(page, "modified"));
     put("Entities", entities(page));
+    put("Main entity", main_entity(page));
     put("JSON-LD context", contexts(page));
     put("Links", links(page));
     put("Top hosts", top_hosts(page));
     put("Feeds", feeds(page));
-    put("Pictures", pictures(page));
+    put("Alternates", alternates(page));
+    put("Pictures", pictures(doc, page));
     put("Scripts", scripts(page));
     put("Data blocks", data_blocks(page));
     let c = &page.counts;
@@ -134,32 +143,13 @@ fn capped(items: impl IntoIterator<Item = String>, total: usize) -> String {
     shown.join(", ")
 }
 
-/// The anchor of the section that holds the moved chrome, when the chrome moved.
-fn chrome_section(page: &Page) -> Option<&str> {
-    page.landmarks
-        .iter()
-        .find(|l| l.kind == "outside" && l.moved)
-        .and_then(|l| l.section.as_ref())
-        .map(|a| a.0.as_str())
-}
-
-fn is_chrome(b: &Block, chrome: Option<&str>) -> bool {
-    chrome.is_some_and(|c| matches!(b, Block::Section { anchor: Some(a), .. } if a.0 == c))
-}
-
 /// The main region with its characters and paragraphs when the chrome moved after it, else
-/// the whole page. The paragraphs are those of the body outside the moved chrome: the
-/// Overview table sizes only the chrome, which is a section; the main content is not.
-fn main_content(doc: &Document, page: &Page, chrome: Option<&str>) -> String {
-    let n: usize = doc
-        .body
-        .iter()
-        .filter(|b| !is_chrome(b, chrome))
-        .map(|b| paragraphs(std::slice::from_ref(b)))
-        .sum();
-    let paras = counted(n as u64, "paragraph", "paragraphs");
+/// the whole page. The paragraphs are those of the main content ([`MainContent`]): the Overview
+/// table sizes only the chrome, which is a section; the main content is not.
+fn main_region(page: &Page, mc: &MainContent<'_>) -> String {
+    let paras = counted(mc.paragraphs as u64, "paragraph", "paragraphs");
     let main = page.landmarks.iter().find(|l| l.kind == "main");
-    match (chrome, main) {
+    match (page.moved_chrome_section(), main) {
         (Some(_), Some(m)) => format!(
             "the main region ({}, {paras})",
             counted(m.characters, "character", "characters")
@@ -169,6 +159,143 @@ fn main_content(doc: &Document, page: &Page, chrome: Option<&str>) -> String {
         (Some(_), None) => format!("the main region ({paras})"),
         (None, _) => format!("the whole page, nothing moved ({paras})"),
     }
+}
+
+/// The headings of the main content by level (spec 19.2 "Structure").
+fn headings(mc: &MainContent<'_>) -> String {
+    let total = mc.heading_count();
+    if total == 0 {
+        return String::new();
+    }
+    let each: Vec<String> = mc
+        .headings
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| **n > 0)
+        .map(|(l, n)| format!("h{} {n}", l + 1))
+        .collect();
+    format!("{} ({})", grouped(total as u64), each.join(", "))
+}
+
+/// The data tables of the body (the tables a description counts: no role, no layout region
+/// other than a table) and the layout tables the reader unwrapped (spec 9.2).
+fn tables(doc: &Document, page: &Page) -> String {
+    let mut data = 0u64;
+    walk::blocks(&doc.body, |b| {
+        if let Block::Table { role, layout, .. } = b
+            && role.is_none()
+            && layout.as_ref().is_none_or(|l| l.kind == LayoutKind::Table)
+        {
+            data += 1;
+        }
+        true
+    });
+    let mut parts = Vec::new();
+    if data > 0 {
+        parts.push(counted(data, "data table", "data tables"));
+    }
+    let layout = page.counts.layout_tables;
+    if layout > 0 {
+        parts.push(format!(
+            "{} (unwrapped, read as text)",
+            counted(layout, "layout table", "layout tables")
+        ));
+    }
+    parts.join(", ")
+}
+
+/// The first value of a `meta` name or an Open Graph property, any case.
+fn first(list: &[(String, String)], key: &str) -> String {
+    list.iter()
+        .find(|(k, v)| {
+            work::add(1);
+            k.eq_ignore_ascii_case(key) && !v.trim().is_empty()
+        })
+        .map(|(_, v)| v.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// The page's main entity named (spec 19.2): its types and name, and the names of the entities
+/// it names as its author and publisher, for example `Article: The Highway Code, publisher
+/// Department for Transport`.
+fn main_entity(page: &Page) -> String {
+    let Some(e) = page
+        .main_entity
+        .and_then(|i| page.entities.get(usize::try_from(i).ok()?))
+    else {
+        return String::new();
+    };
+    let mut out = entity_label(e);
+    let mut refs: Vec<String> = Vec::new();
+    for p in &e.properties {
+        work::add(1);
+        let key = p.key.rsplit('/').next().unwrap_or(&p.key);
+        if !matches!(key, "author" | "publisher") {
+            continue;
+        }
+        if let Some(t) = p
+            .entity
+            .and_then(|j| page.entities.get(usize::try_from(j).ok()?))
+        {
+            refs.push(format!(
+                "{key} {}",
+                t.name
+                    .as_deref()
+                    .map_or_else(|| entity_label(t), |n| name_text(n, t.name_cut))
+            ));
+        }
+    }
+    let total = refs.len();
+    if total > 0 {
+        out.push_str(&format!(", {}", capped(refs, total)));
+    }
+    out
+}
+
+/// A name, with the cut mark when the reader cut it.
+fn name_text(name: &str, cut: bool) -> String {
+    if cut {
+        format!("{name}...")
+    } else {
+        name.to_string()
+    }
+}
+
+/// `Article: The Highway Code`: the types and the name, or what of them there is.
+fn entity_label(e: &rezzer_model::Entity) -> String {
+    let types = capped(e.types.iter().cloned(), e.types.len());
+    match (e.name.as_deref(), types.is_empty()) {
+        (Some(n), false) => format!("{types}: {}", name_text(n, e.name_cut)),
+        (Some(n), true) => name_text(n, e.name_cut),
+        (None, false) => types,
+        (None, true) => "an entity without type or name".into(),
+    }
+}
+
+/// The alternate versions the head names with a language (`link rel=alternate hreflang`,
+/// spec 19.2), in document order.
+fn alternates(page: &Page) -> String {
+    let mut list: Vec<String> = Vec::new();
+    let mut total = 0usize;
+    for l in &page.links {
+        work::add(1);
+        let alternate = l
+            .rel
+            .split_ascii_whitespace()
+            .any(|w| w.eq_ignore_ascii_case("alternate"));
+        let Some(lang) = l.hreflang.as_deref().filter(|h| !h.trim().is_empty()) else {
+            continue;
+        };
+        if !alternate {
+            continue;
+        }
+        total += 1;
+        if list.len() < LINE_NAMES {
+            let address = l.resolved.as_deref().unwrap_or(&l.href);
+            list.push(format!("{} {address}", lang.trim()));
+        }
+    }
+    capped(list, total)
 }
 
 /// The moved regions by kind in page order, with the characters they hold.
@@ -255,7 +382,13 @@ fn saved(page: &Page) -> String {
     let Some(s) = &page.saved else {
         return String::new();
     };
-    let date = s.date.as_deref().or(s.date_written.as_deref());
+    // A date that could not be read as one is shown as the record wrote it, and says so.
+    let date = s.date.clone().or_else(|| {
+        s.date_written
+            .as_deref()
+            .map(|d| format!("{d} (as written, not read as a date)"))
+    });
+    let date = date.as_deref();
     match (date, s.tool.as_deref()) {
         (Some(d), Some(t)) => format!("{d} by {t}"),
         (Some(d), None) => d.to_string(),
@@ -417,9 +550,9 @@ fn feeds(page: &Page) -> String {
     capped_list(list)
 }
 
-/// The pictures by how they are stored, then the decorative ones, tracking pixels and
-/// spacers.
-fn pictures(page: &Page) -> String {
+/// The pictures by how they are stored, how many distinct pictures the body shows when one
+/// stands at several places, then the decorative ones, tracking pixels and spacers.
+fn pictures(doc: &Document, page: &Page) -> String {
     // The stored kinds in a fixed order, each with its words.
     const KINDS: [(&str, &str); 6] = [
         ("data", "inline"),
@@ -451,11 +584,17 @@ fn pictures(page: &Page) -> String {
             .filter(|(_, n)| *n > 0)
             .map(|(k, n)| format!("{n} {k}"))
             .collect();
-        parts.push(format!(
+        let mut line = format!(
             "{} ({})",
             grouped(page.pictures.len() as u64),
             capped_list(each)
-        ));
+        );
+        // One picture drawn at several places (a logo in the header and the footer) is one.
+        let (places, distinct) = crate::overview::images(doc);
+        if distinct > 0 && distinct < places {
+            line.push_str(&format!(", {} distinct", grouped(distinct as u64)));
+        }
+        parts.push(line);
     }
     if decorative > 0 {
         parts.push(format!("{} decorative", grouped(decorative)));
@@ -489,7 +628,8 @@ fn scripts(page: &Page) -> String {
     }
 }
 
-/// The data blocks; the largest named when it is over [`LARGE_DATA_BLOCK`] bytes.
+/// The data blocks; the largest listed one named when it is over [`LARGE_DATA_BLOCK`] bytes
+/// (a block past the listing's limits is counted, not looked at, so "listed").
 fn data_blocks(page: &Page) -> String {
     let c = &page.counts;
     if c.data_blocks == 0 {
@@ -497,7 +637,7 @@ fn data_blocks(page: &Page) -> String {
     }
     match &c.largest_data_block {
         Some((name, bytes)) if *bytes > LARGE_DATA_BLOCK => format!(
-            "{}; the largest, {name} ({} bytes), may hold content a script would show",
+            "{}; the largest listed, {name} ({} bytes), may hold content a script would show",
             grouped(c.data_blocks),
             grouped(*bytes)
         ),
@@ -519,62 +659,4 @@ fn custom(page: &Page) -> String {
         grouped(total),
         if total == 1 { "holds" } else { "hold" }
     )
-}
-
-/// The form fields of the main content, by the rule of the renderer's description (a field
-/// whose mark stands in the moved chrome is left out, and so is a field without a mark whose
-/// form has marks only in the chrome); every field when the chrome did not move.
-pub(crate) fn main_fields(doc: &Document) -> usize {
-    let fields = &doc.facets.fields;
-    let Some(chrome) = doc.facets.page.as_ref().and_then(chrome_section) else {
-        return fields.len();
-    };
-    let mut main: HashSet<&str> = HashSet::new();
-    let mut in_chrome: HashSet<&str> = HashSet::new();
-    for top in &doc.body {
-        let set = if is_chrome(top, Some(chrome)) {
-            &mut in_chrome
-        } else {
-            &mut main
-        };
-        walk::blocks(std::slice::from_ref(top), |b| {
-            walk::block_inlines(b, |list| {
-                for i in list {
-                    work::add(1);
-                    if let Inline::AnchorMark { anchor } = i
-                        && anchor.0.starts_with("field:")
-                    {
-                        set.insert(anchor.0.as_str());
-                    }
-                }
-            });
-            true
-        });
-    }
-    let main_forms: HashSet<&str> = main.iter().filter_map(|a| form_of(a)).collect();
-    let chrome_forms: HashSet<&str> = in_chrome
-        .iter()
-        .filter_map(|a| form_of(a))
-        .filter(|f| !main_forms.contains(f))
-        .collect();
-    fields
-        .iter()
-        .filter(|f| {
-            let a = f.anchor.0.as_str();
-            if in_chrome.contains(a) {
-                return false;
-            }
-            main.contains(a) || form_of(a).is_none_or(|k| !chrome_forms.contains(k))
-        })
-        .count()
-}
-
-/// The form of a field anchor of a web page: `field:<prefix>form<k>/` of
-/// `field:<prefix>form<k>/<name>`; `None` for a field outside any form.
-fn form_of(anchor: &str) -> Option<&str> {
-    let slash = anchor.find('/')?;
-    let head = &anchor[..slash];
-    let k = head.rfind("form")?;
-    let digits = &head[k + 4..];
-    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| &anchor[..=slash])
 }

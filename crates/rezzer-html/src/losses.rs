@@ -50,6 +50,8 @@ pub(crate) const BODY: &str = "body";
 pub(crate) const TABLES: &str = "tables";
 pub(crate) const LINKS: &str = "links";
 pub(crate) const FORMS: &str = "forms";
+/// The page as a whole: what holds for its head and its body together (withheld values).
+pub(crate) const PAGE: &str = "page";
 
 impl Losses {
     pub(crate) fn new(prefix: &str) -> Self {
@@ -615,7 +617,7 @@ pub(crate) fn withheld(form: u64, meta: u64, l: &mut Losses) {
             counted(m, "meta value", "meta values")
         ),
     };
-    l.info(FORMS, what, LossReason::Unsupported);
+    l.info(PAGE, what, LossReason::Unsupported);
 }
 
 /// `1 form value was withheld`, `2 form values were withheld`.

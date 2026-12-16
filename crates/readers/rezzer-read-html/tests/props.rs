@@ -868,6 +868,13 @@ fn one_withheld_loss_covers_form_and_meta_values() {
         "{found:?}"
     );
     assert_eq!(page(&doc).counts.withheld, 4);
+    // The loss speaks of the whole page, not only its forms.
+    let loss = doc
+        .losses
+        .iter()
+        .find(|l| l.what.contains("withheld"))
+        .unwrap();
+    assert_eq!(loss.location, "page");
     // Meta values alone.
     let doc = read(&head("<meta name=\"csrf-param\" content=\"x\">"));
     assert_eq!(
@@ -920,4 +927,121 @@ fn microdata_dates_beside_json_ld_dates_are_listed_not_used() {
         page(&doc).dates,
         vec![pd("published", "2026-10-01", "microdata")]
     );
+}
+
+// The page's own claim of its address (`canonical_url`, the Overview's Canonical address) is
+// only an absolute http(s) address: a relative one is resolved against an http(s) base, any
+// other gives no key and no line. One test per review probe.
+
+/// The `canonical_url` key of the Markdown and the Overview's Canonical address line.
+fn canonical_out(html: &str) -> (Option<String>, Option<String>, String) {
+    let (_, md) = json_and_markdown(html);
+    let key = md
+        .lines()
+        .find_map(|l| l.strip_prefix("canonical_url: "))
+        .map(str::to_string);
+    let line = md
+        .lines()
+        .find_map(|l| l.strip_prefix("- Canonical address: "))
+        .map(str::to_string);
+    (key, line, md)
+}
+
+fn titled(head_inner: &str) -> String {
+    format!(
+        "<!doctype html><html><head><meta charset=utf-8><title>T</title>{head_inner}</head>\
+         <body><main><h1>H</h1><p>Text.</p></main></body></html>"
+    )
+}
+
+#[test]
+fn canonical_p1_file_link_gives_no_canonical() {
+    let html = titled("<link rel=canonical href=\"file:///Users/alice/site/a.html\">");
+    let (key, line, md) = canonical_out(&html);
+    assert_eq!((key, line), (None, None), "{md}");
+    assert!(!md.contains("alice"), "{md}");
+    let doc = read(&html);
+    assert_eq!(page(&doc).canonical, None);
+    // The head link stays listed in the facet.
+    assert!(page(&doc).links.iter().any(|l| l.rel == "canonical"));
+}
+
+#[test]
+fn canonical_p2_file_og_url_gives_no_canonical() {
+    let html = titled("<meta property=\"og:url\" content=\"file:///home/alice/secret/a.html\">");
+    let (key, line, md) = canonical_out(&html);
+    assert_eq!((key, line), (None, None), "{md}");
+    assert!(!md.contains("secret"), "{md}");
+}
+
+#[test]
+fn canonical_p3_og_url_login_is_removed() {
+    let html = titled("<meta property=\"og:url\" content=\"https://user:pw@example.com/a\">");
+    let (key, line, md) = canonical_out(&html);
+    assert_eq!(key.as_deref(), Some("\"https://example.com/a\""), "{md}");
+    assert_eq!(line.as_deref(), Some("https://example.com/a"), "{md}");
+    assert!(!md.contains("user:pw"), "{md}");
+}
+
+#[test]
+fn canonical_p4_link_and_source_logins_are_removed() {
+    let html = format!(
+        "<!-- saved from url=(0035)https://bob:secret@example.com/a?x -->\n{}",
+        titled("<link rel=canonical href=\"https://u:p@example.com/c\">")
+    );
+    let (key, _, md) = canonical_out(&html);
+    assert_eq!(key.as_deref(), Some("\"https://example.com/c\""), "{md}");
+    assert!(
+        md.contains("\nsource_url: \"https://example.com/a?x\"\n"),
+        "{md}"
+    );
+    assert!(!md.contains("secret") && !md.contains("u:p@"), "{md}");
+}
+
+#[test]
+fn canonical_p5_singlefile_save_date_is_inferred() {
+    let html = "<!DOCTYPE html> <html lang=\"en\"><!--\n Page saved with SingleFile \n url: \
+                https://example.com/post \n saved date: Mon Nov 03 2025 10:00:00 GMT+0100 \
+                (Central European Standard Time)\n--><head><meta charset=utf-8><title>T</title>\
+                </head><body><main><h1>H</h1><p>Text.</p></main></body></html>";
+    let (_, md) = json_and_markdown(html);
+    assert!(
+        md.contains("\nsource_date: 2025-11-03\ntemporal_confidence: inferred\n"),
+        "{md}"
+    );
+    assert!(
+        md.contains("\nsource_url: \"https://example.com/post\"\n"),
+        "{md}"
+    );
+}
+
+#[test]
+fn canonical_p9_relative_script_and_data_give_none_without_a_web_base() {
+    for href in ["/a", "javascript:alert(1)", "data:text/html,hi"] {
+        let html = titled(&format!("<link rel=canonical href=\"{href}\">"));
+        let (key, line, md) = canonical_out(&html);
+        assert_eq!((key, line), (None, None), "{href}: {md}");
+    }
+    // A relative one with a web base is resolved against it.
+    let html = titled("<base href=\"https://ex.org/d/\"><link rel=canonical href=\"a\">");
+    let (key, _, md) = canonical_out(&html);
+    assert_eq!(key.as_deref(), Some("\"https://ex.org/d/a\""), "{md}");
+    // A relative og:url too.
+    let html = titled("<base href=\"https://ex.org/d/\"><meta property=\"og:url\" content=\"/b\">");
+    let (key, _, md) = canonical_out(&html);
+    assert_eq!(key.as_deref(), Some("\"https://ex.org/b\""), "{md}");
+    // A file: base resolves nothing into a canonical address.
+    let html = titled("<base href=\"file:///home/x/\"><link rel=canonical href=\"a\">");
+    let (key, _, md) = canonical_out(&html);
+    assert_eq!(key, None, "{md}");
+}
+
+#[test]
+fn canonical_p10_file_link_with_web_base_gives_none() {
+    let html = "<!doctype html><html><head><base href=\"https://ex.org/d/\">\
+                <link rel=canonical href=\"file:///C:/Users/bob/a.html\"></head>\
+                <body><p>x</p></body></html>";
+    let (key, line, md) = canonical_out(html);
+    assert_eq!((key, line), (None, None), "{md}");
+    assert!(!md.contains("bob"), "{md}");
 }

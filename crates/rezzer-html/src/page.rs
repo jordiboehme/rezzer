@@ -121,11 +121,41 @@ pub(crate) fn js_date(s: &str) -> Option<String> {
     ))
 }
 
+/// True for an absolute `http` or `https` address (`https://...`).
+fn is_web(address: &str) -> bool {
+    match htmlparts::scheme(address).as_deref() {
+        Some(sc @ ("http" | "https")) => address
+            .get(sc.len() + 1..)
+            .is_some_and(|rest| rest.starts_with("//")),
+        _ => false,
+    }
+}
+
+/// The page's own claim of its web address (`link rel=canonical` or `og:url`, spec 6.2) as
+/// stored, login removed: only an absolute http(s) address, or a relative one resolved against
+/// an http(s) base. A `file:` path names a folder on the machine that built or saved the page,
+/// and a `javascript:` or `data:` address or an unresolved path is no web address: `None`.
+fn web_claim(written: &str, base: Option<&htmlparts::Base>) -> Option<String> {
+    work::add(1 + written.len() as u64 / 64);
+    let stored = htmlparts::stored_written_href_with(base, written);
+    if is_web(&stored) {
+        return Some(stored);
+    }
+    let b = base.filter(|b| is_web(b.as_str()))?;
+    if htmlparts::scheme(&stored).is_some() {
+        return None;
+    }
+    htmlparts::resolve_checked_with(Some(b), written)
+        .ok()
+        .map(|r| htmlparts::stored_href(&r))
+        .filter(|r| is_web(r))
+}
+
 /// The head facts into the page facet (spec 6.1): the `meta`, Open Graph and Twitter pairs, the
 /// refresh, the head links with their addresses stored without login and resolved against the
-/// page's base, the canonical address (`link rel=canonical`, else `og:url`) and the withheld
-/// count; the caps and the RDFa marks give their losses. The title and the languages go to the
-/// properties through the caller.
+/// page's base, the canonical address (`link rel=canonical`, else `og:url`, each only as a web
+/// address, [`web_claim`]) and the withheld count; the caps and the RDFa marks give their
+/// losses. The title and the languages go to the properties through the caller.
 pub(crate) fn head_facts(
     head: &mut htmlparts::Head,
     base: Option<&htmlparts::Base>,
@@ -169,7 +199,7 @@ pub(crate) fn head_facts(
             .split(' ')
             .any(|w| w.eq_ignore_ascii_case("canonical"));
         if canonical && page.canonical.is_none() {
-            page.canonical = Some(resolved.clone().unwrap_or_else(|| href.clone()));
+            page.canonical = web_claim(&raw.href, base);
         }
         page.links.push(HeadLink {
             rel: raw.rel,
@@ -185,7 +215,7 @@ pub(crate) fn head_facts(
             .open_graph
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("og:url"))
-            .map(|(_, v)| v.clone());
+            .and_then(|(_, v)| web_claim(v, base));
     }
     let n = |v: u32| v as usize;
     if head.left_out > 0 {

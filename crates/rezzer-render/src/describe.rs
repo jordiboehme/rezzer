@@ -69,7 +69,7 @@ pub(crate) fn fold_tag(raw: &str) -> Option<String> {
 pub(crate) fn kind_words(doc: &Document) -> Vec<&'static str> {
     let facts = &doc.properties.facts;
     let mut out = Vec::new();
-    if counted_fields(doc) > 0 || facts.form_fields.is_some_and(|n| n > 0) {
+    if rezzer_model::main_content_fields(doc) > 0 || facts.form_fields.is_some_and(|n| n > 0) {
         out.push("form");
     }
     let signed = match facts.signed {
@@ -125,7 +125,7 @@ pub(crate) fn counts(doc: &Document) -> Counts {
         sheets: sheet_count(doc),
         revisions: facts.revisions.map_or(0, |n| n as usize),
         formulas: doc.facets.formulas.iter().filter(|f| !f.is_name()).count(),
-        form_fields: counted_fields(doc),
+        form_fields: rezzer_model::main_content_fields(doc),
         signatures: doc.facets.signatures.len(),
         annotations: doc.facets.annotations.len(),
         outlines: usize::from(!doc.facets.outline.is_empty()),
@@ -144,120 +144,9 @@ pub(crate) fn counts(doc: &Document) -> Counts {
     };
     each_table(&doc.body, &mut |_, _, _| counts.tables += 1);
     if matches!(doc.source.format, FormatId::Html | FormatId::Mhtml) {
-        counts.headings = page_marks(doc).headings;
+        counts.headings = rezzer_model::main_content(doc).heading_count();
     }
     counts
-}
-
-/// What a web page's body holds outside its moved chrome, and the field marks inside it.
-#[derive(Default)]
-struct PageMarks<'d> {
-    /// The headings outside the moved chrome.
-    headings: usize,
-    /// The field anchors marked outside the moved chrome.
-    main: HashSet<&'d str>,
-    /// The field anchors marked inside the moved chrome.
-    chrome: HashSet<&'d str>,
-}
-
-/// The headings and the field marks (`field:` anchor marks) of the body, apart for the moved
-/// chrome section ([`moved_chrome`]); without moved chrome all count as main. A walk with a
-/// stack: a hostile file can nest blocks deeply.
-fn page_marks(doc: &Document) -> PageMarks<'_> {
-    let chrome = moved_chrome(doc);
-    let mut out = PageMarks::default();
-    for top in &doc.body {
-        let in_chrome = chrome
-            .is_some_and(|c| matches!(top, Block::Section { anchor: Some(a), .. } if a.0 == c));
-        let mut stack: Vec<&Block> = vec![top];
-        while let Some(b) = stack.pop() {
-            let marks: &[rezzer_model::Inline] = match b {
-                Block::Heading { inlines, .. } => {
-                    if !in_chrome {
-                        out.headings += 1;
-                    }
-                    inlines
-                }
-                Block::Paragraph { inlines, .. } | Block::Task { inlines, .. } => inlines,
-                Block::Section { blocks, .. }
-                | Block::Quote { blocks, .. }
-                | Block::Callout { blocks, .. } => {
-                    stack.extend(blocks);
-                    &[]
-                }
-                Block::List { items, .. } => {
-                    stack.extend(items.iter().flatten());
-                    &[]
-                }
-                Block::Table { rows, .. } => {
-                    for cell in rows.iter().flatten() {
-                        add_field_marks(&cell.inlines, in_chrome, &mut out);
-                    }
-                    &[]
-                }
-                _ => &[],
-            };
-            add_field_marks(marks, in_chrome, &mut out);
-        }
-    }
-    out
-}
-
-fn add_field_marks<'d>(list: &'d [rezzer_model::Inline], in_chrome: bool, out: &mut PageMarks<'d>) {
-    for i in list {
-        if let rezzer_model::Inline::AnchorMark { anchor } = i
-            && anchor.0.starts_with("field:")
-        {
-            if in_chrome {
-                out.chrome.insert(anchor.0.as_str());
-            } else {
-                out.main.insert(anchor.0.as_str());
-            }
-        }
-    }
-}
-
-/// The form of a field anchor of a web page: `field:<prefix>form<k>/` of
-/// `field:<prefix>form<k>/<name>`; `None` for a field outside any form.
-fn form_of(anchor: &str) -> Option<&str> {
-    let slash = anchor.find('/')?;
-    let head = &anchor[..slash];
-    let k = head.rfind("form")?;
-    head[k + 4..]
-        .bytes()
-        .all(|b| b.is_ascii_digit())
-        .then(|| &anchor[..=slash])
-        .filter(|_| slash > k + 4)
-}
-
-/// The form fields a description and the `form` tag count. A web page with moved chrome counts
-/// only the fields of its main content (a site's search box is no form of the page): a field
-/// whose mark stands in the chrome is left out, and so is a field without a mark (a hidden
-/// input) whose form has marks only in the chrome. Every other document counts every field.
-/// The Overview's `Form fields` fact follows the same rule.
-pub(crate) fn counted_fields(doc: &Document) -> usize {
-    let fields = &doc.facets.fields;
-    if fields.is_empty() || moved_chrome(doc).is_none() {
-        return fields.len();
-    }
-    let marks = page_marks(doc);
-    let main_forms: HashSet<&str> = marks.main.iter().filter_map(|a| form_of(a)).collect();
-    let chrome_forms: HashSet<&str> = marks
-        .chrome
-        .iter()
-        .filter_map(|a| form_of(a))
-        .filter(|f| !main_forms.contains(f))
-        .collect();
-    fields
-        .iter()
-        .filter(|f| {
-            let a = f.anchor.0.as_str();
-            if marks.chrome.contains(a) {
-                return false;
-            }
-            marks.main.contains(a) || form_of(a).is_none_or(|k| !chrome_forms.contains(k))
-        })
-        .count()
 }
 
 /// The top-level sheet sections of a document.
@@ -421,8 +310,13 @@ fn size(doc: &Document) -> String {
     {
         // The one part of a web page can be its moved chrome (the "Outside the main content"
         // section): the main content, the rest of the body, is what the page is about.
-        if moved_chrome(doc).is_some_and(|s| s == one.id) {
-            return main_size(doc, &one.id);
+        let chrome = doc
+            .facets
+            .page
+            .as_ref()
+            .and_then(rezzer_model::Page::moved_chrome_section);
+        if chrome.is_some_and(|s| s == one.id) {
+            return main_size(doc);
         }
         return one.size.trim().to_string();
     }
@@ -430,58 +324,15 @@ fn size(doc: &Document) -> String {
     counted(bytes, "byte", "bytes")
 }
 
-/// The anchor of the section that holds a web page's moved chrome (the page facet's
-/// `outside` landmark), if any.
-fn moved_chrome(doc: &Document) -> Option<&str> {
-    doc.facets
-        .page
-        .as_ref()?
-        .landmarks
-        .iter()
-        .find(|l| l.kind == "outside" && l.moved)
-        .and_then(|l| l.section.as_ref())
-        .map(|a| a.0.as_str())
-}
-
-/// The paragraphs of the body outside the moved chrome section `chrome` (lists, quotes and
-/// boxes looked into, with a stack). With none it says so rather than count the chrome.
-fn main_size(doc: &Document, chrome: &str) -> String {
-    let mut stack: Vec<&Block> = doc
-        .body
-        .iter()
-        .filter(|b| !matches!(b, Block::Section { anchor: Some(a), .. } if a.0 == chrome))
-        .collect();
-    let mut paragraphs = 0usize;
-    while let Some(b) = stack.pop() {
-        match b {
-            Block::Paragraph { inlines, .. } if !only_field_marks(inlines) => paragraphs += 1,
-            Block::Section { blocks, .. }
-            | Block::Quote { blocks, .. }
-            | Block::Callout { blocks, .. } => stack.extend(blocks),
-            Block::List { items, .. } => stack.extend(items.iter().flatten()),
-            _ => {}
-        }
-    }
+/// The paragraphs of the main content ([`rezzer_model::main_content`]: the body outside the
+/// moved chrome, paragraphs of only field marks not counted). With none it says so rather than
+/// count the chrome.
+fn main_size(doc: &Document) -> String {
+    let paragraphs = rezzer_model::main_content(doc).paragraphs;
     if paragraphs == 0 {
         return "no paragraphs in the main content".into();
     }
     counted(paragraphs, "paragraph", "paragraphs")
-}
-
-/// True for a paragraph that holds only form field marks (`field:` anchor marks) and white
-/// space: the place of a control, no text of the page, so no paragraph a count names. The
-/// Overview's part sizes follow the same rule.
-fn only_field_marks(list: &[rezzer_model::Inline]) -> bool {
-    use rezzer_model::Inline;
-    let mut marks = false;
-    for i in list {
-        match i {
-            Inline::AnchorMark { anchor } if anchor.0.starts_with("field:") => marks = true,
-            Inline::Text { text, .. } if text.trim().is_empty() => {}
-            _ => return false,
-        }
-    }
-    marks
 }
 
 /// The name of a format in a description, as people write it: `PDF`, `Markdown`, `3MF`,

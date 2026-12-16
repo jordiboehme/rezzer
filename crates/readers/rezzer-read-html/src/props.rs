@@ -130,6 +130,9 @@ pub(crate) fn fill(
     props.language = xml_lang.or(pp.lang).or(pp.content_language);
 
     let main = main_entity(&page.entities);
+    let main_index = main
+        .and_then(|m| page.entities.iter().position(|e| std::ptr::eq(e, m)))
+        .and_then(|i| u32::try_from(i).ok());
     props.description = find(&page.meta, "description")
         .or_else(|| og("og:description"))
         .or_else(|| main.and_then(|e| entity_text(e, "description").next()))
@@ -147,6 +150,7 @@ pub(crate) fn fill(
     props.modified = dates_of(page, main, "modified", &MODIFIED, &mut dates);
     listed_only(beside, "modified", &MODIFIED, &mut dates);
     page.dates = dates;
+    page.main_entity = main_index;
 }
 
 /// The page's main entity (spec 6.6: the first entity whose type is a `CreativeWork` type of

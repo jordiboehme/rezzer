@@ -284,33 +284,18 @@ fn size(section: &Block, totals: Option<(usize, usize)>) -> String {
 }
 
 /// The paragraphs of `blocks`, nested ones too, without those that hold only form field
-/// marks ([`only_field_marks`]).
+/// marks ([`rezzer_model::only_field_marks`]).
 pub(crate) fn paragraphs(blocks: &[Block]) -> usize {
     let mut n = 0;
     walk::blocks(blocks, |b| {
         if let Block::Paragraph { inlines, .. } = b
-            && !only_field_marks(inlines)
+            && !rezzer_model::only_field_marks(inlines)
         {
             n += 1;
         }
         true
     });
     n
-}
-
-/// True for a paragraph that holds only form field marks (`field:` anchor marks) and white
-/// space: the place of a control, no text of the page (the renderer's description counts the
-/// same way).
-fn only_field_marks(list: &[Inline]) -> bool {
-    let mut marks = false;
-    for i in list {
-        match i {
-            Inline::AnchorMark { anchor } if anchor.0.starts_with("field:") => marks = true,
-            Inline::Text { text, .. } if text.trim().is_empty() => {}
-            _ => return false,
-        }
-    }
-    marks
 }
 
 /// The `rows` and `columns` counts a reader put in the properties, when both are whole numbers.
@@ -473,7 +458,7 @@ fn facts(doc: &Document) -> Vec<(String, String)> {
     }
     let fields = doc.facets.fields.len();
     if fields > 0 {
-        let main = page.map_or(fields, |_| page::main_fields(doc));
+        let main = page.map_or(fields, |_| rezzer_model::main_content_fields(doc));
         let value = if main == fields {
             fields.to_string()
         } else {
@@ -562,7 +547,7 @@ fn date_text(v: &Value) -> Option<String> {
 /// Media blocks and table cell pictures whose asset is an image, plus image inlines in the
 /// body: how many places, and how many distinct pictures (assets, and image inlines by their
 /// target).
-fn images(doc: &Document) -> (usize, usize) {
+pub(crate) fn images(doc: &Document) -> (usize, usize) {
     // A picture that shows a block of the text (a region kept as laid out) is no image of
     // the file.
     let mime: HashMap<&str, &str> = doc

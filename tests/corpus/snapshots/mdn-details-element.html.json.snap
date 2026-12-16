@@ -1294,12 +1294,24 @@ source: crates/rezzer/tests/corpus.rs
         "1 run of other content, 1 header, 1 aside, 1 footer (4,952 characters)"
       ],
       [
+        "Headings",
+        "23 (h1 1, h2 10, h3 6, h4 6)"
+      ],
+      [
+        "Tables",
+        "2 data tables"
+      ],
+      [
         "Encoding",
         "UTF-8 (meta)"
       ],
       [
         "Parser",
         "html, doctype html"
+      ],
+      [
+        "Site name",
+        "MDN Web Docs"
       ],
       [
         "Canonical address",
@@ -1319,21 +1331,9 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Pictures",
-        "11 (11 inline SVG)"
+        "11 (11 inline SVG), 10 distinct"
       ],
-      [
-        "Scripts",
-        "7, not run"
-      ],
-      [
-        "Frames",
-        "4"
-      ],
-      [
-        "Custom elements",
-        "8 hold no content in the file (interactive-example, mdn-collection-save-button, mdn-placement-bottom, mdn-placement-sidebar, mdn-placement-top, mdn-search-modal, mdn-survey, mdn-user-menu); scripts would build it"
-      ],
-      "<4 more items>"
+      "<7 more items>"
     ],
     "parts": [
       {

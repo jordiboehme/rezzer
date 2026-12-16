@@ -907,12 +907,20 @@ source: crates/rezzer/tests/corpus.rs
         "2 runs of other content, 1 navigation region (396 characters)"
       ],
       [
+        "Headings",
+        "13 (h1 1, h2 12)"
+      ],
+      [
         "Encoding",
         "UTF-8 (meta)"
       ],
       [
         "Parser",
         "html, doctype html"
+      ],
+      [
+        "Site name",
+        "Python Enhancement Proposals (PEPs)"
       ],
       [
         "Canonical address",
@@ -938,15 +946,7 @@ source: crates/rezzer/tests/corpus.rs
         "Custom elements",
         "2 hold no content in the file (pagefind-searchbox); scripts would build it"
       ],
-      [
-        "Form fields",
-        "1 (0 in the main content)"
-      ],
-      [
-        "Embedded",
-        "5"
-      ],
-      "<1 more items>"
+      "<3 more items>"
     ],
     "parts": [
       {

@@ -717,6 +717,14 @@ source: crates/rezzer/tests/corpus.rs
         "2 runs of other content, 3 navigation regions (286 characters)"
       ],
       [
+        "Headings",
+        "13 (h2 1, h3 2, h4 9, h5 1)"
+      ],
+      [
+        "Tables",
+        "2 data tables"
+      ],
+      [
         "Encoding",
         "UTF-8 (meta)"
       ],
@@ -734,7 +742,7 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Pictures",
-        "10 (10 inline SVG)"
+        "10 (10 inline SVG), 8 distinct"
       ],
       [
         "Scripts",
@@ -748,15 +756,7 @@ source: crates/rezzer/tests/corpus.rs
         "Templates",
         "5, not shown"
       ],
-      [
-        "Custom elements",
-        "1 holds no content in the file (mdbook-sidebar-scrollbox); scripts would build it"
-      ],
-      [
-        "Source comments",
-        "39, not shown"
-      ],
-      "<3 more items>"
+      "<5 more items>"
     ],
     "parts": [
       {
