@@ -2561,4 +2561,46 @@ fn hostile_html_pages_end_within_their_caps() {
         r.losses
     );
     assert!(r.json.len() < 64 * 1024, "{}", r.json.len());
+
+    // Six blocks under the byte cap of 10,200 entities, each with 200 values under one key of
+    // 2,000 characters: every value holds its own copy of the key, so without the page total
+    // of entity bytes some 24 MB of blocks would make 4 GB. The total stops the copies at
+    // 16 MiB, the rest is counted, and an Info loss names the cap.
+    let key = "k".repeat(2_000);
+    let values = vec!["1"; 200].join(",");
+    let entity = format!("{{\"@type\":\"T\",\"{key}\":[{values}]}}");
+    let per_block = (4 * MB - 2) / (entity.len() + 1);
+    let block = format!("[{}]", vec![entity.as_str(); per_block].join(","));
+    let script = format!("<script type=\"application/ld+json\">{block}</script>");
+    let blocks = 10_200usize.div_ceil(per_block);
+    let r = hostile_read(
+        "json_ld_key_copies",
+        "copies.html",
+        page(&script.repeat(blocks), ""),
+        None,
+        10_937,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(
+        r.has_loss("the entities' keys and values reached the cap of 16777216 bytes"),
+        "{:?}",
+        r.losses
+    );
+    assert!(r.json.len() < 40 * MB, "{}", r.json.len());
+
+    // One block of 4 MiB of numbers: no entity, and the parsed tree holds no string per number.
+    // The reader asks the clock every 4,096 values (512 of the readings).
+    let numbers = format!("[{}0]", "0,".repeat((4 * MB - 3) / 2));
+    let r = hostile_read(
+        "json_ld_numbers",
+        "numbers.html",
+        page(
+            &format!("<script type=\"application/ld+json\">{numbers}</script>"),
+            "",
+        ),
+        None,
+        598,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.page().entities.is_empty() && r.page().json_ld_raw.is_empty());
 }

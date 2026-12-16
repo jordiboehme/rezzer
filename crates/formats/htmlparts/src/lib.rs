@@ -393,6 +393,15 @@ pub struct Caps {
     /// (`CapHit "types"`). Reason: the spec's own cap (21); a real entity has a few dozen
     /// properties, 200 keeps them all and bounds one entity.
     pub max_properties: usize,
+    /// Bytes of all the text the page's entities hold, added up in page order: each type, id,
+    /// name, property key and text value with its length plus 40 bytes for the string that
+    /// holds it (`CapHit "entity_bytes"`; past it a property is counted in `more_properties`,
+    /// a type, id or name is left out). Reason: every value holds its own copy of its key, so
+    /// 10,000 entities of 200 values under one key of 2,000 characters would hold 4 GB from
+    /// some 24 MB of blocks, inside every other cap. Real pages hold a few KiB to some hundred
+    /// KiB of structured data; 16 MiB keeps them whole many times over and, as
+    /// [`Caps::max_address_bytes`], is the most a page can make the entities hold.
+    pub max_entity_bytes: usize,
 }
 
 impl Default for Caps {
@@ -440,6 +449,7 @@ impl Default for Caps {
             max_json_ld_raw_bytes: 64 << 10,
             max_entities: 10_000,
             max_properties: 200,
+            max_entity_bytes: 16 << 20,
         }
     }
 }

@@ -263,13 +263,14 @@ fn value_chars_cut_both_ways() {
         max_value_chars: n,
         ..Caps::default()
     };
-    let block = r##"{"@type": "Thing", "name": "abcdé", "description": "abcdé"}"##;
+    // Keys are cut at the same cap: these are short enough.
+    let block = r##"{"@type": "Thing", "name": "abcdé", "desc": "abcdé"}"##;
     let fits = read_caps(&[block], &caps(5));
     assert_eq!(fits.entities[0].name.as_deref(), Some("abcdé"));
     assert!(!has_cap(&fits, "value_chars"));
     let cut = read_caps(&[block], &caps(4));
     assert_eq!(cut.entities[0].name.as_deref(), Some("abcd"));
-    assert_eq!(prop(&cut.entities[0], "description"), [&text("abcd")]);
+    assert_eq!(prop(&cut.entities[0], "desc"), [&text("abcd")]);
     assert!(has_cap(&cut, "value_chars"), "{:?}", cut.cut);
 }
 
@@ -440,4 +441,69 @@ fn json_ld_caps_defaults_are_pinned() {
     assert_eq!(c.max_json_ld_raw_bytes, 64 << 10);
     assert_eq!(c.max_entities, 10_000);
     assert_eq!(c.max_properties, 200);
+}
+
+#[test]
+fn keys_are_cut_once_at_the_value_cap() {
+    let caps = Caps {
+        max_value_chars: 10,
+        ..Caps::default()
+    };
+    let key = "k".repeat(5_000);
+    let block = format!(
+        r##"{{"@type": "T", "{key}": [1, 2, 3], "o": {{"{key}": 4}}, "{key}x": {{"a": 5}}}}"##
+    );
+    let ld = read_caps(&[&block], &caps);
+    let e = &ld.entities[0];
+    assert!(has_cap(&ld, "value_chars"), "{:?}", ld.cut);
+    assert_eq!(
+        keys(e),
+        [
+            "kkkkkkkkkk",
+            "kkkkkkkkkk",
+            "kkkkkkkkkk",
+            "o.kkkkkkkk",
+            "kkkkkkkkkk"
+        ]
+    );
+    assert_eq!(prop(e, "o.kkkkkkkk"), [&text("4")]);
+}
+
+#[test]
+fn long_keys_in_untyped_objects_cost_linear_work() {
+    // A long key over an untyped object of many entries: each entry's key joins the outer
+    // key. The work must follow the input, not the key length times the entries.
+    let outer = "k".repeat(200_000);
+    let inner: Vec<String> = (0..2_000).map(|i| format!("\"a{i}\": 1")).collect();
+    let block = format!(r##"{{"@type": "T", "{outer}": {{{}}}}}"##, inner.join(", "));
+    let Some(before) = work_steps() else {
+        return;
+    };
+    let ld = read(&[&block]);
+    let steps = work_steps().unwrap() - before;
+    assert_eq!(ld.entities[0].more_properties, 2_000 - 200);
+    assert!(
+        steps < 8 * block.len() as u64,
+        "{steps} steps for {} bytes",
+        block.len()
+    );
+}
+
+#[test]
+fn entity_bytes_cap_both_ways() {
+    // Each stored text costs its length and 40 bytes: the type "T" 41, each property
+    // (key and value) 82; 205 in all.
+    let block = r##"{"@type": "T", "a": "x", "b": "y"}"##;
+    let caps = |n| Caps {
+        max_entity_bytes: n,
+        ..Caps::default()
+    };
+    let all = read_caps(&[block], &caps(205));
+    assert_eq!(keys(&all.entities[0]), ["a", "b"]);
+    assert!(all.cut.is_empty(), "{:?}", all.cut);
+    let less = read_caps(&[block], &caps(204));
+    assert_eq!(keys(&less.entities[0]), ["a"]);
+    assert_eq!(less.entities[0].more_properties, 1);
+    assert!(has_cap(&less, "entity_bytes"), "{:?}", less.cut);
+    assert_eq!(Caps::default().max_entity_bytes, 16 << 20);
 }

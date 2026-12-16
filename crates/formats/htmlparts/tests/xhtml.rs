@@ -573,6 +573,7 @@ fn prefixed_attribute_copies_are_within_the_token_bound() {
         max_json_ld_raw_bytes: 8,
         max_entities: 2,
         max_properties: 2,
+        max_entity_bytes: 64,
     };
     let (_, used) = parse_page(&text, true, &caps, &mut || true);
     assert_ne!(used, ParserUsed::Html);

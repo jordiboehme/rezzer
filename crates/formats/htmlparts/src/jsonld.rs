@@ -111,6 +111,7 @@ pub fn schema_term(key: &str) -> &str {
 pub fn json_ld(blocks: &[String], caps: &Caps, tick: &mut dyn FnMut() -> bool) -> JsonLd {
     let mut r = Reader {
         caps,
+        stored: 0,
         tick,
         stopped: false,
         built: Vec::new(),
@@ -170,37 +171,39 @@ pub fn json_ld(blocks: &[String], caps: &Caps, tick: &mut dyn FnMut() -> bool) -
             }
         }
     }
-    let ids: BTreeMap<&str, u32> = {
+    let built = std::mem::take(&mut r.built);
+    // Owned keys, so the entities can be moved out of `built` below; the ids are bounded by
+    // `max_entity_bytes`.
+    let ids: BTreeMap<String, u32> = {
         let mut ids = BTreeMap::new();
-        for (i, b) in r.built.iter().enumerate() {
+        for (i, b) in built.iter().enumerate() {
             if let Some(id) = &b.id {
-                ids.entry(id.as_str()).or_insert(i as u32);
+                ids.entry(id.clone()).or_insert(i as u32);
             }
         }
         ids
     };
-    let entities = r
-        .built
-        .iter()
+    let entities = built
+        .into_iter()
         .map(|b| HEntity {
-            types: b.types.clone(),
-            id: b.id.clone(),
-            name: b.name.clone(),
+            types: b.types,
+            id: b.id,
+            name: b.name,
             source: "json-ld",
             properties: b
                 .properties
-                .iter()
+                .into_iter()
                 .map(|(k, v)| {
                     work::add(1);
                     let v = match v {
-                        Pend::Text(t) => HValue::Text(t.clone()),
-                        Pend::Ref(i) => HValue::Ref(*i),
+                        Pend::Text(t) => HValue::Text(t),
+                        Pend::Ref(i) => HValue::Ref(i),
                         Pend::Id(id) => match ids.get(id.as_str()) {
                             Some(&i) => HValue::Ref(i),
-                            None => HValue::Text(id.clone()),
+                            None => HValue::Text(id),
                         },
                     };
-                    (k.clone(), v)
+                    (k, v)
                 })
                 .collect(),
             more_properties: b.more_properties,
@@ -250,12 +253,31 @@ fn too_deep(block: &str, max: u32) -> bool {
     false
 }
 
+/// A JSON number, kept without a heap allocation: a block of 4 MiB of numbers is two million
+/// of them.
+#[derive(Clone, Copy)]
+enum Num {
+    I(i64),
+    U(u64),
+    F(f64),
+}
+
+impl fmt::Display for Num {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Num::I(n) => n.fmt(f),
+            Num::U(n) => n.fmt(f),
+            Num::F(n) => n.fmt(f),
+        }
+    }
+}
+
 /// A JSON value with the keys of each object in the order the block writes them (serde_json's
 /// own map sorts them).
 enum J {
     Null,
     Bool(bool),
-    Num(String),
+    Num(Num),
     Str(String),
     Arr(Vec<J>),
     Obj(Vec<(String, J)>),
@@ -283,17 +305,17 @@ impl<'de> Visitor<'de> for JVisitor {
 
     fn visit_i64<E: de::Error>(self, v: i64) -> Result<J, E> {
         work::add(1);
-        Ok(J::Num(v.to_string()))
+        Ok(J::Num(Num::I(v)))
     }
 
     fn visit_u64<E: de::Error>(self, v: u64) -> Result<J, E> {
         work::add(1);
-        Ok(J::Num(v.to_string()))
+        Ok(J::Num(Num::U(v)))
     }
 
     fn visit_f64<E: de::Error>(self, v: f64) -> Result<J, E> {
         work::add(1);
-        Ok(J::Num(v.to_string()))
+        Ok(J::Num(Num::F(v)))
     }
 
     fn visit_str<E: de::Error>(self, v: &str) -> Result<J, E> {
@@ -363,8 +385,17 @@ const NAME_KEYS: [&str; 3] = ["name", "headline", "alternateName"];
 /// The clock stopped the reading.
 struct Stop;
 
+/// The bytes a stored text costs beyond its length in [`Caps::max_entity_bytes`]: a `String`
+/// (24 bytes on a 64-bit target) and the rounding of its heap block by the allocator (at least
+/// 16 bytes). Reason: the total bounds what the entities make the reader hold, and a one-byte
+/// key holds about 40 bytes, so counting the length alone would let many short texts hold 40
+/// times the total. The same cost as the stored addresses of the body.
+const STORED_COST: usize = 40;
+
 struct Reader<'a> {
     caps: &'a Caps,
+    /// Bytes of the texts the entities hold, by [`STORED_COST`].
+    stored: usize,
     tick: &'a mut dyn FnMut() -> bool,
     stopped: bool,
     built: Vec<Built>,
@@ -407,6 +438,18 @@ impl Reader<'_> {
             let b = &mut self.built[top];
             for (i, c) in contexts.iter().enumerate() {
                 work::add(1);
+                let cost = "@context".len() + c.len() + 2 * STORED_COST;
+                if self.stored.saturating_add(cost) > self.caps.max_entity_bytes {
+                    record(
+                        &mut self.cut,
+                        "entity_bytes",
+                        self.stored.saturating_add(cost) as u64,
+                        self.caps.max_entity_bytes as u64,
+                    );
+                    b.more_properties = b.more_properties.saturating_add(1);
+                    continue;
+                }
+                self.stored += cost;
                 b.properties
                     .insert(i, ("@context".to_owned(), Pend::Text(c.clone())));
                 if b.properties.len() > max {
@@ -433,7 +476,7 @@ impl Reader<'_> {
         match v {
             J::Null => {}
             J::Bool(b) => self.scalar(holder, if b { "true" } else { "false" }),
-            J::Num(n) => self.scalar(holder, &n),
+            J::Num(n) => self.scalar(holder, &n.to_string()),
             J::Str(s) => self.scalar(holder, &s),
             J::Arr(items) => {
                 for item in items {
@@ -453,7 +496,10 @@ impl Reader<'_> {
         if let Some(n) = name_at
             && self.built[e].names[n].is_none()
         {
-            if let Some(t) = self.text(text) {
+            if let Some(t) = self.text(text)
+                && self.keep(key.len() + t.len() + 2 * STORED_COST)
+            {
+                work::add(key.len() as u64);
                 let at = self.built[e].properties.len();
                 self.built[e].names[n] = Some((at, self.values, key.to_owned(), t));
             }
@@ -463,10 +509,70 @@ impl Reader<'_> {
             return;
         }
         if let Some(t) = self.text(text) {
-            self.built[e]
-                .properties
-                .push((key.to_owned(), Pend::Text(t)));
+            self.push(e, key, Pend::Text(t));
         }
+    }
+
+    /// Adds a property to entity `e` (its room already checked by [`Reader::full`]) when the
+    /// page's total of entity bytes allows it; else it is counted.
+    fn push(&mut self, e: usize, key: &str, v: Pend) {
+        let cost = key.len()
+            + STORED_COST
+            + match &v {
+                Pend::Text(t) | Pend::Id(t) => t.len() + STORED_COST,
+                Pend::Ref(_) => 0,
+            };
+        if !self.keep(cost) {
+            let b = &mut self.built[e];
+            b.more_properties = b.more_properties.saturating_add(1);
+            return;
+        }
+        work::add(key.len() as u64);
+        self.built[e].properties.push((key.to_owned(), v));
+    }
+
+    /// Takes `n` bytes from the page's total of entity bytes; false (and the cap recorded)
+    /// when they do not fit.
+    fn keep(&mut self, n: usize) -> bool {
+        let max = self.caps.max_entity_bytes;
+        match self.stored.checked_add(n) {
+            Some(total) if total <= max => {
+                self.stored = total;
+                true
+            }
+            _ => {
+                record(
+                    &mut self.cut,
+                    "entity_bytes",
+                    self.stored.saturating_add(n) as u64,
+                    max as u64,
+                );
+                false
+            }
+        }
+    }
+
+    /// True when entity `e` can still take a property: below the property cap and the page's
+    /// total. Counts nothing.
+    fn room(&self, e: usize) -> bool {
+        self.built[e].properties.len() < self.caps.max_properties
+            && self.stored < self.caps.max_entity_bytes
+    }
+
+    /// A key as read: cut at the character cap once, where it is read, so no copy of it is
+    /// longer.
+    fn key(&mut self, mut k: String) -> String {
+        let max = self.caps.max_value_chars;
+        if let Some((end, _)) = k.char_indices().nth(max) {
+            record(
+                &mut self.cut,
+                "value_chars",
+                k.chars().count() as u64,
+                max as u64,
+            );
+            k.truncate(end);
+        }
+        k
     }
 
     /// True when entity `e` holds as many properties as the cap allows; the property asked
@@ -537,25 +643,28 @@ impl Reader<'_> {
         }
     }
 
-    /// The key of a value inside an untyped object: the holder's key, a dot and its own,
-    /// cut at the character cap.
+    /// The key of a value inside an untyped object: the holder's key, a dot and its own, cut
+    /// at the character cap. Both keys are already cut, so this copies at most about twice the
+    /// cap.
     fn joined(&mut self, outer: &str, inner: &str) -> String {
         let max = self.caps.max_value_chars;
-        let mut k = String::with_capacity(outer.len() + 1 + inner.len().min(max * 4));
-        k.push_str(outer);
-        k.push('.');
-        let room = max.saturating_sub(k.chars().count());
-        match inner.char_indices().nth(room) {
-            None => k.push_str(inner),
-            Some((end, _)) => {
-                record(
-                    &mut self.cut,
-                    "value_chars",
-                    (k.chars().count() + inner.chars().count()) as u64,
-                    max as u64,
-                );
-                k.push_str(&inner[..end]);
+        let mut k = String::with_capacity(outer.len() + 1 + inner.len());
+        let mut cut = false;
+        for (chars, c) in outer.chars().chain(['.']).chain(inner.chars()).enumerate() {
+            if chars == max {
+                cut = true;
+                break;
             }
+            k.push(c);
+        }
+        work::add(k.len() as u64);
+        if cut {
+            record(
+                &mut self.cut,
+                "value_chars",
+                (outer.chars().count() + 1 + inner.chars().count()) as u64,
+                max as u64,
+            );
         }
         k
     }
@@ -609,14 +718,19 @@ impl Reader<'_> {
                 if !self.full(e)
                     && let Some(id) = self.ident(&id)
                 {
-                    self.built[e]
-                        .properties
-                        .push((key.to_owned(), Pend::Id(id)));
+                    self.push(e, key, Pend::Id(id));
                 }
             }
             Some((e, key)) => {
                 for (k, v) in entries {
-                    let joined = self.joined(key, &k);
+                    // The joined key is only built while the holder can take a property: past
+                    // that point the values are counted and the key is never used.
+                    let joined = if self.room(e) {
+                        let k = self.key(k);
+                        self.joined(key, &k)
+                    } else {
+                        String::new()
+                    };
                     self.node(v, Some((e, &joined)))?;
                 }
             }
@@ -654,9 +768,7 @@ impl Reader<'_> {
         match holder {
             Some((e, key)) => {
                 if !self.full(e) {
-                    self.built[e]
-                        .properties
-                        .push((key.to_owned(), Pend::Ref(idx as u32)));
+                    self.push(e, key, Pend::Ref(idx as u32));
                 }
             }
             None => self.tops.push(idx),
@@ -679,7 +791,9 @@ impl Reader<'_> {
                 continue;
             }
             let term = term.to_owned();
-            if let Some(t) = self.text(&term) {
+            if let Some(t) = self.text(&term)
+                && self.keep(t.len() + STORED_COST)
+            {
                 built.types.push(t);
             }
         }
@@ -692,13 +806,16 @@ impl Reader<'_> {
             );
         }
         if let Some(J::Str(id)) = take(&mut entries, "@id") {
-            built.id = self.ident(&id);
+            built.id = self
+                .ident(&id)
+                .filter(|id| self.keep(id.len() + STORED_COST));
         }
         self.built.push(built);
         for (k, v) in entries {
             if k == "@graph" {
                 self.node(v, None)?;
             } else {
+                let k = self.key(k);
                 self.node(v, Some((idx, &k)))?;
             }
         }

@@ -211,6 +211,11 @@ fn losses(ld: &JsonLd, caps: &Caps, l: &mut Losses) {
                 "JSON-LD values or keys longer than {} characters were cut",
                 hit.max
             ),
+            "entity_bytes" => format!(
+                "the entities' keys and values reached the cap of {} bytes for a page; later \
+                 properties are counted, not kept, and later types, ids and names are left out",
+                hit.max
+            ),
             "link_bytes" => format!(
                 "JSON-LD addresses longer than {} bytes were left out",
                 hit.max
