@@ -1036,16 +1036,17 @@ fn mailbox_overview_counts() {
         inbox,
         MailLevelFacts {
             run: "src".to_string(),
-            mails: 3,
-            threads: 2,
+            // k1, k2, k3 and k4, whose copy line is here (its facts are its read line's).
+            mails: 4,
+            threads: 3,
             // Two more copies of k2 in its mailbox, and the copy line of k4.
             copies: 3,
-            // By instant: 08:00Z before 09:00Z, though the text sorts the other way.
-            first_date: Some("2024-01-01T10:00:00+02:00".to_string()),
+            // By instant: k4 first; 08:00Z (k1) before 09:00Z (k2), though the text sorts
+            // the other way.
+            first_date: Some("2023-12-31T23:30:00-02:00".to_string()),
             last_date: Some("2024-01-01T09:00:00+00:00".to_string()),
-            // A copy line's From is not counted: its mail is counted where it was read.
             top_senders: counted(&[
-                ("anne@example.org", 1),
+                ("anne@example.org", 2),
                 ("bert@example.org", 1),
                 ("dora@example.org", 1),
             ]),
@@ -1054,8 +1055,9 @@ fn mailbox_overview_counts() {
                 ("anne@example.org", 1),
                 ("bert@example.org", 1),
                 ("carl@example.net", 1),
+                ("erik@example.org", 1),
             ]),
-            recipients: 3,
+            recipients: 4,
             // a1 once, by its best holder's type; the forward is no attachment.
             attachments_by_type: counted(&[("application/pdf", 1), ("image/png", 1)]),
             attachments: 2,
@@ -1073,7 +1075,7 @@ fn mailbox_senders_are_capped_by_count_then_address() {
             &format!("k{i:02}"),
             "t",
             &[&format!("s{i:02}@example.org")],
-            &[],
+            &[&format!("r{i:02}@example.org")],
         );
         list.push(mail_unit(&format!("src/box/{i:02}.eml"), None, line));
     }
@@ -1093,7 +1095,11 @@ fn mailbox_senders_are_capped_by_count_then_address() {
     assert_eq!(m.top_senders[0], ("zed@example.org".to_string(), 2));
     assert_eq!(m.top_senders[1], ("s00@example.org".to_string(), 1));
     assert_eq!(m.top_senders[19], ("s18@example.org".to_string(), 1));
-    assert_eq!(m.top_recipients, counted(&[("s03@example.org", 1)]));
+    // The recipients are capped the same way: s03 (one mail) sorts after r00 to r24.
+    assert_eq!(m.recipients, 26);
+    assert_eq!(m.top_recipients.len(), LIST_CAP);
+    assert_eq!(m.top_recipients[0], ("r00@example.org".to_string(), 1));
+    assert_eq!(m.top_recipients[19], ("r19@example.org".to_string(), 1));
     assert_eq!((m.mails, m.threads), (27, 1));
 }
 
@@ -1150,6 +1156,18 @@ fn overview_links_mails_by_wikilink() {
     failed.outputs.clear();
     failed.completeness = Some("failed".to_string());
     entries.insert(failed.address.clone(), failed);
+    // A copy of that mail in Sent: its read copy has no document, so no link either.
+    let mut lost = mail_unit(
+        "src/Mail/Sent/5.eml",
+        None,
+        MailLine {
+            key: "k5".to_string(),
+            same_as: Some("src/Mail/INBOX/5.eml".to_string()),
+            ..MailLine::default()
+        },
+    );
+    lost.outputs.clear();
+    entries.insert(lost.address.clone(), lost);
     let f = facts(&entries, "src/Mail/INBOX", PAGE_ITEMS);
     let mails: Vec<(String, Option<MailChild>)> = f
         .children
@@ -1162,20 +1180,37 @@ fn overview_links_mails_by_wikilink() {
             subject: subject.map(str::to_string),
         })
     };
+    // In date order by instant: the copy of k4 (its read line's date), k1, k2, then the mails
+    // without a date by address.
     assert_eq!(
         mails,
         [
+            // A copy that was not read links its mail with the subject of the copy read.
+            ("4.eml".to_string(), child("k4", Some("Sent one"))),
             ("1.eml".to_string(), child("k1", Some("The plan"))),
             ("2.eml".to_string(), child("k2", Some("Re: The plan"))),
             ("3.eml".to_string(), child("k3", None)),
-            // A copy that was not read links its mail with the subject of the copy read.
-            ("4.eml".to_string(), child("k4", Some("Sent one"))),
             ("5.eml".to_string(), None),
         ]
     );
+    // The date of a mail is its own `Date`; a copy shows its read line's.
+    let dates: Vec<Option<&str>> = f.children.iter().map(|c| c.date.as_deref()).collect();
+    assert_eq!(
+        dates,
+        [
+            Some("2023-12-31T23:30:00-02:00"),
+            Some("2024-01-01T10:00:00+02:00"),
+            Some("2024-01-01T09:00:00+00:00"),
+            None,
+            None,
+        ]
+    );
+    let sent = facts(&entries, "src/Mail/Sent", PAGE_ITEMS);
+    let lost = sent.children.iter().find(|c| c.name == "5.eml").unwrap();
+    assert_eq!(lost.mail, None);
     let md = rezzer_render::render_level_overview(&f, true, AT, "0.2.0");
-    assert!(md.contains("| [[mail/k1|The plan]] | unit |"), "{md}");
-    assert!(md.contains("| [[mail/k4|Sent one]] | unit |"), "{md}");
+    assert!(md.contains("| [[mail/k1]] The plan | unit |"), "{md}");
+    assert!(md.contains("| [[mail/k4]] Sent one | unit |"), "{md}");
     // Other units keep their relative links.
     let docs = facts(&entries, "src/docs", PAGE_ITEMS);
     assert_eq!(docs.children[0].mail, None);
@@ -1196,6 +1231,97 @@ fn mail_overview_says_which_run_it_counts() {
     assert!(!md.contains("Counted in run"), "{md}");
     assert!(!md.contains("\nrun: "), "{md}");
     assert!(!md.contains("\nmails: "), "{md}");
+}
+
+/// A mailbox whose mails were all read from another one (an All Mail folder beside INBOX)
+/// counts them, with the facts of their read lines; the store counts each mail once, so the
+/// mailbox counts may sum above it.
+#[test]
+fn a_mailbox_of_only_copies_counts_its_mails() {
+    let mut entries = mail_journal();
+    entries.insert(
+        "src/Mail/All".to_string(),
+        level("src/Mail/All", "src/Mail"),
+    );
+    for (n, read) in [("1", "src/Mail/INBOX/1.eml"), ("4", "src/Mail/Sent/4.eml")] {
+        let key = entries[read].mail.as_ref().unwrap().key.clone();
+        let mut copy = mail_unit(
+            &format!("src/Mail/All/{n}.eml"),
+            None,
+            MailLine {
+                key,
+                same_as: Some(read.to_string()),
+                ..MailLine::default()
+            },
+        );
+        copy.outputs.clear();
+        entries.insert(copy.address.clone(), copy);
+    }
+    let all = facts(&entries, "src/Mail/All", PAGE_ITEMS).mail.unwrap();
+    assert_eq!(
+        all,
+        MailLevelFacts {
+            run: "src".to_string(),
+            mails: 2,
+            threads: 2,
+            copies: 2,
+            first_date: Some("2023-12-31T23:30:00-02:00".to_string()),
+            last_date: Some("2024-01-01T10:00:00+02:00".to_string()),
+            top_senders: counted(&[("anne@example.org", 2)]),
+            senders: 1,
+            top_recipients: counted(&[
+                ("bert@example.org", 1),
+                ("carl@example.net", 1),
+                ("erik@example.org", 1),
+            ]),
+            recipients: 3,
+            attachments_by_type: counted(&[("application/pdf", 1), ("image/png", 1)]),
+            attachments: 2,
+        }
+    );
+    // The store and the run root count each mail once; the copies are the copy lines.
+    for level in ["src/Mail", "src"] {
+        let m = facts(&entries, level, PAGE_ITEMS).mail.unwrap();
+        assert_eq!((m.mails, m.threads, m.copies), (4, 3, 5), "{level}");
+        assert_eq!(m.attachments, 2, "{level}");
+    }
+}
+
+/// Two mails of the same instant with other offsets: first and last both go to the smaller
+/// address, whatever the line order, so the picked date text does not depend on it.
+#[test]
+fn same_instant_dates_tie_to_the_smaller_address() {
+    let at = 1_704_096_000;
+    let pick = |a: &str, b: &str| {
+        let list = vec![
+            level("src", ""),
+            level("src/box", "src"),
+            mail_unit(
+                &format!("src/box/{a}"),
+                None,
+                dated(
+                    mail_line("ka", "t", &[], &[]),
+                    "2024-01-01T10:00:00+02:00",
+                    at,
+                ),
+            ),
+            mail_unit(
+                &format!("src/box/{b}"),
+                None,
+                dated(
+                    mail_line("kb", "t", &[], &[]),
+                    "2024-01-01T08:00:00+00:00",
+                    at,
+                ),
+            ),
+        ];
+        let m = facts(&map(list), "src/box", PAGE_ITEMS).mail.unwrap();
+        (m.first_date.unwrap(), m.last_date.unwrap())
+    };
+    let plus_two = "2024-01-01T10:00:00+02:00".to_string();
+    let utc = "2024-01-01T08:00:00+00:00".to_string();
+    assert_eq!(pick("1.eml", "2.eml"), (plus_two.clone(), plus_two));
+    assert_eq!(pick("2.eml", "1.eml"), (utc.clone(), utc));
 }
 
 /// The root overview of a real store counts the mails as the run's summary does, at 1 and 4
@@ -1431,6 +1557,44 @@ mod mail_runs {
             );
             agrees(&shrunk);
             assert_eq!(overviews(&shrunk.run_dir), small_pages, "{workers}: shrunk");
+
+            // A run over a store whose mail changed (another sender, the attachment gone)
+            // gives the overviews of a fresh run of the changed store.
+            let changed = |src: &Path| {
+                put(
+                    src,
+                    "Mail/cur/4.host:2,S",
+                    mail(
+                        "two@example.org",
+                        "erik@example.org",
+                        &at9(),
+                        "Two, again.",
+                        None,
+                    )
+                    .as_bytes(),
+                );
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            store(&src, true);
+            changed(&src);
+            let fresh_changed = overviews(&run(&src, &out, workers).run_dir);
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            store(&src, true);
+            run(&src, &out, workers);
+            changed(&src);
+            let rerun = run(&src, &out, workers);
+            agrees(&rerun);
+            assert_eq!(
+                overviews(&rerun.run_dir),
+                fresh_changed,
+                "{workers}: changed"
+            );
         }
+    }
+
+    fn at9() -> String {
+        "Tue, 2 Jan 2024 09:00:00 +0000".to_string()
     }
 }

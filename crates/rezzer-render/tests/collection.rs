@@ -620,9 +620,10 @@ fn overview_links_mails_by_wikilink() {
     f.children = vec![
         mail("k1", Some("The plan")),
         mail("k2", None),
-        // Brackets, a bar and a line break would end the link or the cell.
+        // Brackets, a bar and a line break would end the link or the cell: escaped, and the
+        // link stays a plain wikilink without a bar, so the table row keeps its cells.
         mail("k3", Some("Re: [x] a|b ]] c\nd")),
-        mail("k4", Some(" [|] ")),
+        mail("k4", Some("  ")),
         // Mail is untrusted: HTML and Markdown in a subject are escaped as in any cell.
         mail("k5", Some("<img src=x> *c* $d$ `e` _f_ & (g)")),
     ];
@@ -631,15 +632,20 @@ fn overview_links_mails_by_wikilink() {
     assert_eq!(
         rows,
         [
-            "| [[mail/k1|The plan]] | unit | 10 | 2024-01-02 | 0 |",
+            "| [[mail/k1]] The plan | unit | 10 | 2024-01-02 | 0 |",
             "| [[mail/k2]] | unit | 10 | 2024-01-02 | 0 |",
-            "| [[mail/k3|Re:  x  a b    c d]] | unit | 10 | 2024-01-02 | 0 |",
+            "| [[mail/k3]] Re: \\[x\\] a\\|b \\]\\] c d | unit | 10 | 2024-01-02 | 0 |",
             "| [[mail/k4]] | unit | 10 | 2024-01-02 | 0 |",
-            "| [[mail/k5|\\<img src=x> \\*c\\* \\$d\\$ \\`e\\` \\_f\\_ \\& \\(g\\)]] | unit | 10 | \
+            "| [[mail/k5]] \\<img src=x> \\*c\\* \\$d\\$ \\`e\\` \\_f\\_ \\& \\(g\\) | unit | 10 | \
              2024-01-02 | 0 |",
         ],
         "{md}"
     );
+    // Every row has the five cells of the head: no bar is left unescaped.
+    for row in &rows {
+        let cells = row.replace("\\|", "").matches('|').count();
+        assert_eq!(cells, 6, "{row}");
+    }
     // The other lists keep their relative links.
     assert!(md.contains("[pump.pdf](pump.pdf.md)"), "{md}");
 }
@@ -670,6 +676,21 @@ fn folder_overview_without_mail_is_unchanged() {
     // The snapshot was taken from the renderer before mail facts were added.
     let md = render_level_overview(&facts(), true, AT, "0.2.0");
     insta::assert_snapshot!("folder_overview", md);
+}
+
+#[test]
+fn attachment_types_are_capped_at_20_with_a_count() {
+    let mut f = mailbox();
+    f.mail.as_mut().unwrap().attachments_by_type = (0..25)
+        .map(|i| (format!("application/x-{i:02}"), 30 - i as u64))
+        .collect();
+    let md = render_level_overview(&f, true, AT, "0.2.0");
+    let rows = section_rows(&md, "Attachment types");
+    assert_eq!(rows.len(), LIST_CAP, "{md}");
+    assert_eq!(rows[0], "| application/x-00 | 30 |");
+    let after = &md[md.find("\n## Attachment types\n").unwrap()..];
+    let after = &after[..after.find("\n## Formats\n").unwrap()];
+    assert!(after.lines().any(|l| l == "and 5 more"), "{md}");
 }
 
 #[test]

@@ -77,6 +77,43 @@ pub(crate) fn mail_count(e: &Entry) -> Option<(Option<&MailLine>, u64)> {
     })
 }
 
+/// The line a mail unit `e` was read from: `e` itself when it is a read mail line, for a copy
+/// line (`same_as`) the read mail line it names, found with `read`; `None` for a line that is
+/// no mail unit or a copy whose read line is not a read mail line.
+pub(crate) fn read_line<'a>(
+    e: &'a Entry,
+    read: impl FnOnce(&str) -> Option<&'a Entry>,
+) -> Option<&'a Entry> {
+    let (mail, _) = mail_count(e)?;
+    match mail {
+        Some(_) => Some(e),
+        None => e
+            .mail
+            .as_ref()
+            .and_then(|m| m.same_as.as_deref())
+            .and_then(read)
+            .filter(|r| matches!(mail_count(r), Some((Some(_), _)))),
+    }
+}
+
+/// Where a child of a level goes in its list, in an overview and in `rezzer list` alike: levels
+/// and other files first, in address order (the sort is stable), then the mails by their
+/// instant (`utc_seconds` of their read line, `read`, so dates with other offsets compare as
+/// instants and a copy sorts with its mail) and address, the mails without a date last by
+/// address.
+pub(crate) fn date_order<'a>(e: &'a Entry, read: Option<&Entry>) -> (u8, i64, &'a str) {
+    if e.mail.is_none() {
+        return (0, 0, "");
+    }
+    match read
+        .and_then(|r| r.mail.as_ref())
+        .and_then(|m| m.utc_seconds)
+    {
+        Some(at) => (1, at, e.address.as_str()),
+        None => (2, 0, e.address.as_str()),
+    }
+}
+
 /// The attachment documents (`attachment/<key>`) a read mail names, at any depth.
 pub(crate) fn attachment_parts(mail: &MailLine) -> impl Iterator<Item = &LinePart> {
     mail.parts.iter().filter(|p| {
@@ -142,12 +179,18 @@ fn size_key(e: &Entry) -> (std::cmp::Reverse<u64>, &str) {
     (std::cmp::Reverse(e.size), e.address.as_str())
 }
 
-/// The mail counts of one level's subtree (see [`mail_count`]).
+/// The mail counts of one level's subtree. The mails are the distinct mail keys held there, by
+/// a read line or a copy line, each with the facts of its read line; the copies are the copy
+/// lines there and the copies folded into its lines (see [`mail_count`]). So a mailbox of
+/// copies counts its mails, a store counts each mail once, and the counts of mailboxes may sum
+/// above their store's. At the run root each key has its one read line, so the root counts as
+/// the run's summary does.
 #[derive(Default)]
 struct MailAgg<'a> {
     /// Mail unit lines counted, copy lines too: the level holds mail when this is not 0.
     lines: u64,
-    mails: u64,
+    /// The mail keys counted, each once.
+    keys: BTreeSet<&'a str>,
     copies: u64,
     threads: BTreeSet<&'a str>,
     /// The first and the last dated mail by instant, then address: (seconds, address, date).
@@ -161,13 +204,17 @@ struct MailAgg<'a> {
 }
 
 impl<'a> MailAgg<'a> {
-    fn add(&mut self, e: &'a Entry, read: Option<&'a MailLine>, copies: u64) {
+    /// Adds a mail unit line that stands for `copies` copies, read from the line `read` (a copy
+    /// line whose read line is not in the journal adds its copies only).
+    fn add(&mut self, read: Option<&'a Entry>, copies: u64) {
         self.lines += 1;
         self.copies += copies;
-        let Some(mail) = read else {
+        let Some((e, mail)) = read.and_then(|r| r.mail.as_ref().map(|m| (r, m))) else {
             return;
         };
-        self.mails += 1;
+        if !self.keys.insert(mail.key.as_str()) {
+            return;
+        }
         if let Some(thread) = mail.thread.as_deref() {
             self.threads.insert(thread);
         }
@@ -211,7 +258,7 @@ impl<'a> MailAgg<'a> {
         }
         Some(MailLevelFacts {
             run: run.to_string(),
-            mails: self.mails,
+            mails: self.keys.len() as u64,
             threads: self.threads.len() as u64,
             copies: self.copies,
             first_date: self.first.map(|f| f.2.to_string()),
@@ -260,7 +307,8 @@ struct Agg<'a> {
 }
 
 impl<'a> Agg<'a> {
-    fn add_unit(&mut self, e: &'a Entry) {
+    /// Adds the unit `e`, a mail unit read from the line `read` (see [`read_line`]).
+    fn add_unit(&mut self, e: &'a Entry, read: Option<&'a Entry>) {
         self.units += 1;
         self.size += e.size;
         self.losses += e.losses;
@@ -295,8 +343,8 @@ impl<'a> Agg<'a> {
             self.largest.insert(at, e);
             self.largest.truncate(LIST_CAP);
         }
-        if let Some((read, copies)) = mail_count(e) {
-            self.mail.add(e, read, copies);
+        if let Some((_, copies)) = mail_count(e) {
+            self.mail.add(read, copies);
         }
     }
 }
@@ -305,7 +353,7 @@ impl<'a> Agg<'a> {
 /// lines (each line is added to its level and the levels above it).
 struct Index<'a> {
     levels: BTreeMap<&'a str, (&'a Entry, Agg<'a>)>,
-    /// The direct unit and level children of each level, in address order.
+    /// The direct unit and level children of each level, in list order ([`date_order`]).
     children: BTreeMap<&'a str, Vec<&'a Entry>>,
     /// The first not-read page that holds a line at or under each level (page 1 when unset).
     first_page: HashMap<&'a str, usize>,
@@ -313,8 +361,8 @@ struct Index<'a> {
     line_page: HashMap<&'a str, usize>,
     /// Levels whose contents this run could not read.
     unknown: Vec<String>,
-    /// The mail unit lines that were read (not copy lines), by address: the subject a copy
-    /// line's link shows is its read copy's.
+    /// The mail unit lines that were read (not copy lines), by address: a copy line's subject,
+    /// date and counted facts are its read copy's.
     read_mails: HashMap<&'a str, &'a Entry>,
 }
 
@@ -328,7 +376,13 @@ impl<'a> Index<'a> {
             .map(|e| (e.address.as_str(), (e, Agg::default())))
             .collect();
         let mut children: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
-        let mut read_mails: HashMap<&str, &Entry> = HashMap::new();
+        // The read lines first, so a copy line finds its read line whatever the line order.
+        let read_mails: HashMap<&str, &Entry> = entries
+            .iter()
+            .copied()
+            .filter(|e| matches!(mail_count(e), Some((Some(_), _))))
+            .map(|e| (e.address.as_str(), e))
+            .collect();
         for &e in entries {
             match e.kind {
                 JournalKind::Level if levels.contains_key(e.address.as_str()) => {
@@ -351,12 +405,10 @@ impl<'a> Index<'a> {
                 JournalKind::Level => {}
                 JournalKind::Unit => {
                     children.entry(e.parent.as_str()).or_default().push(e);
-                    if let Some((Some(_), _)) = mail_count(e) {
-                        read_mails.insert(e.address.as_str(), e);
-                    }
+                    let read = read_line(e, |a| read_mails.get(a).copied());
                     for up in ancestors(&e.parent) {
                         if let Some((_, agg)) = levels.get_mut(up) {
-                            agg.add_unit(e);
+                            agg.add_unit(e, read);
                             if is_failed(e) {
                                 agg.not_read += 1;
                             }
@@ -372,6 +424,9 @@ impl<'a> Index<'a> {
                 }
                 JournalKind::NotRead => {}
             }
+        }
+        for list in children.values_mut() {
+            list.sort_by_key(|e| date_order(e, read_line(e, |a| read_mails.get(a).copied())));
         }
         Index {
             levels,
@@ -408,13 +463,16 @@ impl<'a> Index<'a> {
             .map(|m| (format!("{MAIL_DIR}/{}.md", m.key), m.same_as.is_some()))
             .filter(|(path, copy)| *copy || e.outputs.iter().any(|o| o.path == *path))
             .map(|(path, _)| path);
+        let read = self.read_of(e);
         let mut linked = None;
         let href = if e.outputs.iter().any(|o| o.path == main) {
             format!("{rel}.md")
         } else if let Some(path) = mail {
-            linked = e.mail.as_ref().map(|m| MailChild {
+            // The wikilink only when the read line holds the document, so it resolves.
+            let held = read.is_some_and(|r| r.outputs.iter().any(|o| o.path == path));
+            linked = e.mail.as_ref().filter(|_| held).map(|m| MailChild {
                 key: m.key.clone(),
-                subject: self.subject(e),
+                subject: read.and_then(|r| r.title.clone()),
             });
             format!("{}{path}", "../".repeat(level.split('/').count()))
         } else {
@@ -427,19 +485,22 @@ impl<'a> Index<'a> {
             href,
             kind: "unit",
             size: e.size,
-            date: e.date.clone(),
+            // A mail's date is its `Date` as the mail writes it; a copy's is its read copy's.
+            date: match &e.mail {
+                Some(_) => read
+                    .and_then(|r| r.mail.as_ref())
+                    .and_then(|m| m.date.clone())
+                    .or_else(|| e.date.clone()),
+                None => e.date.clone(),
+            },
             losses: e.losses,
             mail: linked,
         }
     }
 
-    /// The subject of the mail of the unit `e`: its title, or for a copy line the title of the
-    /// line of the copy that was read.
-    fn subject(&self, e: &Entry) -> Option<String> {
-        match e.mail.as_ref().and_then(|m| m.same_as.as_deref()) {
-            Some(read) => self.read_mails.get(read).and_then(|r| r.title.clone()),
-            None => e.title.clone(),
-        }
+    /// The line the mail unit `e` was read from (see [`read_line`]).
+    fn read_of<'b>(&'b self, e: &'b Entry) -> Option<&'b Entry> {
+        read_line(e, |a| self.read_mails.get(a).copied())
     }
 
     fn facts(&self, level: &str, page_items: usize) -> LevelFacts {
@@ -517,13 +578,13 @@ impl<'a> Index<'a> {
 }
 
 /// The counted facts of `level`: counts over its whole subtree; `children` is the first page of
-/// its direct children (units and levels, in address order), `page_items` long.
+/// its direct children (units and levels, in list order), `page_items` long.
 pub fn facts(entries: &BTreeMap<String, Entry>, level: &str, page_items: usize) -> LevelFacts {
     let list: Vec<&Entry> = entries.values().collect();
     Index::build(&list).facts(level, page_items)
 }
 
-/// One page of the direct children of `level` (units and levels, in address order), `page`
+/// One page of the direct children of `level` (units and levels, in list order), `page`
 /// 1-based, with the journal entry of each and how many children the level has.
 pub(crate) fn child_page<'a>(
     entries: &'a BTreeMap<String, Entry>,

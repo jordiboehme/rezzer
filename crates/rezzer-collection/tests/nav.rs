@@ -1072,3 +1072,79 @@ fn mailbox_list_is_in_date_order() {
         ]
     );
 }
+
+/// The overview of a mailbox shows its children in the order of `list`: its contents are the
+/// start of list page 1, with each mail's own date (a copy shows its read copy's), so its
+/// "and N more" goes on where the overview stops.
+#[test]
+fn mailbox_overview_contents_are_list_page_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path();
+    let eight = 1_704_096_000;
+    let date = |utc: i64| format!("t{utc}");
+    let dated = |address: &str, parent: &str, key: &str, utc: i64| {
+        let mut e = mail_unit(address, parent, key, Some(utc), true);
+        e.mail.as_mut().unwrap().date = Some(date(utc));
+        e
+    };
+    let mut list = vec![
+        level("a", ""),
+        level("a/box", "a"),
+        level("a/box/zsub", "a/box"),
+        level("a/other", "a"),
+        unit("a/box/notes.txt", "a/box", &["a/box/notes.txt.md"]),
+        mail_unit("a/box/m-none", "a/box", "kn", None, true),
+    ];
+    // Dates that run against the address order, more mails than the overview shows.
+    for i in 0..70 {
+        list.push(dated(
+            &format!("a/box/m{i:03}"),
+            "a/box",
+            &format!("k{i}"),
+            eight + 3600 * (70 - i64::from(i)),
+        ));
+    }
+    // Copies read in another mailbox sort by their read copy's date.
+    for i in 0..3 {
+        let read = format!("a/other/r{i}");
+        list.push(dated(
+            &read,
+            "a/other",
+            &format!("c{i}"),
+            eight + 1800 * i64::from(i),
+        ));
+        let mut copy = mail_unit(
+            &format!("a/box/c{i}"),
+            "a/box",
+            &format!("c{i}"),
+            None,
+            false,
+        );
+        copy.mail.as_mut().unwrap().same_as = Some(read);
+        list.push(copy);
+    }
+    let entries = map(list.clone());
+    make_run(out, "a", RunStatus::Done, list, &[]);
+    let page = nav(out).list(Some("a/box"), 1).unwrap();
+    let counted =
+        rezzer_collection::overview::facts(&entries, "a/box", rezzer_render::OVERVIEW_ITEMS);
+    let shown: Vec<(String, Option<String>)> = counted
+        .children
+        .iter()
+        .map(|c| (c.name.clone(), c.date.clone()))
+        .collect();
+    let listed: Vec<(String, Option<String>)> = page
+        .items
+        .iter()
+        .take(shown.len())
+        .map(|i| (i.name.clone(), i.date.clone()))
+        .collect();
+    assert_eq!(shown.len(), rezzer_render::OVERVIEW_ITEMS);
+    assert_eq!(shown, listed);
+    assert_eq!(shown[0].0, "notes.txt");
+    assert_eq!(shown[1].0, "zsub");
+    assert_eq!(shown[2], ("c0".to_string(), Some(date(eight))));
+    assert_eq!(shown[5], ("m069".to_string(), Some(date(eight + 3600))));
+    // Every mail shown has its date.
+    assert!(shown[2..].iter().all(|(_, d)| d.is_some()), "{shown:?}");
+}

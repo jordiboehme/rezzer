@@ -1115,15 +1115,13 @@ impl Nav {
                     Some(v) => v,
                     None => self.view(self.run(a.split('/').next().unwrap_or_default(), &a)?)?,
                 };
-                // Every child, so the mails can be put in date order before the page is cut.
-                // The journal is read in full for every call anyway; this adds one sort of the
-                // children of the level, bounded by the lines read.
-                let (mut children, total) = child_page(&view.entries, &a, usize::MAX, 1);
+                // Every child, in the order the overview shows them (mails by date, see
+                // `overview::date_order`), cut into pages here.
+                let (children, total) = child_page(&view.entries, &a, usize::MAX, 1);
                 let pages = page_count(total as usize, PAGE_ITEMS);
                 if page == 0 || page > pages {
                     return Err(bad_page(&a, pages));
                 }
-                children.sort_by_key(|(e, _)| date_order(e));
                 let items = children
                     .into_iter()
                     .skip((page - 1) * PAGE_ITEMS)
@@ -1257,19 +1255,6 @@ impl Nav {
         }
         let text = self.read_text(address, &path, parts[0], &runs)?;
         self.paged(address, page, &text, view.cut)
-    }
-}
-
-/// Where a child of a level goes in its list: levels and other files first, in address order
-/// (the sort is stable), then the mails by their instant (`utc_seconds`, so dates with other
-/// offsets compare as instants) and address, the mails without a date last by address.
-fn date_order(e: &Entry) -> (u8, i64, &str) {
-    match &e.mail {
-        None => (0, 0, ""),
-        Some(m) => match m.utc_seconds {
-            Some(at) => (1, at, e.address.as_str()),
-            None => (2, 0, e.address.as_str()),
-        },
     }
 }
 

@@ -169,11 +169,14 @@ pub struct MailChild {
 pub struct MailLevelFacts {
     /// The run whose journal this counts ([`LABEL_COUNTED_IN_RUN`]).
     pub run: String,
-    /// Mails read from one copy each (copy lines are not counted).
+    /// The distinct mails held at and below the level, by a read copy or a copy line. A mail
+    /// held in two mailboxes counts in each and once in their store, so the counts of the
+    /// mailboxes may sum above the store's; at the run root this is the summary's count.
     pub mails: u64,
-    /// Distinct thread keys of those mails.
+    /// Distinct thread keys of those mails (from the copy each was read from).
     pub threads: u64,
-    /// The copies met beside the one read.
+    /// The copies met beside the one read: the copy lines at and below the level and the
+    /// copies folded into its lines.
     pub copies: u64,
     /// The earliest and the latest `Date` by instant, each as the mail writes it.
     pub first_date: Option<String>,
@@ -216,7 +219,8 @@ pub struct LevelFacts {
     pub largest: Vec<ChildRef>,
     pub newest: Option<ChildRef>,
     pub oldest: Option<ChildRef>,
-    /// The first page of the direct children, in address order.
+    /// The first page of the direct children, in the order of `rezzer list`: levels and other
+    /// files in address order, then the mails by date.
     pub children: Vec<ChildRef>,
     /// How many direct children the level has.
     pub children_total: u64,
@@ -333,33 +337,20 @@ fn child_link(c: &ChildRef) -> String {
     link(&c.name, &c.href)
 }
 
-/// The link to a child in the contents: `[[mail/<key>|<subject>]]` for a mail, so it resolves
-/// on import, else a relative link. A bracket, a bar or a backslash would end the link or move
-/// its target, so each becomes a space, as does a control character; the rest of the subject
-/// is escaped as any text from a file (`label`), which Crystalline reads with the target
-/// intact. A subject with nothing else is left out.
+/// The link to a child in the contents: for a mail `[[mail/<key>]]`, so it resolves on import,
+/// then its subject escaped as any text from a file. The wikilink has no `|` text part: in a
+/// table cell a bar splits the row. Any other child gets a relative link.
 fn contents_link(c: &ChildRef) -> String {
     let Some(mail) = &c.mail else {
         return child_link(c);
     };
-    let text: String = mail
-        .subject
-        .as_deref()
-        .unwrap_or_default()
-        .chars()
-        .map(|ch| {
-            if matches!(ch, '[' | ']' | '|' | '\\') || ch.is_control() {
-                ' '
-            } else {
-                ch
-            }
-        })
-        .collect();
-    let text = text.trim();
-    if text.is_empty() {
-        format!("[[mail/{}]]", mail.key)
+    let link = format!("[[mail/{}]]", mail.key);
+    let subject = cell(mail.subject.as_deref().unwrap_or_default());
+    let subject = subject.trim();
+    if subject.is_empty() {
+        link
     } else {
-        format!("[[mail/{}|{}]]", mail.key, label(text, false))
+        format!("{link} {subject}")
     }
 }
 
