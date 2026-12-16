@@ -29,6 +29,8 @@ mod work;
 
 #[doc(hidden)]
 pub use map::{CUSTOM_NAMES_SHOWN, LINK_TIME_EVERY, LISTED_VALUE_BYTES};
+#[doc(hidden)]
+pub use notes::{MAX_LABEL_BYTES, MAX_MARKER_CHARS};
 pub use work::work_steps;
 
 use std::cell::Cell;

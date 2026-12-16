@@ -55,7 +55,7 @@ pub(crate) const SECTION_ANCHOR: &str = "notes:footnotes";
 
 /// The longest note id kept as a label. Reason: note ids are short (`fn1`, `note-12`,
 /// `cite_note-Smith2004-3`); 64 bytes keeps them and keeps a label short in every reference.
-pub(crate) const MAX_LABEL_BYTES: usize = 64;
+pub const MAX_LABEL_BYTES: usize = 64;
 
 /// The nesting a footnote's content is mapped at: it stands in its definition section inside
 /// the trailing `Footnotes` section, two levels below the body.
@@ -65,7 +65,7 @@ pub(crate) const FOOTNOTE_DEPTH: usize = 2;
 /// replaces. Reason: markers are a number, a letter or a sign (`1`, `[12]`, `a`, `*`, `†`);
 /// 8 characters without white space keeps the longest of them (`[1234]`) and keeps any
 /// reference that says a word or two (`see Kant`).
-pub(crate) const MAX_MARKER_CHARS: usize = 8;
+pub const MAX_MARKER_CHARS: usize = 8;
 
 /// What [`plan`] decided.
 #[derive(Debug, Default)]

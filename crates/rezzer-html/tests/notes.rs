@@ -819,3 +819,39 @@ fn a_late_read_looks_up_no_note_reference() {
         assert!(base_work[1].0 <= base_work[0].0 + 1_000, "{base_work:?}");
     }
 }
+
+#[test]
+fn a_note_id_is_its_label_up_to_the_byte_limit() {
+    assert_eq!(rezzer_html::MAX_LABEL_BYTES, 64);
+    let page = |id: &str| {
+        format!(
+            "<p>A<a href=\"#{id}\" role=\"doc-noteref\">1</a>.</p>\
+             <aside id=\"{id}\" role=\"doc-footnote\"><p>Note.</p></aside>"
+        )
+    };
+    // At the limit the id is the label.
+    let at = "n".repeat(rezzer_html::MAX_LABEL_BYTES);
+    assert_eq!(note_refs(&read(&page(&at)).blocks), [at]);
+    // One byte more: a made label.
+    let over = "n".repeat(rezzer_html::MAX_LABEL_BYTES + 1);
+    assert_eq!(note_refs(&read(&page(&over)).blocks), ["note-1"]);
+}
+
+#[test]
+fn a_reference_is_only_a_marker_up_to_the_character_limit() {
+    assert_eq!(rezzer_html::MAX_MARKER_CHARS, 8);
+    let page = |marker: &str| {
+        format!(
+            "<p>As in <a href=\"#k\" role=\"doc-noteref\">{marker}</a>.</p>\
+             <aside id=\"k\" role=\"doc-footnote\"><p>Kant note.</p></aside>"
+        )
+    };
+    // At the limit (brackets off) the marker goes; the footnote reference replaces it.
+    let at = format!("[{}]", "7".repeat(rezzer_html::MAX_MARKER_CHARS));
+    let md = markdown(&read(&page(&at)).blocks);
+    assert!(md.contains("As in [^k]."), "{md}");
+    // One character more: the text is kept before the reference.
+    let over = "7".repeat(rezzer_html::MAX_MARKER_CHARS + 1);
+    let md = markdown(&read(&page(&format!("[{over}]"))).blocks);
+    assert!(md.contains(&format!("As in \\[{over}\\][^k].")), "{md}");
+}
