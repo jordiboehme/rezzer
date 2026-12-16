@@ -3202,3 +3202,50 @@ fn only_http_and_https_paths_are_web_addresses() {
     // A path that is no UTF-8 is no web address and does not panic.
     assert!(!rezzer_pipeline::is_web_address(b"\xff\xfehttp://"));
 }
+
+/// A read of `bytes` under `mime`: its format and whether the note on a dropped type is there.
+fn read_under(mime: Option<&str>, bytes: &[u8]) -> (FormatId, bool) {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_csv::CsvReader));
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    let pipeline = Pipeline::new(config(None), registry);
+    let doc = pipeline
+        .run_bytes("upload", bytes.to_vec(), mime, &request())
+        .document
+        .unwrap();
+    let noted = doc
+        .losses
+        .iter()
+        .any(|l| l.what.starts_with("the declared type was not used"));
+    (doc.source.format, noted)
+}
+
+#[test]
+fn a_declared_type_that_is_not_used_gives_no_hint_either() {
+    let long = "x".repeat(300);
+    let cases: [(&[u8], String); 4] = [
+        // Plain text: a usable text/markdown would make it Markdown.
+        (b"hello there\n", format!("text/markdown; charset={long}")),
+        // A comma table: a usable text/csv would make it CSV.
+        (b"a,b\n1,2\n", format!("text/csv; charset={long}")),
+        // Tabs and commas tie: the declared type would break the tie.
+        (
+            b"a\tb,c\n1\t2,3\n",
+            format!("text/tab-separated-values; charset={long}"),
+        ),
+        // An unsafe character in the parameters refuses the type too.
+        (b"a,b\n1,2\n", "text/csv; x=\u{202E}y".to_string()),
+    ];
+    for (bytes, mime) in cases {
+        let (plain, _) = read_under(None, bytes);
+        let (read, noted) = read_under(Some(&mime), bytes);
+        assert_eq!(read, plain, "{mime:.40}");
+        assert!(noted, "{mime:.40}");
+    }
+    // Both ways: the same types without the refused parameter are used.
+    assert_eq!(
+        read_under(Some("text/csv"), b"a,b\n1,2\n"),
+        (FormatId::Csv, false)
+    );
+    assert!(!read_under(Some("text/markdown"), b"hello there\n").1);
+}

@@ -216,7 +216,7 @@ async fn a_declared_type_that_is_dropped_is_named() {
         long,
         [
             "the declared type was not used: it is longer than 256 bytes; the format was found \
-          from the content and no charset parameter was applied"
+          without it and no charset parameter was applied"
         ],
     );
     let open = json_losses(

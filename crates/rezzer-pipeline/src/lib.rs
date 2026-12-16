@@ -296,6 +296,9 @@ impl Pipeline {
         let refused = req
             .refused_type
             .or_else(|| mime.and_then(|m| rezzer_detect::check_declared_mime(m).err()));
+        // Only a type that is used reaches the detector: a refused type is no hint either, the
+        // content alone decides.
+        let mime = if refused.is_some() { None } else { mime };
         let opened = self.open(|d| {
             rezzer_detect::from_bytes_with_detector(name, mime, bytes, &self.config.limits, d)
         });
@@ -398,8 +401,8 @@ impl Pipeline {
             document.losses.push(Loss {
                 location: "document".into(),
                 what: format!(
-                    "the declared type was not used: {}; the format was found from the content \
-                     and no charset parameter was applied",
+                    "the declared type was not used: {}; the format was found without it and \
+                     no charset parameter was applied",
                     refused.says()
                 ),
                 why: LossReason::Damaged,
