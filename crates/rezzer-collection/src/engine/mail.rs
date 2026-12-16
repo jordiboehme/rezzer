@@ -345,6 +345,16 @@ fn partial_stem(name: &str) -> Option<&str> {
     (suffix.eq_ignore_ascii_case(PARTIAL_SUFFIX) && !stem.is_empty()).then_some(stem)
 }
 
+/// What the walk saw of the message file of `mail` when it hashed it (see [`Entry::seen`]):
+/// only for an item whose walk read the file at a known file stamp (an Apple Mail `.emlx`).
+pub(super) fn seen_of(mail: &MailItem) -> Option<crate::journal::SeenFile> {
+    Some(crate::journal::SeenFile {
+        source: mail.place.clone(),
+        stamp: mail.file.clone()?,
+        sha256: mail.sha256.clone()?,
+    })
+}
+
 /// The mail item a standing line `m` (read as `f`) gives a loose file or archive member at
 /// `place` in the folder `path`: its key and From addresses, nothing read (`from_line`).
 fn line_item(m: &MailLine, f: FormatId, path: &MailboxPath, place: &str) -> MailItem {
@@ -1784,6 +1794,7 @@ impl Run<'_> {
         );
         e.size = u.size;
         e.stamp.clone_from(&u.stamp);
+        e.seen = seen_of(mail);
         let format = if mail.source_format == SourceFormat::Emlx {
             FormatId::Emlx
         } else {
@@ -3424,6 +3435,7 @@ mod tests {
             settled: false,
             pending: Vec::new(),
             mail: None,
+            seen: None,
         };
         assert!(old_layout(&line(&["src/a.eml.md"]), &registry));
         // A failed mail unit without facts: outputs under mail/ only, or none.

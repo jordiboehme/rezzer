@@ -1950,6 +1950,7 @@ impl Ctx<'_> {
             settled: false,
             pending: Vec::new(),
             mail: None,
+            seen: None,
         }
     }
 
@@ -2008,6 +2009,10 @@ impl Ctx<'_> {
         );
         e.size = item.size;
         e.stamp = item.stamp.clone();
+        #[cfg(feature = "mail")]
+        {
+            e.seen = item.mail.as_deref().and_then(mail::seen_of);
+        }
         let opened = match member.as_mut() {
             Some(member) => match self.open_member(member) {
                 // An archive the walk did not take as a level of its own: it says why.
@@ -3572,12 +3577,21 @@ impl Run<'_> {
         ctx.opts
             .progress
             .update(|p| p.phase = "walking".to_string());
+        // The message files the journal's unit lines hashed, at the stamp they had then.
+        let seen_files: BTreeMap<String, (String, String)> = self
+            .entries
+            .values()
+            .filter(|e| e.kind == JournalKind::Unit)
+            .filter_map(|e| e.seen.as_ref())
+            .map(|s| (s.source.clone(), (s.stamp.clone(), s.sha256.clone())))
+            .collect();
         let walk_opts = WalkOptions {
             include_hidden: ctx.opts.include_hidden,
             skip: self.skip,
             password_given: ctx.request.password.is_some(),
             cancel: Some(ctx.request.cancel.clone()),
             mail_as_files: !reads_mail(ctx.pipeline.registry()),
+            seen_files: std::sync::Arc::new(seen_files),
         };
         #[cfg_attr(not(feature = "mail"), allow(unused_mut))]
         let (mut walked, mut carried) = self.walk(&walk_opts)?;
@@ -3697,6 +3711,10 @@ impl Run<'_> {
         ctx.opts.progress.advance(carried.units, &self.summary);
         let registry = ctx.pipeline.registry();
         let mut todo = Vec::new();
+        // Standing mail lines whose message file the walk saw at another file stamp with the
+        // same message: they take the new stamp, so the next walk does not hash it again.
+        #[cfg(feature = "mail")]
+        let mut seen_again: Vec<Entry> = Vec::new();
         for item in &walked.units {
             if copies.skip.contains(&item.address) {
                 continue;
@@ -3732,6 +3750,16 @@ impl Run<'_> {
             if stands && !copies.reread.contains(&item.address) {
                 self.summary.unchanged += 1;
                 ctx.opts.progress.advance(1, &self.summary);
+                #[cfg(feature = "mail")]
+                if let Some(e) = entry
+                    && e.mail.is_some()
+                    && let Some(seen) = item.mail.as_deref().and_then(mail::seen_of)
+                    && e.seen.as_ref() != Some(&seen)
+                {
+                    let mut line = e.clone();
+                    line.seen = Some(seen);
+                    seen_again.push(line);
+                }
             } else {
                 // A forwarder read again only because a forward changed hands.
                 #[cfg(feature = "mail")]
@@ -3740,6 +3768,10 @@ impl Run<'_> {
                 }
                 todo.push(item);
             }
+        }
+        #[cfg(feature = "mail")]
+        for line in seen_again {
+            self.record(line)?;
         }
         ctx.opts.progress.start_reading(todo.len() as u64);
         #[cfg(not(feature = "mail"))]

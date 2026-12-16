@@ -273,6 +273,10 @@ pub struct WalkOptions {
     /// pipeline has no mail reader, so no message becomes a mail unit nobody can read. Without
     /// the `mail` feature every folder is plain anyway.
     pub mail_as_files: bool,
+    /// The Apple Mail message files a journal line recorded with the hash of their message
+    /// (`Entry::seen`), by source-relative path: the file stamp and the hash. The walk takes
+    /// the hash of a file found at that stamp over instead of hashing it again.
+    pub seen_files: std::sync::Arc<std::collections::BTreeMap<String, (String, String)>>,
 }
 
 impl WalkOptions {

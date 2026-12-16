@@ -3929,3 +3929,78 @@ fn an_unchanged_text_unit_looks_at_its_outputs_once() {
     assert_eq!(counts(&r), (1, 2, 0), "{r:?}");
     assert!(out.join("src/notes.md").exists());
 }
+
+/// Final wave B: a flag change in an Apple Mail mailbox (Apple Mail rewrites a message file's
+/// property list) hashes only the message files that changed: a message whose file has the
+/// size and the time its line records keeps the hash of its counted message from that line.
+/// The changed file's line takes its new size and time, so a later walk does not hash it again.
+/// Lines of an older Rezzer (no file stamp) hash every message once, as before, and then take
+/// the file stamps over.
+#[test]
+fn a_flag_change_hashes_only_the_changed_messages() {
+    flag_change_case(false);
+}
+
+#[test]
+fn a_flag_change_with_old_lines_hashes_every_message() {
+    flag_change_case(true);
+}
+
+fn flag_change_case(old_lines: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    apple_mailbox(&src, "Box.mbox");
+    let messages: Vec<String> = (1..=3)
+        .map(|n| mail(Some(&format!("flag-{n}@example.org")), &format!("Flag {n}")))
+        .collect();
+    for (n, m) in messages.iter().enumerate() {
+        let rel = format!("Box.mbox/Messages/{n}.emlx");
+        put(&src, &rel, &emlx(m, 1));
+        touch(&src, &rel, n as u64);
+    }
+    let opts = convert_opts(&src, &out);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (3, 0, 0), "{r:?}");
+    if old_lines {
+        let path = r.run_dir.join(".rezzer/journal.jsonl");
+        let text: String = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
+                v.as_object_mut().unwrap().remove("seen");
+                format!("{}\n", serde_json::to_string(&v).unwrap())
+            })
+            .collect();
+        std::fs::write(&path, text).unwrap();
+    }
+    let docs = mail_tree(&out);
+    // A flag change: the property list of message 0 is rewritten (longer, and later).
+    let rel = "Box.mbox/Messages/0.emlx";
+    put(&src, rel, &emlx(&messages[0], 12345));
+    touch(&src, rel, 100);
+    let (hashed, heads) = (
+        rezzer_collection::messages_hashed().unwrap(),
+        header_blocks_read().unwrap(),
+    );
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (0, 3, 0), "{r:?}");
+    let hashed = rezzer_collection::messages_hashed().unwrap() - hashed;
+    let heads = header_blocks_read().unwrap() - heads;
+    assert_eq!((hashed, heads), (if old_lines { 3 } else { 1 }, 3));
+    assert_eq!(mail_tree(&out), docs);
+    // Another flag change, in message 1: only that file is hashed, message 0 is not again.
+    let rel = "Box.mbox/Messages/1.emlx";
+    put(&src, rel, &emlx(&messages[1], 54321));
+    touch(&src, rel, 200);
+    let hashed = rezzer_collection::messages_hashed().unwrap();
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (0, 3, 0), "{r:?}");
+    let hashed = rezzer_collection::messages_hashed().unwrap() - hashed;
+    // The lines of the run before took the file stamps over: one hash, old lines or not.
+    assert_eq!(hashed, 1);
+    assert_eq!(mail_tree(&out), docs);
+    // A message changed in place with its size and time kept is no flag change Rezzer can
+    // see without a hash: as for any file, the size and the time are its stamp.
+}

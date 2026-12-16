@@ -299,6 +299,7 @@ fn hand_made(run: &Path, address: &str, outputs: &[&str]) {
         settled: false,
         pending: Vec::new(),
         mail: None,
+        seen: None,
     };
     let mut line = serde_json::to_string(&e).unwrap();
     line.push('\n');
@@ -1580,6 +1581,7 @@ mod shared {
             settled: false,
             pending: Vec::new(),
             mail: None,
+            seen: None,
         };
         serde_json::to_string(&e).unwrap()
     }

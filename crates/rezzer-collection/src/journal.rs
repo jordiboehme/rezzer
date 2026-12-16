@@ -136,6 +136,25 @@ pub struct Entry {
     /// no lines of their own. Written only for a mail, so the other lines keep their bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail: Option<MailLine>,
+    /// The message file the walk hashed for this unit's stamp (an Apple Mail `.emlx`): a later
+    /// walk that finds that file at the same file stamp takes the hash from here instead of
+    /// reading the whole message again, so a flag change (Apple Mail rewrites the property
+    /// list after the message) hashes only the files it changed. A line without it (another
+    /// kind of unit, or a line of an older Rezzer) makes the walk hash the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<SeenFile>,
+}
+
+/// A message file as the walk saw it when it hashed the message (see [`Entry::seen`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenFile {
+    /// Its source-relative path.
+    pub source: String,
+    /// Its file stamp (`f:<size>:<modified_ns>`) from the open file the hash was read from.
+    pub stamp: String,
+    /// The SHA-256 (lower case hex) of the message it holds (of an `.emlx`, the counted
+    /// message).
+    pub sha256: String,
 }
 
 /// The mail of a journal line (see [`Entry::mail`]). Only the mail's own header facts are

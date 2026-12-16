@@ -51,7 +51,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     At, COPIES_MARK, ContainerReader, HIDDEN_WHY, LevelItem, MailboxCheck, MailboxStamp, UnitItem,
-    WalkLoss, WalkOptions, Walked, message_stamp,
+    WalkLoss, WalkOptions, Walked, file_stamp, message_stamp,
 };
 
 /// The mail facts of a message, read from its header block by the walk of its mailbox.
@@ -111,6 +111,9 @@ pub struct MailItem {
     /// The item was made from the unit's journal line (a loose file whose line stands): its key
     /// and From addresses only; no header block was read for it.
     pub from_line: bool,
+    /// The file stamp (`f:<size>:<modified_ns>`) of the open message file `sha256` is of: set
+    /// only for an Apple Mail `.emlx` (see `Entry::seen`).
+    pub file: Option<String>,
 }
 
 /// A copy of a mail in the same mailbox as its unit's own copy (see [`MailItem::others`]).
@@ -157,6 +160,7 @@ impl MailItem {
             group: None,
             known_direction: None,
             from_line: false,
+            file: None,
         }
     }
 
@@ -264,7 +268,8 @@ fn count_split(n: u64) {
     MBOX_BYTES.with(|c| c.set(c.get().saturating_add(n)));
 }
 
-/// Counts one message hashed on this thread to order its copies.
+/// Counts one message hashed on this thread: to order its copies, or by the walk of an Apple
+/// Mail mailbox for the stamp of a message.
 pub(crate) fn count_hashed() {
     #[cfg(debug_assertions)]
     MESSAGES_HASHED.with(|c| c.set(c.get().saturating_add(1)));
@@ -283,8 +288,9 @@ pub fn mbox_bytes_split() -> Option<u64> {
     }
 }
 
-/// The messages the walks of this thread hashed so far to order the copies of one mail (a
-/// Maildir message read only for its header block); `None` in a release build.
+/// The messages the walks of this thread hashed so far: to order the copies of one mail (a
+/// Maildir message read only for its header block), or for the stamp of an Apple Mail message;
+/// `None` in a release build.
 pub fn messages_hashed() -> Option<u64> {
     #[cfg(debug_assertions)]
     {
@@ -1820,9 +1826,9 @@ impl AppleBox<'_> {
             Err(e) => return Err(NotRead::io(&e)),
         };
         count_header_read();
-        let size = rezzer_pipeline::file_meta(&file)
-            .map_err(|e| NotRead::io(&e))?
-            .size;
+        let meta = rezzer_pipeline::file_meta(&file).map_err(|e| NotRead::io(&e))?;
+        let size = meta.size;
+        let now = file_stamp(&meta);
         let mut head = Vec::new();
         (&file)
             .take(EMLX_COUNT_LINE_BYTES)
@@ -1868,9 +1874,17 @@ impl AppleBox<'_> {
             .map_err(|_| NotRead::fixed(WHY_NO_HEADER.to_string()))?;
         let env = &message.envelope;
         let (key, sha256) = match env.message_id.as_deref().and_then(normalize_id) {
+            // A file at the stamp a line recorded with its hash still holds that message: the
+            // hash is taken over (a flag change rewrites only some files of a mailbox).
+            Some(id)
+                if let Some(sha) = self.opts.seen_files.get(&f.rel).filter(|(s, _)| *s == now) =>
+            {
+                (id_key(&id).as_str().to_string(), sha.1.clone())
+            }
             Some(id) => {
                 // The key the read makes from the same Message-ID; the hash streams the
                 // counted message, which is never held whole here.
+                count_hashed();
                 (&file)
                     .seek(SeekFrom::Start(start))
                     .map_err(|e| NotRead::io(&e))?;
@@ -1920,6 +1934,7 @@ impl AppleBox<'_> {
         );
         item.delivered_utc = env.delivered.as_ref().and_then(|d| d.utc_seconds);
         item.sha256 = Some(sha256);
+        item.file = Some(now);
         item.head_from = addresses(&env.from, self.caps.max_list_items);
         item.account = self.account.map(str::to_string);
         Ok(item)

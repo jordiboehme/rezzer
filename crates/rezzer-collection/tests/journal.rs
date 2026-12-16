@@ -44,6 +44,7 @@ fn e(address: &str) -> Entry {
         settled: false,
         pending: Vec::new(),
         mail: None,
+        seen: None,
     }
 }
 
