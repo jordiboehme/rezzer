@@ -236,6 +236,28 @@ async fn a_declared_type_that_is_dropped_is_named() {
     );
 }
 
+/// With output_dir the file is decoded early (the inline branch): a type the `data:` parser
+/// refused is named there too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_declared_type_is_named_with_output_dir() {
+    let client = connect(config()).await;
+    let out = tempfile::tempdir().unwrap();
+    let label = "x".repeat(10_000);
+    let file = format!("data:text/plain;charset={label};name=a.txt;base64,SGVsbG8gdGhlcmUuCg==");
+    let result = call(
+        &client,
+        "rez",
+        json!({ "file": file, "output_dir": out.path(), "notes": "full" }),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    let md = std::fs::read_to_string(out.path().join("a.txt.md")).unwrap();
+    assert!(
+        md.contains("the declared type was not used: it is longer than 256 bytes"),
+        "{md}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rez_percent_encoded_data_uri() {
     let client = connect(config()).await;

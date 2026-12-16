@@ -586,18 +586,12 @@ pub fn rez(
         }
         pipeline.run_path(Path::new(path), &request)
     } else if let Some(data) = inline {
-        pipeline.run_bytes(&data.name, data.bytes, data.mime.as_deref(), &request)
+        run_file_data(pipeline, data, request)
     } else if let Some(file) = params.file.take() {
         let max = pipeline.config().limits.inline_bytes();
         // The encoded text is consumed here, so it is gone before the pipeline runs.
         match parse_file_uri(file, max) {
-            Ok(data) => {
-                let request = Request {
-                    refused_type: data.refused,
-                    ..request
-                };
-                pipeline.run_bytes(&data.name, data.bytes, data.mime.as_deref(), &request)
-            }
+            Ok(data) => run_file_data(pipeline, data, request),
             Err(message) => return rez_failed(message),
         }
     } else {
@@ -620,6 +614,17 @@ pub fn rez(
 /// The line added to the answer for a mail sent as file with output_dir.
 const MAIL_AS_FILE: &str =
     "a mail given as file is not written in the mail layout: give it as path";
+
+/// Reads the bytes of a `file` input with its name, its declared type and why the `data:`
+/// parser dropped a type: the one place a `FileData` becomes a run, so every branch names a
+/// dropped type in its note.
+fn run_file_data(pipeline: &Pipeline, data: FileData, request: Request) -> RunResult {
+    let request = Request {
+        refused_type: data.refused,
+        ..request
+    };
+    pipeline.run_bytes(&data.name, data.bytes, data.mime.as_deref(), &request)
+}
 
 /// A mail file given by path. With output_dir it is written into the mail layout and the
 /// answer names each `mail/<key>.md`; without it the mail is read with its attachments as
