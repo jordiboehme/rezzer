@@ -1185,6 +1185,14 @@ impl<'a> Mapper<'a> {
                     inlines,
                     note,
                 } => {
+                    // A note reference and a back link are links of the pass too: the clock is read
+                    // before their address is.
+                    if !self.link_time() {
+                        // Past a stop the link keeps its text; its target is not read.
+                        self.links_unread = self.links_unread.saturating_add(1);
+                        out.extend(self.inlines(inlines, depth));
+                        continue;
+                    }
                     match &note {
                         Some(NoteMark::Ref { .. }) => {
                             if let Some(label) = self.note_label(&href) {
@@ -1211,12 +1219,6 @@ impl<'a> Mapper<'a> {
                             continue;
                         }
                         _ => {}
-                    }
-                    if !self.link_time() {
-                        // Past a stop the link keeps its text; its target is not read.
-                        self.links_unread = self.links_unread.saturating_add(1);
-                        out.extend(self.inlines(inlines, depth));
-                        continue;
                     }
                     if depth + 1 >= MAX_NEST {
                         // A link this deep keeps its text, not its target.

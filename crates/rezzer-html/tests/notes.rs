@@ -471,7 +471,7 @@ fn an_endnote_list_with_items_no_reference_points_at_keeps_them() {
     assert!(
         loss_texts(&body)
             .iter()
-            .any(|l| l.contains("1 items of an endnote list")),
+            .any(|l| l.contains("1 items of a list with notes")),
         "{:?}",
         body.losses
     );
@@ -561,4 +561,92 @@ fn an_endnote_list_mark_counts_up_to_three_levels_above_the_list() {
     assert!(notes(&far.blocks).is_empty());
     let md = markdown(&far.blocks);
     assert_eq!(count(&md, "End."), 1, "{md}");
+}
+
+#[test]
+fn labels_differ_also_when_case_is_folded() {
+    // Markdown matches footnote labels without case: `a` and `A`, or an own `NOTE-1` and a
+    // made `note-1`, would be one label.
+    let page = "<p>A<a href=\"#a\" role=\"doc-noteref\">1</a> \
+        B<a href=\"#A\" role=\"doc-noteref\">2</a> \
+        C<a href=\"#NOTE-1\" role=\"doc-noteref\">3</a> \
+        D<a href=\"#x%20y\" role=\"doc-noteref\">4</a>.</p>\
+        <aside id=\"a\" role=\"doc-footnote\"><p>Small a.</p></aside>\
+        <aside id=\"A\" role=\"doc-footnote\"><p>Big A.</p></aside>\
+        <aside id=\"NOTE-1\" role=\"doc-footnote\"><p>Own.</p></aside>\
+        <aside id=\"x y\" role=\"doc-footnote\"><p>Made.</p></aside>";
+    let body = read(page);
+    let refs = note_refs(&body.blocks);
+    assert_eq!(refs, ["a", "note-2", "NOTE-1", "note-4"]);
+    let folded: std::collections::BTreeSet<String> =
+        refs.iter().map(|r| r.to_lowercase()).collect();
+    assert_eq!(folded.len(), 4, "{refs:?}");
+    let md = markdown(&body.blocks);
+    assert!(md.contains("[^note-2]: Big A."), "{md}");
+    assert!(md.contains("[^note-4]: Made."), "{md}");
+}
+
+#[test]
+fn the_footnotes_section_is_no_heading_for_body_links() {
+    // A body with no heading (a mail part): a link to a body id stays text, as without notes;
+    // a reference that stays a link and a kept back link do too.
+    let page = "<p id=\"top\">Intro.</p><p>See <a href=\"#top\">the intro</a>.\
+        A<a href=\"#n\" id=\"r\" role=\"doc-noteref\">1</a> \
+        B<a href=\"#other\" role=\"doc-noteref\">2</a>.</p>\
+        <p id=\"other\">Other.</p>\
+        <aside id=\"n\" role=\"doc-footnote\"><p>Note <a href=\"#top\" role=\"doc-backlink\">up</a>.</p></aside>";
+    let body = read(page);
+    assert_eq!(note_refs(&body.blocks), ["n"]);
+    let md = markdown(&body.blocks);
+    assert!(md.contains("See the intro."), "{md}");
+    assert!(!md.contains("(#footnotes)"), "{md}");
+    assert!(md.contains("B2."), "{md}");
+    assert!(md.contains("[^n]: Note up."), "{md}");
+    let plain = read("<p id=\"top\">Intro.</p><p>See <a href=\"#top\">the intro</a>.</p>");
+    assert!(markdown(&plain.blocks).contains("See the intro."));
+}
+
+#[test]
+fn a_link_into_a_footnote_lands_on_the_footnotes() {
+    let page = "<h1>T</h1><p>A<a href=\"#n\" role=\"doc-noteref\">1</a> \
+        <a href=\"#inner\">jump</a>.</p>\
+        <aside id=\"n\" role=\"doc-footnote\"><p id=\"inner\">Inner.</p></aside>";
+    let md = markdown(&read(page).blocks);
+    assert!(md.contains("[jump](#footnotes)"), "{md}");
+}
+
+/// The clock readings of a read of `html` with a counted clock, with no limit.
+fn reads(html: &str) -> u64 {
+    use std::time::Duration;
+    let caps = Caps::default();
+    let clock = rezzer_limits::Clock::steps(Duration::from_millis(1));
+    let limits = Limits {
+        max_time: Duration::from_secs(1_000_000),
+        ..Limits::default()
+    };
+    let budget = Budget::with_clock(limits, rezzer_limits::CancelToken::default(), clock.clone());
+    read_body(
+        &input(html.as_bytes(), &caps),
+        &mut BodyState::default(),
+        &budget,
+    );
+    clock.reads()
+}
+
+#[test]
+fn note_references_are_mapped_on_the_link_clock() {
+    // Each reference is a link of the link pass: 64 more references read the clock once more
+    // in the plan and once more in the mapping, as 64 plain links read it once.
+    let page = |k: usize, role: &str| {
+        let mut p = String::from("<p>");
+        for _ in 0..k {
+            p.push_str(&format!("w<a href=\"#n\"{role}>1</a> "));
+        }
+        p.push_str("</p><aside id=\"n\" role=\"doc-footnote\"><p>N.</p></aside>");
+        p
+    };
+    let refs =
+        reads(&page(128, " role=\"doc-noteref\"")) - reads(&page(64, " role=\"doc-noteref\""));
+    let links = reads(&page(128, "")) - reads(&page(64, ""));
+    assert_eq!(refs, links + 1, "refs {refs}, links {links}");
 }

@@ -12,8 +12,9 @@
 //! 1. [`plan`], before the mapping: the notes the walk marked ([`HBlock::Note`]) and the
 //!    references ([`NoteMark::Ref`]) are collected, each reference's fragment is looked up
 //!    as a link's is (the first element with the id, as written, then percent-decoded), and
-//!    every note a reference names gets a label: its id when that is a valid and unused label,
-//!    else `note-<n>`. A reference can point forward, so this runs over the whole body first.
+//!    every note a reference names gets a label: its id when that is a valid label no earlier
+//!    note took (compared with the case folded, as Markdown compares labels), else
+//!    `note-<n>`. A reference can point forward, so this runs over the whole body first.
 //! 2. The mapping (`map`): a named note becomes a footnote section where it stands; a note no
 //!    reference names reads as the element it is (an `aside` as an aside, any other element in
 //!    place); a reference becomes a footnote reference (its text too when it says more than a
@@ -42,6 +43,11 @@ use crate::work;
 /// renderer's splitter finds the definitions by it).
 pub(crate) const FOOTNOTES: &str = "Footnotes";
 
+/// The reserved anchor the `Footnotes` section carries until the final pass gives it its slug.
+/// It tells the pass that the section is the reader's own, placed at the end: never the page's
+/// first heading, and never the place of an id before it.
+pub(crate) const SECTION_ANCHOR: &str = "notes:footnotes";
+
 /// The longest note id kept as a label. Reason: note ids are short (`fn1`, `note-12`,
 /// `cite_note-Smith2004-3`); 64 bytes keeps them and keeps a label short in every reference.
 pub(crate) const MAX_LABEL_BYTES: usize = 64;
@@ -65,7 +71,7 @@ pub(crate) struct Plan {
     pub(crate) ref_ids: BTreeSet<String>,
     /// The time ran out while the references were looked up: the later ones stay links.
     pub(crate) stopped: bool,
-    /// References met in all, to stop the mapping at the same point.
+    /// References looked up so far, for the clock ([`LINK_TIME_EVERY`]).
     looked_up: u64,
 }
 
@@ -219,12 +225,15 @@ pub(crate) fn plan(
     // the rest, `n` its place among the named notes or the next number no label took. The
     // numbers only grow, so no name is tried twice.
     let named: Vec<NodeId> = notes.into_iter().filter(|n| named.contains(n)).collect();
+    // Markdown matches footnote labels with their case folded (CommonMark: Unicode case fold,
+    // white space collapsed): `a` and `A` are one label. A valid label is ASCII without white
+    // space, so its folded form is its ASCII lowercase.
     let mut used: BTreeSet<String> = BTreeSet::new();
     for node in &named {
         work::add(1);
         if let Some(id) = tree.attr(*node, "id")
             && valid_label(id)
-            && used.insert(id.to_string())
+            && used.insert(id.to_ascii_lowercase())
         {
             out.labels.insert(*node, id.to_string());
         }
@@ -338,7 +347,7 @@ pub(crate) fn lift(blocks: &mut Vec<Block>) -> Lifted {
         blocks.push(Block::Section {
             kind: SectionKind::Other,
             title: Some(FOOTNOTES.into()),
-            anchor: None,
+            anchor: Some(Anchor(SECTION_ANCHOR.into())),
             blocks: defs,
         });
     }

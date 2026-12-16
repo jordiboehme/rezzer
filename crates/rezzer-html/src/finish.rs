@@ -29,6 +29,7 @@ use rezzer_model::{Anchor, Block, Inline, plain_text};
 
 use crate::chrome::CHROME;
 use crate::links::{IdTargets, NAMED_BROKEN, element_part, named};
+use crate::notes;
 use crate::{BodyState, work};
 
 /// What the pass found about the in-page links.
@@ -182,18 +183,22 @@ fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str, chrome_moved: b
     // comes before it.
     let mut waiting: Vec<String> = Vec::new();
     each_block(blocks, &mut |block| {
-        // A chrome section carries its reserved name until here (`chrome:<n>`).
+        // A chrome section carries its reserved name until here (`chrome:<n>`), and so does
+        // the reader's own `Footnotes` section.
         let reserved = match block {
             Block::Section {
                 title: Some(_),
                 anchor: Some(a),
                 ..
-            } if a.0.starts_with(CHROME) => Some(a.0.clone()),
+            } if a.0.starts_with(CHROME) || a.0 == notes::SECTION_ANCHOR => Some(a.0.clone()),
             _ => None,
         };
         // After a move a chrome section stands where the chrome was put, not where the page
-        // shows it: an id waiting before it does not name it, and it is not the top.
-        let moved = reserved.is_some() && chrome_moved;
+        // shows it: an id waiting before it does not name it, and it is not the top. The
+        // footnotes always stand where the reader put them, at the end.
+        let moved = reserved
+            .as_deref()
+            .is_some_and(|r| chrome_moved || r == notes::SECTION_ANCHOR);
         let slug = match block {
             Block::Heading {
                 inlines, anchor, ..
@@ -374,12 +379,8 @@ impl Resolver<'_> {
 /// [`LinkFacts::sections`]), get the slug of their title the same way. `h:` anchors never take
 /// `anchor_prefix`. Then writes each in-page link (`internal: true`, target `#<fragment>`) as
 /// the fragment of the heading its target stands under, or as its text (see the module).
-#[allow(
-    clippy::ptr_arg,
-    reason = "the interface of the final pass: later steps of it add blocks (a footnotes section)"
-)]
 pub(crate) fn finish(
-    blocks: &mut Vec<Block>,
+    blocks: &mut [Block],
     targets: &IdTargets,
     state: &mut BodyState,
     anchor_prefix: &str,

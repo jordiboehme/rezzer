@@ -838,8 +838,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::BODY,
             format!(
-                "{} items of an endnote list hold no note a reference names; they stay in the \
-                 list, and the items whose notes became footnotes point at them",
+                "{} items of a list with notes that became footnotes hold no such note; they \
+                 stay in the list, and the items whose notes became footnotes point at them",
                 lifted.items_kept
             ),
             LossReason::Uncertain,
