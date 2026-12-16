@@ -1603,6 +1603,27 @@ fn the_html_lang_is_the_mail_language() {
     assert_eq!(r.outcome.document.properties.language, None);
 }
 
+/// M-6, "when the mail gives none": the mail's own Content-Language wins over the HTML lang.
+#[test]
+fn the_mail_content_language_wins_over_the_html_lang() {
+    let mail = crlf(
+        "From: a@example.com
+To: b@example.com
+Subject: Page
+Message-ID: <lang@example.com>
+Content-Language: fr-CA, en
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html lang=\"de\"><body><p>Bonjour.</p></body></html>",
+    );
+    let r = read(&mail);
+    assert_eq!(
+        r.outcome.document.properties.language.as_deref(),
+        Some("fr-CA")
+    );
+}
+
 /// Whole-branch review M-8: with no web address, a relative link names nothing; its text is
 /// kept without the link, with one Info loss that counts it. In-page, web, `mailto:` and
 /// scheme-relative links stay links.

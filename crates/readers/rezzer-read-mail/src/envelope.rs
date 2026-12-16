@@ -156,8 +156,9 @@ pub(crate) fn read(
         .filter(|s| !s.trim().is_empty())
         .or(body.title);
     doc.properties.description = Some(description(&mail));
-    // The mail itself names no language: the first HTML part's, when it gives one.
-    doc.properties.language = body.language;
+    // The language the mail gives (its own Content-Language), else the first HTML part's
+    // (whole-branch review M-6).
+    doc.properties.language = mail_language(&message).or(body.language);
     doc.facets.mail = Some(mail);
     doc.losses = losses;
     doc.losses.extend(ctx.notes.iter().cloned());
@@ -175,6 +176,17 @@ pub(crate) fn read(
     read.outcome.blobs = body.blobs;
     read.derived = parts.derived;
     read
+}
+
+/// The first language tag of the mail's own top `Content-Language` field (RFC 3282: a list
+/// of tags), trimmed; `None` without one. The field is within the header cap of the parse.
+fn mail_language(message: &mimeparts::Message) -> Option<String> {
+    let first = message
+        .header("Content-Language")?
+        .split(',')
+        .next()?
+        .trim();
+    (!first.is_empty()).then(|| first.to_string())
 }
 
 /// The bytes of the message: for an `.emlx` the range its count line frames (the plist after

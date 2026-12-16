@@ -40,7 +40,7 @@ Built on (versions as checked on 2026-12-16):
 - Message-ID, In-Reply-To and References
 - The folders a mail was found in and the Gmail labels of a Takeout export. An mbox file counts as a Takeout export only when every mail in it was read and has labels. When some mails could not be read, the others say that their labels were not used
 - Sent or received
-- The language of an HTML body (`lang`), as the mail's language
+- The language: the mail's own `Content-Language`, else the `lang` of its HTML body
 
 ### Hidden logic
 
