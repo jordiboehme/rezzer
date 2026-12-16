@@ -1851,3 +1851,54 @@ async fn rez_maildir_store_starts_a_job() {
     );
     assert_eq!(key_files(&out.path().join("mail")).len(), 1);
 }
+
+/// A mail with a picture sent as an attachment: every `rez` path names the picture in the
+/// structured answer (assets and needs_vision), not only in the Markdown. With output_dir the
+/// picture is named by its written file.
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_mail_with_a_picture_names_it_for_vision_on_every_path() {
+    const GIF: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==";
+    let mail = format!(
+        "From: Anne <anne@example.org>\r\nTo: Bert <bert@example.org>\r\nSubject: Fish\r\n\
+         Date: Mon, 07 Dec 2026 09:30:00 +0100\r\nMessage-ID: <fishmcp@example.org>\r\n\
+         MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n--b1\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\nHere is the fish.\r\n--b1\r\n\
+         Content-Type: image/gif; name=\"fish.gif\"\r\nContent-Transfer-Encoding: base64\r\n\
+         Content-Disposition: attachment; filename=\"fish.gif\"\r\n\r\n{GIF}\r\n--b1--\r\n"
+    );
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let path = write(src.path(), "fish.eml", &mail);
+    // Path and output_dir: the mail layout.
+    let out = tempfile::tempdir().unwrap();
+    let result = call(
+        &client,
+        "rez",
+        json!({ "path": path, "output_dir": out.path() }),
+    )
+    .await;
+    let s = structured(&result);
+    assert_eq!(s["assets"], 1, "{s}");
+    let vision = s["needs_vision"].as_array().expect("a list").clone();
+    assert_eq!(vision.len(), 1, "{s}");
+    let file = vision[0].as_str().unwrap();
+    assert!(
+        file.starts_with("mail/") && file.ends_with(".assets/mail-2.gif"),
+        "{file}"
+    );
+    assert!(out.path().join(file).is_file(), "{file}");
+    // Path without output_dir, and data with and without output_dir.
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &mail);
+    let file = format!("data:message/rfc822;name=fish.eml;base64,{data}");
+    let out = tempfile::tempdir().unwrap();
+    for args in [
+        json!({ "path": path }),
+        json!({ "file": file }),
+        json!({ "file": file, "output_dir": out.path() }),
+    ] {
+        let result = call(&client, "rez", args.clone()).await;
+        let s = structured(&result);
+        assert_eq!(s["assets"], 1, "{args} {s}");
+        assert_eq!(s["needs_vision"], json!(["mail-2"]), "{args} {s}");
+    }
+}

@@ -60,6 +60,12 @@ pub struct FileReport {
     pub written: Vec<WrittenFile>,
     /// The losses of all documents written, each document counted once.
     pub losses: u64,
+    /// How many pictures the documents written have, each document counted once.
+    pub assets: usize,
+    /// The pictures of the documents written that need vision, in document order: the path of
+    /// the written file relative to the output folder (`mail/<key>.assets/mail-2.gif`), or the
+    /// picture's id when it has no file.
+    pub needs_vision: Vec<String>,
     /// `Complete` when every document is complete; `Failed` when the mail itself (every mail of
     /// an mbox) failed; else `Partial`.
     pub completeness: Completeness,
@@ -845,6 +851,9 @@ struct Report {
     /// Losses and completeness by document (`mail/<key>`, `attachment/<key>`): a part read
     /// again counts once.
     documents: Vec<(String, u64, Completeness)>,
+    /// The pictures of each document (`mail/<key>`): how many, and the ones that need vision
+    /// ([`FileReport::needs_vision`]). A document read again counts once.
+    pictures: Vec<(String, usize, Vec<String>)>,
     /// Whether any mail of the file was read (not failed).
     mail_read: bool,
     /// Whether the file held any mail at all.
@@ -868,6 +877,24 @@ impl Report {
             .as_ref()
             .map_or(0, |d| d.losses.len() as u64);
         let id = format!("{dir}/{key}");
+        if let Some(document) = &result.document {
+            // A picture that shows a block of the text is none of the document's.
+            let own = || document.assets.iter().filter(|a| a.shows.is_none());
+            let vision = document
+                .assets
+                .iter()
+                .filter(|a| a.needs_vision)
+                .map(|a| match &a.path {
+                    Some(path) => format!("{dir}/{path}"),
+                    None => a.id.clone(),
+                })
+                .collect();
+            let entry = (id.clone(), own().count(), vision);
+            match self.pictures.iter_mut().find(|(d, _, _)| *d == id) {
+                Some(old) => *old = entry,
+                None => self.pictures.push(entry),
+            }
+        }
         match self.documents.iter_mut().find(|(d, _, _)| *d == id) {
             Some(old) => *old = (id, losses, result.completeness),
             None => self.documents.push((id, losses, result.completeness)),
@@ -937,6 +964,12 @@ impl Report {
             mails: self.mails,
             written: self.written,
             losses: self.documents.iter().map(|(_, n, _)| n).sum(),
+            assets: self.pictures.iter().map(|(_, n, _)| n).sum(),
+            needs_vision: self
+                .pictures
+                .into_iter()
+                .flat_map(|(_, _, vision)| vision)
+                .collect(),
             completeness,
             message,
         }
