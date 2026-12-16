@@ -4,8 +4,9 @@
 
 //! The `rezzer` command line: `read` (alias `rez`), `convert`, `overview`, `list`, `inspect`, `formats` and `mcp`.
 //!
-//! `convert` turns a folder or a ZIP archive into a collection in an output folder: one
-//! Markdown file per source file, an overview per folder and a journal. It shows how far it
+//! `convert` turns a folder, a ZIP archive or an mbox file into a collection in an output
+//! folder: one Markdown file per source file (per mail for a mailbox), an overview per folder
+//! and a journal. It shows how far it
 //! is on stderr and prints one summary line on stdout at the end. Ctrl-C stops it after the
 //! files in work; the same command then goes on where it stopped. A second Ctrl-C ends it at
 //! once, which is safe too: the journal and the temporary files keep the output whole.
@@ -61,8 +62,8 @@ enum Command {
     /// Read a file and print it as Markdown.
     #[command(alias = "rez")]
     Read(ReadArgs),
-    /// Convert a folder or a ZIP archive into a collection of Markdown files with
-    /// overviews. Stop it with Ctrl-C and run the same command again to resume.
+    /// Convert a folder, a ZIP archive or an mbox file into a collection of Markdown files
+    /// with overviews. Stop it with Ctrl-C and run the same command again to resume.
     Convert(ConvertArgs),
     /// Show the overview of a converted collection: its runs, or one folder or file in it.
     /// Works while a run is still going or was stopped.
@@ -197,7 +198,11 @@ the files in work. Run the same command again to resume. A second Ctrl-C stops a
 output stays whole either way."
 )]
 struct ConvertArgs {
-    /// The folder or ZIP archive to convert.
+    // The angle brackets are help text for clap, not HTML.
+    #[allow(rustdoc::invalid_html_tags)]
+    /// The folder, ZIP archive or mbox file to convert. A folder may hold mail: a Maildir or
+    /// Apple Mail store and mbox files are read as mailboxes, one Markdown file per mail in
+    /// <DIR>/mail and per attachment in <DIR>/attachment.
     source: PathBuf,
     // The angle brackets are help text for clap, not HTML.
     #[allow(rustdoc::invalid_html_tags)]

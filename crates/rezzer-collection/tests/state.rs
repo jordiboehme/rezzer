@@ -529,3 +529,246 @@ fn old_run_json_source_kinds_still_load() {
         SourceKind::Mbox
     );
 }
+
+/// A run file written before the mail counts were kept still loads, with the counts 0, and a
+/// count written now reads back.
+#[test]
+fn old_run_json_without_mail_counts_loads() {
+    let (_dir, state) = state();
+    let old = r#"{
+  "v": 1,
+  "source": "/src",
+  "source_kind": "folder",
+  "settings": "abc",
+  "status": "done",
+  "last": {
+    "units": 3,
+    "read": 2,
+    "unchanged": 1,
+    "removed": 0,
+    "not_read": 0,
+    "partial": 0,
+    "failed": 0,
+    "seconds": 4,
+    "shared_kept": 1
+  }
+}
+"#;
+    std::fs::write(state.path().join("run.json"), old).unwrap();
+    let last = RunFile::load(&state).unwrap().unwrap().last.unwrap();
+    assert_eq!(
+        (
+            last.units,
+            last.shared_kept,
+            last.mails,
+            last.attachments,
+            last.copies
+        ),
+        (3, 1, 0, 0, 0)
+    );
+    let mut newer = RunFile::load(&state).unwrap().unwrap();
+    newer.last = Some(Summary {
+        mails: 5,
+        attachments: 2,
+        copies: 1,
+        ..last
+    });
+    newer.store(&state).unwrap();
+    let text = std::fs::read_to_string(state.path().join("run.json")).unwrap();
+    for field in ["\"mails\": 5", "\"attachments\": 2", "\"copies\": 1"] {
+        assert!(text.contains(field), "{field}: {text}");
+    }
+    let last = RunFile::load(&state).unwrap().unwrap().last.unwrap();
+    assert_eq!((last.mails, last.attachments, last.copies), (5, 2, 1));
+}
+
+/// The mail counts of a run's summary (built with the `mail` feature).
+#[cfg(feature = "mail")]
+mod mail_counts {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use rezzer_collection::{
+        ConvertOptions, ConvertSource, ProgressCell, RunReport, TestHooks, convert, summary_line,
+    };
+    use rezzer_model::Registry;
+    use rezzer_pipeline::{Config, Pipeline, Request};
+
+    /// A mail with the Message-ID `id`, delivered at `received`, with the body `body`; with
+    /// `attachment` a text attachment of that name whose bytes are the same in every mail.
+    fn mail(id: &str, received: &str, body: &str, attachment: Option<&str>) -> String {
+        let head = format!(
+            "Received: from mx.example.org by mail.example.org; {received}\n\
+             From: Anne <anne@example.org>\n\
+             To: bert@example.org\n\
+             Subject: Notes {id}\n\
+             Date: Mon, 1 Jan 2024 10:00:00 +0200\n\
+             Message-ID: <{id}>\n"
+        );
+        match attachment {
+            None => format!("{head}Content-Type: text/plain; charset=utf-8\n\n{body}\n"),
+            Some(name) => format!(
+                "{head}MIME-Version: 1.0\n\
+                 Content-Type: multipart/mixed; boundary=\"b\"\n\n\
+                 --b\n\
+                 Content-Type: text/plain; charset=utf-8\n\n\
+                 {body}\n\
+                 --b\n\
+                 Content-Type: text/plain; name=\"{name}\"\n\
+                 Content-Disposition: attachment; filename=\"{name}\"\n\n\
+                 The shared notes.\n\
+                 --b--\n"
+            ),
+        }
+    }
+
+    /// `message` as a message of an mbox: a separator line before it, an empty line after it.
+    fn in_mbox(message: &str) -> String {
+        format!("From anne@example.org Mon Jan  1 10:00:00 2024\n{message}\n")
+    }
+
+    fn put(root: &Path, rel: &str, bytes: &[u8]) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn maildir(root: &Path, rel: &str) {
+        for sub in ["cur", "new", "tmp"] {
+            std::fs::create_dir_all(root.join(rel).join(sub)).unwrap();
+        }
+    }
+
+    /// The store: a Maildir with INBOX and `.Sent`, and an mbox `Archive` next to it.
+    /// - `plan`: in INBOX and (when `whole`) a sent copy in `.Sent`: one mail, one copy.
+    /// - `one` and (when `whole`) `two` in INBOX, both with an attachment of the same bytes
+    ///   under two names: one attachment.
+    /// - `old` twice in the mbox (when `whole`; the copies differ) and `last` in it: two mails,
+    ///   one copy folded into the line of its mailbox.
+    ///
+    /// Whole: 5 mails, 1 attachment, 2 copies.
+    fn store(src: &Path, whole: bool) {
+        maildir(src, "Mail");
+        maildir(src, "Mail/.Sent");
+        let at = |hour: u32| format!("Tue, 2 Jan 2024 {hour:02}:00:00 +0000");
+        put(
+            src,
+            "Mail/cur/1.host:2,S",
+            mail("plan@example.org", &at(8), "The plan.", None).as_bytes(),
+        );
+        put(
+            src,
+            "Mail/cur/2.host:2,S",
+            mail("one@example.org", &at(8), "See one.", Some("one.txt")).as_bytes(),
+        );
+        let mut archive = in_mbox(&mail("old@example.org", &at(6), "Old.", None));
+        if whole {
+            put(
+                src,
+                "Mail/.Sent/cur/3.host:2,S",
+                mail("plan@example.org", &at(7), "The plan, sent.", None).as_bytes(),
+            );
+            put(
+                src,
+                "Mail/cur/4.host:2,S",
+                mail("two@example.org", &at(9), "See two.", Some("two.txt")).as_bytes(),
+            );
+            archive.push_str(&in_mbox(&mail(
+                "old@example.org",
+                &at(7),
+                "Old again.",
+                None,
+            )));
+        }
+        archive.push_str(&in_mbox(&mail("last@example.org", &at(10), "Last.", None)));
+        put(src, "Archive", archive.as_bytes());
+    }
+
+    fn pipeline() -> Pipeline {
+        let mut registry = Registry::new();
+        registry.register(Box::new(rezzer_read_text::TextReader));
+        registry.register(Box::new(rezzer_read_mail::MailReader));
+        Pipeline::new(
+            Config {
+                cache: false,
+                ..Config::default()
+            },
+            registry,
+        )
+    }
+
+    fn run(src: &Path, out: &Path, workers: usize) -> RunReport {
+        let opts = ConvertOptions {
+            source: ConvertSource::Path(src.to_path_buf()),
+            output: out.to_path_buf(),
+            request: Request {
+                generated_at: Some("2026-12-07T10:00:00Z".to_string()),
+                ..Request::default()
+            },
+            workers,
+            include_hidden: false,
+            progress: Arc::new(ProgressCell::new()),
+            hooks: TestHooks::default(),
+        };
+        convert(&pipeline(), &opts).unwrap()
+    }
+
+    fn counts(r: &RunReport) -> (u64, u64, u64) {
+        (r.summary.mails, r.summary.attachments, r.summary.copies)
+    }
+
+    /// The counts are those of the run folder as the run leaves it: a fresh run at 1 and 4
+    /// workers, a run that adds to an earlier one and a run that finds nothing new give the
+    /// same mails, attachments and copies. The summary line names them; one without mail
+    /// keeps its old words.
+    #[test]
+    fn summary_counts_mails() {
+        for workers in [1, 4] {
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            store(&src, true);
+            let fresh = run(&src, &out, workers);
+            assert_eq!(counts(&fresh), (5, 1, 2), "{workers}: {fresh:?}");
+            assert_eq!(
+                summary_line("src", &fresh.summary),
+                format!(
+                    "converted src: {} read, 0 unchanged, 0 removed, 0 not read; 5 mails, 1 \
+                     attachment, 2 copies",
+                    fresh.summary.read
+                )
+            );
+            let again = run(&src, &out, workers);
+            assert_eq!(again.summary.read, 0, "{workers}: {again:?}");
+            assert_eq!(counts(&again), (5, 1, 2), "{workers}: {again:?}");
+
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            store(&src, false);
+            let first = run(&src, &out, workers);
+            assert_eq!(counts(&first), (4, 1, 0), "{workers}: {first:?}");
+            store(&src, true);
+            let added = run(&src, &out, workers);
+            assert!(added.summary.unchanged > 0, "{workers}: {added:?}");
+            assert_eq!(counts(&added), (5, 1, 2), "{workers}: {added:?}");
+        }
+        let plain = rezzer_collection::Summary {
+            read: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            summary_line("src", &plain),
+            "converted src: 1 read, 0 unchanged, 0 removed, 0 not read"
+        );
+        let one = rezzer_collection::Summary {
+            mails: 1,
+            attachments: 0,
+            copies: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            summary_line("src", &one),
+            "converted src: 0 read, 0 unchanged, 0 removed, 0 not read; 1 mail, 0 attachments, \
+             1 copy"
+        );
+    }
+}

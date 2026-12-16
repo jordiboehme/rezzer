@@ -22,7 +22,7 @@ pub enum ConvertError {
     /// The source cannot be opened or listed.
     #[error("{0}")]
     Source(String),
-    /// The source is one file, not a folder (or, from Task 9b, a ZIP archive).
+    /// The source is one file, not a folder, a ZIP archive or an mbox mailbox.
     #[error("{} is one file: read it with rezzer read {} -o <dir>", .0.display(), .0.display())]
     NotAContainer(PathBuf),
     /// The output folder or the run folder cannot have this name.

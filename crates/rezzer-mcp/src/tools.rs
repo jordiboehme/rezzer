@@ -44,7 +44,9 @@ pub struct RezParams {
     /// working directory. A folder or a ZIP archive needs output_dir: rez then starts a job
     /// that converts it into a folder of its own in output_dir and answers at once with the
     /// job_id. Follow the job with the job tool. A later rez of the same source into the same
-    /// output_dir resumes a stopped run and converts only what changed.
+    /// output_dir resumes a stopped run and converts only what changed. A folder that holds
+    /// mail (a Maildir or Apple Mail store, mbox files) is a job too. One mbox file is a mail
+    /// file: see output_dir.
     #[serde(default)]
     pub path: Option<String>,
     /// The file itself as a data: URI, for example

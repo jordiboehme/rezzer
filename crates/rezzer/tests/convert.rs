@@ -549,3 +549,142 @@ fn a_ctrl_c_while_the_run_ends_exits_at_once() {
     assert_eq!(text(&out.stderr), "");
     assert_eq!(text(&out.stdout), "");
 }
+
+/// A mail with the Message-ID `id` and the body `body`, delivered at `hour`; with `attachment`
+/// a text attachment of that name.
+#[cfg(feature = "fmt-mail")]
+fn mail(id: &str, hour: u32, body: &str, attachment: Option<&str>) -> String {
+    let head = format!(
+        "Received: from mx.example.org by mail.example.org; Tue, 2 Jan 2024 {hour:02}:00:00 +0000\n\
+         From: Anne <anne@example.org>\n\
+         To: bert@example.org\n\
+         Subject: Notes {id}\n\
+         Date: Mon, 1 Jan 2024 10:00:00 +0200\n\
+         Message-ID: <{id}>\n"
+    );
+    match attachment {
+        None => format!("{head}Content-Type: text/plain; charset=utf-8\n\n{body}\n"),
+        Some(name) => format!(
+            "{head}MIME-Version: 1.0\n\
+             Content-Type: multipart/mixed; boundary=\"b\"\n\n\
+             --b\n\
+             Content-Type: text/plain; charset=utf-8\n\n\
+             {body}\n\
+             --b\n\
+             Content-Type: text/plain; name=\"{name}\"\n\
+             Content-Disposition: attachment; filename=\"{name}\"\n\n\
+             The attached notes.\n\
+             --b--\n"
+        ),
+    }
+}
+
+/// `message` as a message of an mbox: a separator line before it, an empty line after it.
+#[cfg(feature = "fmt-mail")]
+fn in_mbox(message: &str) -> String {
+    format!("From anne@example.org Mon Jan  1 10:00:00 2024\n{message}\n")
+}
+
+/// The `.md` files in `dir`.
+#[cfg(feature = "fmt-mail")]
+fn documents(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter(|e| {
+                    e.as_ref()
+                        .is_ok_and(|e| e.path().extension().is_some_and(|x| x == "md"))
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// An mbox file is converted like a ZIP archive: a run folder named after it, the mails in
+/// mail/ and attachment/ of the output, and a summary that counts them. Two copies of one
+/// mail in it are one mail and one copy.
+#[cfg(feature = "fmt-mail")]
+#[test]
+fn convert_mbox_file() {
+    let env = Env::new();
+    let mbox = [
+        mail("one@example.org", 8, "See the notes.", Some("notes.txt")),
+        mail("two@example.org", 9, "Second.", None),
+        mail("two@example.org", 10, "Second, again.", None),
+    ]
+    .iter()
+    .map(|m| in_mbox(m))
+    .collect::<String>();
+    std::fs::write(env.path("inbox.mbox"), mbox).unwrap();
+    let leaf = rezzer_collection::plan_run(
+        &rezzer_collection::ConvertSource::Path(env.path("inbox.mbox")),
+        &env.path("out"),
+    )
+    .unwrap();
+    for (read, unchanged) in [(2, 0), (0, 2)] {
+        let out = env
+            .cmd()
+            .args(["convert", "inbox.mbox", "-o", "out", "--quiet"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(
+            text(&out.stdout),
+            format!(
+                "converted {leaf}: {read} read, {unchanged} unchanged, 0 removed, 0 not read; \
+                 2 mails, 1 attachment, 1 copy\n"
+            )
+        );
+    }
+    assert!(env.path("out").join(&leaf).join("_overview.md").is_file());
+    assert_eq!(documents(&env.path("out/mail")), 2);
+    assert_eq!(documents(&env.path("out/attachment")), 1);
+}
+
+/// A Maildir store (INBOX and .Sent) is converted as a folder, and the summary counts its
+/// mails and the sent copy of one of them.
+#[cfg(feature = "fmt-mail")]
+#[test]
+fn convert_maildir_store() {
+    let env = Env::new();
+    let store = env.path("Mail");
+    for sub in ["cur", "new", "tmp", ".Sent/cur", ".Sent/new", ".Sent/tmp"] {
+        std::fs::create_dir_all(store.join(sub)).unwrap();
+    }
+    std::fs::write(
+        store.join("cur/1.host:2,S"),
+        mail("plan@example.org", 8, "The plan.", None),
+    )
+    .unwrap();
+    std::fs::write(
+        store.join("cur/2.host:2,S"),
+        mail("notes@example.org", 9, "The notes.", Some("notes.txt")),
+    )
+    .unwrap();
+    std::fs::write(
+        store.join(".Sent/cur/3.host:2,S"),
+        mail("plan@example.org", 7, "The plan, sent.", None),
+    )
+    .unwrap();
+    // `mail` is a folder of the output root, so the run folder gets another name.
+    let leaf = rezzer_collection::plan_run(
+        &rezzer_collection::ConvertSource::Path(store),
+        &env.path("out"),
+    )
+    .unwrap();
+    let out = env
+        .cmd()
+        .args(["convert", "Mail", "-o", "out", "--quiet"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        format!(
+            "converted {leaf}: 2 read, 0 unchanged, 0 removed, 0 not read; 2 mails, 1 \
+             attachment, 1 copy\n"
+        )
+    );
+    assert_eq!(documents(&env.path("out/mail")), 2);
+    assert_eq!(documents(&env.path("out/attachment")), 1);
+}

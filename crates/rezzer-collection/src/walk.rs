@@ -303,6 +303,17 @@ pub(crate) fn stamp_base(stamp: &str) -> &str {
     stamp.split(COPIES_MARK).next().unwrap_or(stamp)
 }
 
+/// How many copies of its mail the unit of `stamp` holds in its mailbox: the count of its copies
+/// part (`|c<count>:`), else 1.
+pub(crate) fn stamp_copies(stamp: &str) -> u64 {
+    stamp[stamp_base(stamp).len()..]
+        .strip_prefix(COPIES_MARK)
+        .and_then(|part| part.strip_prefix('c'))
+        .and_then(|part| part.split_once(':'))
+        .and_then(|(count, _)| count.parse().ok())
+        .unwrap_or(1)
+}
+
 /// The stamp `meta` gives a file in the form of `stamp` (a file stamp or a Maildir message
 /// stamp, with the copies part `stamp` has), to check that a unit's file is the one the walk
 /// saw. `None` for a content stamp (`e:`, an `.emlx` message's hash; `m:` and a hash, an mbox

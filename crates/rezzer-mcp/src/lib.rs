@@ -125,7 +125,7 @@ impl RezzerServer {
     }
 
     #[tool(
-        description = "Report on a job that rez started for a folder or a ZIP archive: its state (running, done, failed or cancelled), its output_dir and address, its progress and, once it is over, its summary. Input: job_id. Optional: wait_seconds (0 to 50, default 0) waits for the job to end before answering, with progress notifications when the call has a progress token; cancel (true) asks the job to stop, and a later rez of the same source into the same output_dir resumes it. Once a job is done, use overview, list and read on its output."
+        description = "Report on a job that rez started for a folder or a ZIP archive: its state (running, done, failed or cancelled), its output_dir and address, its progress and, once it is over, its summary (with the mails, attachments and copies when the run folder holds mail). Input: job_id. Optional: wait_seconds (0 to 50, default 0) waits for the job to end before answering, with progress notifications when the call has a progress token; cancel (true) asks the job to stop, and a later rez of the same source into the same output_dir resumes it. Once a job is done, use overview, list and read on its output."
     )]
     async fn job(
         &self,

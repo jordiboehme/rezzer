@@ -2710,6 +2710,23 @@ impl ContainerReader for MboxReader<'_> {
 mod tests {
     use super::*;
 
+    /// The count `stamp_copies` reads back is the one `copies_part` writes, after any base;
+    /// a stamp without a copies part holds one copy.
+    #[test]
+    fn stamp_copies_reads_the_copies_part() {
+        for n in [2usize, 3, 12] {
+            let stamps: Vec<String> = (0..n).map(|i| format!("m:{i:064x}")).collect();
+            let part = copies_part(stamps.iter().map(String::as_str));
+            for base in ["m:ab", "m:ab+takeout", "1700000000:12"] {
+                let stamp = format!("{base}{part}");
+                assert_eq!(crate::walk::stamp_copies(&stamp), n as u64, "{stamp}");
+            }
+        }
+        assert_eq!(copies_part(["m:ab"].into_iter()), "");
+        assert_eq!(crate::walk::stamp_copies("m:ab"), 1);
+        assert_eq!(crate::walk::stamp_copies("m:ab+takeout"), 1);
+    }
+
     #[cfg(unix)]
     #[test]
     fn labels_of_names_that_are_not_utf8_stay_apart() {

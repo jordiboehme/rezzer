@@ -1767,3 +1767,51 @@ async fn rez_eml_refused_output_folder_is_passed_on() {
     assert!(text(&result).contains("mail"), "{}", text(&result));
     assert!(!refused.join("mail").exists());
 }
+
+/// A folder holding a Maildir store is a job, as any folder is; its summary counts the mails,
+/// the attachments and the copies, and the job's text names them.
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_maildir_store_starts_a_job() {
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let store = src.path().join("Mail");
+    for sub in ["cur", "new", "tmp", ".Sent/cur", ".Sent/new", ".Sent/tmp"] {
+        std::fs::create_dir_all(store.join(sub)).unwrap();
+    }
+    std::fs::write(store.join("cur/1.host:2,S"), eml()).unwrap();
+    let sent = eml().replace(
+        "Hello Bert, the notes are attached.",
+        "Hello Bert, the notes are attached (sent).",
+    );
+    std::fs::write(store.join(".Sent/cur/2.host:2,S"), sent).unwrap();
+    let result = call(
+        &client,
+        "rez",
+        json!({ "path": store, "output_dir": out.path() }),
+    )
+    .await;
+    let s = structured(&result);
+    assert_ne!(result.is_error, Some(true), "{s}");
+    assert_eq!(s["status"], "started", "{s}");
+    // `mail` is a folder of the output root, so the run folder gets another name.
+    assert!(
+        s["address"]
+            .as_str()
+            .is_some_and(|a| a.starts_with("Mail-")),
+        "{s}"
+    );
+    let id = s["job_id"].as_str().expect("a job id").to_string();
+    let result = call(&client, "job", json!({ "job_id": id, "wait_seconds": 50 })).await;
+    let s = structured(&result);
+    assert_eq!(s["state"], "done", "{s}");
+    assert_eq!(s["summary"]["mails"], 1, "{s}");
+    assert_eq!(s["summary"]["attachments"], 1, "{s}");
+    assert_eq!(s["summary"]["copies"], 1, "{s}");
+    assert!(
+        text(&result).contains("; 1 mail, 1 attachment, 1 copy\n"),
+        "{}",
+        text(&result)
+    );
+    assert_eq!(key_files(&out.path().join("mail")).len(), 1);
+}

@@ -75,7 +75,8 @@ const CUT_WALK_NOTE: &str = "the walk stopped at the entry limit (max_container_
 /// What a run converts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConvertSource {
-    /// A folder or a ZIP archive on disk. Another file gives [`ConvertError::NotAContainer`].
+    /// A folder, a ZIP archive or (with the `mail` feature and a mail reader) an mbox mailbox
+    /// on disk. Another file gives [`ConvertError::NotAContainer`].
     Path(PathBuf),
     /// A ZIP archive sent inline (Q12), with its name. Bytes that are not a ZIP archive give
     /// [`ConvertError::NotAContainer`].
@@ -1739,6 +1740,7 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         Err(e) => (RunStatus::Stopped, Some(message.unwrap_or(e))),
     };
     r.summary.seconds = started.elapsed().as_secs();
+    count_mail(&r.entries, &mut r.summary);
     run_file.status = status;
     run_file.message = message.clone();
     run_file.last = Some(r.summary);
@@ -1762,6 +1764,36 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         message,
         spills: r.spills,
     })
+}
+
+/// Sets the mail counts of `summary` from `entries`, the journal as the run leaves it: what the
+/// run folder holds, not what this run read, so a re-run and a fresh run of the same source
+/// count the same (see [`Summary::mails`]). A mail unit's line counts one mail unless it is a
+/// copy line (`same_as`), which counts one copy; a line whose mailbox holds more copies of its
+/// mail (the copies part of its stamp) counts each further one as a copy. Attachments are the
+/// `attachment/` parts the mail lines name, each once.
+fn count_mail(entries: &BTreeMap<String, Entry>, summary: &mut Summary) {
+    let mut attachments: BTreeSet<&str> = BTreeSet::new();
+    let (mut mails, mut copies) = (0u64, 0u64);
+    for e in entries.values() {
+        let Some(mail) = e.mail.as_ref().filter(|_| e.kind == JournalKind::Unit) else {
+            continue;
+        };
+        let folded = crate::walk::stamp_copies(&e.stamp).saturating_sub(1);
+        if mail.same_as.is_some() {
+            copies += 1 + folded;
+            continue;
+        }
+        mails += 1;
+        copies += folded;
+        attachments.extend(mail.parts.iter().map(|p| p.id.as_str()).filter(|id| {
+            id.strip_prefix(rezzer_pipeline::ATTACHMENT_DIR)
+                .is_some_and(|rest| rest.starts_with('/'))
+        }));
+    }
+    summary.mails = mails;
+    summary.attachments = attachments.len() as u64;
+    summary.copies = copies;
 }
 
 /// The request's time, else [`rezzer_pipeline::GENERATED_AT_ENV`], else now: as the pipeline

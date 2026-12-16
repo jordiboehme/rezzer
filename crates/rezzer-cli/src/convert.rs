@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `rezzer convert <SOURCE> -o <DIR>`: a folder or a ZIP archive into a collection.
+//! `rezzer convert <SOURCE> -o <DIR>`: a folder, a ZIP archive or an mbox file into a
+//! collection. The summary line names the mails, attachments and copies when there is mail.
 //!
 //! The run works on its own thread. This thread shows the progress on stderr until the run
 //! is finished, then prints the summary on stdout. A thread of its own waits for Ctrl-C: the

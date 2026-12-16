@@ -46,7 +46,7 @@ pub enum RunStatus {
     Failed,
 }
 
-/// What the last run did, in counts.
+/// What the last run did, in counts; the mail counts are those of the run folder it left.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Summary {
     pub units: u64,
@@ -62,6 +62,21 @@ pub struct Summary {
     /// (see the removal step). A run file written before this count reads it as 0.
     #[serde(default)]
     pub shared_kept: u64,
+    /// The mails of the source in the run folder as the run leaves it: one per mail key, read
+    /// from one copy (the lines of mail units without `same_as`). Forwarded mails inside a mail
+    /// are not counted. Counted from the journal, not from this run's reads, so a re-run and a
+    /// fresh run of the same source give the same count. A run file written before this count
+    /// reads it as 0.
+    #[serde(default)]
+    pub mails: u64,
+    /// The attachment documents those mails name, at any depth, each once (`attachment/<key>`
+    /// in the mail lines' parts). Counted as `mails` is.
+    #[serde(default)]
+    pub attachments: u64,
+    /// The copies of those mails met beside the one read: each copy line (`same_as`) and each
+    /// further copy folded into a mailbox's line. Counted as `mails` is.
+    #[serde(default)]
+    pub copies: u64,
 }
 
 /// What the source of a run is.

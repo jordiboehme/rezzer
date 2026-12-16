@@ -255,10 +255,25 @@ fn span(seconds: u64) -> String {
     }
 }
 
-/// The summary a finished run prints on stdout.
+/// The summary a finished run prints on stdout. The mails, attachments and copies follow only
+/// when the run folder holds mail, so a run without mail keeps its line.
 pub fn summary_line(run: &str, s: &Summary) -> String {
-    format!(
+    let mut line = format!(
         "converted {run}: {} read, {} unchanged, {} removed, {} not read",
         s.read, s.unchanged, s.removed, s.not_read
-    )
+    );
+    if s.mails > 0 || s.attachments > 0 || s.copies > 0 {
+        line.push_str(&format!(
+            "; {}, {}, {}",
+            counted(s.mails, "mail", "mails"),
+            counted(s.attachments, "attachment", "attachments"),
+            counted(s.copies, "copy", "copies")
+        ));
+    }
+    line
+}
+
+/// `n` with the noun in the number it needs: `1 copy`, `0 copies`.
+fn counted(n: u64, one: &str, more: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { more })
 }
