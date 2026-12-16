@@ -6486,3 +6486,77 @@ fn a_copy_of_a_mail_not_written_links_the_not_read_page() {
         assert!(copy_links > 0, "w{workers}: the copy is listed somewhere");
     }
 }
+
+/// Whole-branch review I-2: 30 mails of one thread with 60 KB subjects and 60 KB display names
+/// give overviews of bounded size: every subject, address and title in an overview is cut with
+/// a mark. The mail documents keep the whole subject.
+#[test]
+fn long_subjects_give_bounded_overviews() {
+    const LONG: usize = 60_000;
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let mut mbox = String::new();
+    for i in 0..30 {
+        mbox.push_str(&format!(
+            "From a@example.com Mon Nov 20 10:00:{i:02} 2023\n"
+        ));
+        mbox.push_str(&format!(
+            "From: \"{}\" <a{i}@example.com>\nTo: b@example.com\nSubject: S{}{i}\n\
+             Date: Mon, 20 Nov 2023 10:00:{i:02} +0000\nMessage-ID: <L{i}@example.com>\n",
+            "N".repeat(LONG),
+            "x".repeat(LONG),
+        ));
+        if i > 0 {
+            mbox.push_str(&format!(
+                "In-Reply-To: <L{}@example.com>\nReferences: <L0@example.com>\n",
+                i - 1
+            ));
+        }
+        mbox.push_str("\nbody\n\n");
+    }
+    put(&src, "big.mbox", mbox.as_bytes());
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    assert_eq!(r.summary.read, 30, "{r:?}");
+    let overviews: Vec<_> = files_under(&r.run_dir)
+        .into_iter()
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_string_lossy();
+            name == "_overview.md" || p.parent().is_some_and(|d| d.ends_with("_threads"))
+        })
+        .collect();
+    assert!(overviews.len() >= 3, "{overviews:?}");
+    for p in overviews {
+        let md = std::fs::read_to_string(&p).unwrap();
+        // 30 rows of a thread, each with a subject and an address of at most 120 characters,
+        // plus links, dates and the fixed sections: far below the 2.5 MB of a full subject.
+        assert!(md.len() < 40_000, "{}: {} bytes", p.display(), md.len());
+        let longest = md.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+        assert!(
+            longest < 1_000,
+            "{}: a line of {longest} chars",
+            p.display()
+        );
+        assert!(!md.contains(&"x".repeat(200)), "{}", p.display());
+        assert!(!md.contains(&"N".repeat(200)), "{}", p.display());
+        if p.parent().is_some_and(|d| d.ends_with("_threads")) {
+            // The thread title and the rows carry the cut mark.
+            assert!(md.contains("title: \"Thread Sxxx"), "{}", p.display());
+            assert!(md.contains("...\""), "{}", p.display());
+            assert!(md.contains("..."), "{}", p.display());
+        }
+    }
+    // The mail document keeps the whole subject.
+    let first = msg_key_of_mbox_mail("L0@example.com");
+    let doc = doc_of(&out, &first);
+    assert!(
+        doc.contains(&format!("S{}0", "x".repeat(LONG))),
+        "the full subject"
+    );
+}
+
+/// The key of a mail with the Message-ID `id` (a key depends on the id alone).
+fn msg_key_of_mbox_mail(id: &str) -> String {
+    key_of(&format!(
+        "Message-ID: <{id}>\r\nFrom: a@example.com\r\n\r\nx\r\n"
+    ))
+}

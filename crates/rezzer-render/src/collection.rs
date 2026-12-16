@@ -20,6 +20,7 @@
 use crate::blocks::heading_line;
 use crate::frontmatter::{quote, quoted_list, token};
 use crate::parts::{destination, label};
+use crate::split::{TITLE_CAP, capped};
 
 /// The first body line of an overview written by a run that did not finish (stopped, or its
 /// walk was cut by the entry limit): its counts are what the journal held then.
@@ -325,6 +326,15 @@ fn cell(text: &str) -> String {
     label(text, false)
 }
 
+/// A subject, an address or a name from a mail in an overview: at most [`TITLE_CAP`]
+/// characters, cut with `...` ([`capped`]). A Subject or a display name has no length limit of
+/// its own, and an overview is the agent's map of counted facts and capped lists, so one long
+/// subject must not make it megabytes long (whole-branch review I-2). The mail's own document
+/// keeps the whole subject. Cut before escaping, so an escape is never split.
+fn short(text: &str) -> String {
+    capped(text, TITLE_CAP)
+}
+
 /// A link with escaped text and an encoded relative destination.
 fn link(text: &str, href: &str) -> String {
     format!("[{}]({})", label(text, false), destination(href))
@@ -399,7 +409,7 @@ fn contents_link(c: &ChildRef) -> String {
         return child_link(c);
     };
     let link = format!("[[mail/{}]]", mail.key);
-    let subject = cell(mail.subject.as_deref().unwrap_or_default());
+    let subject = cell(&short(mail.subject.as_deref().unwrap_or_default()));
     let subject = subject.trim();
     if subject.is_empty() {
         link
@@ -418,7 +428,7 @@ fn counted_list(out: &mut String, head: &[&str], list: &[(String, u64)], total: 
     let rows: Vec<Vec<String>> = list
         .iter()
         .take(LIST_CAP)
-        .map(|(name, n)| vec![cell(name), n.to_string()])
+        .map(|(name, n)| vec![cell(&short(name)), n.to_string()])
         .collect();
     table(out, head, &rows);
     more(out, total.max(list.len() as u64) - rows.len() as u64);
@@ -689,7 +699,7 @@ pub fn render_level_overview(
 }
 
 /// The Mermaid `flowchart BT` of the shown mails of a thread: a node `m<i>` per mail, labelled
-/// `<subject> | <from>` (the key when there is no subject), and an `in-reply-to` edge from a
+/// `<subject> | <from>` (the key when there is no subject), each cut by [`short`], and an `in-reply-to` edge from a
 /// reply to the mail it answers when both are shown.
 fn reply_graph(out: &mut String, mails: &[ThreadMail]) {
     out.push_str("```mermaid\nflowchart BT\n");
@@ -698,8 +708,8 @@ fn reply_graph(out: &mut String, mails: &[ThreadMail]) {
         let from = m.from.as_deref().unwrap_or_default();
         out.push_str(&format!(
             "  m{i}[\"{} | {}\"]\n",
-            crate::mermaid::label(subject),
-            crate::mermaid::label(from)
+            crate::mermaid::label(&short(subject)),
+            crate::mermaid::label(&short(from))
         ));
         let target = m
             .replies_to
@@ -730,7 +740,10 @@ pub fn render_thread_overview(
         .first()
         .and_then(|m| m.subject.as_deref())
         .filter(|s| !s.trim().is_empty());
-    let title = format!("{HEADING_THREAD}{}", first_subject.unwrap_or(&f.key));
+    let title = format!(
+        "{HEADING_THREAD}{}",
+        first_subject.map_or_else(|| f.key.clone(), short)
+    );
     let mut out = String::from("---\ntype: source\n");
     out.push_str(&format!("title: {}\n", quote(&title)));
     let description = format!(
@@ -779,7 +792,7 @@ pub fn render_thread_overview(
             .map(|m| {
                 // No `|` text part in a wikilink: in a table cell a bar splits the row.
                 let link = format!("[[mail/{}]]", m.key);
-                let subject = cell(m.subject.as_deref().unwrap_or_default());
+                let subject = cell(&short(m.subject.as_deref().unwrap_or_default()));
                 let subject = subject.trim();
                 vec![
                     cell(m.date.as_deref().unwrap_or_default()),
@@ -788,7 +801,7 @@ pub fn render_thread_overview(
                     } else {
                         format!("{link} {subject}")
                     },
-                    cell(m.from.as_deref().unwrap_or_default()),
+                    cell(&short(m.from.as_deref().unwrap_or_default())),
                     m.replies_to
                         .as_deref()
                         .map(|r| format!("[[mail/{r}]]"))
@@ -812,7 +825,7 @@ pub fn render_thread_overview(
             .participants
             .iter()
             .take(LIST_CAP)
-            .map(|a| vec![cell(a)])
+            .map(|a| vec![cell(&short(a))])
             .collect();
         table(&mut out, &[COL_ADDRESS], &rows);
     }

@@ -1059,3 +1059,32 @@ fn an_empty_time_range_is_left_out_only_beside_mail() {
     assert!(md.contains("\n## Time range\n\n| First date |"), "{md}");
     assert!(md.contains("\n## Newest and oldest\n\n| Which |"), "{md}");
 }
+
+/// Whole-branch review I-2: a subject or an address of 120 characters stays whole in a thread
+/// overview; one of 121 is cut to 120 with `...`, in the title, the rows, the participants and
+/// the reply graph.
+#[test]
+fn thread_overview_cuts_subjects_and_addresses_past_120_characters() {
+    for (n, cut) in [(120, false), (121, true)] {
+        let subject = "s".repeat(n);
+        let address = format!("{}@example.org", "a".repeat(n - "@example.org".len()));
+        let mut f = rfc5322_a2();
+        f.mails[0].subject = Some(subject.clone());
+        f.mails[0].from = Some(address.clone());
+        f.participants[0].clone_from(&address);
+        let md = render_thread_overview(&f, true, AT, "0.2.0");
+        let kept_subject = if cut {
+            format!("{}...", "s".repeat(117))
+        } else {
+            subject.clone()
+        };
+        let title = format!("title: \"Thread {kept_subject}\"\n");
+        assert!(md.contains(&title), "{n}: {md}");
+        assert_eq!(md.contains(&subject), !cut, "{n}: {md}");
+        assert_eq!(md.contains(&address), !cut, "{n}: {md}");
+        let graph = mermaid(&md).join("\n");
+        assert!(graph.contains(&kept_subject), "{n}: {graph}");
+        let longest = md.lines().map(|l| l.chars().count()).max().unwrap();
+        assert!(longest < 400, "{n}: {longest}");
+    }
+}
