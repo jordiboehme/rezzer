@@ -1,0 +1,443 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! JSON-LD blocks as entities with their relations (spec 6.3): the compact form read by its
+//! keywords, contexts named and never resolved, broken blocks kept raw and cut, every cap both
+//! ways, addresses stored as addresses are, and the clock.
+
+use htmlparts::{Caps, HEntity, HValue, JsonLd, json_ld, schema_term, work_steps};
+
+fn read(blocks: &[&str]) -> JsonLd {
+    read_caps(blocks, &Caps::default())
+}
+
+fn read_caps(blocks: &[&str], caps: &Caps) -> JsonLd {
+    let blocks: Vec<String> = blocks.iter().map(|b| (*b).to_owned()).collect();
+    json_ld(&blocks, caps, &mut || true)
+}
+
+fn text(v: &str) -> HValue {
+    HValue::Text(v.to_owned())
+}
+
+fn prop<'a>(e: &'a HEntity, key: &str) -> Vec<&'a HValue> {
+    e.properties
+        .iter()
+        .filter(|(k, _)| k == key)
+        .map(|(_, v)| v)
+        .collect()
+}
+
+fn keys(e: &HEntity) -> Vec<&str> {
+    e.properties.iter().map(|(k, _)| k.as_str()).collect()
+}
+
+fn has_cap(ld: &JsonLd, cap: &str) -> bool {
+    ld.cut.iter().any(|h| h.cap == cap)
+}
+
+const ARTICLE: &str = r##"{
+  "@context": "https://schema.org",
+  "@type": "NewsArticle",
+  "@id": "https://example.org/news/1#article",
+  "headline": "The Highway Code",
+  "datePublished": "2015-10-01",
+  "inLanguage": "en",
+  "wordCount": 1200,
+  "isAccessibleForFree": true,
+  "author": {"@type": "Person", "name": "Jo Doe", "url": "https://example.org/jo"},
+  "publisher": {
+    "@type": "Organization",
+    "name": "Department for Transport",
+    "logo": {"@type": "ImageObject", "url": "https://example.org/logo.png"}
+  },
+  "about": {"@id": "#topic"}
+}"##;
+
+const GRAPH: &str = r##"{
+  "@context": "https://schema.org",
+  "@graph": [
+    {"@type": ["https://schema.org/BreadcrumbList", "http://schema.org/ItemList"],
+     "itemListElement": [
+       {"@type": "ListItem", "position": 1, "name": "Home"},
+       {"@type": "ListItem", "position": 2, "name": "Guidance"}
+     ]},
+    {"@type": "Thing", "@id": "#topic", "alternateName": "Rules of the road"}
+  ]
+}"##;
+
+#[test]
+fn compact_json_ld_types_names_and_relations() {
+    let ld = read(&[ARTICLE, GRAPH]);
+    assert!(
+        ld.raw.is_empty() && ld.cut.is_empty() && !ld.stopped,
+        "{ld:#?}"
+    );
+    let names: Vec<_> = ld.entities.iter().map(|e| e.name.as_deref()).collect();
+    // Pre-order: each holder before what it holds, blocks in page order.
+    assert_eq!(
+        names,
+        [
+            Some("The Highway Code"),
+            Some("Jo Doe"),
+            Some("Department for Transport"),
+            None,
+            None,
+            Some("Home"),
+            Some("Guidance"),
+            Some("Rules of the road"),
+        ]
+    );
+    let article = &ld.entities[0];
+    assert_eq!(article.types, ["NewsArticle"]);
+    assert_eq!(
+        article.id.as_deref(),
+        Some("https://example.org/news/1#article")
+    );
+    assert_eq!(article.source, "json-ld");
+    // Keys as written, in the order the block writes them; the name key is the name, not a
+    // property.
+    assert_eq!(
+        keys(article),
+        [
+            "datePublished",
+            "inLanguage",
+            "wordCount",
+            "isAccessibleForFree",
+            "author",
+            "publisher",
+            "about"
+        ]
+    );
+    assert_eq!(prop(article, "datePublished"), [&text("2015-10-01")]);
+    assert_eq!(prop(article, "wordCount"), [&text("1200")]);
+    assert_eq!(prop(article, "isAccessibleForFree"), [&text("true")]);
+    assert_eq!(prop(article, "author"), [&HValue::Ref(1)]);
+    assert_eq!(prop(article, "publisher"), [&HValue::Ref(2)]);
+    // An object with only `@id` names an entity of the page, here one of a later block.
+    assert_eq!(prop(article, "about"), [&HValue::Ref(7)]);
+    assert_eq!(
+        prop(&ld.entities[1], "url"),
+        [&text("https://example.org/jo")]
+    );
+    assert_eq!(prop(&ld.entities[2], "logo"), [&HValue::Ref(3)]);
+    assert_eq!(ld.entities[3].types, ["ImageObject"]);
+    // Both schema.org prefixes read as the bare term.
+    assert_eq!(ld.entities[4].types, ["BreadcrumbList", "ItemList"]);
+    assert_eq!(
+        prop(&ld.entities[4], "itemListElement"),
+        [&HValue::Ref(5), &HValue::Ref(6)]
+    );
+    assert_eq!(prop(&ld.entities[5], "position"), [&text("1")]);
+    assert_eq!(ld.entities[7].id.as_deref(), Some("#topic"));
+    assert_eq!(ld.contexts, 0);
+}
+
+#[test]
+fn values_keywords_and_untyped_objects() {
+    let ld = read(&[r##"{"@type": "Product", "zeta": "z", "alpha": "a",
+        "description": {"@value": "Ein Ding", "@language": "de"},
+        "color": {"@list": ["red", "blue"]},
+        "gone": null,
+        "offers": {"price": 10.5, "priceCurrency": "EUR",
+                   "seller": {"@type": "Organization", "name": "Shop"}},
+        "missing": {"@id": "#nowhere"}}"##]);
+    let e = &ld.entities[0];
+    assert_eq!(
+        keys(e),
+        [
+            "zeta",
+            "alpha",
+            "description",
+            "color",
+            "color",
+            "offers.price",
+            "offers.priceCurrency",
+            "offers.seller",
+            "missing"
+        ]
+    );
+    assert_eq!(prop(e, "description"), [&text("Ein Ding")]);
+    assert_eq!(prop(e, "offers.price"), [&text("10.5")]);
+    assert_eq!(prop(e, "offers.seller"), [&HValue::Ref(1)]);
+    // An `@id` that names no entity of the page stays its text.
+    assert_eq!(prop(e, "missing"), [&text("#nowhere")]);
+    assert_eq!(ld.entities[1].name.as_deref(), Some("Shop"));
+}
+
+#[test]
+fn the_name_is_name_then_headline_then_alternate_name() {
+    let ld = read(&[
+        r##"{"@type": "A", "alternateName": "alt", "headline": "head", "name": "nm"}"##,
+        r##"{"@type": "B", "alternateName": "alt", "headline": "head"}"##,
+        r##"{"@type": "C", "https://schema.org/name": ["first", "second"]}"##,
+    ]);
+    let a = &ld.entities[0];
+    assert_eq!(a.name.as_deref(), Some("nm"));
+    // The keys not used for the name stay properties, in place.
+    assert_eq!(keys(a), ["alternateName", "headline"]);
+    // A name key put back keeps its key as written.
+    let d = read(&[r##"{"@type": "D", "https://schema.org/headline": "h", "name": "n"}"##]);
+    assert_eq!(keys(&d.entities[0]), ["https://schema.org/headline"]);
+    assert_eq!(ld.entities[1].name.as_deref(), Some("head"));
+    assert_eq!(keys(&ld.entities[1]), ["alternateName"]);
+    let c = &ld.entities[2];
+    assert_eq!(c.name.as_deref(), Some("first"));
+    assert_eq!(prop(c, "https://schema.org/name"), [&text("second")]);
+}
+
+#[test]
+fn schema_terms_read_with_or_without_the_prefix() {
+    assert_eq!(
+        schema_term("https://schema.org/datePublished"),
+        "datePublished"
+    );
+    assert_eq!(schema_term("http://schema.org/author"), "author");
+    assert_eq!(schema_term("HTTPS://SCHEMA.ORG/name"), "name");
+    assert_eq!(schema_term("datePublished"), "datePublished");
+    assert_eq!(
+        schema_term("https://example.org/name"),
+        "https://example.org/name"
+    );
+}
+
+#[test]
+fn context_is_named_never_resolved() {
+    let ld = read(&[
+        r##"{"@context": "https://schema.org/", "@type": "Thing", "name": "plain"}"##,
+        r##"{"@context": ["http://schema.org", "https://jo:secret@example.org/ctx"],
+            "@type": "Thing", "name": "own", "k": "v",
+            "part": {"@type": "Thing", "name": "inner"}}"##,
+        r##"{"@context": {"ex": "https://example.org/terms#"}, "@type": "ex:Thing", "ex:k": "v"}"##,
+    ]);
+    assert_eq!(ld.entities.len(), 4, "{ld:#?}");
+    // schema.org is the vocabulary Rezzer knows: not named.
+    assert!(prop(&ld.entities[0], "@context").is_empty());
+    // Any other context is named on the block's top entity, stored as an address is (no
+    // login), and never fetched: its keys stay as written.
+    let own = &ld.entities[1];
+    assert_eq!(keys(own)[0], "@context");
+    assert_eq!(prop(own, "@context"), [&text("https://example.org/ctx")]);
+    assert_eq!(prop(own, "k"), [&text("v")]);
+    assert!(prop(&ld.entities[2], "@context").is_empty());
+    assert_eq!(ld.contexts, 1);
+    // An inline context is counted, not read: the keys stay as written.
+    assert_eq!(ld.inline_contexts, 1);
+    assert_eq!(ld.entities[3].types, ["ex:Thing"]);
+    assert_eq!(prop(&ld.entities[3], "ex:k"), [&text("v")]);
+    assert!(!format!("{ld:?}").contains("secret"));
+}
+
+#[test]
+fn addresses_are_stored_as_addresses_are() {
+    let long = format!("https://example.org/{}", "p".repeat(9000));
+    let block = format!(
+        r##"{{"@type": "Person", "@id": "https://jo:pw@example.org/me",
+            "name": "Jo", "url": "https://jo:pw@example.org/home",
+            "image": "data:image/png;base64,QUJD",
+            "sameAs": ["javascript:alert('PAYLOAD')", "{long}"],
+            "author": "https://example.org/someone",
+            "note": "javascript is fun"}}"##
+    );
+    let ld = read(&[&block]);
+    let e = &ld.entities[0];
+    assert_eq!(e.id.as_deref(), Some("https://example.org/me"));
+    assert_eq!(prop(e, "url"), [&text("https://example.org/home")]);
+    assert_eq!(prop(e, "image"), [&text("data:image/png;3 bytes")]);
+    // A script address keeps its scheme only; an address over the byte cap is left out, never
+    // cut.
+    assert_eq!(prop(e, "sameAs"), [&text("javascript:")]);
+    assert!(has_cap(&ld, "link_bytes"), "{:?}", ld.cut);
+    assert_eq!(prop(e, "author"), [&text("https://example.org/someone")]);
+    assert_eq!(prop(e, "note"), [&text("javascript is fun")]);
+    let all = format!("{ld:?}");
+    for secret in ["pw@", "PAYLOAD", "QUJD", "pppppppp"] {
+        assert!(!all.contains(secret), "{secret}");
+    }
+}
+
+#[test]
+fn value_chars_cut_both_ways() {
+    let caps = |n| Caps {
+        max_value_chars: n,
+        ..Caps::default()
+    };
+    let block = r##"{"@type": "Thing", "name": "abcdé", "description": "abcdé"}"##;
+    let fits = read_caps(&[block], &caps(5));
+    assert_eq!(fits.entities[0].name.as_deref(), Some("abcdé"));
+    assert!(!has_cap(&fits, "value_chars"));
+    let cut = read_caps(&[block], &caps(4));
+    assert_eq!(cut.entities[0].name.as_deref(), Some("abcd"));
+    assert_eq!(prop(&cut.entities[0], "description"), [&text("abcd")]);
+    assert!(has_cap(&cut, "value_chars"), "{:?}", cut.cut);
+}
+
+#[test]
+fn raw_cut_both_ways() {
+    // Ten bytes, the last character two bytes long; not JSON.
+    let broken = "{\"a\": éé";
+    assert_eq!(broken.len(), 10);
+    let caps = |n| Caps {
+        max_json_ld_raw_bytes: n,
+        ..Caps::default()
+    };
+    let whole = read_caps(&[broken], &caps(10));
+    assert_eq!(whole.raw, [broken]);
+    assert_eq!(whole.raw_cut, 0);
+    assert!(whole.entities.is_empty());
+    // One byte less: the cut falls inside the last character and keeps the one before.
+    let cut = read_caps(&[broken], &caps(9));
+    assert_eq!(cut.raw, ["{\"a\": é"]);
+    assert_eq!(cut.raw_cut, 1);
+}
+
+#[test]
+fn unparsed_blocks_are_kept_raw_in_order() {
+    let ld = read(&["{broken", ARTICLE, "[1,", "42", "[]"]);
+    assert_eq!(ld.raw, ["{broken", "[1,"]);
+    // Valid JSON without an entity gives nothing.
+    assert_eq!(ld.entities.len(), 4);
+}
+
+#[test]
+fn json_depth_and_size_caps_both_ways() {
+    let depth = |n| Caps {
+        max_json_depth: n,
+        ..Caps::default()
+    };
+    // Three levels: the object, the array, the inner object. Brackets in strings do not count,
+    // escaped quotes do not end a string.
+    let block = r##"{"@type": "Thing", "name": "[[[{{{\"[[", "list": [{"a": "b"}]}"##;
+    let fits = read_caps(&[block], &depth(3));
+    assert_eq!(fits.entities.len(), 1, "{fits:#?}");
+    assert_eq!(fits.entities[0].name.as_deref(), Some("[[[{{{\"[["));
+    assert!(fits.cut.is_empty());
+    let deep = read_caps(&[block], &depth(2));
+    assert!(deep.entities.is_empty());
+    // A block over a cap is not read and not kept.
+    assert!(deep.raw.is_empty());
+    assert!(has_cap(&deep, "json_depth"), "{:?}", deep.cut);
+
+    let size = |n| Caps {
+        max_json_ld_bytes: n,
+        ..Caps::default()
+    };
+    let fits = read_caps(&[block], &size(block.len()));
+    assert_eq!(fits.entities.len(), 1);
+    let big = read_caps(&[block], &size(block.len() - 1));
+    assert!(big.entities.is_empty() && big.raw.is_empty());
+    let hit = big.cut.iter().find(|h| h.cap == "json_ld_bytes").unwrap();
+    assert_eq!(hit.value, block.len() as u64);
+}
+
+#[test]
+fn a_deep_block_costs_no_more_than_one_just_past_the_cap() {
+    let nested = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+    let steps = |block: &str| -> Option<u64> {
+        let before = work_steps()?;
+        let ld = read(&[block]);
+        assert!(has_cap(&ld, "json_depth"));
+        Some(work_steps()? - before)
+    };
+    let (Some(near), Some(far)) = (steps(&nested(65)), steps(&nested(100_000))) else {
+        return;
+    };
+    assert_eq!(near, far);
+}
+
+#[test]
+fn blocks_entities_and_properties_caps_both_ways() {
+    let thing = r##"{"@type": "Thing", "name": "t"}"##;
+    let blocks = |n| Caps {
+        max_json_ld_blocks: n,
+        ..Caps::default()
+    };
+    let all = read_caps(&[thing, thing, thing], &blocks(3));
+    assert_eq!(all.entities.len(), 3);
+    assert!(all.cut.is_empty());
+    let two = read_caps(&[thing, thing, thing], &blocks(2));
+    assert_eq!(two.entities.len(), 2);
+    let hit = two.cut.iter().find(|h| h.cap == "json_ld_blocks").unwrap();
+    assert_eq!((hit.value, hit.max), (3, 2));
+
+    let entities = |n| Caps {
+        max_entities: n,
+        ..Caps::default()
+    };
+    let three = r##"[{"@type": "A", "has": {"@type": "B"}}, {"@type": "C"}]"##;
+    let all = read_caps(&[three], &entities(3));
+    assert_eq!(all.entities.len(), 3);
+    assert!(all.cut.is_empty());
+    let two = read_caps(&[three], &entities(2));
+    assert_eq!(two.entities.len(), 2);
+    let hit = two.cut.iter().find(|h| h.cap == "entities").unwrap();
+    assert_eq!((hit.value, hit.max), (3, 2));
+
+    let props = |n| Caps {
+        max_properties: n,
+        ..Caps::default()
+    };
+    let three = r##"{"@type": ["A", "B", "C"], "x": 1, "y": 2, "z": 3}"##;
+    let all = read_caps(&[three], &props(3));
+    assert_eq!(keys(&all.entities[0]), ["x", "y", "z"]);
+    assert_eq!(all.entities[0].types.len(), 3);
+    assert_eq!(all.entities[0].more_properties, 0);
+    assert!(all.cut.is_empty());
+    let two = read_caps(&[three], &props(2));
+    assert_eq!(keys(&two.entities[0]), ["x", "y"]);
+    assert_eq!(two.entities[0].more_properties, 1);
+    assert_eq!(two.entities[0].types, ["A", "B"]);
+    assert!(has_cap(&two, "properties") && has_cap(&two, "types"));
+}
+
+#[test]
+fn id_cycle_is_two_edges() {
+    let ld = read(&[r##"[
+        {"@type": "Person", "@id": "#a", "name": "A", "knows": {"@id": "#b"}},
+        {"@type": "Person", "@id": "#b", "name": "B", "knows": {"@id": "#a"}}
+    ]"##]);
+    assert_eq!(ld.entities.len(), 2);
+    assert_eq!(prop(&ld.entities[0], "knows"), [&HValue::Ref(1)]);
+    assert_eq!(prop(&ld.entities[1], "knows"), [&HValue::Ref(0)]);
+}
+
+#[test]
+fn the_clock_is_asked_per_block_and_entity_and_stops_the_read() {
+    let thing = r##"{"@type": "Thing", "name": "t", "has": {"@type": "Thing"}}"##;
+    let blocks: Vec<String> = vec![thing.to_owned(); 3];
+    let mut asked = 0;
+    let ld = json_ld(&blocks, &Caps::default(), &mut || {
+        asked += 1;
+        true
+    });
+    assert_eq!(ld.entities.len(), 6);
+    // One reading per block and one per entity.
+    assert_eq!(asked, 9);
+    let mut asked = 0;
+    let none = json_ld(&[], &Caps::default(), &mut || {
+        asked += 1;
+        true
+    });
+    assert_eq!(none, JsonLd::default());
+    assert_eq!(asked, 0);
+    // A stop keeps what was read before it.
+    let mut left = 4;
+    let ld = json_ld(&blocks, &Caps::default(), &mut || {
+        left -= 1;
+        left >= 0
+    });
+    assert!(ld.stopped);
+    assert_eq!(ld.entities.len(), 2);
+}
+
+#[test]
+fn json_ld_caps_defaults_are_pinned() {
+    let c = Caps::default();
+    assert_eq!(c.max_json_ld_bytes, 4 << 20);
+    assert_eq!(c.max_json_ld_blocks, 100);
+    assert_eq!(c.max_json_depth, 64);
+    assert_eq!(c.max_json_ld_raw_bytes, 64 << 10);
+    assert_eq!(c.max_entities, 10_000);
+    assert_eq!(c.max_properties, 200);
+}

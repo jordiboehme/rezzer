@@ -7,7 +7,7 @@
 //! facet; the dates are listed there with their sources.
 
 use rezzer_html::PageProps;
-use rezzer_model::{Page, PageDate, Properties, Value};
+use rezzer_model::{Entity, Page, PageDate, Properties, Value};
 
 use crate::work;
 
@@ -18,10 +18,12 @@ pub(crate) const FIRST_HEADING: &str = "first heading";
 pub(crate) const OG_TITLE: &str = "og:title";
 
 /// The sources of the date a page was published, in the order they count (spec 6.6): Open
-/// Graph, then Highwire, Dublin Core and the plain `date` name. The JSON-LD main entity comes
-/// after Open Graph once it is read (C3a).
-const PUBLISHED: [(List, &str); 6] = [
+/// Graph, then the main entity's `datePublished` and `dateCreated`, then Highwire, Dublin Core
+/// and the plain `date` name.
+const PUBLISHED: [(List, &str); 8] = [
     (List::OpenGraph, "article:published_time"),
+    (List::JsonLd, "datePublished"),
+    (List::JsonLd, "dateCreated"),
     (List::Meta, "citation_publication_date"),
     (List::Meta, "citation_date"),
     (List::Meta, "DC.date"),
@@ -30,20 +32,67 @@ const PUBLISHED: [(List, &str); 6] = [
 ];
 
 /// The sources of the date a page was changed, in the order they count (spec 6.6).
-const MODIFIED: [(List, &str); 3] = [
+const MODIFIED: [(List, &str); 4] = [
     (List::OpenGraph, "article:modified_time"),
+    (List::JsonLd, "dateModified"),
     (List::Meta, "dcterms.modified"),
     (List::Meta, "last-modified"),
 ];
 
-/// The sources of the authors, in the order they count: the first that gives a name wins
-/// (spec 6.6; the JSON-LD main entity comes before `DC.creator` once it is read).
-const AUTHORS: [&str; 4] = ["author", "citation_author", "DC.creator", "dcterms.creator"];
+/// The `meta` names of the authors before the main entity, and after it, each list in the
+/// order it counts: the first source that gives a name wins (spec 6.6).
+const AUTHORS_BEFORE: [&str; 2] = ["author", "citation_author"];
+const AUTHORS_AFTER: [&str; 2] = ["DC.creator", "dcterms.creator"];
+
+/// The schema.org types of a main entity (spec 6.6): an article, a blog posting, a news
+/// article, a web page, a report or another `CreativeWork` type. Reason for a list: Rezzer
+/// does not load the schema.org type tree (a context is never fetched); these are the
+/// `CreativeWork` types pages use for themselves.
+const MAIN_TYPES: [&str; 36] = [
+    "CreativeWork",
+    "Article",
+    "NewsArticle",
+    "AnalysisNewsArticle",
+    "BackgroundNewsArticle",
+    "OpinionNewsArticle",
+    "ReportageNewsArticle",
+    "ReviewNewsArticle",
+    "BlogPosting",
+    "LiveBlogPosting",
+    "SocialMediaPosting",
+    "DiscussionForumPosting",
+    "TechArticle",
+    "ScholarlyArticle",
+    "MedicalScholarlyArticle",
+    "Report",
+    "WebPage",
+    "AboutPage",
+    "CheckoutPage",
+    "CollectionPage",
+    "ContactPage",
+    "FAQPage",
+    "ItemPage",
+    "MedicalWebPage",
+    "ProfilePage",
+    "QAPage",
+    "RealEstateListing",
+    "SearchResultsPage",
+    "Book",
+    "Chapter",
+    "Thesis",
+    "Recipe",
+    "HowTo",
+    "Review",
+    "Course",
+    "Dataset",
+];
 
 #[derive(Clone, Copy)]
 enum List {
     Meta,
     OpenGraph,
+    /// The main entity's properties (the key a schema.org term).
+    JsonLd,
 }
 
 /// Fills the properties from what the page says about itself, and the page's dates.
@@ -68,16 +117,37 @@ pub(crate) fn fill(props: &mut Properties, page: &mut Page, pp: PageProps, parse
     let xml_lang = pp.xml_lang.filter(|_| parser == "xml");
     props.language = xml_lang.or(pp.lang).or(pp.content_language);
 
+    let main = main_entity(&page.entities);
     props.description = find(&page.meta, "description")
         .or_else(|| og("og:description"))
+        .or_else(|| main.and_then(|e| entity_text(e, "description").next()))
         .map(str::to_owned);
-    props.authors = authors(&page.meta);
+    props.authors = authors(page, main);
     props.keywords = keywords(page);
 
     let mut dates = Vec::new();
-    props.created = dates_of(page, "published", &PUBLISHED, &mut dates);
-    props.modified = dates_of(page, "modified", &MODIFIED, &mut dates);
+    props.created = dates_of(page, main, "published", &PUBLISHED, &mut dates);
+    props.modified = dates_of(page, main, "modified", &MODIFIED, &mut dates);
     page.dates = dates;
+}
+
+/// The page's main entity: the first entity with a type of [`MAIN_TYPES`] (spec 6.6).
+fn main_entity(entities: &[Entity]) -> Option<&Entity> {
+    entities.iter().find(|e| {
+        work::add(1);
+        e.types
+            .iter()
+            .any(|t| MAIN_TYPES.contains(&htmlparts::schema_term(t)))
+    })
+}
+
+/// The text values of an entity's property `term` (a schema.org term, with or without the
+/// prefix), in order; references are left out.
+fn entity_text<'a>(e: &'a Entity, term: &'a str) -> impl Iterator<Item = &'a str> {
+    e.properties
+        .iter()
+        .filter(move |p| p.entity.is_none() && htmlparts::schema_term(&p.key) == term)
+        .map(|p| p.value.as_str())
 }
 
 /// The first value of `key` (any case) in a list of pairs.
@@ -94,22 +164,61 @@ fn all<'a>(list: &'a [(String, String)], key: &'a str) -> impl Iterator<Item = &
         .map(|(_, v)| v.as_str())
 }
 
-/// The names of the first source in [`AUTHORS`] that gives one, each once. An address is no
-/// name (Open Graph's `article:author` often is one, and so may a `meta name=author`).
-fn authors(meta: &[(String, String)]) -> Vec<String> {
-    for key in AUTHORS {
-        let mut names: Vec<String> = Vec::new();
-        for v in all(meta, key) {
-            work::add(1);
-            if !is_address(v) && !names.iter().any(|n| n == v) {
-                names.push(v.to_string());
-            }
+/// The names of the first source that gives one, each once: the `meta` names of
+/// [`AUTHORS_BEFORE`], the main entity's `author` (the name of the entity it names, a text, or
+/// the `name` of an untyped object), then [`AUTHORS_AFTER`]. An address is no name (Open
+/// Graph's `article:author` often is one, and so may a `meta name=author` or a JSON-LD
+/// `author`).
+fn authors(page: &Page, main: Option<&Entity>) -> Vec<String> {
+    let meta = &page.meta;
+    let from_meta = |key| -> Vec<String> { names(all(meta, key)) };
+    for key in AUTHORS_BEFORE {
+        let names = from_meta(key);
+        if !names.is_empty() {
+            return names;
         }
+    }
+    if let Some(e) = main {
+        let values = e.properties.iter().filter_map(|p| {
+            let k = htmlparts::schema_term(&p.key);
+            if k == "author" {
+                match p.entity {
+                    Some(j) => page.entities.get(j as usize)?.name.as_deref(),
+                    None => Some(p.value.as_str()),
+                }
+            } else if p.entity.is_none()
+                && k.strip_prefix("author.")
+                    .is_some_and(|rest| htmlparts::schema_term(rest) == "name")
+            {
+                Some(p.value.as_str())
+            } else {
+                None
+            }
+        });
+        let names = names(values);
+        if !names.is_empty() {
+            return names;
+        }
+    }
+    for key in AUTHORS_AFTER {
+        let names = from_meta(key);
         if !names.is_empty() {
             return names;
         }
     }
     Vec::new()
+}
+
+/// The values that are names, each once, in order.
+fn names<'a>(values: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for v in values {
+        work::add(1);
+        if !is_address(v) && !names.iter().any(|n| n == v) {
+            names.push(v.to_string());
+        }
+    }
+    names
 }
 
 /// True for an address (the shared test [`htmlparts::address_form`]: `scheme://...` white
@@ -151,31 +260,41 @@ fn keywords(page: &Page) -> Vec<String> {
     out
 }
 
-/// Lists every date of one key with its source (the name as the page writes it), in source
-/// order and document order within a source, and gives the first that is an ISO 8601 or RFC
-/// 3339 date. A date in another form stays text in the list.
+/// Lists every date of one key with its source (the name as the page writes it, `json-ld` for
+/// the main entity), in source order and document order within a source, and gives the first
+/// that is an ISO 8601 or RFC 3339 date. A date in another form stays text in the list.
 fn dates_of(
     page: &Page,
+    main: Option<&Entity>,
     key: &str,
     sources: &[(List, &str)],
     out: &mut Vec<PageDate>,
 ) -> Option<Value> {
     let mut first = None;
+    let mut add = |value: &str, source: &str| {
+        work::add(1);
+        out.push(PageDate {
+            key: key.to_string(),
+            value: value.to_string(),
+            source: source.to_string(),
+        });
+        if first.is_none() {
+            first = iso_date(value);
+        }
+    };
     for (list, name) in sources {
         let list = match list {
             List::Meta => &page.meta,
             List::OpenGraph => &page.open_graph,
+            List::JsonLd => {
+                for v in main.into_iter().flat_map(|e| entity_text(e, name)) {
+                    add(v, "json-ld");
+                }
+                continue;
+            }
         };
         for (k, v) in list.iter().filter(|(k, _)| k.eq_ignore_ascii_case(name)) {
-            work::add(1);
-            out.push(PageDate {
-                key: key.to_string(),
-                value: v.clone(),
-                source: k.clone(),
-            });
-            if first.is_none() {
-                first = iso_date(v);
-            }
+            add(v, k);
         }
     }
     first

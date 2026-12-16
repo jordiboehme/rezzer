@@ -2518,4 +2518,47 @@ fn hostile_html_pages_end_within_their_caps() {
         r.losses
     );
     assert!(r.json.len() < 64 * 1024, "{}", r.json.len());
+
+    // 101 JSON-LD blocks: the first 100 are read, one entity each, and an Info loss names the
+    // cap; the page is read to its end and is complete (JSON-LD is not shown content). The
+    // JSON-LD reader asks the clock once per block and once per entity (200 of the readings).
+    let block =
+        "<script type=\"application/ld+json\">{\"@type\":\"Thing\",\"name\":\"t\"}</script>";
+    let r = hostile_read(
+        "many_json_ld_blocks",
+        "blocks.html",
+        page(&block.repeat(101), ""),
+        None,
+        521,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("After the hostile part."), "{}", r.text);
+    assert_eq!(r.page().entities.len(), 100);
+    assert!(
+        r.has_loss("the page has 101 JSON-LD blocks, more than the cap of 100"),
+        "{:?}",
+        r.losses
+    );
+
+    // One JSON-LD block nested 100,000 deep: the bracket count stops at the depth cap before
+    // serde_json sees it; the block is not read and not kept.
+    let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    let r = hostile_read(
+        "deep_json_ld",
+        "deep.html",
+        page(
+            &format!("<script type=\"application/ld+json\">{deep}</script>"),
+            "",
+        ),
+        None,
+        25,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.page().entities.is_empty() && r.page().json_ld_raw.is_empty());
+    assert!(
+        r.has_loss("nested deeper than the cap of 64"),
+        "{:?}",
+        r.losses
+    );
+    assert!(r.json.len() < 64 * 1024, "{}", r.json.len());
 }

@@ -15,6 +15,7 @@ mod assets;
 mod chrome;
 #[doc(hidden)]
 pub mod codes;
+mod entities;
 mod finish;
 mod forms;
 mod links;
@@ -430,6 +431,23 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.note_stop(s);
     }
     losses::walk(&walked.facts, &mut l);
+    // The JSON-LD blocks the walk kept (spec 6.3). A page without one asks the clock nothing
+    // more.
+    if !walked.json_ld.is_empty() {
+        let ld = htmlparts::json_ld(
+            &walked.json_ld,
+            caps,
+            if late { &mut cancel_only } else { &mut tick },
+        );
+        if ld.stopped {
+            if budget.is_cancelled() {
+                l.note_stop("cancelled");
+            } else if let Some(s) = stop.get() {
+                l.note_stop(s);
+            }
+        }
+        entities::map(ld, caps, &mut out.page, &mut out.graphs, &mut l);
+    }
     let chrome_plan = regions.then(|| chrome::plan(&walked.blocks, &walked.facts));
 
     // The ids the page's in-page links point at: only these get anchors.

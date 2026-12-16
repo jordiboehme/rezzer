@@ -1,0 +1,283 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! JSON-LD entities into the page facet and the `entities` graph (spec 6.3, 19.3): broken
+//! blocks kept raw with one loss, references as edges, caps and contexts as Info losses that
+//! hold no value of a block.
+
+use htmlparts::Caps;
+use rezzer_html::{Body, BodyInput, BodyState, Chrome, read_body};
+use rezzer_limits::{Budget, Limits};
+use rezzer_model::{Edge, Entity, EntityProperty, LossReason, Severity};
+
+fn input<'a>(bytes: &'a [u8], caps: &'a Caps) -> BodyInput<'a> {
+    BodyInput {
+        bytes,
+        name: "page.html",
+        transport_charset: None,
+        declared_mime: None,
+        base: None,
+        resolver: None,
+        anchor_prefix: "",
+        asset_prefix: "",
+        loss_prefix: "",
+        chrome: Chrome::Off,
+        extract_assets: false,
+        caps,
+    }
+}
+
+fn read_caps(html: &str, caps: &Caps) -> Body {
+    read_body(
+        &input(html.as_bytes(), caps),
+        &mut BodyState::default(),
+        &Budget::new(Limits::default()),
+    )
+}
+
+fn read(html: &str) -> Body {
+    read_caps(html, &Caps::default())
+}
+
+/// A page with these JSON-LD blocks in its head.
+fn page(blocks: &[&str]) -> String {
+    let scripts: String = blocks
+        .iter()
+        .map(|b| format!("<script type=\"application/ld+json\">{b}</script>"))
+        .collect();
+    format!("<!DOCTYPE html><html><head>{scripts}</head><body><p>Text.</p></body></html>")
+}
+
+/// The losses at the structured data place.
+fn ld_losses(body: &Body) -> Vec<&rezzer_model::Loss> {
+    body.losses
+        .iter()
+        .filter(|l| l.location == "structured data")
+        .collect()
+}
+
+fn prop(key: &str, value: &str, entity: Option<u32>) -> EntityProperty {
+    EntityProperty {
+        key: key.into(),
+        value: value.into(),
+        entity,
+    }
+}
+
+#[test]
+fn entities_map_into_the_page_facet_and_the_graph() {
+    let body = read(&page(&[
+        r#"{"@context": "https://schema.org", "@type": "Article",
+        "headline": "Title", "datePublished": "2026-10-01",
+        "author": {"@type": "Person", "name": "Jo"}}"#,
+    ]));
+    assert_eq!(
+        body.page.entities,
+        [
+            Entity {
+                types: vec!["Article".into()],
+                id: None,
+                name: Some("Title".into()),
+                source: "json-ld".into(),
+                properties: vec![
+                    prop("datePublished", "2026-10-01", None),
+                    prop("author", "", Some(1)),
+                ],
+                more_properties: 0,
+            },
+            Entity {
+                types: vec!["Person".into()],
+                id: None,
+                name: Some("Jo".into()),
+                source: "json-ld".into(),
+                properties: Vec::new(),
+                more_properties: 0,
+            },
+        ]
+    );
+    assert_eq!(body.graphs.len(), 1);
+    let g = &body.graphs[0];
+    assert_eq!((g.id.as_str(), g.kind.as_str()), ("entities", "entity"));
+    let nodes: Vec<_> = g
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.label.as_str()))
+        .collect();
+    assert_eq!(nodes, [("e1", "Article: Title"), ("e2", "Person: Jo")]);
+    assert_eq!(
+        g.edges,
+        [Edge {
+            from: "e1".into(),
+            to: "e2".into(),
+            kind: "author".into(),
+            anchor: None,
+        }]
+    );
+    assert!(ld_losses(&body).is_empty(), "{:?}", body.losses);
+    assert!(!body.cut);
+}
+
+#[test]
+fn id_cycle_is_two_edges() {
+    let body = read(&page(&[
+        r##"{"@type": "Person", "@id": "#a", "name": "A", "knows": {"@id": "#b"}}"##,
+        r##"{"@type": "Person", "@id": "#b", "name": "B", "knows": {"@id": "#a"}}"##,
+    ]));
+    let g = &body.graphs[0];
+    assert_eq!(g.nodes.len(), 2);
+    let edges: Vec<_> = g
+        .edges
+        .iter()
+        .map(|e| (e.from.as_str(), e.to.as_str(), e.kind.as_str()))
+        .collect();
+    assert_eq!(edges, [("e1", "e2", "knows"), ("e2", "e1", "knows")]);
+}
+
+#[test]
+fn entities_without_relations_make_no_graph() {
+    let body = read(&page(&[r#"{"@type": "Thing", "name": "Alone"}"#]));
+    assert_eq!(body.page.entities.len(), 1);
+    assert!(body.graphs.is_empty());
+    let body = read(&page(&[]));
+    assert!(body.page.entities.is_empty() && body.page.json_ld_raw.is_empty());
+    assert!(body.graphs.is_empty());
+    assert!(ld_losses(&body).is_empty());
+}
+
+#[test]
+fn unparsed_block_is_kept_raw_with_one_loss() {
+    let body = read(&page(&[
+        r#"{"@type": "Thing", "name": "BROKEN1""#,
+        r#"{"@type": "Thing", "name": "Good"}"#,
+        "[BROKEN2",
+    ]));
+    assert_eq!(
+        body.page.json_ld_raw,
+        [r#"{"@type": "Thing", "name": "BROKEN1""#, "[BROKEN2"]
+    );
+    assert_eq!(body.page.entities.len(), 1);
+    let losses = ld_losses(&body);
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert_eq!(losses[0].why, LossReason::Damaged);
+    assert_eq!(losses[0].severity, Severity::Info);
+    assert!(
+        losses[0].what.contains("2 JSON-LD blocks"),
+        "{}",
+        losses[0].what
+    );
+    // A loss never copies a value of a block.
+    assert!(!losses[0].what.contains("BROKEN"));
+    assert!(!body.cut);
+}
+
+#[test]
+fn a_cut_raw_block_says_so() {
+    let caps = Caps {
+        max_json_ld_raw_bytes: 4,
+        ..Caps::default()
+    };
+    let body = read_caps(&page(&["[BROKEN"]), &caps);
+    assert_eq!(body.page.json_ld_raw, ["[BRO"]);
+    let losses = ld_losses(&body);
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert!(
+        losses[0].what.contains("cut at 4 bytes"),
+        "{}",
+        losses[0].what
+    );
+}
+
+#[test]
+fn a_raw_block_stays_data_in_the_markdown() {
+    let body = read(&page(&[
+        r#"{"x": "<img src=x onerror=alert(1)><b>LIVE</b>", "#,
+    ]));
+    assert_eq!(body.page.json_ld_raw.len(), 1);
+    let md = markdown(body);
+    assert!(!md.contains("<img"), "{md}");
+    assert!(!md.contains("<b>LIVE"), "{md}");
+}
+
+#[test]
+fn caps_and_contexts_are_info_losses_without_values() {
+    let caps = Caps {
+        max_json_ld_blocks: 1,
+        max_json_depth: 2,
+        max_properties: 1,
+        ..Caps::default()
+    };
+    let body = read_caps(
+        &page(&[
+            r#"{"@context": "https://example.org/CTXSECRET", "@type": "Thing",
+                "name": "N", "a": "VALUE1", "b": "VALUE2"}"#,
+            r#"{"@type": "Thing"}"#,
+        ]),
+        &caps,
+    );
+    let losses = ld_losses(&body);
+    let text: Vec<&str> = losses.iter().map(|l| l.what.as_str()).collect();
+    assert!(
+        losses
+            .iter()
+            .all(|l| l.severity == Severity::Info && !l.what.contains("SECRET")),
+        "{text:?}"
+    );
+    assert!(!text.iter().any(|t| t.contains("VALUE")), "{text:?}");
+    assert!(
+        text.iter()
+            .any(|t| t.contains("2 JSON-LD blocks, more than the cap of 1")),
+        "{text:?}"
+    );
+    assert!(
+        text.iter().any(|t| t.contains("more than 1 properties")),
+        "{text:?}"
+    );
+    assert!(
+        text.iter()
+            .any(|t| t.contains("1 JSON-LD context other than schema.org")),
+        "{text:?}"
+    );
+    assert!(!body.cut);
+
+    let deep = read_caps(&page(&[r#"[[[{"@type": "Thing"}]]]"#]), &caps);
+    let text: Vec<String> = ld_losses(&deep).iter().map(|l| l.what.clone()).collect();
+    assert!(
+        text.iter()
+            .any(|t| t.contains("nested deeper than the cap of 2")),
+        "{text:?}"
+    );
+    assert!(deep.page.json_ld_raw.is_empty());
+    assert!(!deep.cut);
+}
+
+fn markdown(body: Body) -> String {
+    use rezzer_model::{Completeness, Confidence, Detection, Document, FormatId, SourceInfo};
+    let mut d = Document::new(SourceInfo {
+        path: None,
+        name: "page.html".into(),
+        sha256: "00".into(),
+        size: 1,
+        format: FormatId::Html,
+        detection: Detection {
+            confidence: Confidence::Certain,
+            evidence: "test".into(),
+        },
+        modified: None,
+        created: None,
+        downloaded_from: None,
+        file_tags: Vec::new(),
+        encoding: None,
+        reader: None,
+    });
+    d.body = body.blocks;
+    d.losses = body.losses;
+    d.facets.graphs = body.graphs;
+    d.facets.page = Some(body.page);
+    let opts = rezzer_render::RenderOptions {
+        generated_at: "2026-10-20T12:00:00Z".into(),
+        rezzer_version: "0.1.0".into(),
+        ..rezzer_render::RenderOptions::default()
+    };
+    rezzer_render::render(&d, Completeness::Complete, &opts)
+}

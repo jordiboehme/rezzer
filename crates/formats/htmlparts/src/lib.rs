@@ -35,6 +35,7 @@ mod encoding;
 mod forms;
 mod head;
 mod hidden;
+mod jsonld;
 mod landmarks;
 mod page_ids;
 mod parse;
@@ -60,6 +61,7 @@ pub use encoding::{
 pub use forms::{Forms, HControl, HForm, forms};
 pub use head::{Head, HeadLinkRaw, WITHHELD, address_form, head};
 pub use hidden::{Hidden, ScopedSheet, frameset_page, hidden, hidden_with};
+pub use jsonld::{HEntity, HValue, JsonLd, json_ld, schema_term};
 pub use landmarks::{LABEL_CHARS, LABEL_READ, LABEL_TARGETS, LandmarkKind, Landmarks, landmark};
 pub use parse::{
     ParseFacts, Parsed, ParserUsed, WORK_ALLOWANCE, parse_html, parse_page, token_work_bound,
@@ -360,6 +362,37 @@ pub struct Caps {
     /// `select` with a hundred thousand options cannot make the reader copy them all (each
     /// is also cut at [`Caps::max_value_chars`]).
     pub max_options: usize,
+    /// Bytes of one JSON-LD block (`CapHit "json_ld_bytes"`; a larger block is not read and
+    /// not kept). Reason: the spec's own cap (21); real blocks are a few KiB (an article with
+    /// its breadcrumbs and publisher), a large product or recipe page some hundred KiB. 4 MiB
+    /// keeps those whole and bounds the parsed tree of one block to some ten MiB.
+    pub max_json_ld_bytes: usize,
+    /// JSON-LD blocks read per page, the first ones in page order (`CapHit "json_ld_blocks"`).
+    /// Reason: the spec's own cap (21); real pages carry one to a few blocks (an article, its
+    /// breadcrumbs, the site search box), 100 is far above that and bounds the work of a page
+    /// of many blocks.
+    pub max_json_ld_blocks: usize,
+    /// Nesting depth of one JSON-LD block, counted by its brackets before serde_json parses it
+    /// (`CapHit "json_depth"`; a deeper block is not read). Reason: the spec's own cap (21);
+    /// real blocks nest a few levels (an article, its author, the author's organisation, its
+    /// logo). serde_json's own limit is 128, so 64 keeps every block that reaches it well away
+    /// from that limit, and the count stops at the first bracket past the cap, so a block
+    /// nested 100,000 deep costs no more than one nested 65 deep.
+    pub max_json_depth: u32,
+    /// Bytes kept of one JSON-LD block that is not valid JSON (`page.json_ld_raw`, R19), cut at
+    /// a character boundary. Reason: the spec's own cut (6.3); a broken block is kept so a
+    /// reader can see what the page meant, and 64 KiB holds every real block whole while a
+    /// page of 100 broken blocks of 4 MiB keeps at most 6.4 MiB.
+    pub max_json_ld_raw_bytes: usize,
+    /// Entities read per page, the first ones in page order (`CapHit "entities"`). Reason: the
+    /// spec's own cap (21); a real page describes a few to some hundred things (a product list
+    /// with its offers), 10,000 keeps those whole and bounds the entity list.
+    pub max_entities: usize,
+    /// Properties kept per entity, the first ones in the order the block writes them (`CapHit
+    /// "properties"`; the others are counted in `more_properties`), and types kept per entity
+    /// (`CapHit "types"`). Reason: the spec's own cap (21); a real entity has a few dozen
+    /// properties, 200 keeps them all and bounds one entity.
+    pub max_properties: usize,
 }
 
 impl Default for Caps {
@@ -401,6 +434,12 @@ impl Default for Caps {
             max_forms: 1_000,
             max_fields: 10_000,
             max_options: 10_000,
+            max_json_ld_bytes: 4 << 20,
+            max_json_ld_blocks: 100,
+            max_json_depth: 64,
+            max_json_ld_raw_bytes: 64 << 10,
+            max_entities: 10_000,
+            max_properties: 200,
         }
     }
 }

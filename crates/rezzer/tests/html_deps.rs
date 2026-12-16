@@ -19,6 +19,9 @@ const MANIFESTS: [(&str, &str, &[&str]); 4] = [
             "encoding_rs",
             "textenc",
             "serde_json",
+            // The visitor that keeps the keys of a JSON-LD object in the order the page writes
+            // them (serde_json's map sorts them).
+            "serde",
             "base64",
             "percent-encoding",
         ],

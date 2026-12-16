@@ -583,3 +583,108 @@ fn a_control_character_does_not_make_an_address_an_author() {
     let json = serde_json::to_string(&doc).unwrap();
     assert!(!json.contains("pw@") && !json.contains("steal"), "{json}");
 }
+
+/// A JSON-LD block as a head element.
+fn ld(block: &str) -> String {
+    format!("<script type=\"application/ld+json\">{block}</script>")
+}
+
+#[test]
+fn json_ld_dates_join_the_head_dates() {
+    // A meta date and a JSON-LD date: both are kept with their source, Open Graph first, then
+    // the main entity, then the other meta names.
+    let doc = read(&head(&format!(
+        "<meta name=\"citation_publication_date\" content=\"2026-09-29\">\
+         <meta property=\"article:published_time\" content=\"2026-10-01\">{}",
+        ld(
+            r#"{"@type": "BlogPosting", "headline": "H", "datePublished": "2026-09-30",
+               "dateCreated": "2026-09-28", "dateModified": "2026-10-05T10:00:00Z"}"#
+        )
+    )));
+    assert_eq!(doc.properties.created, date("2026-10-01"));
+    assert_eq!(doc.properties.modified, date_time("2026-10-05T10:00:00Z"));
+    assert_eq!(
+        page(&doc).dates,
+        vec![
+            pd("published", "2026-10-01", "article:published_time"),
+            pd("published", "2026-09-30", "json-ld"),
+            pd("published", "2026-09-28", "json-ld"),
+            pd("published", "2026-09-29", "citation_publication_date"),
+            pd("modified", "2026-10-05T10:00:00Z", "json-ld"),
+        ]
+    );
+    // Without Open Graph the main entity's date comes before the Highwire date.
+    let doc = read(&head(&format!(
+        "<meta name=\"citation_publication_date\" content=\"2026-09-29\">{}",
+        ld(r#"{"@type": "https://schema.org/NewsArticle",
+               "https://schema.org/datePublished": "2026-09-30"}"#)
+    )));
+    assert_eq!(doc.properties.created, date("2026-09-30"));
+    // A date in another form stays text in the list and is not used; the next source is.
+    let doc = read(&head(&format!(
+        "<meta name=\"date\" content=\"2026-10-07\">{}",
+        ld(r#"{"@type": "Article", "datePublished": "1 October 2026"}"#)
+    )));
+    assert_eq!(doc.properties.created, date("2026-10-07"));
+    assert_eq!(
+        page(&doc).dates,
+        vec![
+            pd("published", "1 October 2026", "json-ld"),
+            pd("published", "2026-10-07", "date"),
+        ]
+    );
+}
+
+#[test]
+fn only_the_main_entity_dates_count() {
+    // An organisation is no main entity: its dates are not the page's.
+    let doc = read(&head(&ld(
+        r#"[{"@type": "Organization", "foundingDate": "1990-01-01", "datePublished": "1999-01-01"},
+            {"@type": "WebPage", "datePublished": "2026-10-01"},
+            {"@type": "Article", "datePublished": "2020-01-01"}]"#,
+    )));
+    assert_eq!(doc.properties.created, date("2026-10-01"));
+    assert_eq!(
+        page(&doc).dates,
+        vec![pd("published", "2026-10-01", "json-ld")]
+    );
+}
+
+#[test]
+fn json_ld_author_is_an_author_unless_an_address() {
+    // A Person entity, a plain name, a name under an untyped object: authors, in order.
+    let doc = read(&head(&ld(
+        r#"{"@type": "Article", "author": [{"@type": "Person", "name": "Jo Doe"}, "Ann",
+            {"name": "Bo"}, "https://example.org/people/someone", {"@id": "https://example.org/x"},
+            {"@type": "Person", "name": "https://example.org/name"}]}"#,
+    )));
+    assert_eq!(doc.properties.authors, vec!["Jo Doe", "Ann", "Bo"]);
+    // `meta name=author` and `citation_author` come first, `DC.creator` after.
+    let doc = read(&head(&format!(
+        "<meta name=\"author\" content=\"Meta\">{}",
+        ld(r#"{"@type": "Article", "author": "Ld"}"#)
+    )));
+    assert_eq!(doc.properties.authors, vec!["Meta"]);
+    let doc = read(&head(&format!(
+        "<meta name=\"DC.creator\" content=\"Dc\">{}",
+        ld(r#"{"@type": "Article", "author": "Ld"}"#)
+    )));
+    assert_eq!(doc.properties.authors, vec!["Ld"]);
+    // Only addresses: no author from JSON-LD, `DC.creator` follows.
+    let doc = read(&head(&format!(
+        "<meta name=\"DC.creator\" content=\"Dc\">{}",
+        ld(r#"{"@type": "Article", "author": "https://example.org/jo"}"#)
+    )));
+    assert_eq!(doc.properties.authors, vec!["Dc"]);
+}
+
+#[test]
+fn json_ld_description_comes_after_open_graph() {
+    let block = ld(r#"{"@type": "Article", "description": "From LD"}"#);
+    let doc = read(&head(&block));
+    assert_eq!(doc.properties.description.as_deref(), Some("From LD"));
+    let doc = read(&head(&format!(
+        "<meta property=\"og:description\" content=\"OG d\">{block}"
+    )));
+    assert_eq!(doc.properties.description.as_deref(), Some("OG d"));
+}
