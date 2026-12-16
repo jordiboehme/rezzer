@@ -442,6 +442,7 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
     };
     let (mut more_parts, mut unterminated) = (None, false);
     let mut headers_total = None;
+    let mut inner_cut = None;
     for p in found {
         work::add(1);
         match p {
@@ -454,6 +455,7 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
             Problem::SearchCut { part, .. } => search.add(part, 0),
             Problem::HeadersTotalCut { part, parts, .. } => headers_total = Some((part, *parts)),
             Problem::Malformed { part, what } => malformed.entry(what).or_default().add(part, 0),
+            Problem::InnerNamesCut { kept, more } => inner_cut = Some((*kept, *more)),
         }
     }
     if depth.n > 0 {
@@ -537,6 +539,16 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
                 "the header fields of the archive passed the limit of {} bytes in all; from part \
                  {part} on, {parts} parts were not read",
                 caps.max_total_header_bytes
+            ),
+            LossReason::Limit,
+        );
+    }
+    if let Some((kept, more)) = inner_cut {
+        push(
+            format!(
+                "the multiparts that were not opened name more parts than the limit of {kept}; \
+                 {more} more names were not kept, and a reference to one of them reads as a \
+                 missing part"
             ),
             LossReason::Limit,
         );

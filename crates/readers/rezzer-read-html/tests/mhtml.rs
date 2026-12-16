@@ -985,3 +985,63 @@ fn the_root_content_language_is_the_last_language_candidate() {
         Some("es")
     );
 }
+
+/// An archive whose page is followed by a multipart nested too deep to be opened; `inner`
+/// is the text of its innermost multipart's parts.
+fn deep_archive(inner: &str, page: &str) -> String {
+    let mut rest = format!("--{BOUNDARY}\r\n");
+    for l in 1..=5 {
+        rest.push_str(&format!(
+            "Content-Type: multipart/related; boundary=\"b{l}\"\r\n\r\n--b{l}\r\n"
+        ));
+    }
+    rest.push_str(inner);
+    for l in (1..=5).rev() {
+        rest.push_str(&format!("--b{l}--\r\n"));
+    }
+    let mut s = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/related; type=\"text/html\"; \
+         boundary=\"{BOUNDARY}\"\r\n\r\n--{BOUNDARY}\r\nContent-Type: text/html\r\n\
+         Content-Location: https://example.org/\r\n\r\n{page}\r\n"
+    );
+    s.push_str(&rest);
+    s.push_str(&format!("--{BOUNDARY}--\r\n"));
+    s
+}
+
+#[test]
+fn names_past_the_cap_inside_an_unopened_multipart_are_a_named_loss() {
+    let cap = mimeparts::Caps::default().max_parts;
+    let names = |n: usize| {
+        (0..n)
+            .map(|k| format!("Content-Type: image/png\r\nContent-ID: <i{k}@x>\r\n\r\nx\r\n"))
+            .collect::<Vec<_>>()
+            .join("--b5\r\n")
+    };
+    let said = |n: usize| {
+        let out = read(deep_archive(&names(n), "<p>T</p>").as_bytes());
+        out.document
+            .losses
+            .iter()
+            .any(|l| l.location == "mhtml" && l.what.contains("1 more names were not kept"))
+    };
+    assert!(!said(cap));
+    assert!(said(cap + 1));
+}
+
+#[test]
+fn two_addresses_of_one_unread_part_count_as_one_part() {
+    let s = deep_archive(
+        "Content-Type: image/png\r\nContent-ID: <p@x>\r\n\
+         Content-Location: https://example.org/deep.png\r\n\r\nPNG\r\n",
+        "<p>T</p><img src=\"cid:p@x\" alt=\"A\"><img src=\"deep.png\" alt=\"B\">",
+    );
+    let out = read(s.as_bytes());
+    let losses = part_losses(&out);
+    assert!(
+        losses
+            .iter()
+            .any(|l| l.starts_with("2 pictures name 1 parts nested deeper")),
+        "{losses:?}"
+    );
+}

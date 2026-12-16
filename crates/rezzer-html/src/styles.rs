@@ -382,7 +382,7 @@ fn load_one(
             }
             None
         }
-        Err(PartMiss::Unread { why }) => {
+        Err(PartMiss::Unread { why, .. }) => {
             let (n, named) = out.unread.entry(why).or_default();
             *n = n.saturating_add(1);
             if named.len() < MAX_NAMED {

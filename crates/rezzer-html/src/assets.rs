@@ -664,6 +664,8 @@ pub(crate) struct Pictures<'a> {
     /// the first few addresses.
     unread_places: BTreeMap<PartCut, u32>,
     unread_parts: BTreeMap<PartCut, (u32, Vec<String>)>,
+    /// The ids of the parts counted in `unread_parts`.
+    unread_ids: HashSet<String>,
     not_pictures: u32,
     /// Places of pictures whose part holds bytes that contradict its declared type.
     contradicted: u32,
@@ -746,6 +748,7 @@ impl<'a> Pictures<'a> {
             cut_parts: 0,
             unread_places: BTreeMap::new(),
             unread_parts: BTreeMap::new(),
+            unread_ids: HashSet::new(),
             not_pictures: 0,
             contradicted: 0,
             malformed: 0,
@@ -965,7 +968,7 @@ impl<'a> Pictures<'a> {
                         "over the part size limit",
                     );
                 }
-                Err(PartMiss::Unread { why }) => {
+                Err(PartMiss::Unread { why, .. }) => {
                     return MediaFound::Unread(htmlparts::stored_href(r), why.short());
                 }
                 Err(PartMiss::NotFound) if cid => {
@@ -1180,11 +1183,14 @@ impl<'a> Pictures<'a> {
                 }
                 return (Outcome::Cut, "part");
             }
-            Err(PartMiss::Unread { why }) => {
-                let (n, named) = self.unread_parts.entry(why).or_default();
-                *n = n.saturating_add(1);
-                if named.len() < MAX_NAMED {
-                    named.push(htmlparts::stored_href(resolved));
+            Err(PartMiss::Unread { why, part }) => {
+                // Two addresses of one part (its Content-ID and its location) name one part.
+                if self.unread_ids.insert(part) {
+                    let (n, named) = self.unread_parts.entry(why).or_default();
+                    *n = n.saturating_add(1);
+                    if named.len() < MAX_NAMED {
+                        named.push(htmlparts::stored_href(resolved));
+                    }
                 }
                 return (Outcome::PartUnread(why), "part");
             }

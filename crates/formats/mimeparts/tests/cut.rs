@@ -152,3 +152,99 @@ fn a_multipart_past_the_search_budget_is_not_opened() {
         assert_eq!(part.cut, Some(Cut::NotOpened), "{id}");
     }
 }
+
+/// One multipart nested 5 deep (so not opened) holding `n` image parts, each with a
+/// Content-ID `<i{k}@x>`; `body` is the text of each part's body.
+fn deep_with(n: usize, body: &str) -> Vec<u8> {
+    let mut rest = String::from("--B\r\n");
+    for l in 1..=4 {
+        rest.push_str(&format!(
+            "Content-Type: multipart/related; boundary=\"b{l}\"\r\n\r\n--b{l}\r\n"
+        ));
+    }
+    for k in 0..n {
+        if k > 0 {
+            rest.push_str("--b4\r\n");
+        }
+        rest.push_str(&format!(
+            "Content-Type: image/png\r\nContent-ID: <i{k}@x>\r\n\r\n{body}\r\n"
+        ));
+    }
+    for l in (1..=4).rev() {
+        rest.push_str(&format!("--b{l}--\r\n"));
+    }
+    related(&rest)
+}
+
+#[test]
+fn the_names_inside_unopened_multiparts_are_capped_at_max_parts() {
+    // The cap also bounds the parts mail-parser reads (six here), so it stays above them.
+    let caps = Caps {
+        max_parts: 8,
+        ..Caps::default()
+    };
+    // At the cap every name is indexed.
+    let read = parse(&deep_with(8, "PNG"), &caps).unwrap();
+    assert_eq!(read.inner_names(), 8);
+    assert!(read.lookup("cid:i7@x", "cid:i7@x").is_some());
+    assert!(
+        !read
+            .problems
+            .iter()
+            .any(|p| matches!(p, Problem::InnerNamesCut { .. })),
+        "{:?}",
+        read.problems
+    );
+    // One name past it is not indexed, and the cut is named.
+    let read = parse(&deep_with(9, "PNG"), &caps).unwrap();
+    assert_eq!(read.inner_names(), 8);
+    assert!(read.lookup("cid:i7@x", "cid:i7@x").is_some());
+    assert!(read.lookup("cid:i8@x", "cid:i8@x").is_none());
+    assert!(
+        read.problems
+            .contains(&Problem::InnerNamesCut { kept: 8, more: 1 }),
+        "{:?}",
+        read.problems
+    );
+}
+
+#[test]
+fn a_body_line_that_looks_like_a_header_is_not_indexed() {
+    let m = deep_with(
+        1,
+        "Content-ID: <ghost@x>\r\nContent-Location: https://example.org/ghost.png",
+    );
+    let read = parse(&m, &Caps::default()).unwrap();
+    assert!(read.lookup("cid:i0@x", "cid:i0@x").is_some());
+    assert!(read.lookup("cid:ghost@x", "cid:ghost@x").is_none());
+    assert!(
+        read.lookup("ghost.png", "https://example.org/ghost.png")
+            .is_none()
+    );
+    assert_eq!(read.inner_names(), 1);
+}
+
+/// The work steps and the indexed names of one parse of an unopened multipart with `n`
+/// parts.
+fn inner_work(n: usize) -> (u64, usize) {
+    let m = deep_with(n, "x");
+    let before = mimeparts::work_steps().unwrap_or(0);
+    let read = parse(&m, &Caps::default()).unwrap();
+    (
+        mimeparts::work_steps().unwrap_or(0) - before,
+        read.inner_names(),
+    )
+}
+
+#[test]
+fn the_inner_index_stays_bounded_at_two_sizes() {
+    let cap = Caps::default().max_parts;
+    let (small, small_names) = inner_work(cap * 2);
+    let (large, large_names) = inner_work(cap * 4);
+    // Past the cap the index holds no more names, whatever the size.
+    assert_eq!((small_names, large_names), (cap, cap));
+    if mimeparts::work_steps().is_some() {
+        // The scan stays linear in the input.
+        assert!(large <= small * 9 / 4, "{small} -> {large}");
+    }
+}

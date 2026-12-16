@@ -88,15 +88,16 @@ pub struct PartRef<'a> {
 }
 
 /// Why a [`PartResolver`] gave no part.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartMiss {
     /// No part has this address.
     NotFound,
     /// The part exists but its bytes were not kept: it is over the part cap (`size` is its
     /// decoded size).
     Cut { size: u64 },
-    /// The part exists but its bytes were not kept for another reason.
-    Unread { why: PartCut },
+    /// The part exists but its bytes were not kept for another reason. `part` is its id, so
+    /// two addresses of one part count as one part.
+    Unread { why: PartCut, part: String },
 }
 
 /// Why a part that exists has no bytes, when it is not its size.
@@ -173,15 +174,19 @@ impl PartResolver for MimeResolver<'_> {
             return Err(match part.cut {
                 Some(mimeparts::Cut::Undecodable) => PartMiss::Unread {
                     why: PartCut::Undecodable,
+                    part: part.id.clone(),
                 },
                 Some(mimeparts::Cut::NotOpened) => PartMiss::Unread {
                     why: PartCut::NotOpened,
+                    part: part.id.clone(),
                 },
                 Some(mimeparts::Cut::HeaderOver) => PartMiss::Unread {
                     why: PartCut::HeaderOver,
+                    part: part.id.clone(),
                 },
                 Some(mimeparts::Cut::TooDeep) => PartMiss::Unread {
                     why: PartCut::TooDeep { levels: part.depth },
+                    part: part.id.clone(),
                 },
                 Some(mimeparts::Cut::TooLarge) | None => PartMiss::Cut {
                     size: part.decoded_len,
