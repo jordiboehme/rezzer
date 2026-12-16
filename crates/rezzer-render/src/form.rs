@@ -35,7 +35,7 @@ fn field_name(anchor: &str) -> &str {
     anchor.strip_prefix("field:").unwrap_or(anchor)
 }
 
-/// `### Form`: one row per field, then the graph `form` and `### Calculations`. A Group column
+/// `### Form`: one row per field (a name several fields share shown as the anchor), then the graph `form` and `### Calculations`. A Group column
 /// follows the field's name when any field has a group (an HTML `fieldset` legend). `None`
 /// for a document without fields.
 pub(crate) fn section(doc: &Document) -> Option<String> {
@@ -48,10 +48,20 @@ pub(crate) fn section(doc: &Document) -> Option<String> {
         calcs.entry(f.anchor.0.as_str()).or_insert(f);
     }
     let grouped = fields.iter().any(|f| f.group.is_some());
+    // A name that several fields share (one per form of a web page) is shown as the field's
+    // anchor (`form2/a`), so the rows can be told apart.
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    for f in fields {
+        *uses.entry(f.name.as_str()).or_default() += 1;
+    }
     let rows: Vec<Vec<String>> = fields
         .iter()
         .map(|f| {
-            let mut name = cell_text(&f.name);
+            let mut name = if uses.get(f.name.as_str()).is_some_and(|&n| n > 1) {
+                cell_text(field_name(&f.anchor.0))
+            } else {
+                cell_text(&f.name)
+            };
             if let Some(label) = f
                 .label
                 .as_deref()

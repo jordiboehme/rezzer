@@ -8732,3 +8732,66 @@ fn html_description_counts_headings_first_and_main_content_fields() {
     let md = render(&d, Completeness::Complete, &opts());
     assert!(!md.contains("headings"), "{md}");
 }
+
+/// Annotations fold into their value only for JSON-LD: a microdata key that happens to end in
+/// `.@type` is a property of its own. An orphan annotation (no value of its key before it) is
+/// shown and does not take one of the six places.
+#[test]
+fn annotations_fold_only_for_json_ld_and_orphans_take_no_place() {
+    let entities_md = |e: Entity| {
+        let mut d = doc();
+        d.facets.page = Some(Page {
+            entities: vec![e],
+            ..Page::default()
+        });
+        let md = render(&d, Completeness::Complete, &opts());
+        md.split("### Entities").nth(1).unwrap().to_string()
+    };
+    let md = entities_md(Entity {
+        types: vec!["Thing".into()],
+        source: "microdata".into(),
+        properties: vec![eprop("x", "1"), eprop("x.@type", "Date")],
+        ..Entity::default()
+    });
+    assert!(md.contains("x=1<br>x.@type=Date |"), "{md}");
+    let six: Vec<EntityProperty> = (1..=6).map(|i| eprop(&format!("k{i}"), "v")).collect();
+    let mut props = vec![eprop("lone.@type", "Date")];
+    props.extend(six.clone());
+    let md = entities_md(Entity {
+        types: vec!["Thing".into()],
+        source: "json-ld".into(),
+        properties: props,
+        ..Entity::default()
+    });
+    assert!(md.contains("lone.@type=Date<br>k1=v"), "{md}");
+    assert!(md.contains("k6=v |"), "{md}");
+    assert!(!md.contains("more"), "{md}");
+    // A seventh real property is counted.
+    let mut props = six;
+    props.push(eprop("k7", "v"));
+    let md = entities_md(Entity {
+        types: vec!["Thing".into()],
+        source: "json-ld".into(),
+        properties: props,
+        ..Entity::default()
+    });
+    assert!(md.contains("k6=v<br>and 1 more |"), "{md}");
+}
+
+/// Fields of one name in different forms are told apart in the Form table by their anchor
+/// (`form2/a`); a name used once stays the name.
+#[test]
+fn same_named_fields_show_their_anchor() {
+    let mut d = doc();
+    let mut a1 = form_field("a", Role::Input, None, &[]);
+    a1.anchor = Anchor("field:form1/a".into());
+    let mut a2 = form_field("a", Role::Input, None, &[]);
+    a2.anchor = Anchor("field:form2/a".into());
+    let mut b = form_field("b", Role::Input, None, &[]);
+    b.anchor = Anchor("field:form1/b".into());
+    d.facets.fields = vec![a1, a2, b];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(md.contains("\n| form1/a | text |"), "{md}");
+    assert!(md.contains("\n| form2/a | text |"), "{md}");
+    assert!(md.contains("\n| b | text |"), "{md}");
+}
