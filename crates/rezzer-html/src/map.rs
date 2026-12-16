@@ -264,6 +264,8 @@ pub(crate) struct Mapper<'a> {
     pub(crate) loose_nest: usize,
     /// The pictures whose bytes the page carries; `None` reads no picture.
     pub(crate) pics: Option<Pictures<'a>>,
+    /// What holds the page's parts (`archive`, `mail`), for the words of listed entries.
+    pub(crate) container: &'a str,
     /// The notes of the pictures, in page order.
     pub(crate) notes: Vec<PictureNote>,
     /// Picture addresses not stored because the page's total was reached.
@@ -395,6 +397,7 @@ impl<'a> Mapper<'a> {
             region_place: false,
             loose_nest: 0,
             pics: None,
+            container: "",
             notes: Vec::new(),
             pictures_over_total: 0,
             media_after: Vec::new(),
@@ -1956,8 +1959,7 @@ impl<'a> Mapper<'a> {
             } else {
                 parts.len()
             };
-            let container = self.pics.as_ref().map_or("", |p| p.container.as_str());
-            parts.insert(at, l.word(container));
+            parts.insert(at, l.word(self.container));
         }
         let (target, names) = lead.map_or((None, false), Lead::target);
         let name = match (&target, names, id) {

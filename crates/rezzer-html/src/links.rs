@@ -492,7 +492,11 @@ pub(crate) fn left_out_losses(
         };
         l.info(
             crate::losses::LINKS,
-            format!("{n} in-page links point at {what}; their text is kept"),
+            format!(
+                "{} at {what}; {} text is kept",
+                crate::plural::count(n, "in-page link points", "in-page links point"),
+                crate::plural::its(n)
+            ),
             why,
         );
     }

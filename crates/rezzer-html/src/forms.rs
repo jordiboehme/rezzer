@@ -375,11 +375,7 @@ fn entry(k: usize, f: &HForm, fields: u64, actions: &[String], bases: &Bases<'_>
     if let Some(e) = &f.enctype {
         detail.push(e.clone());
     }
-    detail.push(if fields == 1 {
-        "1 field".to_owned()
-    } else {
-        format!("{fields} fields")
-    });
+    detail.push(crate::plural::count(fields, "field", "fields"));
     for a in actions {
         detail.push(format!("a button sends to {a}"));
     }

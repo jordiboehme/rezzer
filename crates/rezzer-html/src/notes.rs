@@ -361,11 +361,11 @@ fn holds_nothing(blocks: &[Block]) -> bool {
 
 /// The count line that takes the place of a list whose every item was a moved note.
 fn count_line(n: usize) -> String {
-    if n == 1 {
-        "1 note is written as a footnote".to_string()
-    } else {
-        format!("{n} notes are written as footnotes")
-    }
+    crate::plural::count(
+        n,
+        "note is written as a footnote",
+        "notes are written as footnotes",
+    )
 }
 
 /// The footnote references in `list` and its link texts. Link texts nest at most `MAX_NEST`

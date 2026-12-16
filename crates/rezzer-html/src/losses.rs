@@ -27,6 +27,8 @@
 use htmlparts::{CapHit, Decoded, EncodingNote, Sniffed, WalkFacts};
 use rezzer_model::{Loss, LossReason, Severity};
 
+use crate::plural::{count, has, is, its, pick, was};
+
 /// The losses of one body, with the location prefix and the cut flag.
 #[derive(Debug, Default)]
 pub(crate) struct Losses {
@@ -164,9 +166,10 @@ pub(crate) fn encoding(sniffed: &Sniffed, decoded: Option<&Decoded>, l: &mut Los
         return;
     }
     let what = format!(
-        "{} byte sequences could not be decoded as {} and were replaced with U+FFFD",
-        d.replaced,
-        sniffed.encoding.name()
+        "{} could not be decoded as {} and {} replaced with U+FFFD",
+        count(d.replaced, "byte sequence", "byte sequences"),
+        sniffed.encoding.name(),
+        was(d.replaced)
     );
     // Over 1% of the characters the text is no longer readable as a whole: a Warning and a
     // cut. Below it a reader still gets the text. A ramp would change only the severity word,
@@ -197,16 +200,24 @@ pub(crate) fn parse_cap(hit: &CapHit, l: &mut Losses) {
     let mut tail = String::new();
     if dropped > 0 {
         tail.push_str(&format!(
-            "; {dropped} start tags were dropped and their text joined the element around them"
+            "; {} dropped and {} text joined the element around {}",
+            count(dropped, "start tag was", "start tags were"),
+            its(dropped),
+            pick(dropped, "it", "them")
         ));
     }
     if skipped > 0 {
         tail.push_str(&format!(
-            "; {skipped} bytes of template, SVG or MathML content were skipped"
+            "; {} of template, SVG or MathML content {} skipped",
+            count(skipped, "byte", "bytes"),
+            was(skipped)
         ));
     }
     if unread > 0 {
-        tail.push_str(&format!("; the last {unread} bytes were not read"));
+        tail.push_str(&format!(
+            "; the last {} not read",
+            count(unread, "byte was", "bytes were")
+        ));
     }
     match cap {
         "attrs" | "formatting_attrs" => l.info(
@@ -289,9 +300,10 @@ pub(crate) fn style_cap(hit: &CapHit, l: &mut Losses) {
         l.info(
             STYLES,
             format!(
-                "{why} during the hiding check; {} elements were not checked against the style \
-                 sheets and are kept",
-                hit.dropped
+                "{why} during the hiding check; {} not checked against the style sheets and \
+                 {} kept",
+                count(hit.dropped, "element was", "elements were"),
+                is(hit.dropped)
             ),
             LossReason::Limit,
         );
@@ -304,15 +316,15 @@ pub(crate) fn style_cap(hit: &CapHit, l: &mut Losses) {
         dropped,
         ..
     } = *hit;
-    let count = if dropped > 0 {
-        format!(" ({dropped} times)")
+    let times = if dropped > 0 {
+        format!(" ({})", count(dropped, "time", "times"))
     } else {
         String::new()
     };
     l.info(
         STYLES,
         format!(
-            "the hiding check reached its cap {cap} ({value} of {max}){count}; content it may \
+            "the hiding check reached its cap {cap} ({value} of {max}){times}; content it may \
              hide is kept"
         ),
         LossReason::Limit,
@@ -354,9 +366,16 @@ pub(crate) fn svg(scripts: u32, refs_out: u32, left_out: u32, l: &mut Losses) {
         l.info(
             crate::assets::PICTURES,
             format!(
-                "{scripts} scripts, event handlers, script addresses and style code that \
-                 imports other style sheets or may run code were left out of the SVG \
-                 pictures; they are not run"
+                "{} {} left out of the SVG pictures; {} not run",
+                count(
+                    scripts,
+                    "script, event handler, script address or style code that imports other \
+                     style sheets or may run code",
+                    "scripts, event handlers, script addresses and style code that imports \
+                     other style sheets or may run code"
+                ),
+                was(scripts),
+                pick(scripts, "it is", "they are")
             ),
             LossReason::NotImplemented,
         );
@@ -365,9 +384,12 @@ pub(crate) fn svg(scripts: u32, refs_out: u32, left_out: u32, l: &mut Losses) {
         l.info(
             crate::assets::PICTURES,
             format!(
-                "{refs_out} references to shapes outside the picture, to pictures at other \
-                 addresses or to data: addresses were left out of the SVG pictures; what they \
-                 show is missing there"
+                "{} to shapes outside the picture, to pictures at other addresses or to data: \
+                 addresses {} left out of the SVG pictures; what {} {} is missing there",
+                count(refs_out, "reference", "references"),
+                was(refs_out),
+                pick(refs_out, "it", "they"),
+                pick(refs_out, "shows", "show")
             ),
             LossReason::NotImplemented,
         );
@@ -376,10 +398,11 @@ pub(crate) fn svg(scripts: u32, refs_out: u32, left_out: u32, l: &mut Losses) {
         l.info(
             crate::assets::PICTURES,
             format!(
-                "{left_out} parts of the SVG pictures that Rezzer does not write into a picture \
-                 file (style sheets, style and class attributes, url() values naming other \
-                 files, unknown elements and attributes) were left out; the drawing may look \
-                 different"
+                "{} of the SVG pictures that Rezzer does not write into a picture file (style \
+                 sheets, style and class attributes, url() values naming other files, unknown \
+                 elements and attributes) {} left out; the drawing may look different",
+                count(left_out, "part", "parts"),
+                was(left_out)
             ),
             LossReason::NotImplemented,
         );
@@ -420,8 +443,15 @@ impl Listing {
     }
 
     /// The clause that says how many of `met` entries are listed, when not all are.
-    fn cut(&self, (met, listed): (u32, u32), what: &str) -> Option<String> {
-        (listed < met).then(|| format!("{listed} of the {met} {what} are listed: {}", self.why_cut))
+    fn cut(&self, (met, listed): (u32, u32), one: &str, many: &str) -> Option<String> {
+        (listed < met).then(|| match met {
+            1 => format!("the {one} is not listed: {}", self.why_cut),
+            _ => format!(
+                "{listed} of the {met} {many} {} listed: {}",
+                is(listed),
+                self.why_cut
+            ),
+        })
     }
 }
 
@@ -435,77 +465,109 @@ pub(crate) fn listing(f: &Listing, l: &mut Losses) {
     let mut what = Vec::new();
     if scripts.0 > 0 {
         what.push(format!(
-            "the page has {} scripts; content they build when the page is shown is not here",
-            scripts.0
+            "the page has {}; content {} when the page is shown is not here",
+            count(scripts.0, "script", "scripts"),
+            pick(scripts.0, "it builds", "they build")
         ));
     }
-    what.extend(f.cut(scripts, "scripts"));
+    what.extend(f.cut(scripts, "script", "scripts"));
     if f.handlers > 0 {
         what.push(format!(
-            "{} event handler attributes (onclick, onload and the like) are not run",
-            f.handlers
+            "{} (onclick, onload and the like) {} not run",
+            count(
+                f.handlers,
+                "event handler attribute",
+                "event handler attributes"
+            ),
+            is(f.handlers)
         ));
     }
     if f.script_links > 0 {
         what.push(format!(
-            "{} links point at script addresses (javascript:, vbscript:, livescript:); their \
-             text is kept, the script is not run",
-            f.script_links
+            "{} at script addresses (javascript:, vbscript:, livescript:); {} text is \
+             kept, the script is not run",
+            count(f.script_links, "link points", "links point"),
+            its(f.script_links)
         ));
     }
     if f.script_addresses > 0 {
         what.push(format!(
-            "{} frames and objects name a script address; it is not run",
-            f.script_addresses
+            "{} a script address; it is not run",
+            count(
+                f.script_addresses,
+                "frame or object names",
+                "frames and objects name"
+            )
         ));
     }
     if !what.is_empty() {
         l.info(BODY, what.join("; "), LossReason::NotImplemented);
     }
-    let kinds: [(&[&str], &str, &str); 4] = [
+    // Each kind: its elements, its noun (one, many) and what is said of it (one, many).
+    type Kind<'a> = (&'a [&'a str], (&'a str, &'a str), (&'a str, &'a str));
+    let kinds: [Kind; 4] = [
         (
             &["iframe", "frame", "portal", "fencedframe"],
-            "frames",
-            "frames are not loaded; their addresses are listed",
+            ("frame", "frames"),
+            (
+                "is not loaded; its address is listed",
+                "are not loaded; their addresses are listed",
+            ),
         ),
         (
             &["object"],
-            "object elements",
-            "object elements are not loaded; their addresses are listed, their fallback \
-             content is read",
+            ("object element", "object elements"),
+            (
+                "is not loaded; its address is listed, its fallback content is read",
+                "are not loaded; their addresses are listed, their fallback content is read",
+            ),
         ),
         (
             &["embed"],
-            "embed elements",
-            "embed elements are not loaded; their addresses are listed",
+            ("embed element", "embed elements"),
+            (
+                "is not loaded; its address is listed",
+                "are not loaded; their addresses are listed",
+            ),
         ),
         (
             &["canvas"],
-            "canvas elements",
-            "canvas elements are drawn by scripts, which are not run; their fallback content \
-             is read",
+            ("canvas element", "canvas elements"),
+            (
+                "is drawn by scripts, which are not run; its fallback content is read",
+                "are drawn by scripts, which are not run; their fallback content is read",
+            ),
         ),
     ];
-    for (kinds, name, text) in kinds {
+    for (kinds, (one, many), (says_one, says_many)) in kinds {
         let t = f.tally(kinds);
         if t.0 == 0 {
             continue;
         }
-        let mut what = vec![format!("{} {text}", t.0)];
-        what.extend(f.cut(t, name));
+        let mut what = vec![format!(
+            "{} {}",
+            count(t.0, one, many),
+            pick(t.0, says_one, says_many)
+        )];
+        what.extend(f.cut(t, one, many));
         l.info(BODY, what.join("; "), LossReason::NotImplemented);
     }
     if f.srcdocs > 0 {
         l.info(
             BODY,
             format!(
-                "{} iframe srcdoc documents are not read; their lengths are listed",
-                f.srcdocs
+                "{} not read; {} listed",
+                count(
+                    f.srcdocs,
+                    "iframe srcdoc document is",
+                    "iframe srcdoc documents are"
+                ),
+                pick(f.srcdocs, "its length is", "their lengths are")
             ),
             LossReason::NotImplemented,
         );
     }
-    if let Some(cut) = f.cut(f.tally(&["data-block"]), "data blocks") {
+    if let Some(cut) = f.cut(f.tally(&["data-block"]), "data block", "data blocks") {
         l.info(BODY, cut, LossReason::Limit);
     }
     let custom = f
@@ -522,7 +584,7 @@ pub(crate) fn listing(f: &Listing, l: &mut Losses) {
             .collect();
         let more = f.custom.len().saturating_sub(shown);
         if more > 0 {
-            names.push(format!("and {more} more names"));
+            names.push(format!("and {more} more {}", pick(more, "name", "names")));
         }
         if f.custom_over > 0 {
             names.push(format!("and {} with names not kept", f.custom_over));
@@ -530,8 +592,8 @@ pub(crate) fn listing(f: &Listing, l: &mut Losses) {
         l.info(
             BODY,
             format!(
-                "{custom} custom elements hold no content in the file ({}); scripts would build \
-                 it",
+                "{} no content in the file ({}); scripts would build it",
+                count(custom, "custom element holds", "custom elements hold"),
                 names.join(", ")
             ),
             LossReason::NotImplemented,
@@ -541,10 +603,11 @@ pub(crate) fn listing(f: &Listing, l: &mut Losses) {
         l.info(
             BODY,
             format!(
-                "{} empty elements have a hyphen in their name but no valid custom element \
-                 name (a character the HTML standard does not allow there); their names are \
-                 not shown",
-                f.custom_invalid
+                "{} a hyphen in {} name but no valid custom element name (a character the \
+                 HTML standard does not allow there); {} not shown",
+                count(f.custom_invalid, "empty element has", "empty elements have"),
+                its(f.custom_invalid),
+                pick(f.custom_invalid, "its name is", "their names are")
             ),
             LossReason::Unsupported,
         );
@@ -556,19 +619,20 @@ pub(crate) fn forms(f: &htmlparts::Forms, l: &mut Losses) {
     for hit in &f.cut {
         let what = match hit.cap {
             "forms" => format!(
-                "the page has {} forms, more than the cap of {}; the controls of the others \
-                 were not read",
-                hit.value, hit.max
+                "the page has {}, more than the cap of {}; the controls of the others were \
+                 not read",
+                count(hit.value, "form", "forms"),
+                hit.max
             ),
             "fields" => format!(
-                "the page has {} form controls, more than the cap of {}; the others were not \
-                 read",
-                hit.value, hit.max
+                "the page has {}, more than the cap of {}; the others were not read",
+                count(hit.value, "form control", "form controls"),
+                hit.max
             ),
             "options" => format!(
-                "the form controls have {} options, more than the cap of {}; the others were \
-                 not read",
-                hit.value, hit.max
+                "the form controls have {}, more than the cap of {}; the others were not read",
+                count(hit.value, "option", "options"),
+                hit.max
             ),
             "value_chars" => format!(
                 "form values, names or rules longer than {} characters were cut",
@@ -578,14 +642,10 @@ pub(crate) fn forms(f: &htmlparts::Forms, l: &mut Losses) {
             "depth_names" => format!(
                 "{} below the depth cap of {}: {} form is known, but the text of {} label or \
                  fieldset legend was moved out of it by the cap and is not read as a name",
-                if hit.value == 1 {
-                    "1 form control sits".to_owned()
-                } else {
-                    format!("{} form controls sit", hit.value)
-                },
+                count(hit.value, "form control sits", "form controls sit"),
                 hit.max,
-                if hit.value == 1 { "its" } else { "their" },
-                if hit.value == 1 { "its" } else { "their" },
+                its(hit.value),
+                its(hit.value),
             ),
             other => format!("a form cap was reached ({other})"),
         };
@@ -608,29 +668,22 @@ pub(crate) fn withheld(form: u64, meta: u64, l: &mut Losses) {
     const META_WHY: &str = "CSRF token and set-cookie meta tags are listed without their values";
     let what = match (form, meta) {
         (0, 0) => return,
-        (n, 0) => format!("{}: {FORM_WHY}", were(n, "form value", "form values")),
-        (0, n) => format!("{}: {META_WHY}", were(n, "meta value", "meta values")),
+        (n, 0) => format!(
+            "{} withheld: {FORM_WHY}",
+            count(n, "form value was", "form values were")
+        ),
+        (0, n) => format!(
+            "{} withheld: {META_WHY}",
+            count(n, "meta value was", "meta values were")
+        ),
         (f, m) => format!(
             "{} values were withheld: {} ({FORM_WHY}) and {} ({META_WHY})",
             f.saturating_add(m),
-            counted(f, "form value", "form values"),
-            counted(m, "meta value", "meta values")
+            count(f, "form value", "form values"),
+            count(m, "meta value", "meta values")
         ),
     };
     l.info(PAGE, what, LossReason::Unsupported);
-}
-
-/// `1 form value was withheld`, `2 form values were withheld`.
-fn were(n: u64, one: &str, many: &str) -> String {
-    if n == 1 {
-        format!("1 {one} was withheld")
-    } else {
-        format!("{n} {many} were withheld")
-    }
-}
-
-fn counted(n: u64, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// The losses of the walk's counts. Every field is named (no `..`), so a field added to
@@ -680,8 +733,11 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             LINKS,
             format!(
-                "{nameless_links} links have no text and no name (no aria-labelledby, \
-                 aria-label or title); their address is shown as their text"
+                "{} no text and no name (no aria-labelledby, aria-label or title); {} \
+                 address is shown as {} text",
+                count(*nameless_links, "link has", "links have"),
+                its(*nameless_links),
+                its(*nameless_links)
             ),
             LossReason::Damaged,
         );
@@ -690,8 +746,14 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             BODY,
             format!(
-                "{lifted_left_out} runs of text, links or pictures below the depth limit stood \
-                 in content that is not shown (such as a formula's annotation) and were left out"
+                "{} below the depth limit stood in content that is not shown (such as a \
+                 formula's annotation) and {} left out",
+                count(
+                    *lifted_left_out,
+                    "run of text, link or picture",
+                    "runs of text, links or pictures"
+                ),
+                was(*lifted_left_out)
             ),
             LossReason::Limit,
         );
@@ -700,11 +762,15 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             BODY,
             format!(
-                "{slotted_left_out} light children of shadow hosts ({slotted_pictures} \
-                 pictures among them) are assigned to slots the read does not enter (in a \
-                 select, a formula's annotation or the fallback of an object shown as a \
-                 picture) or to no slot inside a formula, and were left out; \
-                 their scripts and event handlers are listed"
+                "{} of shadow hosts ({} among them) {} assigned to slots the read does not \
+                 enter (in a select, a formula's annotation or the fallback of an object shown \
+                 as a picture) or to no slot inside a formula, and {} left out; {} scripts and \
+                 event handlers are listed",
+                count(*slotted_left_out, "light child", "light children"),
+                count(*slotted_pictures, "picture", "pictures"),
+                is(*slotted_left_out),
+                was(*slotted_left_out),
+                its(*slotted_left_out)
             ),
             LossReason::Unsupported,
         );
@@ -713,8 +779,11 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             BODY,
             format!(
-                "{noframes_raw} noframes elements inside noframes content were left out; their \
-                 content is raw text that is not read as HTML"
+                "{} inside noframes content {} left out; {} content is raw text that is not \
+                 read as HTML",
+                count(*noframes_raw, "noframes element", "noframes elements"),
+                was(*noframes_raw),
+                its(*noframes_raw)
             ),
             LossReason::Unsupported,
         );
@@ -723,8 +792,10 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             BODY,
             format!(
-                "{math_links} links inside formulas were left out; their text is kept in the \
-                 formula"
+                "{} inside formulas {} left out; {} text is kept in the formula",
+                count(*math_links, "link", "links"),
+                was(*math_links),
+                its(*math_links)
             ),
             LossReason::NotImplemented,
         );
@@ -733,8 +804,14 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             BODY,
             format!(
-                "{object_fallback_parts} links and pictures in the fallback of object pictures \
-                 were not read; the fallback text is the picture's alt text"
+                "{} in the fallback of object pictures {} not read; the fallback text is the \
+                 picture's alt text",
+                count(
+                    *object_fallback_parts,
+                    "link or picture",
+                    "links and pictures"
+                ),
+                was(*object_fallback_parts)
             ),
             LossReason::NotImplemented,
         );
@@ -743,8 +820,11 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             BODY,
             format!(
-                "{foreign_parts} parts of svg or math elements stood outside them (the depth \
-                 limit lifted them out) and were left out"
+                "{} of svg or math elements stood outside them (the depth limit lifted {} out) \
+                 and {} left out",
+                count(*foreign_parts, "part", "parts"),
+                pick(*foreign_parts, "it", "them"),
+                was(*foreign_parts)
             ),
             LossReason::Limit,
         );
@@ -753,19 +833,27 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             BODY,
             format!(
-                "{pictures_in_code} pictures inside preformatted text were left out; the text \
-                 around them is kept"
+                "{} inside preformatted text {} left out; the text around {} is kept",
+                count(*pictures_in_code, "picture", "pictures"),
+                was(*pictures_in_code),
+                pick(*pictures_in_code, "it", "them")
             ),
             LossReason::NotImplemented,
         );
     }
     if *hidden > 0 {
         let what = match hidden_first {
-            Some(first) => format!(
-                "{hidden} hidden parts of the page were left out; the first with text: \
-                 \"{first}\""
-            ),
-            None => format!("{hidden} hidden parts of the page, none with text, were left out"),
+            Some(first) => match hidden {
+                1 => format!("1 hidden part of the page was left out; its text: \"{first}\""),
+                _ => format!(
+                    "{hidden} hidden parts of the page were left out; the first with text: \
+                     \"{first}\""
+                ),
+            },
+            None => match hidden {
+                1 => "1 hidden part of the page, with no text, was left out".to_string(),
+                _ => format!("{hidden} hidden parts of the page, none with text, were left out"),
+            },
         };
         l.info(BODY, what, LossReason::Unsupported);
     }
@@ -773,8 +861,13 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             BODY,
             format!(
-                "{not_read} select and textarea elements were not read as form controls; their \
-                 values are not shown"
+                "{} not read as form controls; {} not shown",
+                count(
+                    *not_read,
+                    "select or textarea element was",
+                    "select and textarea elements were"
+                ),
+                pick(*not_read, "its value is", "their values are")
             ),
             LossReason::Limit,
         );
@@ -786,9 +879,14 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             TABLES,
             format!(
-                "{descriptions_left_out} table descriptions and picture captions \
-                 (aria-describedby text) were left out: the descriptions already copied as \
-                 much text as the page holds"
+                "{} (aria-describedby text) {} left out: the descriptions already copied as \
+                 much text as the page holds",
+                count(
+                    *descriptions_left_out,
+                    "table description or picture caption",
+                    "table descriptions and picture captions"
+                ),
+                was(*descriptions_left_out)
             ),
             LossReason::Limit,
         );
@@ -797,8 +895,9 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             TABLES,
             format!(
-                "{table_model_errors} tables have cell spans that overlap; their header column \
-                 and sort keys are not read"
+                "{} cell spans that overlap; {} header column and sort keys are not read",
+                count(*table_model_errors, "table has", "tables have"),
+                its(*table_model_errors)
             ),
             LossReason::Damaged,
         );
@@ -807,8 +906,9 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             TABLES,
             format!(
-                "{table_stray_text} blocks a table held outside its cells are shown before the \
-                 table"
+                "{} a table held outside its cells {} shown before the table",
+                count(*table_stray_text, "block", "blocks"),
+                is(*table_stray_text)
             ),
             LossReason::Uncertain,
         );
@@ -817,8 +917,11 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             TABLES,
             format!(
-                "{layout_tables} tables without header cells hold headings, tables, forms or \
-                 lists, or have one row or one column; read as page layout"
+                "{} without header cells {} headings, tables, forms or lists, or {} one row or \
+                 one column; read as page layout",
+                count(*layout_tables, "table", "tables"),
+                pick(*layout_tables, "holds", "hold"),
+                has(*layout_tables)
             ),
             LossReason::Uncertain,
         );
@@ -827,8 +930,11 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             TABLES,
             format!(
-                "{nested_tables} data tables inside table cells were flattened into their cell \
-                 (cells joined with \" / \", rows with \"; \")"
+                "{} inside table cells {} flattened into {} cell (cells joined with \" / \", \
+                 rows with \"; \")",
+                count(*nested_tables, "data table", "data tables"),
+                was(*nested_tables),
+                its(*nested_tables)
             ),
             LossReason::NotImplemented,
         );
@@ -837,8 +943,10 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             TABLES,
             format!(
-                "{table_facts_left_out} tables read as layout or flattened into a cell lost \
-                 their own facts (description, header rows or column, sort keys)"
+                "{} read as layout or flattened into a cell lost {} own facts (description, \
+                 header rows or column, sort keys)",
+                count(*table_facts_left_out, "table", "tables"),
+                its(*table_facts_left_out)
             ),
             LossReason::NotImplemented,
         );
@@ -853,9 +961,12 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             BODY,
             format!(
-                "{in_place} page regions (landmarks such as navigation or main content) were \
-                 read in place, not as regions: table cells, list items, regions nested too \
-                 deep, or regions inside headings or code{mains}"
+                "{} (landmarks such as navigation or main content) {} read in place, not as \
+                 {}: table cells, list items, regions nested too deep, or regions inside \
+                 headings or code{mains}",
+                count(in_place, "page region", "page regions"),
+                was(in_place),
+                pick(in_place, "a region", "regions")
             ),
             LossReason::Uncertain,
         );

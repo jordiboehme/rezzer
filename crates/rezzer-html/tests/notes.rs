@@ -308,7 +308,7 @@ fn a_reference_to_a_missing_note_stays_a_link_with_a_loss() {
     assert!(
         losses
             .iter()
-            .any(|l| l.contains("1 note references") && l.contains("stay links")),
+            .any(|l| l.contains("1 note reference names") && l.contains("stays a link")),
         "{losses:?}"
     );
 }
@@ -367,7 +367,7 @@ fn a_note_in_a_table_cell_stays_in_the_cell() {
     assert!(
         loss_texts(&body)
             .iter()
-            .any(|l| l.contains("1 note references")),
+            .any(|l| l.contains("1 note reference names")),
         "{:?}",
         body.losses
     );
@@ -400,7 +400,7 @@ fn a_note_inside_a_note_stays_in_the_outer_one() {
     assert!(
         loss_texts(&body)
             .iter()
-            .any(|l| l.contains("1 note references")),
+            .any(|l| l.contains("1 note reference names")),
         "{:?}",
         body.losses
     );
@@ -472,7 +472,7 @@ fn an_endnote_list_with_items_no_reference_points_at_keeps_them() {
     assert!(
         loss_texts(&body)
             .iter()
-            .any(|l| l.contains("1 items of a list with notes")),
+            .any(|l| l.contains("1 item of a list with notes")),
         "{:?}",
         body.losses
     );

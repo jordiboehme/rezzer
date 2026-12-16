@@ -35,6 +35,7 @@ use rezzer_model::LossReason;
 use crate::assets::{Outcome, elsewhere};
 use crate::losses::{self, Losses};
 use crate::page::wrap_sheet;
+use crate::plural::{count, has, is, its, pick, was};
 use crate::{PartMiss, PartResolver, work};
 
 /// Addresses named one by one in a loss; the rest are counted. Reason: as for pictures, a
@@ -472,11 +473,7 @@ fn merge(into: &mut CssFacts, n: CssFacts) {
 
 /// `n style sheets` or `1 style sheet`.
 fn sheets(n: u32) -> String {
-    if n == 1 {
-        "1 style sheet".to_string()
-    } else {
-        format!("{n} style sheets")
-    }
+    count(n, "style sheet", "style sheets")
 }
 
 impl Styles {
@@ -486,7 +483,10 @@ impl Styles {
     pub(crate) fn losses(&self, over: u32, caps: &Caps, container: &str, l: &mut Losses) {
         let not_listed = |n: u32| {
             if n > 0 {
-                format!(" ({n} were not listed: the addresses the page stores reached their limit)")
+                format!(
+                    " ({n} {} not listed: the addresses the page stores reached their limit)",
+                    was(n)
+                )
             } else {
                 String::new()
             }
@@ -501,22 +501,30 @@ impl Styles {
             );
         if all_remote > 0 {
             what.push(format!(
-                "{} at remote addresses were not fetched",
-                sheets(all_remote)
+                "{} at remote addresses {} not fetched",
+                sheets(all_remote),
+                was(all_remote)
             ));
         }
         if all_local > 0 {
             what.push(format!(
-                "{} in the folder next to the page were not read",
-                sheets(all_local)
+                "{} in the folder next to the page {} not read",
+                sheets(all_local),
+                was(all_local)
             ));
         }
         if !what.is_empty() {
             l.info(
                 losses::STYLES,
                 format!(
-                    "{}; their hiding rules are not applied; their addresses are listed{}",
+                    "{}; {} hiding rules are not applied; {} listed{}",
                     what.join("; "),
+                    its(all_remote + all_local),
+                    pick(
+                        all_remote + all_local,
+                        "its address is",
+                        "their addresses are"
+                    ),
                     not_listed(over)
                 ),
                 LossReason::NotImplemented,
@@ -527,10 +535,12 @@ impl Styles {
             l.info(
                 losses::STYLES,
                 format!(
-                    "{} imported past the limit of {max} level{} of @import were not read; their \
-                     hiding rules are not applied: {}",
+                    "{} imported past the limit of {} of @import {} not read; {} hiding rules \
+                     are not applied: {}",
                     sheets(self.too_deep.n),
-                    if max == 1 { "" } else { "s" },
+                    count(max, "level", "levels"),
+                    was(self.too_deep.n),
+                    its(self.too_deep.n),
                     self.too_deep.list()
                 ),
                 LossReason::Limit,
@@ -552,13 +562,9 @@ impl Styles {
                     "{} {} over the part size limit and {} not read; {} hiding rules are not \
                      applied: {}",
                     sheets(self.cut_n),
-                    if self.cut_n == 1 {
-                        "is a part"
-                    } else {
-                        "are parts"
-                    },
-                    if self.cut_n == 1 { "was" } else { "were" },
-                    if self.cut_n == 1 { "its" } else { "their" },
+                    pick(self.cut_n, "is a part", "are parts"),
+                    was(self.cut_n),
+                    its(self.cut_n),
                     named.join(", ")
                 ),
                 LossReason::Limit,
@@ -575,9 +581,9 @@ impl Styles {
                 format!(
                     "{} not read, as {} {}; {} hiding rules are not applied: {}",
                     sheets(*n),
-                    if *n == 1 { "a part" } else { "parts" },
+                    pick(*n, "a part", "parts"),
                     why.says(*n == 1, container),
-                    if *n == 1 { "its" } else { "their" },
+                    its(*n),
                     named.join(", ")
                 ),
                 why.reason(),
@@ -587,10 +593,12 @@ impl Styles {
             l.info(
                 losses::STYLES,
                 format!(
-                    "{} were not read: the style sheets read reached the limit of {} bytes; \
-                     their hiding rules are not applied: {}",
+                    "{} {} not read: the style sheets read reached the limit of {} bytes; {} \
+                     hiding rules are not applied: {}",
                     sheets(self.over_total.n),
+                    was(self.over_total.n),
                     caps.max_css_bytes,
+                    its(self.over_total.n),
                     self.over_total.list()
                 ),
                 LossReason::Limit,
@@ -600,9 +608,11 @@ impl Styles {
             l.info(
                 losses::STYLES,
                 format!(
-                    "{} name parts that are not in the file; their hiding rules are not applied: \
-                     {}",
+                    "{} {} that {} not in the file; {} hiding rules are not applied: {}",
                     sheets(self.missing.n),
+                    pick(self.missing.n, "names a part", "name parts"),
+                    is(self.missing.n),
+                    its(self.missing.n),
                     self.missing.list()
                 ),
                 LossReason::Damaged,
@@ -613,10 +623,12 @@ impl Styles {
             l.info(
                 losses::STYLES,
                 format!(
-                    "{} have an address that cannot be used (a scheme that names no file, a \
-                     data address that does not decode, or a relative address under a base \
-                     address that was not used); their hiding rules are not applied",
-                    sheets(unusable)
+                    "{} {} an address that cannot be used (a scheme that names no file, a data \
+                     address that does not decode, or a relative address under a base address \
+                     that was not used); {} hiding rules are not applied",
+                    sheets(unusable),
+                    has(unusable),
+                    its(unusable)
                 ),
                 LossReason::Unsupported,
             );
@@ -625,10 +637,15 @@ impl Styles {
             l.info(
                 losses::STYLES,
                 format!(
-                    "{} @import rules apply only in print, on some screens or under a \
-                     supports() condition and were not followed; content their hiding rules \
-                     may hide is kept",
-                    self.conditional_imports
+                    "{} only in print, on some screens or under a supports() condition and \
+                     {} not followed; content {} hiding rules may hide is kept",
+                    count(
+                        self.conditional_imports,
+                        "@import rule applies",
+                        "@import rules apply"
+                    ),
+                    was(self.conditional_imports),
+                    its(self.conditional_imports)
                 ),
                 LossReason::Uncertain,
             );
@@ -639,11 +656,7 @@ impl Styles {
                 format!(
                     "{} given with a media type that is not CSS and not applied, as \
                      a browser does: {}",
-                    if self.not_css.n == 1 {
-                        "1 style sheet is".to_string()
-                    } else {
-                        format!("{} style sheets are", self.not_css.n)
-                    },
+                    count(self.not_css.n, "style sheet is", "style sheets are"),
                     self.not_css.list()
                 ),
                 LossReason::Unsupported,
@@ -653,9 +666,11 @@ impl Styles {
             l.info(
                 losses::STYLES,
                 format!(
-                    "{} imported with @import in SVG style elements were not read; their hiding \
-                     rules are not applied",
-                    sheets(self.svg_imports)
+                    "{} imported with @import in SVG style elements {} not read; {} hiding rules \
+                     are not applied",
+                    sheets(self.svg_imports),
+                    was(self.svg_imports),
+                    its(self.svg_imports)
                 ),
                 LossReason::NotImplemented,
             );

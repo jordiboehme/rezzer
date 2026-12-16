@@ -515,7 +515,7 @@ fn a_picture_under_a_base_that_was_not_used_keeps_its_alt_text() {
     assert_eq!(first_text(&body), "A cat sits");
     assert!(body.page.pictures.is_empty());
     assert!(embedded_of(&body, "local-resource").is_empty());
-    one_loss(&body, "pictures are relative", LossReason::Limit);
+    one_loss(&body, "relative to a base address", LossReason::Limit);
 }
 
 #[test]
@@ -760,11 +760,7 @@ fn a_listed_address_costs_its_entry_both_ways() {
             listed,
             "{total}"
         );
-        assert_eq!(
-            losses_with(&body, "picture addresses were not stored").len(),
-            1,
-            "{total}"
-        );
+        assert_eq!(losses_with(&body, "picture address").len(), 1, "{total}");
     }
 }
 
@@ -864,7 +860,7 @@ fn a_zero_size_is_a_broken_picture_not_a_spacer() {
         // Its own clause: no address reason is named for it.
         let l = one_loss(&body, "size of 0", LossReason::Unsupported);
         assert!(
-            l.what.starts_with("1 pictures cannot be drawn"),
+            l.what.starts_with("1 picture cannot be drawn"),
             "{}",
             l.what
         );
@@ -879,7 +875,7 @@ fn a_zero_size_is_a_broken_picture_not_a_spacer() {
     let l = one_loss(&body, "size of 0", LossReason::Unsupported);
     assert!(
         l.what.starts_with("2 pictures cannot be used")
-            && l.what.contains("; 1 pictures cannot be drawn"),
+            && l.what.contains("; 1 picture cannot be drawn"),
         "{}",
         l.what
     );
@@ -958,7 +954,7 @@ fn the_remote_loss_says_how_many_are_listed() {
     let body = read("<p><img src=\"a.png\"></p><p><img src=\"a.png\"></p>");
     let l = one_loss(&body, "next to the page", LossReason::NotImplemented);
     assert!(
-        l.what.contains("2 pictures") && l.what.contains("1 addresses are listed"),
+        l.what.contains("2 pictures") && l.what.contains("1 address is listed"),
         "{}",
         l.what
     );

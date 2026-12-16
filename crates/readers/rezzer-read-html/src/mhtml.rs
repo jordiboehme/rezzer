@@ -634,16 +634,12 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
 
 /// `1 part is` or `n parts are`.
 fn parts_are(n: u64) -> String {
-    if n == 1 {
-        "1 part is".into()
-    } else {
-        format!("{n} parts are")
-    }
+    rezzer_html::plural::count(n, "part is", "parts are")
 }
 
 /// `was` for one, `were` for more.
 fn were(n: u64) -> &'static str {
-    if n == 1 { "was" } else { "were" }
+    rezzer_html::plural::was(n)
 }
 
 #[cfg(test)]

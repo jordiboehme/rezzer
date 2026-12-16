@@ -25,7 +25,7 @@
   { "contains": "\n#### Keyboard shortcuts" },
   { "contains": "\n### Navigation: Table of contents" },
   { "pointer": "/losses", "contains": "the page has 14 scripts" },
-  { "pointer": "/losses", "contains": "1 frames are not loaded" },
+  { "pointer": "/losses", "contains": "1 frame is not loaded" },
   { "pointer": "/facets/page/landmarks/2/moved", "equals": true },
   { "contains": "\n#### The Rust Programming Language" },
   { "pointer": "/losses", "contains": "\"why\":\"not_implemented\"" }

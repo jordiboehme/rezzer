@@ -613,7 +613,9 @@ fn a_link_into_a_shadow_tree_does_not_land() {
     );
     assert!(text(&body).contains("SHADOWTARGET"));
     assert!(
-        loss(&body, LossReason::Damaged, "anchors that do not exist").is_some(),
+        loss(&body, LossReason::Damaged, "that do not exist")
+            .or_else(|| loss(&body, LossReason::Damaged, "that does not exist"))
+            .is_some(),
         "{:?}",
         body.losses
     );

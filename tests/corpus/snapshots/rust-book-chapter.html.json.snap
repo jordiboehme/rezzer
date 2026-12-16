@@ -689,13 +689,13 @@ source: crates/rezzer/tests/corpus.rs
     {
       "location": "body",
       "severity": "info",
-      "what": "1 frames are not loaded; their addresses are listed",
+      "what": "1 frame is not loaded; its address is listed",
       "why": "not_implemented"
     },
     {
       "location": "body",
       "severity": "info",
-      "what": "1 custom elements hold no content in the file (mdbook-sidebar-scrollbox); scripts would build it",
+      "what": "1 custom element holds no content in the file (mdbook-sidebar-scrollbox); scripts would build it",
       "why": "not_implemented"
     },
     {

@@ -516,6 +516,6 @@ Picture pic8 (image/svg+xml) is not extracted. :status[Needs vision]{yellow}
 | --- | --- | --- | --- |
 | style sheets | 12 style sheets in the folder next to the page were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
 | body | the page has 14 scripts; content they build when the page is shown is not here | not implemented | info |
-| body | 1 frames are not loaded; their addresses are listed | not implemented | info |
-| body | 1 custom elements hold no content in the file (mdbook-sidebar-scrollbox); scripts would build it | not implemented | info |
+| body | 1 frame is not loaded; its address is listed | not implemented | info |
+| body | 1 custom element holds no content in the file (mdbook-sidebar-scrollbox); scripts would build it | not implemented | info |
 | picture 1 | pictures of a kind not scanned for codes: 8 SVG pictures (pictures 1, 2, 3, 4, 5, 6, 7, 8); only PNG and JPEG pictures are read for barcodes and QR codes | unsupported | info |

@@ -446,7 +446,7 @@ fn a_link_target_over_the_text_limit_is_dropped_without_a_cut() {
     assert_eq!(body.losses.len(), 1, "{:?}", body.losses);
     let l = &body.losses[0];
     assert_eq!((l.why, l.severity), (LossReason::Limit, Severity::Info));
-    assert!(l.what.contains("link targets"), "{}", l.what);
+    assert!(l.what.contains("link target"), "{}", l.what);
 }
 
 /// `n` characters of plain words.
@@ -543,7 +543,7 @@ fn a_target_a_limit_left_out_is_not_a_broken_anchor() {
         (LossReason::Limit, Severity::Info)
     );
     assert!(
-        left[0].what.starts_with("1 in-page links"),
+        left[0].what.starts_with("1 in-page link "),
         "{}",
         left[0].what
     );
@@ -639,7 +639,9 @@ fn data_links_are_numbered_across_bodies() {
 fn left_out_losses(body: &Body) -> Vec<&rezzer_model::Loss> {
     body.losses
         .iter()
-        .filter(|l| l.what.contains("in-page links point at"))
+        .filter(|l| {
+            l.what.contains("in-page links point at") || l.what.contains("in-page link points at")
+        })
         .collect()
 }
 
@@ -654,7 +656,7 @@ fn a_target_not_read_yet_says_so() {
     assert_eq!(left.len(), 1, "{:?}", body.losses);
     assert_eq!(
         left[0].what,
-        "1 in-page links point at content not read yet (select, textarea); their text is kept"
+        "1 in-page link points at content not read yet (select, textarea); its text is kept"
     );
     assert_eq!(
         (left[0].why, left[0].severity),
@@ -671,7 +673,7 @@ fn a_hidden_target_says_hidden() {
     assert_eq!(left.len(), 1, "{:?}", body.losses);
     assert_eq!(
         left[0].what,
-        "1 in-page links point at hidden content, which is left out; their text is kept"
+        "1 in-page link points at hidden content, which is left out; its text is kept"
     );
     assert_eq!(
         (left[0].why, left[0].severity),
@@ -851,8 +853,8 @@ fn an_svg_link_is_named_by_its_alt_text_not_by_its_drawn_text() {
     let losses: Vec<String> = body.losses.iter().map(|l| l.what.clone()).collect();
     assert!(
         losses.contains(
-            &"1 links have no text and no name (no aria-labelledby, aria-label or title); \
-              their address is shown as their text"
+            &"1 link has no text and no name (no aria-labelledby, aria-label or title); \
+              its address is shown as its text"
                 .to_owned()
         ),
         "{losses:?}"
@@ -889,8 +891,8 @@ fn a_link_without_text_is_named_by_its_labelledby_targets() {
     let losses: Vec<String> = body.losses.iter().map(|l| l.what.clone()).collect();
     assert!(
         losses.contains(
-            &"1 links have no text and no name (no aria-labelledby, aria-label or title); \
-              their address is shown as their text"
+            &"1 link has no text and no name (no aria-labelledby, aria-label or title); \
+              its address is shown as its text"
                 .to_owned()
         ),
         "{losses:?}"
@@ -927,7 +929,7 @@ fn a_link_holding_only_a_line_break_is_named_like_an_empty_link() {
     assert!(
         losses
             .iter()
-            .any(|l| l.starts_with("1 links have no text and no name")),
+            .any(|l| l.starts_with("1 link has no text and no name")),
         "{losses:?}"
     );
 }

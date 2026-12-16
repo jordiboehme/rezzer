@@ -235,14 +235,11 @@ pub(crate) fn head_facts(
         ));
     }
     if head.long_addresses > 0 {
-        let (one, many) = if head.long_addresses == 1 {
-            ("address", "was")
-        } else {
-            ("addresses", "were")
-        };
         cut.push(format!(
-            "{} {one} longer than {} bytes {many} left out",
-            head.long_addresses, caps.max_link_bytes
+            "{} longer than {} bytes {} left out",
+            crate::plural::count(head.long_addresses, "address", "addresses"),
+            caps.max_link_bytes,
+            crate::plural::was(head.long_addresses)
         ));
     }
     if !cut.is_empty() {
@@ -267,11 +264,11 @@ pub(crate) fn head_facts(
 
 /// `1 <one> was` or `<n> <many> were`.
 fn were(n: usize, one: &str, many: &str) -> String {
-    if n == 1 {
-        format!("1 {one} was")
-    } else {
-        format!("{n} {many} were")
-    }
+    format!(
+        "{} {}",
+        crate::plural::count(n, one, many),
+        crate::plural::was(n)
+    )
 }
 
 /// What the scan of the tree found.

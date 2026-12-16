@@ -920,7 +920,7 @@ fn same_bytes_are_charged_once_and_join_past_the_limit() {
         .iter()
         .find(|l| l.what.contains("unpacked"))
         .unwrap_or_else(|| panic!("{:?}", body.losses));
-    assert!(l.what.contains("; 1 pictures"), "{}", l.what);
+    assert!(l.what.contains("; 1 picture was"), "{}", l.what);
 }
 
 #[test]
@@ -1020,7 +1020,7 @@ fn a_part_with_known_bytes_joins_without_a_charge() {
         .iter()
         .find(|l| l.what.contains("unpacked"))
         .unwrap_or_else(|| panic!("{:?}", body.losses));
-    assert!(l.what.contains("; 1 pictures"), "{}", l.what);
+    assert!(l.what.contains("; 1 picture was"), "{}", l.what);
     assert_eq!(
         body.used_parts,
         vec!["part-a".to_owned(), "part-c".to_owned()]
@@ -1257,7 +1257,7 @@ fn remote_pictures_share_the_address_total_with_links() {
     assert!(
         body.losses
             .iter()
-            .any(|l| l.what.contains("1 link targets") && l.why == LossReason::Limit),
+            .any(|l| l.what.contains("1 link target") && l.why == LossReason::Limit),
         "{:?}",
         body.losses
     );

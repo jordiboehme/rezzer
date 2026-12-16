@@ -17,6 +17,7 @@ use htmlparts::{Caps, HValue, JsonLd, Microdata};
 use rezzer_model::{Edge, Entity, EntityProperty, Graph, LossReason, Node, Page};
 
 use crate::losses::Losses;
+use crate::plural::{count, its, pick, was};
 use crate::work;
 
 /// Where the losses of structured data are.
@@ -165,8 +166,8 @@ fn microdata_losses(md: &Microdata, l: &mut Losses) {
                     "element with itemprop stands",
                     "elements with itemprop stand"
                 ),
-                if n == 1 { "it is" } else { "they are" },
-                if n == 1 { "its" } else { "their" },
+                pick(n, "it is", "they are"),
+                its(n),
             ),
             LossReason::Damaged,
         );
@@ -254,22 +255,13 @@ fn node_id(index: usize) -> String {
     format!("e{}", index + 1)
 }
 
-/// `n` with the singular or the plural word.
-fn count(n: u64, one: &str, many: &str) -> String {
-    if n == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{n} {many}")
-    }
-}
-
 fn losses(ld: &JsonLd, caps: &Caps, l: &mut Losses) {
     if !ld.raw.is_empty() {
         let n = ld.raw.len() as u64;
         let mut what = format!(
             "{} not valid JSON; {} kept as written in the page facet (json_ld_raw) and not read",
             count(n, "JSON-LD block is", "JSON-LD blocks are"),
-            if n == 1 { "it is" } else { "they are" },
+            pick(n, "it is", "they are"),
         );
         if ld.raw_cut > 0 {
             what.push_str(&format!(
@@ -298,7 +290,7 @@ fn losses(ld: &JsonLd, caps: &Caps, l: &mut Losses) {
                     "JSON-LD context",
                     "JSON-LD contexts"
                 ),
-                if ld.contexts == 1 { "was" } else { "were" },
+                was(ld.contexts),
             ),
             LossReason::NotImplemented,
         );

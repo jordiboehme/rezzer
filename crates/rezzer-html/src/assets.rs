@@ -49,6 +49,7 @@ use sha2::{Digest, Sha256};
 
 use crate::codes::{self, ScanStop};
 use crate::losses::Losses;
+use crate::plural::{count, is, its, pick, was};
 use crate::{PartCut, PartMiss, PartRef, PartResolver};
 
 /// Where losses about pictures are.
@@ -58,31 +59,20 @@ pub(crate) const PICTURES: &str = "pictures";
 /// the PDF reader's page lists, ten numbers show where to look without a wall of them.
 const MAX_NUMBERS: usize = 10;
 
-/// `n` and `word`, with an `s` for more than one.
+/// `n` and `word`, with an `s` for more than one (the plural helper, for a noun whose plural
+/// takes an `s`).
 pub(crate) fn count_of(n: usize, word: &str) -> String {
-    if n == 1 {
-        format!("1 {word}")
-    } else {
-        format!("{n} {word}s")
-    }
+    count(n, word, &format!("{word}s"))
 }
 
 /// `n pictures name` or `1 picture names`.
 fn name(n: usize) -> String {
-    if n == 1 {
-        "1 picture names".to_string()
-    } else {
-        format!("{n} pictures name")
-    }
+    count(n, "picture names", "pictures name")
 }
 
 /// `n pictures were` or `1 picture was`.
 fn were(n: usize) -> String {
-    if n == 1 {
-        "1 picture was".to_string()
-    } else {
-        format!("{n} pictures were")
-    }
+    count(n, "picture was", "pictures were")
 }
 
 /// Addresses named one by one in a loss; the rest are counted. Reason: a loss is a line for
@@ -546,13 +536,14 @@ pub(crate) struct ListingNote {
 
 /// How many addresses of one kind are listed, and that the rest were left out when `cut`.
 fn listed_says(n: u32, cut: bool, how: &str) -> String {
+    let listed = count(n, "address is", "addresses are");
     if cut {
         format!(
-            "{n} addresses are listed{how}, the rest were left out of the list (the limit of \
-             stored addresses)"
+            "{listed} listed{how}, the rest were left out of the list (the limit of stored \
+             addresses)"
         )
     } else {
-        format!("{n} addresses are listed{how}")
+        format!("{listed} listed{how}")
     }
 }
 
@@ -1618,10 +1609,10 @@ impl<'a> Pictures<'a> {
             let n = list.len();
             let what = match *limit {
                 "cancelled" => format!(
-                    "the read was cancelled before {} scanned for codes ({}); they were not \
-                     scanned",
+                    "the read was cancelled before {} scanned for codes ({}); {} not scanned",
                     were(n),
-                    self.numbers(list)
+                    self.numbers(list),
+                    pick(n, "it was", "they were")
                 ),
                 "scan time" => format!(
                     "the time for barcode scans (a quarter of the read's time, ending an eighth \
@@ -1630,10 +1621,11 @@ impl<'a> Pictures<'a> {
                     self.numbers(list)
                 ),
                 _ => format!(
-                    "the read reached its time limit before {} scanned for codes ({}); they \
-                     were not scanned",
+                    "the read reached its time limit before {} scanned for codes ({}); {} not \
+                     scanned",
                     were(n),
-                    self.numbers(list)
+                    self.numbers(list),
+                    pick(n, "it was", "they were")
                 ),
             };
             l.info(&place(list[0]), what, LossReason::Limit);
@@ -1672,7 +1664,7 @@ impl<'a> Pictures<'a> {
             "pictures"
         };
         match (named.is_empty(), more) {
-            (true, _) => format!("{} with no place of their own", list.len()),
+            (true, _) => format!("{} with no place of {} own", list.len(), its(list.len())),
             (false, 0) => format!("{word} {}", named.join(", ")),
             (false, m) => format!("{word} {} and {m} more", named.join(", ")),
         }
@@ -1688,9 +1680,11 @@ impl<'a> Pictures<'a> {
             l.cut(
                 &self.place(5),
                 format!(
-                    "{why} while reading the picture addresses; {} pictures after that point \
-                     were not read, their alt text is kept",
-                    self.unread
+                    "{why} while reading the picture addresses; {} after that point {} not \
+                     read, {} alt text is kept",
+                    count(self.unread, "picture", "pictures"),
+                    was(self.unread),
+                    its(self.unread)
                 ),
             );
         }
@@ -1713,12 +1707,8 @@ impl<'a> Pictures<'a> {
                      {}{tail}",
                     name(self.cut_count as usize),
                     count_of(self.cut_parts as usize, "part"),
-                    if self.cut_count == 1 {
-                        "it was"
-                    } else {
-                        "they were"
-                    },
-                    if self.cut_count == 1 { "its" } else { "their" },
+                    pick(self.cut_count, "it was", "they were"),
+                    its(self.cut_count),
                     named.join(", ")
                 ),
                 LossReason::Limit,
@@ -1739,8 +1729,8 @@ impl<'a> Pictures<'a> {
                     name(*places as usize),
                     count_of(parts as usize, "part"),
                     why.says(parts == 1, &self.container),
-                    if *places == 1 { "it was" } else { "they were" },
-                    if *places == 1 { "its" } else { "their" },
+                    pick(*places, "it was", "they were"),
+                    its(*places),
                     named.join(", ")
                 ),
                 why.reason(),
@@ -1750,10 +1740,11 @@ impl<'a> Pictures<'a> {
             l.info(
                 &self.place(1),
                 format!(
-                    "{} pictures hold bytes that are not a picture of a type Rezzer reads (PNG, \
-                     JPEG, GIF, WebP, AVIF, JPEG XL, SVG, BMP, ICO); they were not extracted, \
-                     their alt text is kept",
-                    self.not_pictures
+                    "{} bytes that are not a picture of a type Rezzer reads (PNG, JPEG, GIF, \
+                     WebP, AVIF, JPEG XL, SVG, BMP, ICO); {} not extracted, {} alt text is kept",
+                    count(self.not_pictures, "picture holds", "pictures hold"),
+                    pick(self.not_pictures, "it was", "they were"),
+                    its(self.not_pictures)
                 ),
                 LossReason::Unsupported,
             );
@@ -1766,16 +1757,8 @@ impl<'a> Pictures<'a> {
                      file in a part declared as another picture type); {} not extracted, {} \
                      alt text is kept",
                     name(self.contradicted as usize),
-                    if self.contradicted == 1 {
-                        "it was"
-                    } else {
-                        "they were"
-                    },
-                    if self.contradicted == 1 {
-                        "its"
-                    } else {
-                        "their"
-                    },
+                    pick(self.contradicted, "it was", "they were"),
+                    its(self.contradicted),
                 ),
                 LossReason::Damaged,
             );
@@ -1784,9 +1767,10 @@ impl<'a> Pictures<'a> {
             l.info(
                 &self.place(2),
                 format!(
-                    "{} pictures stored in the page (data: URL) do not decode; their alt text \
-                     is kept",
-                    self.malformed
+                    "{} stored in the page (data: URL) {} not decode; {} alt text is kept",
+                    count(self.malformed, "picture", "pictures"),
+                    pick(self.malformed, "does", "do"),
+                    its(self.malformed)
                 ),
                 LossReason::Damaged,
             );
@@ -1795,10 +1779,12 @@ impl<'a> Pictures<'a> {
             l.info(
                 &self.place(8),
                 format!(
-                    "{} SVG pictures do not parse as an SVG file (well-formed XML, an svg root \
-                     in the SVG namespace, UTF-8); they were not extracted, as an SVG file is \
-                     written only once it is cleaned of scripts; their alt text is kept",
-                    self.svg_unreadable
+                    "{} not parse as an SVG file (well-formed XML, an svg root in the SVG \
+                     namespace, UTF-8); {} not extracted, as an SVG file is written only once \
+                     it is cleaned of scripts; {} alt text is kept",
+                    count(self.svg_unreadable, "SVG picture does", "SVG pictures do"),
+                    pick(self.svg_unreadable, "it was", "they were"),
+                    its(self.svg_unreadable)
                 ),
                 LossReason::Damaged,
             );
@@ -1807,9 +1793,13 @@ impl<'a> Pictures<'a> {
             l.info(
                 PICTURES,
                 format!(
-                    "{} SVG files the page carries are over the limit of {} SVG bytes once \
-                     written; they were not extracted, their alt text is kept",
-                    self.svg_over_total, self.caps.max_svg_bytes
+                    "{} the page carries {} over the limit of {} SVG bytes once written; {} \
+                     not extracted, {} alt text is kept",
+                    count(self.svg_over_total, "SVG file", "SVG files"),
+                    is(self.svg_over_total),
+                    self.caps.max_svg_bytes,
+                    pick(self.svg_over_total, "it was", "they were"),
+                    its(self.svg_over_total)
                 ),
                 LossReason::Limit,
             );
@@ -1819,10 +1809,13 @@ impl<'a> Pictures<'a> {
             l.info(
                 PICTURES,
                 format!(
-                    "{} SVG files the page carries went past a read limit ({}); part of each \
-                     is missing, so they were not extracted, their alt text is kept",
-                    self.svg_capped,
-                    caps.join(", ")
+                    "{} the page carries went past a read limit ({}); part of {} is missing, \
+                     so {} not extracted, {} alt text is kept",
+                    count(self.svg_capped, "SVG file", "SVG files"),
+                    caps.join(", "),
+                    pick(self.svg_capped, "it", "each"),
+                    pick(self.svg_capped, "it was", "they were"),
+                    its(self.svg_capped)
                 ),
                 LossReason::Limit,
             );
@@ -1831,10 +1824,11 @@ impl<'a> Pictures<'a> {
             l.info(
                 PICTURES,
                 format!(
-                    "{} SVG pictures stored in the page or its parts draw nothing Rezzer keeps \
-                     (no shape or text outside definitions); no asset was made, their alt text \
-                     is kept",
-                    self.svg_empty
+                    "{} stored in the page or its parts {} nothing Rezzer keeps (no shape or \
+                     text outside definitions); no asset was made, {} alt text is kept",
+                    count(self.svg_empty, "SVG picture", "SVG pictures"),
+                    pick(self.svg_empty, "draws", "draw"),
+                    its(self.svg_empty)
                 ),
                 LossReason::NotImplemented,
             );
@@ -1843,9 +1837,13 @@ impl<'a> Pictures<'a> {
             l.info(
                 &self.place(3),
                 format!(
-                    "{} pictures stored in the page (data: URL) are over the limit of {} \
-                     bytes and were not decoded; their alt text is kept",
-                    self.too_large, self.caps.max_data_url_bytes
+                    "{} stored in the page (data: URL) {} over the limit of {} bytes and {} \
+                     not decoded; {} alt text is kept",
+                    count(self.too_large, "picture", "pictures"),
+                    is(self.too_large),
+                    self.caps.max_data_url_bytes,
+                    was(self.too_large),
+                    its(self.too_large)
                 ),
                 LossReason::Limit,
             );
@@ -1854,9 +1852,11 @@ impl<'a> Pictures<'a> {
             l.info(
                 PICTURES,
                 format!(
-                    "the picture captions reached the limit of {} bytes; {} pictures were \
-                     given no caption of their own, the caption stays in the text",
-                    self.caps.max_caption_bytes, self.captions_over
+                    "the picture captions reached the limit of {} bytes; {} given no caption \
+                     of {} own, the caption stays in the text",
+                    self.caps.max_caption_bytes,
+                    count(self.captions_over, "picture was", "pictures were"),
+                    its(self.captions_over)
                 ),
                 LossReason::Limit,
             );
@@ -1865,23 +1865,26 @@ impl<'a> Pictures<'a> {
             let mut what = Vec::new();
             if self.spacers > 0 {
                 what.push(format!(
-                    "{} spacer pictures ({SPACER_MAX_PIXELS} pixels wide or high or less by their \
-                     own header)",
-                    self.spacers
+                    "{} ({SPACER_MAX_PIXELS} pixels wide or high or less by {} own header)",
+                    count(self.spacers, "spacer picture", "spacer pictures"),
+                    its(self.spacers)
                 ));
             }
             if self.tracking > 0 {
                 what.push(format!(
-                    "{} tracking pictures (remote, 1 by 1 pixel)",
-                    self.tracking
+                    "{} (remote, 1 by 1 pixel)",
+                    count(self.tracking, "tracking picture", "tracking pictures")
                 ));
             }
+            let all = self.spacers.saturating_add(self.tracking);
             l.info(
                 PICTURES,
                 format!(
-                    "{} were left out: they are counted, not extracted or listed; a \
-                     non-empty alt text is kept",
-                    what.join(" and ")
+                    "{} {} left out: {} counted, not extracted or listed; a non-empty alt \
+                     text is kept",
+                    what.join(" and "),
+                    was(all),
+                    pick(all, "it is", "they are")
                 ),
                 LossReason::Unsupported,
             );
@@ -1890,8 +1893,10 @@ impl<'a> Pictures<'a> {
             l.info(
                 &self.place(6),
                 format!(
-                    "{} pictures at remote addresses were not fetched; {}",
-                    self.remote,
+                    "{} at {} {} not fetched; {}",
+                    count(self.remote, "picture", "pictures"),
+                    pick(self.remote, "a remote address", "remote addresses"),
+                    was(self.remote),
                     listed_says(listed.remote, listed.remote_cut, "")
                 ),
                 LossReason::NotImplemented,
@@ -1901,9 +1906,10 @@ impl<'a> Pictures<'a> {
             l.info(
                 &self.place(7),
                 format!(
-                    "{} pictures in files next to the page or on the machine that saved it \
-                     are not read; {}",
-                    self.local,
+                    "{} in files next to the page or on the machine that saved it {} not \
+                     read; {}",
+                    count(self.local, "picture", "pictures"),
+                    is(self.local),
                     listed_says(listed.local, listed.local_cut, " as written")
                 ),
                 LossReason::NotImplemented,
@@ -1913,9 +1919,10 @@ impl<'a> Pictures<'a> {
             l.info(
                 PICTURES,
                 format!(
-                    "{} pictures have no address (no src or srcset; lazy loading attributes \
-                     such as data-src are not read); their alt text is kept",
-                    self.no_address
+                    "{} no address (no src or srcset; lazy loading attributes such as data-src \
+                     are not read); {} alt text is kept",
+                    count(self.no_address, "picture has", "pictures have"),
+                    its(self.no_address)
                 ),
                 LossReason::NotImplemented,
             );
@@ -1924,9 +1931,11 @@ impl<'a> Pictures<'a> {
             l.info(
                 PICTURES,
                 format!(
-                    "{} pictures are relative to a base address that was not used; where they \
-                     are is not known, their alt text is kept",
-                    self.no_base
+                    "{} relative to a base address that was not used; where {} is not \
+                     known, {} alt text is kept",
+                    count(self.no_base, "picture is", "pictures are"),
+                    pick(self.no_base, "it is", "they are"),
+                    its(self.no_base)
                 ),
                 LossReason::Limit,
             );
@@ -1936,21 +1945,23 @@ impl<'a> Pictures<'a> {
             let mut what = Vec::new();
             if self.unusable > 0 {
                 what.push(format!(
-                    "{} pictures cannot be used: the address names no picture to fetch (a \
-                     scheme other than http, https or file, such as about:, blob: or mailto:), \
-                     holds login details in its path or names an invalid host",
-                    self.unusable
+                    "{} be used: the address names no picture to fetch (a scheme other than \
+                     http, https or file, such as about:, blob: or mailto:), holds login details \
+                     in its path or names an invalid host",
+                    count(self.unusable, "picture cannot", "pictures cannot")
                 ));
             }
             if self.broken > 0 {
                 what.push(format!(
-                    "{} pictures cannot be drawn: their own header gives a size of 0",
-                    self.broken
+                    "{} be drawn: {} own header gives a size of 0",
+                    count(self.broken, "picture cannot", "pictures cannot"),
+                    its(self.broken)
                 ));
             }
+            let all = self.unusable.saturating_add(self.broken);
             l.info(
                 PICTURES,
-                format!("{}; their alt text is kept", what.join("; ")),
+                format!("{}; {} alt text is kept", what.join("; "), its(all)),
                 LossReason::Unsupported,
             );
         }
@@ -1959,9 +1970,10 @@ impl<'a> Pictures<'a> {
             l.info(
                 &self.place(4),
                 format!(
-                    "the pictures reached the limit of {max} unpacked bytes; {} pictures \
-                     were not extracted, their alt text is kept",
-                    self.unpacked_left
+                    "the pictures reached the limit of {max} unpacked bytes; {} not \
+                     extracted, {} alt text is kept",
+                    count(self.unpacked_left, "picture was", "pictures were"),
+                    its(self.unpacked_left)
                 ),
                 LossReason::Limit,
             );

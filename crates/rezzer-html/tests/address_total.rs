@@ -128,7 +128,7 @@ fn the_address_total_holds_both_ways() {
     assert_eq!(
         address_loss(&under),
         [format!(
-            "0 link targets and 1 quote cites were not stored: the addresses the page stores \
+            "0 link targets and 1 quote cite were not stored: the addresses the page stores \
              reached the limit of {} bytes; their text is kept, the links are left out \
              of the link list and the link statistics",
             total - 1
