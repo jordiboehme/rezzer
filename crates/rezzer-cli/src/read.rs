@@ -38,6 +38,10 @@ pub(crate) fn run(config: Config, registry: Registry, args: &ReadArgs) -> Result
         sheets: args.sheets.clone(),
         ..Request::default()
     };
+    // Never a request: the page is given as a file.
+    if rezzer_pipeline::is_web_address(args.path.as_os_str().as_encoded_bytes()) {
+        return Err(rezzer_pipeline::NO_FETCH_TEXT.to_string());
+    }
     let result = pipeline.run_path(&args.path, &req);
     if result.document.is_none() {
         return Err(result

@@ -333,6 +333,69 @@ async fn formats_lists_the_readers() {
     assert!(text(&result).contains("csv"));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn formats_lists_html_and_mhtml() {
+    let mut registry = registry();
+    registry.register(Box::new(rezzer_read_html::HtmlReader));
+    let client = connect_to(Pipeline::new(config(), registry)).await;
+    let result = call(&client, "formats", json!({})).await;
+    let formats = structured(&result)["formats"].as_array().unwrap().clone();
+    for format in ["html", "mhtml"] {
+        assert!(
+            formats
+                .iter()
+                .any(|f| f["format"] == format && f["reader"] == "html"),
+            "{format}: {formats:?}"
+        );
+    }
+}
+
+/// A local listener that no one should call: a request to it would be accepted.
+fn quiet_listener() -> (std::net::TcpListener, u16) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, port)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn web_address_path_is_refused_without_a_request() {
+    let (listener, port) = quiet_listener();
+    let client = connect(config()).await;
+    for scheme in ["http", "https", "HTTPS", "Http"] {
+        let path = format!("{scheme}://127.0.0.1:{port}/page.html");
+        let result = call(&client, "rez", json!({ "path": path })).await;
+        assert_eq!(result.is_error, Some(true), "{path}");
+        let s = structured(&result);
+        assert_eq!(s["status"], "failed", "{s}");
+        assert_eq!(s["message"], rezzer_pipeline::NO_FETCH_TEXT, "{s}");
+        assert_eq!(text(&result), rezzer_pipeline::NO_FETCH_TEXT);
+        assert_eq!(s["pages"], 0);
+    }
+    // Nothing connected to the listener.
+    let err = listener.accept().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    // A path that only looks like an address further in is a path.
+    let result = call(&client, "rez", json!({ "path": "/no/such/http://x" })).await;
+    let message = structured(&result)["message"].as_str().unwrap().to_string();
+    assert!(message.contains("not found"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_description_points_to_the_content_section() {
+    let client = connect(config()).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let rez = tools.iter().find(|t| t.name == "rez").unwrap();
+    let description = rez.description.as_deref().unwrap();
+    assert!(
+        description.contains(
+            "HTML pages come with their forms, entities and page chrome after the main content; \
+             ask for sections: [\"content\"] for the article only."
+        ),
+        "{description}"
+    );
+}
+
 /// Markdown long enough for several pages.
 fn long_markdown() -> String {
     let mut markdown = String::from("# Long\n\n");

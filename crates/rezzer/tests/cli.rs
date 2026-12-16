@@ -109,6 +109,26 @@ fn missing_path_exits_1() {
 }
 
 #[test]
+fn web_address_path_is_refused_without_a_request() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let env = Env::new();
+    for scheme in ["http", "https", "HTTP", "hTTps"] {
+        let address = format!("{scheme}://127.0.0.1:{port}/page.html");
+        env.cmd()
+            .args(["read", &address])
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(format!("rezzer: {}\n", rezzer_pipeline::NO_FETCH_TEXT));
+    }
+    let err = listener.accept().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(env.cache_entries(), 0);
+}
+
+#[test]
 fn broken_csv_exits_2() {
     let env = Env::new();
     let csv = env.file("broken.csv", broken_csv().as_bytes());

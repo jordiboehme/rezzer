@@ -3132,6 +3132,7 @@ dependencies = [
  "rezzer-model",
  "rezzer-pipeline",
  "rezzer-read-csv",
+ "rezzer-read-html",
  "rezzer-read-markdown",
  "rezzer-read-sheet",
  "rezzer-read-text",

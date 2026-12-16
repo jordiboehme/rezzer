@@ -56,6 +56,19 @@ pub const GENERATED_AT_ENV: &str = "REZZER_GENERATED_AT";
 
 /// Text of the body paragraph for a format Rezzer detects but has no reader for.
 pub const NO_READER_TEXT: &str = "Rezzer can't read this format yet.";
+/// The answer to a path that is a web address: Rezzer never fetches one (no network request
+/// is made), and says how to give the page instead.
+pub const NO_FETCH_TEXT: &str = "Rezzer does not fetch web addresses. Save the page as HTML or MHTML and give the file, or pass its bytes as a data: URI";
+
+/// True when a path as given starts with `http://` or `https://` (any case): a web address,
+/// answered with [`NO_FETCH_TEXT`] before anything is opened. Bytes, so a path that is no
+/// UTF-8 is simply no web address.
+pub fn is_web_address(path: &[u8]) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        path.get(..scheme.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(scheme.as_bytes()))
+    })
+}
 /// Text of the body paragraph for a format Rezzer does not know.
 pub const UNKNOWN_TEXT: &str = "Rezzer doesn't know this format.";
 /// Text of the body paragraph for an empty file.

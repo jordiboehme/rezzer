@@ -417,6 +417,10 @@ pub fn rez(pipeline: &Pipeline, args: Map<String, Value>, cancel: CancelToken) -
         ..Request::default()
     };
     let result = if let Some(path) = &params.path {
+        // Never a request: the page is given as a file or as bytes.
+        if rezzer_pipeline::is_web_address(path.trim_start().as_bytes()) {
+            return rez_failed(rezzer_pipeline::NO_FETCH_TEXT.to_string());
+        }
         pipeline.run_path(Path::new(path), &request)
     } else if let Some(file) = params.file.take() {
         let max = pipeline.config().limits.inline_bytes();

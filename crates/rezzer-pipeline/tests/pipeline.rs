@@ -3181,3 +3181,24 @@ fn geometry_request_skips_cache() {
     assert!(paragraphs(&later.document.unwrap()).is_empty());
     assert_eq!(cache_files(dir.path()).len(), 1);
 }
+
+#[test]
+fn only_http_and_https_paths_are_web_addresses() {
+    for yes in ["http://e.org", "https://e.org/a", "HTTP://E", "hTtPs://x"] {
+        assert!(rezzer_pipeline::is_web_address(yes.as_bytes()), "{yes}");
+    }
+    for no in [
+        "file:///etc/passwd",
+        "ftp://e.org",
+        "httpx://e.org",
+        "http:/e.org",
+        "http",
+        "./http://e.org",
+        "page.html",
+        "",
+    ] {
+        assert!(!rezzer_pipeline::is_web_address(no.as_bytes()), "{no}");
+    }
+    // A path that is no UTF-8 is no web address and does not panic.
+    assert!(!rezzer_pipeline::is_web_address(b"\xff\xfehttp://"));
+}
