@@ -882,14 +882,27 @@ impl Tree {
 pub(crate) struct TextGuard {
     /// Skipped elements whose content the depth cap lifted out of them.
     blocked: BTreeSet<NodeId>,
-    /// Also skip the content of `select` elements: their options are form values (the
-    /// selected one may be a secret, spec 10.4), read only by the form reader.
+    /// Also skip what holds form values (see [`holds_values`]), read only by the form reader.
     values: bool,
 }
 
+/// True for an element whose content is a form value, never name text: `select`, `option`,
+/// `optgroup`, `datalist`, `textarea` (an option or a text can be a secret, spec 10.4), and
+/// a secret control's whole content (a `button` or `output` whose `autocomplete` names a
+/// secret).
+pub(crate) fn holds_values(tree: &Tree, id: NodeId) -> bool {
+    tree.element(id).is_some_and(|e| {
+        e.ns == Ns::Html
+            && (matches!(
+                e.local.as_str(),
+                "select" | "option" | "optgroup" | "datalist" | "textarea"
+            ) || crate::forms::is_secret_control(tree, id))
+    })
+}
+
 impl TextGuard {
-    /// A guard that also skips the options of `select` elements: for names (labels and
-    /// `aria-labelledby` targets), which must never carry a form value.
+    /// A guard for names (labels, `aria-labelledby` targets, legends), which must never carry
+    /// a form value: it also skips what [`holds_values`].
     pub(crate) fn for_names() -> TextGuard {
         TextGuard {
             blocked: BTreeSet::new(),
@@ -897,16 +910,25 @@ impl TextGuard {
         }
     }
 
+    /// For names: true when `id` stands inside what [`holds_values`] (an `option` of a
+    /// `select`, a part of a secret `button`), in the page (the depth cap's lifts followed), or
+    /// is one: a name read from it would be a form value. At most the depth of the tree.
+    pub(crate) fn inside_values(tree: &Tree, id: NodeId) -> bool {
+        let mut at = Some(id);
+        while let Some(n) = at {
+            work::add(1);
+            if holds_values(tree, n) {
+                return true;
+            }
+            at = tree.lifted_from(n).or_else(|| tree.parent(n));
+        }
+        false
+    }
+
     /// True when the reader skips `n` (and, for an element, its children).
     pub(crate) fn skip(&mut self, tree: &Tree, n: NodeId) -> bool {
         let values = self.values;
-        let hides = |p: NodeId| {
-            tree.hides_text(p)
-                || (values
-                    && tree
-                        .element(p)
-                        .is_some_and(|e| e.ns == Ns::Html && e.local == "select"))
-        };
+        let hides = |p: NodeId| tree.hides_text(p) || (values && holds_values(tree, p));
         let inside = tree
             .lifted_from(n)
             .is_some_and(|p| self.blocked.contains(&p) || hides(p));

@@ -1050,3 +1050,63 @@ fn a_rule_left_open_at_a_style_end_does_not_reach_the_next() {
         assert_eq!(texts(&body.blocks), shown, "{styles}");
     }
 }
+
+#[test]
+fn a_label_cut_by_the_depth_cap_is_a_named_loss() {
+    let caps = Caps {
+        max_depth: 6,
+        ..Caps::default()
+    };
+    let page = "<form><div><div><fieldset><legend>Group</legend><div><label>Name \
+                <input name=a></label></div></fieldset></div></div></form>";
+    let body = run(&input(page.as_bytes(), &caps));
+    let l = find(
+        &body,
+        LossReason::Limit,
+        "1 form control sits below the depth cap of 6",
+    )
+    .unwrap_or_else(|| panic!("{:?}", body.losses));
+    assert!(l.what.contains("its label or fieldset legend"), "{l:?}");
+    // The default cap reads the label: no such loss.
+    assert!(find(&read(page), LossReason::Limit, "depth cap").is_none());
+}
+
+/// A page of `k` selects with `n` options each, read with a counted clock.
+fn timed_forms(k: usize, max_steps: u64) -> (Body, u64) {
+    let options = "<option>o</option>".repeat(200);
+    let page = format!(
+        "<form>{}</form><p>after</p>",
+        format!("<select name=s>{options}</select>").repeat(k)
+    );
+    let caps = Caps::default();
+    let clock = Clock::steps(Duration::from_millis(1));
+    let limits = Limits {
+        max_time: Duration::from_millis(max_steps),
+        ..Limits::default()
+    };
+    let budget = Budget::with_clock(limits, CancelToken::default(), clock.clone());
+    let body = read_body(
+        &input(page.as_bytes(), &caps),
+        &mut BodyState::default(),
+        &budget,
+    );
+    (body, clock.reads())
+}
+
+#[test]
+fn the_form_reader_reads_the_clock_per_option() {
+    // Each select of 200 options adds its 200 options and its control (found, built) to the
+    // readings of its nodes in the parse, the hidden check and the walk.
+    let (_, one) = timed_forms(1, u64::MAX);
+    let (_, two) = timed_forms(2, u64::MAX);
+    let (_, three) = timed_forms(3, u64::MAX);
+    assert_eq!(three - two, two - one);
+    // A budget that ends inside the form work stops it with the time loss.
+    let (whole, reads) = timed_forms(20, u64::MAX);
+    assert!(!whole.cut);
+    let (body, _) = timed_forms(20, reads - 1000);
+    assert!(body.cut);
+    let l = find(&body, LossReason::Limit, "while reading the form controls")
+        .unwrap_or_else(|| panic!("{:?}", body.losses));
+    assert_eq!(l.severity, Severity::Warning);
+}

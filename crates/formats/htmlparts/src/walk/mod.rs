@@ -1191,8 +1191,12 @@ pub fn walk(
                 }
                 let mut skip_children = false;
                 if matches!(local, "input" | "button" | "output") {
-                    // A control's place; a button's or output's own text follows it.
+                    // A control's place; a button's or output's own text follows it, unless
+                    // the control is a secret: its text is its value, never shown.
                     w.control(id);
+                    if local != "input" && crate::forms::is_secret_control(tree, id) {
+                        skip_children = true;
+                    }
                 }
                 if local == "img" || (local == "input" && image_input(tree, id)) {
                     // A formula's fallback picture is not a picture of its own.

@@ -2495,7 +2495,9 @@ fn hostile_html_pages_end_within_their_caps() {
     assert!(!r.json.contains(&"y".repeat(65)));
 
     // A `select` with 100,001 options: the options cap keeps the first 10,000, the page is
-    // read to its end, and a loss names the cut.
+    // read to its end, and a loss names the cut. The form reader reads the clock once per
+    // option it counts (100,001), once for the form and twice for the control (found, built):
+    // 100,004 of the readings, so the time limit can stop it.
     let options = "<option>o</option>".repeat(100_001);
     let r = hostile_read(
         "many_options",
@@ -2505,7 +2507,7 @@ fn hostile_html_pages_end_within_their_caps() {
             &format!("<form><select name=s>{options}</select></form>"),
         ),
         None,
-        100_051,
+        200_055,
     );
     assert!(r.text.contains("After the hostile part."), "{}", r.text);
     // Options not read are content lost: the read is partial and the loss names the cap.

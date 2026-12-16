@@ -159,3 +159,53 @@ fn form_controls_are_named_by_a_loss_until_they_are_fields() {
         "{losses:?}"
     );
 }
+
+#[test]
+fn a_secret_never_reaches_a_name() {
+    // A link, a landmark and labels named by an option, an optgroup, a datalist, a secret
+    // textarea or a hidden input.
+    for (body, secret) in [
+        (
+            "<p>Pay <a href=/x aria-labelledby=o></a></p><select name=cc autocomplete=cc-number>\
+             <option id=o selected>4111LINKLEAK</option></select>",
+            "4111LINKLEAK",
+        ),
+        (
+            "<nav aria-labelledby=o><ul><li><a href=/a>A</a></li></ul></nav>\
+             <select name=cc autocomplete=cc-number><option id=o selected>4111NAVLEAK</option>\
+             </select>",
+            "4111NAVLEAK",
+        ),
+        (
+            "<p><a href=/x aria-labelledby=g></a></p><select name=cc autocomplete=cc-exp>\
+             <optgroup id=g label=L><option selected>EXPGRPLEAK</option></optgroup></select>",
+            "EXPGRPLEAK",
+        ),
+        (
+            "<label>Card <input name=c autocomplete=cc-number list=d><datalist id=d>\
+             <option>4111DLMD</option></datalist></label>",
+            "4111DLMD",
+        ),
+        (
+            "<input name=c autocomplete=cc-number list=d><datalist id=d><option>4111DL2MD\
+             </option></datalist><p><a href=/x aria-labelledby=d></a></p>",
+            "4111DL2MD",
+        ),
+        (
+            "<textarea id=t autocomplete=one-time-code>OTCLEAKTEXT</textarea>\
+             <p><a href=/x aria-labelledby=t></a></p>",
+            "OTCLEAKTEXT",
+        ),
+        (
+            "<input type=hidden id=h name=h value=HIDDENLEAKVAL>\
+             <p><a href=/x aria-labelledby=h></a></p>",
+            "HIDDENLEAKVAL",
+        ),
+        (
+            "<p>Pay <button autocomplete=cc-number>BUTTONLEAK</button></p>",
+            "BUTTONLEAK",
+        ),
+    ] {
+        assert_nowhere(body, secret);
+    }
+}

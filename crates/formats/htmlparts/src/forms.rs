@@ -61,9 +61,13 @@ pub struct Forms {
     /// The caps reached: `"forms"` (value: the forms on the page; the controls of a form over
     /// the cap are not read), `"fields"` (value: the controls that could be read), `"options"`
     /// (value: the options the controls would hold), `"value_chars"` (a value, name, group or
-    /// rule cut; value: its length in characters) and `"link_bytes"` (an address left out;
-    /// value: its stored length).
+    /// rule cut; value: its length in characters), `"link_bytes"` (an address left out;
+    /// value: its stored length) and `"depth_names"` (controls below the depth cap whose
+    /// holding label or legend lost its text to the cap; value: their count, max: the depth
+    /// cap).
     pub cut: Vec<CapHit>,
+    /// The clock stopped the reading: the forms and controls are those read before.
+    pub stopped: bool,
 }
 
 /// A `form` element (spec 10.2). Nothing is ever submitted.
@@ -140,6 +144,8 @@ struct Ctx {
     form: Option<NodeId>,
     label: Option<NodeId>,
     group: Option<Rc<str>>,
+    /// A fieldset above lost its legend's text to the depth cap.
+    names_cut: bool,
 }
 
 /// Elements a `label` can name (HTML "labelable elements"; `meter` and `progress` are not
@@ -218,9 +224,13 @@ fn secret_tokens(value: &str) -> bool {
 }
 
 /// The reader's state while it reads one page.
-struct Reader<'t, 'c> {
+struct Reader<'t, 'c, 'k> {
     tree: &'t Tree,
     caps: &'c Caps,
+    /// Asked before each node and each option; false stops the reading.
+    tick: &'k mut dyn FnMut() -> bool,
+    /// The clock stopped the reading.
+    stopped: bool,
     names: Names<'t>,
     cut: Vec<CapHit>,
     /// Options stored so far, on the whole page.
@@ -229,7 +239,16 @@ struct Reader<'t, 'c> {
     options_seen: u64,
 }
 
-impl Reader<'_, '_> {
+impl Reader<'_, '_, '_> {
+    /// Asks the clock before one step of form work (an option, a form, a control); false
+    /// once it said stop.
+    fn go(&mut self) -> bool {
+        if !self.stopped && !(self.tick)() {
+            self.stopped = true;
+        }
+        !self.stopped
+    }
+
     /// A text value cut at [`Caps::max_value_chars`], recorded when cut.
     fn cut_text(&mut self, value: String) -> String {
         match value.char_indices().nth(self.caps.max_value_chars) {
@@ -356,6 +375,9 @@ impl Reader<'_, '_> {
             .collect();
         while let Some((n, group, off)) = stack.pop() {
             work::add(1);
+            if !self.go() {
+                break;
+            }
             let Some(e) = tree.element(n) else {
                 continue;
             };
@@ -434,6 +456,9 @@ impl Reader<'_, '_> {
         let mut stack: Vec<NodeId> = tree.children(id).iter().rev().copied().collect();
         while let Some(n) = stack.pop() {
             work::add(1);
+            if !self.go() {
+                break;
+            }
             let Some(e) = tree.element(n) else {
                 continue;
             };
@@ -456,7 +481,7 @@ impl Reader<'_, '_> {
 
 /// Reads the forms and controls of `tree` (see the module documentation), and the map from
 /// each control's node to its [`ControlRef`] that the walk places them by.
-pub fn forms(tree: &Tree, caps: &Caps) -> (Forms, ControlMap) {
+pub fn forms(tree: &Tree, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> (Forms, ControlMap) {
     let mut found: Vec<Found> = Vec::new();
     // Every `form` element in document order, and its index among the listed ones.
     let mut form_nodes: Vec<NodeId> = Vec::new();
@@ -467,6 +492,8 @@ pub fn forms(tree: &Tree, caps: &Caps) -> (Forms, ControlMap) {
     let mut r = Reader {
         tree,
         caps,
+        tick,
+        stopped: false,
         names: Names::new(tree),
         cut: Vec::new(),
         options: 0,
@@ -479,14 +506,37 @@ pub fn forms(tree: &Tree, caps: &Caps) -> (Forms, ControlMap) {
         .rev()
         .map(|&c| (c, Ctx::default()))
         .collect();
+    // Below the depth cap the tree is flat: a node the cap lifted takes its context from its
+    // parent in the page, kept here for each such parent.
+    let mut page_ctx: BTreeMap<NodeId, Ctx> = BTreeMap::new();
+    // The search for controls reads no clock: like the walk after a late stop, its work is one
+    // step per node the parse built and paid for. The clock is read for the form work itself.
+    let mut names_cut = 0u64;
     while let Some((id, ctx)) = stack.pop() {
         work::add(1);
+        let page_parent = tree.lifted_from(id);
+        let ctx = match page_parent.and_then(|p| page_ctx.get(&p)) {
+            Some(c) => c.clone(),
+            None => ctx,
+        };
         let Some(e) = tree.element(id) else {
             continue;
         };
         let mut inner = ctx.clone();
         if e.ns == Ns::Html {
             let local = e.local.as_str();
+            // A legend the depth cap lifted out of its fieldset: its text was lifted next to
+            // it, not read as the group (named below).
+            if local == "legend"
+                && let Some(p) = page_parent
+                && tree.lifted_parents.contains(&id)
+                && let Some(saved) = page_ctx.get_mut(&p)
+                && tree
+                    .element(p)
+                    .is_some_and(|f| f.ns == Ns::Html && f.local == "fieldset")
+            {
+                saved.names_cut = true;
+            }
             match local {
                 "form" => {
                     form_nodes.push(id);
@@ -505,6 +555,11 @@ pub fn forms(tree: &Tree, caps: &Caps) -> (Forms, ControlMap) {
                         tree.element(c)
                             .is_some_and(|l| l.ns == Ns::Html && l.local == "legend")
                     });
+                    // A legend whose content the depth cap lifted out of it: the group's text
+                    // is cut, said in a named loss.
+                    if legend.is_some_and(|l| tree.lifted_parents.contains(&l)) {
+                        inner.names_cut = true;
+                    }
                     if let Some(text) = legend.and_then(|l| r.names.text(l)) {
                         let joined = match &ctx.group {
                             Some(g) => format!("{g} > {text}"),
@@ -519,6 +574,11 @@ pub fn forms(tree: &Tree, caps: &Caps) -> (Forms, ControlMap) {
                 let holder_label = ctx
                     .label
                     .filter(|l| labelable(tree, id, local) && taken.insert(*l));
+                // Below the depth cap a holding label or a legend can have lost its text: it
+                // was lifted next to them. Never guessed; counted for a named loss.
+                if ctx.names_cut || holder_label.is_some_and(|l| tree.lifted_parents.contains(&l)) {
+                    names_cut += 1;
+                }
                 found.push(Found {
                     node: id,
                     holder_form: ctx.form,
@@ -530,6 +590,9 @@ pub fn forms(tree: &Tree, caps: &Caps) -> (Forms, ControlMap) {
                     continue;
                 }
             }
+        }
+        if tree.lifted_parents.contains(&id) {
+            page_ctx.insert(id, inner.clone());
         }
         let kids = tree.children(id).iter().rev().map(|&c| (c, inner.clone()));
         stack.extend(kids);
@@ -544,11 +607,23 @@ pub fn forms(tree: &Tree, caps: &Caps) -> (Forms, ControlMap) {
         }
     }
 
+    if names_cut > 0 {
+        record(
+            &mut r.cut,
+            "depth_names",
+            names_cut,
+            u64::from(caps.max_depth),
+        );
+    }
+
     // The listed forms, within the cap.
     let mut out = Forms::default();
     let mut form_index: BTreeMap<NodeId, Option<u32>> = BTreeMap::new();
     for &f in &form_nodes {
         work::add(1);
+        if !r.go() {
+            break;
+        }
         if out.forms.len() >= caps.max_forms {
             record(
                 &mut r.cut,
@@ -591,6 +666,9 @@ pub fn forms(tree: &Tree, caps: &Caps) -> (Forms, ControlMap) {
     let mut kept: Vec<(Found, Option<u32>)> = Vec::new();
     for f in found {
         work::add(1);
+        if !r.go() {
+            break;
+        }
         let owner = match tree.attr(f.node, "form") {
             Some(v) => {
                 let ids = r.names.ids();
@@ -612,20 +690,41 @@ pub fn forms(tree: &Tree, caps: &Caps) -> (Forms, ControlMap) {
     if seen > caps.max_fields {
         record(&mut r.cut, "fields", seen as u64, caps.max_fields as u64);
     }
+    // The datalists a secret field names: their options may be secrets (saved card numbers),
+    // withheld for every field that names them.
+    let mut secret_lists: BTreeSet<NodeId> = BTreeSet::new();
+    for (f, _) in &kept {
+        work::add(1);
+        if is_secret_control(tree, f.node)
+            && let Some(list) = tree.attr(f.node, "list")
+            && let Some(d) = r.names.ids().get(tree.tree_root(f.node), list)
+        {
+            secret_lists.insert(d);
+        }
+    }
     let mut map = BTreeMap::new();
     for (f, form) in kept.into_iter().take(caps.max_fields) {
-        let c = control(&mut r, &label_for, f, form);
+        // A control is built whole or not at all: one built after a stop could miss options.
+        if !r.go() {
+            break;
+        }
+        let c = control(&mut r, &label_for, &secret_lists, f, form);
+        if r.stopped {
+            break;
+        }
         map.insert(c.node, ControlRef(out.controls.len() as u32));
         out.controls.push(c);
     }
     out.cut = r.cut;
+    out.stopped = r.stopped;
     (out, ControlMap(map))
 }
 
 /// The facts of one control.
 fn control(
-    r: &mut Reader<'_, '_>,
+    r: &mut Reader<'_, '_, '_>,
     label_for: &BTreeMap<(Option<NodeId>, String), NodeId>,
+    secret_lists: &BTreeSet<NodeId>,
     f: Found,
     form: Option<u32>,
 ) -> HControl {
@@ -635,8 +734,7 @@ fn control(
     let attr = |n: &str| tree.attr(id, n);
     let ty = (local == "input").then(|| input_type(tree, id));
     let autocomplete = attr("autocomplete").and_then(folded);
-    let value_secret = matches!(ty, Some("password" | "hidden"))
-        || autocomplete.as_deref().is_some_and(secret_tokens);
+    let value_secret = is_secret_control(tree, id);
 
     let mut c = HControl {
         node: id,
@@ -711,7 +809,7 @@ fn control(
                 });
                 // The options offered for a secret field may be secrets (saved card
                 // numbers): not read.
-                if let Some(d) = target.filter(|_| !value_secret) {
+                if let Some(d) = target.filter(|d| !value_secret && !secret_lists.contains(d)) {
                     c.options = r.datalist(d);
                 }
             }
@@ -849,5 +947,26 @@ fn control(
         let rule = r.cut_text(format!("for {v}"));
         c.constraints.push(rule);
     }
+    // One rule for every kind: a secret control keeps no value and no options (an option can
+    // be the value), whatever the branches above read.
+    if c.value_secret {
+        c.value = None;
+        c.options.clear();
+    }
     c
+}
+
+/// True for a form control whose value is a secret (spec 10.4, Global Constraints): a
+/// `password` or `hidden` input, or a control whose `autocomplete` tokens name a secret. Its
+/// value and its content are never copied: not as a field value, not as name text, not as
+/// text of the page.
+pub(crate) fn is_secret_control(tree: &Tree, id: NodeId) -> bool {
+    let Some(e) = tree.element(id) else {
+        return false;
+    };
+    if e.ns != Ns::Html || !is_control(&e.local) {
+        return false;
+    }
+    (e.local == "input" && matches!(input_type(tree, id), "password" | "hidden"))
+        || tree.attr(id, "autocomplete").is_some_and(secret_tokens)
 }

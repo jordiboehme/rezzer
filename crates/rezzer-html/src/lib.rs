@@ -362,8 +362,20 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         || budget.check_time().is_err();
 
     // Form controls are read before the walk (R11): the walk places them by this map.
-    let (forms, controls) = htmlparts::forms(tree, caps);
+    let (forms, controls) =
+        htmlparts::forms(tree, caps, if late { &mut cancel_only } else { &mut tick });
+    if forms.stopped {
+        if budget.is_cancelled() {
+            l.note_stop("cancelled");
+        } else if let Some(s) = stop.get() {
+            l.note_stop(s);
+        }
+        l.stopped("reading the form controls");
+    }
     losses::forms(&forms, &mut l);
+    // Time ran out while the forms were read: the walk runs as after a late stop, over the
+    // tree already built, stopped only by a cancel.
+    let late = late || forms.stopped;
     // Regions are read only when the chrome moves: with it off the page reads as it did.
     let regions = input.chrome == Chrome::Move;
     let walked = htmlparts::walk(

@@ -342,7 +342,10 @@ fn target_text(tree: &Tree, id: NodeId, flat: &mut crate::walk::Flat) -> (String
     let mut f = Fold::new();
     let mut budget = LABEL_READ;
     // Scripts, styles and raw text are never label text.
-    // The options of a `select` are form values, never name text.
+    // Form values are never name text: not what holds them, not a target inside one.
+    if crate::tree::TextGuard::inside_values(tree, id) {
+        return (String::new(), false);
+    }
     let mut guard = crate::tree::TextGuard::for_names();
     // The children as a browser renders them: a host's shadow tree with its slots filled.
     flat.prime(tree, id);

@@ -583,6 +583,18 @@ pub(crate) fn forms(f: &htmlparts::Forms, l: &mut Losses) {
                 hit.max
             ),
             "link_bytes" => format!("form addresses longer than {} bytes were left out", hit.max),
+            "depth_names" => format!(
+                "{} below the depth cap of {}: {} form is known, but the text of {} label or \
+                 fieldset legend was moved out of it by the cap and is not read as a name",
+                if hit.value == 1 {
+                    "1 form control sits".to_owned()
+                } else {
+                    format!("{} form controls sit", hit.value)
+                },
+                hit.max,
+                if hit.value == 1 { "its" } else { "their" },
+                if hit.value == 1 { "its" } else { "their" },
+            ),
             other => format!("a form cap was reached ({other})"),
         };
         // Controls and options not read are content lost; a cut value or a left-out address

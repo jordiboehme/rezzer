@@ -17,11 +17,11 @@ fn tree(html: &str) -> Tree {
 }
 
 fn read(html: &str) -> Forms {
-    forms(&tree(html), &Caps::default()).0
+    forms(&tree(html), &Caps::default(), &mut || true).0
 }
 
 fn read_caps(html: &str, caps: &Caps) -> Forms {
-    forms(&tree(html), caps).0
+    forms(&tree(html), caps, &mut || true).0
 }
 
 /// The one control of a page.
@@ -397,7 +397,7 @@ fn labelledby_work_is_linear_in_the_references() {
         );
         let t = tree(&page);
         let before = htmlparts::work_steps();
-        let _ = forms(&t, &Caps::default());
+        let _ = forms(&t, &Caps::default(), &mut || true);
         htmlparts::work_steps().zip(before).map(|(a, b)| a - b)
     };
     if let (Some(a), Some(b)) = (steps(100), steps(200)) {
@@ -434,7 +434,7 @@ fn hidden_input_between_two_text_inputs_keeps_refs_right() {
     let t = tree(
         "<form><p>A <input name=a> B <input type=hidden name=h value=x> C <input name=c></p></form>",
     );
-    let (f, map) = forms(&t, &Caps::default());
+    let (f, map) = forms(&t, &Caps::default(), &mut || true);
     assert_eq!(f.controls.len(), 3);
     let h = hidden(&t, &[], &|_| false);
     let w = walk(
@@ -472,7 +472,7 @@ fn the_walk_places_controls_and_reads_no_values() {
         "<p>Show <select name=n><option>10<option>25</select> entries</p>\
          <p><textarea name=t>secret text</textarea></p><p><button name=b>Go</button></p>",
     );
-    let (_, map) = forms(&t, &Caps::default());
+    let (_, map) = forms(&t, &Caps::default(), &mut || true);
     let h = hidden(&t, &[], &|_| false);
     let w = walk(
         &t,
@@ -549,6 +549,7 @@ fn forms_fields_and_options_caps_both_ways() {
             max_fields: 2,
             ..Caps::default()
         },
+        &mut || true,
     );
     assert_eq!(f.controls.len(), 2);
     assert_eq!(map.0.len(), 2);
@@ -763,7 +764,7 @@ fn a_secret_inside_a_label_or_a_labelledby_target_is_not_copied() {
 fn a_controls_place_writes_no_white_space_of_its_own() {
     // Two buttons with spaces inside and between: one space between their texts, as shown.
     let t = tree("<p><button> Yes </button> <button> No </button></p><p><input name=a> after</p>");
-    let (_, map) = forms(&t, &Caps::default());
+    let (_, map) = forms(&t, &Caps::default(), &mut || true);
     let h = hidden(&t, &[], &|_| false);
     let w = walk(
         &t,
@@ -824,4 +825,222 @@ fn the_selected_options_are_kept_only_up_to_the_value_cut() {
         f.controls[0].value.as_deref().map(|v| v.len()),
         Some(50 * 6 - 2)
     );
+}
+
+/// No field of any control holds `secret`.
+fn assert_no_name_leak(page: &str, secret: &str) {
+    let f = read(page);
+    let all = format!("{f:?}");
+    assert!(!all.contains(secret), "{page}: {all}");
+}
+
+#[test]
+fn names_never_read_option_optgroup_or_datalist_text() {
+    // An `aria-labelledby` to an option or an optgroup of a secret select, a label holding a
+    // secret field's datalist, an `aria-labelledby` to that datalist.
+    assert_no_name_leak(
+        "<form><select name=cc autocomplete=cc-number><option id=o selected>4111OPT</option>\
+         </select><input name=x aria-labelledby=o></form>",
+        "4111OPT",
+    );
+    assert_no_name_leak(
+        "<select name=cc autocomplete=cc-exp><optgroup id=g label=L><option selected>EXPGRP\
+         </option></optgroup></select><input name=x aria-labelledby=g>",
+        "EXPGRP",
+    );
+    assert_no_name_leak(
+        "<label>Card <input name=c autocomplete=cc-number list=d><datalist id=d><option>4111DL\
+         </option></datalist></label>",
+        "4111DL",
+    );
+    assert_no_name_leak(
+        "<input name=c autocomplete=cc-number list=d><datalist id=d><option>4111DL2</option>\
+         </datalist><input name=y aria-labelledby=d>",
+        "4111DL2",
+    );
+    // An `aria-labelledby` to a secret textarea and to a hidden input.
+    assert_no_name_leak(
+        "<textarea id=t autocomplete=one-time-code>OTC_TEXT</textarea>\
+         <input name=y aria-labelledby=t>",
+        "OTC_TEXT",
+    );
+    assert_no_name_leak(
+        "<input type=hidden id=h name=h value=HIDDEN_VAL><input name=y aria-labelledby=h>",
+        "HIDDEN_VAL",
+    );
+    // An option of a plain select is no name text either (a value, spec 10.3).
+    let f =
+        read("<select name=s><option id=o>Plain</option></select><input name=y aria-labelledby=o>");
+    assert_eq!(f.controls[1].label, None);
+}
+
+#[test]
+fn a_secret_controls_subtree_is_never_name_text() {
+    // A secret button or output: its text is its value, withheld, and no name reads it.
+    assert_no_name_leak(
+        "<button id=b autocomplete=cc-number>BTN_SECRET</button><input name=y aria-labelledby=b>\
+         <label>L <output autocomplete=cc-csc>OUT_SECRET</output><input name=z></label>",
+        "_SECRET",
+    );
+}
+
+#[test]
+fn value_secret_means_no_value_for_every_kind() {
+    let kinds = [
+        "<input name=a autocomplete=cc-number value=V_SECRET>",
+        "<input type=checkbox name=a checked autocomplete=cc-number value=V_SECRET>",
+        "<input type=radio name=a checked autocomplete=cc-number value=V_SECRET>",
+        "<input type=submit autocomplete=one-time-code value=V_SECRET>",
+        "<input type=reset autocomplete=one-time-code value=V_SECRET>",
+        "<input type=button autocomplete=one-time-code value=V_SECRET>",
+        "<input type=image autocomplete=one-time-code alt=V_SECRET src=i.png>",
+        "<input type=file autocomplete=cc-number value=V_SECRET>",
+        "<input type=range autocomplete=cc-exp-month value=7 min=1 max=12>",
+        "<button autocomplete=cc-number>V_SECRET</button>",
+        "<button autocomplete=cc-number value=V_SECRET></button>",
+        "<output autocomplete=cc-csc>V_SECRET</output>",
+        "<select autocomplete=cc-exp><option selected>V_SECRET</select>",
+        "<textarea autocomplete=cc-csc>V_SECRET</textarea>",
+    ];
+    for page in kinds {
+        let f = read(page);
+        let c = &f.controls[0];
+        assert!(c.value_secret, "{page}");
+        assert_eq!(c.value, None, "{page}");
+        assert!(c.options.is_empty(), "{page}");
+        assert!(!format!("{f:?}").contains("V_SECRET"), "{page}: {f:?}");
+    }
+}
+
+#[test]
+fn a_secret_buttons_text_is_not_shown_in_the_walk() {
+    let t = tree("<p>Pay <button autocomplete=cc-number>BTN_SECRET</button> now</p>");
+    let (_, map) = forms(&t, &Caps::default(), &mut || true);
+    let h = hidden(&t, &[], &|_| false);
+    let w = walk(
+        &t,
+        &h,
+        &map,
+        &WalkOptions::default(),
+        &Caps::default(),
+        &mut || true,
+    );
+    let all = format!("{:?}", w.blocks);
+    assert!(!all.contains("BTN_SECRET"), "{all}");
+    assert!(all.contains("Pay"), "{all}");
+}
+
+#[test]
+fn a_datalist_shared_with_a_secret_field_is_withheld_everywhere() {
+    let f = read(
+        "<input name=c autocomplete=cc-number list=d><input name=p list=d>\
+         <datalist id=d><option value=4111SHARED></datalist>",
+    );
+    assert!(!format!("{f:?}").contains("4111SHARED"), "{f:?}");
+    // A datalist no secret field names is read.
+    let f = read("<input name=p list=d><datalist id=d><option value=Berlin></datalist>");
+    assert_eq!(f.controls[0].options, strings(&["Berlin"]));
+}
+
+#[test]
+fn below_the_depth_cap_a_control_keeps_its_form_label_and_group() {
+    // The cap flattens the tree: the control's tree parent is no longer its form, fieldset
+    // or label. Its page parent still is.
+    let caps = Caps {
+        max_depth: 6,
+        ..Caps::default()
+    };
+    let page = "<form name=f><div><div><fieldset><legend>Group</legend><div><div><label>Name \
+                <span><span><input name=a></span></span></label></div></div></fieldset></div>\
+                </div></form><input name=out>";
+    let t = parse_page(page, false, &caps, &mut || true).0.tree;
+    let f = forms(&t, &caps, &mut || true).0;
+    let a = &f.controls[0];
+    assert_eq!(a.name, s("a"));
+    // The form comes from the page parent: the control is not read as outside its form.
+    assert_eq!(a.form, Some(0), "{f:?}");
+    assert_eq!(f.controls[1].form, None);
+    // The legend's and the label's text were cut by the cap (lifted next to them, not in
+    // them): never guessed, said in a named loss.
+    assert_eq!(a.group, None, "{f:?}");
+    assert_eq!(a.label, None, "{f:?}");
+    let hit = f
+        .cut
+        .iter()
+        .find(|h| h.cap == "depth_names")
+        .expect("a named loss");
+    assert_eq!(hit.value, 1);
+    // A cap above the fieldset and the label reads them whole, with no loss.
+    let caps = Caps {
+        max_depth: 14,
+        ..Caps::default()
+    };
+    let t = parse_page(page, false, &caps, &mut || true).0.tree;
+    let f = forms(&t, &caps, &mut || true).0;
+    assert_eq!(f.controls[0].form, Some(0));
+    assert_eq!(f.controls[0].group, s("Group"));
+    assert_eq!(f.controls[0].label, s("Name"));
+    assert!(f.cut.iter().all(|h| h.cap != "depth_names"), "{:?}", f.cut);
+    // A form the cap lifted too: its controls are lifted next to it and still read as in it,
+    // the control after it is not.
+    let caps = Caps {
+        max_depth: 4,
+        ..Caps::default()
+    };
+    let deep = "<div><div><div><form name=deep><div><span><input name=in></span></div>\
+                </form><input name=after></div></div></div>";
+    let t = parse_page(deep, false, &caps, &mut || true).0.tree;
+    let f = forms(&t, &caps, &mut || true).0;
+    assert_eq!(f.forms.len(), 1);
+    assert_eq!(f.controls[0].name, s("in"));
+    assert_eq!(f.controls[0].form, Some(0), "{f:?}");
+    assert_eq!(f.controls[1].name, s("after"));
+    assert_eq!(f.controls[1].form, None, "{f:?}");
+    // The same page under the default caps reads the same.
+    let g = read(page);
+    assert_eq!(g.controls[0].form, Some(0));
+    assert_eq!(g.controls[0].group, s("Group"));
+    assert_eq!(g.controls[0].label, s("Name"));
+}
+
+#[test]
+fn forms_stop_when_the_clock_says_so() {
+    // The clock is read once per form, per control found, per control built and per option:
+    // it can stop the reading, and the controls read before the stop are whole and placed.
+    let page = format!(
+        "<form>{}<select name=s>{}</select></form><p>no form work</p>",
+        "<input name=a>".repeat(100),
+        "<option>o</option>".repeat(100)
+    );
+    let t = tree(&page);
+    let mut asked = 0u32;
+    let (f, _) = forms(&t, &Caps::default(), &mut || {
+        asked += 1;
+        true
+    });
+    assert!(!f.stopped);
+    assert_eq!(f.controls.len(), 101);
+    // 1 form, 101 controls found and built, 100 options.
+    assert_eq!(asked, 1 + 101 + 101 + 100);
+    for stop_at in [1u32, 150, asked] {
+        let mut n = 0u32;
+        let (f, map) = forms(&t, &Caps::default(), &mut || {
+            n += 1;
+            n < stop_at
+        });
+        assert!(f.stopped, "{stop_at}");
+        assert!(f.controls.len() < 101, "{stop_at}: {}", f.controls.len());
+        assert_eq!(map.0.len(), f.controls.len());
+    }
+    // A page with no controls reads no clock.
+    let mut asked = 0u32;
+    let _ = forms(
+        &tree("<p>text</p>".repeat(50).as_str()),
+        &Caps::default(),
+        &mut || {
+            asked += 1;
+            true
+        },
+    );
+    assert_eq!(asked, 0);
 }
