@@ -1,0 +1,20 @@
+[
+  { "pointer": "/source/format", "equals": "html" },
+  { "pointer": "/source/encoding", "equals": "UTF-8" },
+  { "pointer": "/facets/page/encoding_from", "equals": "meta" },
+  { "pointer": "/facets/page/parser", "equals": "html" },
+  { "pointer": "/properties/title", "equals": "피타고라스 정리 - 위키백과, 우리 모두의 백과사전" },
+  { "pointer": "/properties/title_from", "absent": true },
+  { "pointer": "/properties/language", "equals": "ko" },
+  { "pointer": "/facets/page/canonical", "equals": "https://ko.wikipedia.org/wiki/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC" },
+  { "pointer": "/facets/page/landmarks", "contains": "\"kind\":\"main\"" },
+  { "pointer": "/facets/page/entities/0/name", "equals": "피타고라스 정리" },
+  { "contains": "\n## 피타고라스 정리\n" },
+  { "contains": "\n### 증명\n" },
+  { "contains": "\n### 역사\n" },
+  { "contains": "의 길이의 제곱이 나머지 두" },
+  { "pointer": "/losses", "contains": "121 formulas give no TeX" },
+  { "pointer": "/facets/page/link_stats/broken", "equals": 5 },
+  { "pointer": "/facets/page/link_stats/broken_first", "contains": "CITEREFNeugebauer1969" },
+  { "contains": "\n## Outside the main content" }
+]

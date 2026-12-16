@@ -68,6 +68,8 @@ pub fn read_with_caps(
         declared_mime: mime,
         base: None,
         resolver: None,
+        // A page read alone has no parts to name.
+        container: "",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",

@@ -186,6 +186,56 @@ async fn rez_data_uri_file() {
     assert!(text(&result).contains("a.csv"), "{}", text(&result));
 }
 
+/// The losses of a `rez` call with `format: json`, as `what` texts.
+async fn json_losses(client: &RunningService<RoleClient, ()>, file: &str) -> Vec<String> {
+    let result = call(client, "rez", json!({ "file": file, "format": "json" })).await;
+    let doc: Value = serde_json::from_str(text(&result)).expect("the model");
+    doc["losses"]
+        .as_array()
+        .map(|l| {
+            l.iter()
+                .map(|x| x["what"].as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_type_that_is_dropped_is_named() {
+    let client = connect(config()).await;
+    // "Hello there.\n" in base64.
+    let data = "SGVsbG8gdGhlcmUuCg==";
+    let fine = json_losses(
+        &client,
+        &format!("data:text/plain;charset=utf-8;name=a.txt;base64,{data}"),
+    )
+    .await;
+    assert!(fine.is_empty(), "{fine:?}");
+    let label = "x".repeat(10_000);
+    let long = json_losses(
+        &client,
+        &format!("data:text/plain;charset={label};name=a.txt;base64,{data}"),
+    )
+    .await;
+    assert_eq!(
+        long,
+        [
+            "the declared type was not used: it is longer than 256 bytes; the format was found \
+          without it and no charset parameter was applied"
+        ],
+    );
+    let open = json_losses(
+        &client,
+        &format!("data:text/plain;x=\"a;name=a.txt;base64,{data}"),
+    )
+    .await;
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert!(
+        open[0].starts_with("the declared type was not used: a quoted parameter is not closed;"),
+        "{open:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rez_percent_encoded_data_uri() {
     let client = connect(config()).await;
@@ -336,6 +386,128 @@ async fn formats_lists_the_readers() {
         "{formats:?}"
     );
     assert!(text(&result).contains("csv"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn formats_lists_html_and_mhtml() {
+    let mut registry = registry();
+    registry.register(Box::new(rezzer_read_html::HtmlReader));
+    let client = connect_to(Pipeline::new(config(), registry)).await;
+    let result = call(&client, "formats", json!({})).await;
+    let formats = structured(&result)["formats"].as_array().unwrap().clone();
+    for format in ["html", "mhtml"] {
+        assert!(
+            formats
+                .iter()
+                .any(|f| f["format"] == format && f["reader"] == "html"),
+            "{format}: {formats:?}"
+        );
+    }
+}
+
+/// A local listener that no one should call: a request to it would be accepted.
+fn quiet_listener() -> (std::net::TcpListener, u16) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, port)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn web_address_path_is_refused_without_a_request() {
+    let (listener, port) = quiet_listener();
+    let client = connect(config()).await;
+    for scheme in ["http", "https", "HTTPS", "Http"] {
+        let path = format!("{scheme}://127.0.0.1:{port}/page.html");
+        let result = call(&client, "rez", json!({ "path": path })).await;
+        assert_eq!(result.is_error, Some(true), "{path}");
+        let s = structured(&result);
+        assert_eq!(s["status"], "failed", "{s}");
+        assert_eq!(s["message"], rezzer_pipeline::NO_FETCH_TEXT, "{s}");
+        assert_eq!(text(&result), rezzer_pipeline::NO_FETCH_TEXT);
+        assert_eq!(s["pages"], 0);
+    }
+    // Nothing connected to the listener.
+    let err = listener.accept().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    // A path that only looks like an address further in is a path.
+    let result = call(&client, "rez", json!({ "path": "/no/such/http://x" })).await;
+    let message = structured(&result)["message"].as_str().unwrap().to_string();
+    assert!(message.contains("not found"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn web_address_in_inspect_or_file_is_refused_without_a_request() {
+    let (listener, port) = quiet_listener();
+    let client = connect(config()).await;
+    for scheme in ["http", "https", "HTTPS"] {
+        let address = format!("{scheme}://127.0.0.1:{port}/page.html");
+        for (tool, args) in [
+            ("inspect", json!({ "path": address })),
+            ("inspect", json!({ "path": format!("  {address}") })),
+            ("rez", json!({ "file": address })),
+            ("rez", json!({ "file": format!(" {address}") })),
+        ] {
+            let result = call(&client, tool, args.clone()).await;
+            assert_eq!(result.is_error, Some(true), "{tool} {args}");
+            let s = structured(&result);
+            assert_eq!(s["status"], "failed", "{s}");
+            assert_eq!(s["message"], rezzer_pipeline::NO_FETCH_TEXT, "{s}");
+        }
+    }
+    let err = listener.accept().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    // Both ways: a data: URI and a path that is no address are still read.
+    let result = call(&client, "inspect", json!({ "path": "/no/such/http://x" })).await;
+    let message = structured(&result)["message"].as_str().unwrap().to_string();
+    assert!(message.contains("not found"), "{message}");
+}
+
+/// What the rez description says of HTML pages and the content section.
+const HTML_SECTIONS: &str = "HTML pages come with their page chrome after the main content, \
+    under Outside the main content, and with their forms and entities in later sections; \
+    sections: [\"content\"] leaves out those later sections and keeps the chrome.";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_description_points_to_the_content_section() {
+    let client = connect(config()).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let rez = tools.iter().find(|t| t.name == "rez").unwrap();
+    let description = rez.description.as_deref().unwrap();
+    assert!(description.contains(HTML_SECTIONS), "{description}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_content_section_of_a_page_is_what_the_description_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(
+        dir.path(),
+        "page.html",
+        "<!DOCTYPE html><title>T</title><body><nav><a href=/a>Home</a> \
+         <a href=/b>Blog</a></nav><main><h1>Article</h1><p>The text.</p>\
+         <form action=/s><label>Name <input name=n></label></form></main></body>",
+    );
+    let mut registry = registry();
+    registry.register(Box::new(rezzer_read_html::HtmlReader));
+    let client = connect_to(Pipeline::new(config(), registry)).await;
+    let whole = call(&client, "rez", json!({ "path": path })).await;
+    assert!(text(&whole).contains("## Logic"), "{}", text(&whole));
+    let only = call(
+        &client,
+        "rez",
+        json!({ "path": path, "sections": ["content"] }),
+    )
+    .await;
+    let md = text(&only);
+    // The article, then the chrome under its own heading; no form table.
+    let article = md.find("The text.").expect(md);
+    let chrome = md.find("Outside the main content").expect(md);
+    assert!(article < chrome, "{md}");
+    assert!(md[chrome..].contains("Home"), "{md}");
+    assert!(
+        !md.contains("## Logic") && !md.contains("| Field |"),
+        "{md}"
+    );
 }
 
 /// Markdown long enough for several pages.

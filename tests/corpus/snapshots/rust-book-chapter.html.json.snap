@@ -458,6 +458,7 @@ source: crates/rezzer/tests/corpus.rs
     ],
     "page": {
       "counts": {
+        "browser_links": 2,
         "comments": 39,
         "custom_elements": [
           [
@@ -676,7 +677,7 @@ source: crates/rezzer/tests/corpus.rs
     {
       "location": "style sheets",
       "severity": "info",
-      "what": "12 style sheets in the folder next to the page were not read; their hiding rules are not applied; their addresses are listed",
+      "what": "12 style sheets at addresses relative to the page were not read; their hiding rules are not applied; their addresses are listed",
       "why": "not_implemented"
     },
     {
@@ -688,13 +689,13 @@ source: crates/rezzer/tests/corpus.rs
     {
       "location": "body",
       "severity": "info",
-      "what": "1 frames are not loaded; their addresses are listed",
+      "what": "1 frame is not loaded; its address is listed",
       "why": "not_implemented"
     },
     {
       "location": "body",
       "severity": "info",
-      "what": "1 custom elements hold no content in the file (mdbook-sidebar-scrollbox); scripts would build it",
+      "what": "1 custom element holds no content in the file (mdbook-sidebar-scrollbox); scripts would build it",
       "why": "not_implemented"
     },
     {
@@ -708,32 +709,61 @@ source: crates/rezzer/tests/corpus.rs
   "overview": {
     "facts": [
       [
-        "Images",
-        "10 (8 distinct)"
+        "Main content",
+        "the main region (15,681 characters, 61 paragraphs)"
       ],
       [
-        "Form fields",
-        "10"
+        "Moved after it",
+        "2 runs of other content, 3 navigation regions (286 characters)"
+      ],
+      [
+        "Headings",
+        "13 (h2 1, h3 2, h4 9, h5 1)"
+      ],
+      [
+        "Tables",
+        "2 data tables"
+      ],
+      [
+        "Lists",
+        "1 unordered"
+      ],
+      [
+        "Code blocks",
+        "16 (rust 14, console 2)"
+      ],
+      [
+        "Encoding",
+        "UTF-8 (meta)"
+      ],
+      [
+        "Parser",
+        "html, doctype html"
+      ],
+      [
+        "Links",
+        "25 internal, 2 external"
+      ],
+      [
+        "Top hosts",
+        "en.wikipedia.org 1, github.com 1"
+      ],
+      [
+        "Pictures",
+        "10 (10 inline SVG), 8 distinct; 8 carried, 8 need vision"
       ],
       [
         "Scripts",
-        "14"
+        "14, not run"
       ],
-      [
-        "Embedded",
-        "14"
-      ],
-      [
-        "Not read",
-        "5"
-      ]
+      "<8 more items>"
     ],
     "parts": [
       {
         "id": "h:outside-the-main-content",
         "kind": "other",
         "name": "Outside the main content",
-        "size": "22 paragraphs"
+        "size": "18 paragraphs"
       }
     ]
   },

@@ -92,6 +92,7 @@ pub(crate) fn read(
         declared_mime: Some(&root.media_type),
         base: web_base.as_deref(),
         resolver: Some(&resolver),
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -446,6 +447,7 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
     let (mut charset, mut outside, mut note) = (Kind::default(), Kind::default(), Kind::default());
     // The multipart a text outside the parts is in: its part id, or the archive's own.
     let multipart = |part: &Option<String>| part.clone().unwrap_or_else(|| "0".to_string());
+    let mut boundaries_cut = None;
     for p in found {
         work::add(1);
         match p {
@@ -471,14 +473,16 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
             // reader takes the raw From, Subject and Date fields), so a cut in them loses
             // nothing the output shows.
             Problem::ListCut { .. } => {}
+            Problem::InnerBoundariesCut { kept, more } => boundaries_cut = Some((*kept, *more)),
         }
     }
     if depth.n > 0 {
         push(
             format!(
-                "{} parts are nested deeper than {} levels and were not read: {}",
-                depth.n,
+                "{} nested deeper than {} levels and {} not read: {}",
+                parts_are(depth.n),
                 caps.max_depth,
+                were(depth.n),
                 depth.named()
             ),
             LossReason::Limit,
@@ -487,8 +491,9 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
     if let Some(more) = more_parts {
         push(
             format!(
-                "the archive has more than {} parts; at least {more} more were not read",
-                caps.max_parts
+                "the archive has more than {} parts; at least {more} more {} not read",
+                caps.max_parts,
+                were(more)
             ),
             LossReason::Limit,
         );
@@ -496,11 +501,15 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
     if large.n > 0 {
         push(
             format!(
-                "{} parts are over the part limit of {} bytes (the largest has {} bytes) and \
-                 were not read: {}",
-                large.n,
+                "{} over the part limit of {} bytes ({} bytes) and {} not read: {}",
+                parts_are(large.n),
                 caps.max_part_bytes,
-                large.largest,
+                if large.n == 1 {
+                    format!("it has {}", large.largest)
+                } else {
+                    format!("the largest has {}", large.largest)
+                },
+                were(large.n),
                 large.named()
             ),
             LossReason::Limit,
@@ -509,9 +518,13 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
     if bad.n > 0 {
         push(
             format!(
-                "{} parts have a transfer encoding that is unknown or damaged; an unknown one is \
-                 not read, a damaged one is read as far as it decodes: {}",
-                bad.n,
+                "{} a transfer encoding that is unknown or damaged; an unknown one is not read, \
+                 a damaged one is read as far as it decodes: {}",
+                if bad.n == 1 {
+                    "1 part has".to_string()
+                } else {
+                    format!("{} parts have", bad.n)
+                },
                 bad.named()
             ),
             LossReason::Damaged,
@@ -527,11 +540,19 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
     if header.n > 0 {
         push(
             format!(
-                "{} header blocks are longer than {} bytes (the longest has {} bytes); the \
-                 fields past the limit were not read: {}",
-                header.n,
+                "{} longer than {} bytes ({} bytes); the fields past the limit were not read: \
+                 {}",
+                if header.n == 1 {
+                    "1 header block is".to_string()
+                } else {
+                    format!("{} header blocks are", header.n)
+                },
                 caps.max_header_bytes,
-                header.largest,
+                if header.n == 1 {
+                    format!("it has {}", header.largest)
+                } else {
+                    format!("the longest has {}", header.largest)
+                },
                 header.named()
             ),
             LossReason::Limit,
@@ -540,9 +561,13 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
     if search.n > 0 {
         push(
             format!(
-                "{} multiparts were not opened: the search for their boundaries reached its \
-                 budget: {}",
-                search.n,
+                "{} not opened: the search for {} boundaries reached its budget: {}",
+                if search.n == 1 {
+                    "1 multipart was".to_string()
+                } else {
+                    format!("{} multiparts were", search.n)
+                },
+                if search.n == 1 { "its" } else { "their" },
                 search.named()
             ),
             LossReason::Limit,
@@ -552,8 +577,13 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
         push(
             format!(
                 "the header fields of the archive passed the limit of {} bytes in all; from part \
-                 {part} on, {parts} parts were not read",
-                caps.max_total_header_bytes
+                 {part} on, {} not read",
+                caps.max_total_header_bytes,
+                if parts == 1 {
+                    "1 part was".to_string()
+                } else {
+                    format!("{parts} parts were")
+                }
             ),
             LossReason::Limit,
         );
@@ -561,9 +591,33 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
     if let Some((kept, more)) = inner_cut {
         push(
             format!(
-                "the multiparts that were not opened name more parts than the limit of {kept}; \
-                 {more} more names were not kept, and a reference to one of them reads as a \
-                 missing part"
+                "the multiparts that were not opened hold more than {kept} part names \
+                 (Content-ID and Content-Location); {} not kept, so a cid: reference to one of \
+                 them reads as a missing part and an address reference as a remote address",
+                if more == 1 {
+                    "1 more was".to_string()
+                } else {
+                    format!("{more} more were")
+                }
+            ),
+            LossReason::Limit,
+        );
+    }
+    if let Some((kept, more)) = boundaries_cut {
+        push(
+            format!(
+                "the multiparts that were not opened declare more than {kept} boundaries; {}, \
+                 so a cid: reference to a part under them reads as a missing part and an \
+                 address reference as a remote address",
+                if more == 1 {
+                    "1 more was not learned and the part names under it were not looked for"
+                        .to_string()
+                } else {
+                    format!(
+                        "{more} more were not learned and the part names under them were not \
+                         looked for"
+                    )
+                }
             ),
             LossReason::Limit,
         );
@@ -602,22 +656,38 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
         );
     }
     for (what, k) in &malformed {
+        let (them, their) = if k.n == 1 {
+            ("it", "its")
+        } else {
+            ("them", "their")
+        };
         let how = match *what {
-            "missing_delimiter" => "no delimiter ended them",
-            "fallback_delimiter" => "a delimiter in the middle of a line ended them",
-            "no_blank_line" => "their header block did not end with a blank line",
-            _ => "their structure is damaged",
+            "missing_delimiter" => format!("no delimiter ended {them}"),
+            "fallback_delimiter" => format!("a delimiter in the middle of a line ended {them}"),
+            "no_blank_line" => format!("{their} header block did not end with a blank line"),
+            _ => format!("{their} structure is damaged"),
         };
         push(
             format!(
-                "{} parts are damaged ({how}); they were read leniently: {}",
-                k.n,
+                "{} damaged ({how}); {} read leniently: {}",
+                parts_are(k.n),
+                if k.n == 1 { "it was" } else { "they were" },
                 k.named()
             ),
             LossReason::Damaged,
         );
     }
     out
+}
+
+/// `1 part is` or `n parts are`.
+fn parts_are(n: u64) -> String {
+    rezzer_html::plural::count(n, "part is", "parts are")
+}
+
+/// `was` for one, `were` for more.
+fn were(n: u64) -> &'static str {
+    rezzer_html::plural::was(n)
 }
 
 #[cfg(test)]
@@ -641,6 +711,47 @@ mod tests {
         assert_eq!(tool(&format!("<Saved by {at}>")), Some(at));
         let over = "b".repeat(MAX_TOOL_CHARS + 1);
         assert_eq!(tool(&format!("<Saved by {over}>")), None);
+    }
+
+    #[test]
+    fn one_part_is_said_in_the_singular() {
+        let one = problems(&[
+            Problem::DepthCut { part: "1.1".into() },
+            Problem::PartTooLarge {
+                part: "2".into(),
+                size: 99,
+            },
+            Problem::Malformed {
+                part: "3".into(),
+                what: "missing_delimiter",
+            },
+            Problem::HeadersTotalCut {
+                part: "4".into(),
+                offset: 0,
+                parts: 1,
+                ids: vec!["4".into()],
+            },
+        ]);
+        let said: Vec<&str> = one.iter().map(|l| l.what.as_str()).collect();
+        assert_eq!(
+            said,
+            [
+                "1 part is nested deeper than 4 levels and was not read: 1.1",
+                "1 part is over the part limit of 67108864 bytes (it has 99 bytes) and was not \
+                 read: 2",
+                "the header fields of the archive passed the limit of 4194304 bytes in all; from \
+                 part 4 on, 1 part was not read",
+                "1 part is damaged (no delimiter ended it); it was read leniently: 3",
+            ]
+        );
+        let two = problems(&[
+            Problem::DepthCut { part: "1.1".into() },
+            Problem::DepthCut { part: "1.2".into() },
+        ]);
+        assert_eq!(
+            two[0].what,
+            "2 parts are nested deeper than 4 levels and were not read: 1.1, 1.2"
+        );
     }
 
     #[test]

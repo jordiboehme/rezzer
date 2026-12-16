@@ -2819,3 +2819,175 @@ fn picture_signatures_need_their_whole_header_and_no_plain_text() {
         Some("image/gif")
     );
 }
+
+#[test]
+fn a_declared_type_that_is_not_used_says_why() {
+    use rezzer_detect::{MimeRefused, check_declared_mime};
+    assert_eq!(
+        check_declared_mime(" Text/HTML; charset=Shift_JIS"),
+        Ok("text/html;charset=Shift_JIS".to_string())
+    );
+    let at = format!(
+        "text/html;x={}",
+        "a".repeat(rezzer_limits::MAX_MIME_BYTES - 12)
+    );
+    assert_eq!(at.len(), rezzer_limits::MAX_MIME_BYTES);
+    assert!(check_declared_mime(&at).is_ok());
+    let over = format!("{at}a");
+    assert_eq!(check_declared_mime(&over), Err(MimeRefused::TooLong));
+    assert_eq!(
+        check_declared_mime("text/html\u{202E}"),
+        Err(MimeRefused::Unsafe)
+    );
+    assert_eq!(check_declared_mime("html"), Err(MimeRefused::Shape));
+    assert_eq!(check_declared_mime("text/ht ml"), Err(MimeRefused::Shape));
+    assert_eq!(MimeRefused::TooLong.says(), "it is longer than 256 bytes");
+}
+
+/// An MHTML file whose parts after the root hold raw bytes (`Content-Transfer-Encoding:
+/// binary`), as some saving tools write it: `binary` is the part's bytes as they are.
+fn binary_mhtml(part: &[u8], media: &str) -> Vec<u8> {
+    let mut out = b"From: <Saved by Blink>\r\n\
+Snapshot-Content-Location: https://example.org/notes/\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/related;\r\n\ttype=\"text/html\";\r\n\tboundary=\"----B--1\"\r\n\
+\r\n\
+------B--1\r\n\
+Content-Type: text/html\r\n\
+Content-Location: https://example.org/notes/\r\n\
+\r\n\
+<html><body><p>Notes</p><img src=\"a.bin\"></body></html>\r\n\
+------B--1\r\n"
+        .to_vec();
+    out.extend_from_slice(
+        format!(
+            "Content-Type: {media}\r\nContent-Transfer-Encoding: binary\r\n\
+             Content-Location: https://example.org/notes/a.bin\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(part);
+    out.extend_from_slice(b"\r\n------B--1--\r\n");
+    out
+}
+
+#[test]
+fn mhtml_with_binary_parts_is_still_mhtml() {
+    // Bytes that fail the text check: control bytes and invalid UTF-8 all through.
+    let noise: Vec<u8> = (0..64 * 1024u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    let bytes = binary_mhtml(&noise, "image/png");
+    let (f, d) = detect("page.mhtml", &bytes);
+    assert_eq!(f, FormatId::Mhtml, "{}", d.evidence);
+    assert_eq!(d.confidence, Confidence::Certain);
+    // A ZIP part is no zip archive after a stub: the MIME header comes first.
+    let zip = zip_of(&[
+        ("a.txt", b"hello".as_slice()),
+        ("b.txt", b"world".as_slice()),
+    ]);
+    let mut part = noise.clone();
+    part.extend_from_slice(&zip);
+    let bytes = binary_mhtml(&part, "application/zip");
+    let (f, d) = detect("page.mhtml", &bytes);
+    assert_eq!(f, FormatId::Mhtml, "{}", d.evidence);
+    // The mail rule still holds for a binary body: a mail header keeps it a mail (or at
+    // least no MHTML).
+    let mail = [
+        b"To: a@example.org\r\n".as_slice(),
+        &binary_mhtml(&noise, "image/png")[b"From: <Saved by Blink>\r\nSnapshot-Content-Location: https://example.org/notes/\r\n".len()..],
+    ]
+    .concat();
+    assert_ne!(detect("x", &mail).0, FormatId::Mhtml);
+    // Binary bytes with no MIME header block stay unknown.
+    assert_eq!(detect("x", &noise).0, FormatId::Unknown);
+}
+
+#[test]
+fn a_binary_mhtml_head_needs_a_field_name_within_78_bytes() {
+    // The header check looks for the first field's colon within 78 bytes (RFC 5322 2.1.1).
+    let noise: Vec<u8> = (0..4096u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    let with_first = |name: &str| {
+        let mut bytes = binary_mhtml(&noise, "image/png");
+        bytes.splice(0..0, format!("{name}: x\r\n").into_bytes());
+        bytes
+    };
+    let at = "X".repeat(77);
+    assert_eq!(detect("x", &with_first(&at)).0, FormatId::Mhtml);
+    let over = "X".repeat(78);
+    assert_ne!(detect("x", &with_first(&over)).0, FormatId::Mhtml);
+}
+
+#[test]
+fn a_head_element_or_div_first_with_html_structure_is_likely_html() {
+    for s in [
+        "<meta charset=\"utf-8\"><title>Report</title>\n<h1>Report</h1>\n<p>Sales rose.</p>\n",
+        "<title>Report</title>\n<h1>Report</h1>\n",
+        "<!-- saved -->\n<base href=\"https://example.org/\"><p>Hi</p>\n",
+        "<link rel=stylesheet href=s.css>\n<div><p>x</p></div>\n",
+        "<div dir=\"ltr\">Hi,<div><br></div><div>Thanks for the notes.</div></div>\n",
+        "<div class=\"help\">\n<h2>Install</h2>\n<p>Run the installer.</p>\nThen restart.\n</div>\n",
+        // Two of three lines start with a tag: the least that counts (one of three is prose,
+        // below).
+        "<div><p>One</p>\nTwo words\n<p>Three</p></div>\n",
+    ] {
+        let (f, c, e) = html_of(s.as_bytes());
+        assert_eq!(
+            (f, c, e.as_str()),
+            (
+                FormatId::Html,
+                Confidence::Likely,
+                "html element first, html structure"
+            ),
+            "{s}"
+        );
+    }
+}
+
+#[test]
+fn text_or_markdown_that_starts_with_a_tag_is_not_html() {
+    for s in [
+        // Prose that names a tag: no end tag.
+        "<div> is the generic block element of HTML.\nUse it to group content.\n",
+        "<meta> tags hold data about a page.\n",
+        // An end tag, but the lines are prose.
+        "<div> starts a block and </div> ends it.\nMost pages use many of them.\nThis note \
+         says why.\n",
+        // A README that opens with centred HTML and goes on in Markdown.
+        "<div align=\"center\">\n  <img src=\"logo.png\" width=\"120\">\n  <h1>Tool</h1>\n</div>\n\n\
+         # Tool\n\nA tool that reads files.\n\n- fast\n- small\n",
+        "<div align=\"center\">\n<img src=\"logo.png\">\n</div>\n\nRead the [guide](docs/guide.md) \
+         first.\n",
+        "<div align=\"center\">\n<img src=\"logo.png\">\n</div>\n\n```sh\nmake\n```\n",
+        // Another element first: not HTML by this rule.
+        "<p>Hello</p>\n<p>World</p>\n",
+    ] {
+        assert_ne!(html_of(s.as_bytes()).0, FormatId::Html, "{s}");
+    }
+    // The README shapes stay Markdown.
+    let readme = "<div align=\"center\">\n  <img src=\"logo.png\" width=\"120\">\n</div>\n\n# Tool\n\n\
+                  A tool.\n\n- fast\n- small\n";
+    assert_eq!(html_of(readme.as_bytes()).0, FormatId::Markdown);
+}
+
+#[test]
+fn the_lines_inside_style_script_and_pre_do_not_judge_the_file() {
+    // A generated report: a CSS block comment (" * Report styles" reads like a list line) and
+    // a long style block. Only the page's own lines count, and they are tags.
+    let mut css = String::from("/*\n * Report styles\n * Generated\n */\n");
+    for k in 0..60 {
+        css.push_str(&format!("td.c{k} {{ color: #{k:03}; padding: 2px; }}\n"));
+    }
+    let page = format!(
+        "<meta charset=\"utf-8\">\n<title>Report</title>\n<style>\n{css}</style>\n\
+         <script>\nconst rows = 3;\n- rows;\n</script>\n<pre>\n# not a heading\nplain lines\n</pre>\n\
+         <h1>Report</h1>\n<table><tr><td>1</td></tr></table>\n"
+    );
+    let (f, c, _) = html_of(page.as_bytes());
+    assert_eq!((f, c), (FormatId::Html, Confidence::Likely), "{page}");
+    // Both ways: the same lines outside a style block keep the file from being HTML.
+    let loose = format!("<meta charset=\"utf-8\">\n<title>Report</title>\n{css}</div>\n");
+    assert_ne!(html_of(loose.as_bytes()).0, FormatId::Html);
+}

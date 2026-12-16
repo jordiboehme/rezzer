@@ -55,6 +55,7 @@ fn input<'a>(bytes: &'a [u8], caps: &'a Caps) -> BodyInput<'a> {
         declared_mime: None,
         base: None,
         resolver: None,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -191,7 +192,7 @@ fn counted(b: &Body, word: &str, n: u32) {
 fn probe_s1_xhtml_upper_case_onload() {
     let b = read_xhtml("<p><svg:svg ONLOAD=\"TOK1()\"><svg:rect width=\"1\"/></svg:svg></p>");
     clean_of(&b, &["TOK1"]);
-    counted(&b, "event handlers", 1);
+    counted(&b, "event handler", 1);
 }
 
 #[test]
@@ -201,12 +202,12 @@ fn probe_s2_prefixed_event_attributes() {
          width=\"1\"/></svg:svg></p>",
     );
     clean_of(&b, &["TOK2"]);
-    counted(&b, "event handlers", 2);
+    counted(&b, "event handler", 2);
     let b = read(
         "<p><svg><rect xlink:onclick=\"TOK2c()\" xml:onclick=\"TOK2d()\" width=\"1\"/></svg></p>",
     );
     clean_of(&b, &["TOK2"]);
-    counted(&b, "event handlers", 2);
+    counted(&b, "event handler", 2);
 }
 
 #[test]
@@ -228,7 +229,7 @@ fn probe_s4_script_address_in_the_second_href() {
          xlink:href=\"javascript:TOK4()\"><text>go</text></a></svg></p>",
     );
     clean_of(&b, &["TOK4"]);
-    counted(&b, "event handlers", 1);
+    counted(&b, "event handler", 1);
 }
 
 #[test]
@@ -286,7 +287,7 @@ fn probe_s9_handler_and_listener() {
         !svg.contains("handler") && !svg.contains("listener"),
         "{svg}"
     );
-    counted(&b, "event handlers", 2);
+    counted(&b, "event handler", 2);
 }
 
 #[test]
@@ -299,7 +300,7 @@ fn probe_s10_animations_of_addresses_and_handlers() {
          <set attributeName=\"xlink:onclick\" to=\"TOK10e\"/></a></svg></p>",
     );
     clean_of(&b, &["TOK10"]);
-    counted(&b, "event handlers", 4);
+    counted(&b, "event handler", 4);
 }
 
 #[test]
@@ -309,7 +310,7 @@ fn probe_s11_use_addresses_behind_entities() {
          <use xlink:href=\"vbscript:TOK11b\"/><use href=\"data:image/svg+xml,TOK11c\"/></svg></p>",
     );
     clean_of(&b, &["TOK11"]);
-    counted(&b, "event handlers", 2);
+    counted(&b, "event handler", 2);
     counted(&b, "outside the picture", 1);
 }
 
@@ -339,7 +340,7 @@ fn cleaned_svg_asset(b: &Body) {
         svg.contains("<rect width=\"5\" height=\"5\"></rect>"),
         "{svg}"
     );
-    counted(b, "event handlers", 2);
+    counted(b, "event handler", 2);
 }
 
 #[test]
@@ -425,7 +426,7 @@ fn svg_bytes_that_do_not_parse_are_no_asset() {
         ));
         assert!(b.assets.is_empty(), "{:?}", b.assets);
         assert!(plain_text(&paragraph_inlines(&b)).contains("Bad"));
-        let l = losses_with(&b, "do not parse");
+        let l = losses_with(&b, "not parse as an SVG file");
         assert_eq!(l.len(), 1, "{:?}", b.losses);
         assert!(l[0].what.starts_with("1 "), "{}", l[0].what);
     }
@@ -466,7 +467,7 @@ fn probe_s17_xhtml_upper_case_script() {
         "<p><svg:svg><svg:SCRIPT>TOK17()</svg:SCRIPT><svg:rect width=\"1\"/></svg:svg></p>",
     );
     clean_of(&b, &["TOK17"]);
-    counted(&b, "event handlers", 1);
+    counted(&b, "event handler", 1);
 }
 
 #[test]
@@ -482,7 +483,7 @@ fn probe_s18_xhtml_style_inside_an_svg_style() {
 fn probe_s19_empty_script_link() {
     let b = read("<p><svg><rect width=\"1\"/><a href=\"javascript:TOK19()\"></a></svg></p>");
     clean_of(&b, &["TOK19"]);
-    counted(&b, "event handlers", 1);
+    counted(&b, "event handler", 1);
 }
 
 #[test]
@@ -531,7 +532,7 @@ fn probe_s24_style_attribute_with_an_escape() {
          <rect width=\"1\" style=\"behavior:url(TOK24b.htc)\"/></svg></p>",
     );
     clean_of(&b, &["TOK24"]);
-    counted(&b, "event handlers", 2);
+    counted(&b, "event handler", 2);
 }
 
 #[test]
@@ -809,14 +810,14 @@ fn script_links_in_defs_and_hidden_groups_are_counted() {
          <g display=\"none\"><a href=\"vbscript:TOKD2\"><text>b</text></a></g></svg></p>",
     );
     clean_of(&b, &["TOKD"]);
-    counted(&b, "event handlers", 2);
+    counted(&b, "event handler", 2);
 }
 
 #[test]
 fn an_object_with_a_script_address_is_counted() {
     let b = read("<p><object type=\"image/png\" data=\"javascript:TOKO()\">The chart</object></p>");
     clean_of(&b, &["TOKO"]);
-    let l = one_loss(&b, "object elements", LossReason::NotImplemented);
+    let l = one_loss(&b, "object element", LossReason::NotImplemented);
     assert!(l.what.starts_with("1 "), "{}", l.what);
 }
 
@@ -1069,5 +1070,64 @@ fn links_in_title_and_desc_are_counted() {
          <svg:rect width=\"1\"/></svg:svg></p>",
     );
     clean_of(&b, &["TOKT", "TOKD"]);
-    counted(&b, "event handlers", 2);
+    counted(&b, "event handler", 2);
+}
+
+/// Pin: no accepted media file starts with white space or `<`. Every media type is read by
+/// its own leading signature, so text (an SVG, an HTML page, a script) that is also a media
+/// file by a later signature never becomes a media asset. Each sample is accepted as it
+/// stands; with a white space or `<` before it, or in place of its first byte, it is not.
+#[test]
+fn no_accepted_media_file_starts_with_white_space_or_a_tag() {
+    let mut ogg = b"OggS\x00\x02".to_vec();
+    ogg.extend([0u8; 20]);
+    ogg.extend([1, 3, 0, 0, 0]);
+    let mut flac = b"fLaC\x80\x00\x00\x22".to_vec();
+    flac.extend([0u8; 34]);
+    let mut wav = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00".to_vec();
+    wav.extend([0u8; 16]);
+    let mut tagged = b"ID3\x03\x00\x00\x00\x00\x00\x0a".to_vec();
+    tagged.extend([0u8; 10]);
+    tagged.extend(mp3_frame());
+    let samples: Vec<(&str, Vec<u8>)> = vec![
+        ("audio", [mp3_frame(), mp3_frame()].concat()),
+        ("audio", tagged),
+        ("audio", [adts_frame(), adts_frame()].concat()),
+        ("audio", ogg.clone()),
+        ("video", ogg),
+        ("audio", flac),
+        ("audio", wav),
+        ("video", b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm".to_vec()),
+        ("video", ftyp(24, b"isom")),
+        ("audio", ftyp(24, b"M4A ")),
+    ];
+    let accepted =
+        |kind: &str, bytes: &[u8]| !media_asset(kind, "video/mp4", bytes).assets.is_empty();
+    let track = |bytes: &[u8]| {
+        !read(&format!(
+            "<video src=\"https://v.example/a.mp4\"><track src=\"data:text/vtt;base64,{}\"></video>",
+            b64(bytes)
+        ))
+        .assets
+        .is_empty()
+    };
+    let vtt = b"WEBVTT\n\n00:00.000 --> 00:01.000\nHi\n".to_vec();
+    assert!(track(&vtt), "the caption sample is accepted");
+    for (kind, bytes) in &samples {
+        assert!(accepted(kind, bytes), "{kind} sample {:02x?}", &bytes[..8]);
+    }
+    for lead in [b' ', b'\t', b'\n', b'\r', 0x0c, b'<'] {
+        for (kind, bytes) in &samples {
+            let before = [&[lead][..], bytes].concat();
+            let mut instead = bytes.clone();
+            instead[0] = lead;
+            for b in [&before, &instead] {
+                assert!(
+                    !accepted("audio", b) && !accepted("video", b),
+                    "{lead:#x} {kind}"
+                );
+            }
+        }
+        assert!(!track(&[&[lead][..], &vtt].concat()), "{lead:#x} vtt");
+    }
 }

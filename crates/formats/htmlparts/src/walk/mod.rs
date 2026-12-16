@@ -95,10 +95,13 @@ pub enum HBlock {
         items: Vec<Vec<HBlock>>,
         id: Option<String>,
     },
-    /// `cite` is the attribute as written, not resolved.
+    /// `cite` is the attribute as written, not resolved. `mail` is set for
+    /// `type="cite"` (any case, white space trimmed), the mark mail programs put on quoted
+    /// mail.
     Quote {
         blocks: Vec<HBlock>,
         cite: Option<String>,
+        mail: bool,
         id: Option<String>,
     },
     /// `pre`: the text exactly as shown, highlight spans unwrapped.
@@ -205,6 +208,9 @@ pub struct WalkFacts {
     pub hidden_first: Option<String>,
     /// The hidden parts left out ([`Hidden::count`]).
     pub hidden: u32,
+    /// The hidden parts whose only text is raw text with markup
+    /// ([`Hidden::parts_with_markup`]).
+    pub hidden_markup: u32,
     /// `noframes` elements of a frameset page whose content was not read again as HTML (a
     /// `noframes` inside the content of another, whose content stays raw text for every
     /// parser). Left out: never shown, its text never named. Only counted when it holds more
@@ -224,6 +230,8 @@ pub struct WalkFacts {
     /// Link elements that hold nothing to show and have no accessible name (`aria-label`,
     /// `title`): each shows its address as its text.
     pub nameless_links: u32,
+    /// Of [`WalkFacts::nameless_links`], those that hold a picture with no alt text.
+    pub nameless_picture_links: u32,
     /// References inside inline SVG pictures left out of their bytes: `use` of a shape
     /// outside the picture, and `data:` references.
     pub svg_refs_out: u32,
@@ -278,6 +286,13 @@ pub struct WalkFacts {
     /// mark and only one row or one column. Their content is read as flow. Tables with
     /// `role="presentation"` or `"none"` are unwrapped too but not counted: the page says so.
     pub layout_tables: u32,
+    /// `figure` elements given as [`HBlock::Figure`], nested ones too: a consumer that
+    /// flattens a figure into its pictures and caption keeps the count.
+    pub figures: u32,
+    /// Code blocks given with no language whose `pre` or `code` child has a class: a class
+    /// that names no language this walk reads (only `language-*` is read, spec 8.3), such as
+    /// `brush: js`. A code block without any class is not counted.
+    pub code_language_unread: u32,
     /// Data tables inside a cell of a data table, flattened into that cell (cells joined
     /// with " / ", rows with "; ").
     pub nested_tables: u32,
@@ -541,6 +556,7 @@ enum Kind {
     Root,
     Quote {
         cite: Option<String>,
+        mail: bool,
         id: Option<String>,
     },
     Aside {
@@ -602,6 +618,9 @@ enum Kind {
     // Raw text.
     Code {
         lang: Option<String>,
+        /// No language was read, but the `pre` or its `code` child has a class
+        /// ([`WalkFacts::code_language_unread`]).
+        class_unread: bool,
         id: Option<String>,
         text: String,
         /// A line-breaking element started or ended since the last text.
@@ -835,6 +854,10 @@ struct Walker<'a> {
     layout_tables: u32,
     nested_tables: u32,
     table_facts_left_out: u32,
+    /// [`WalkFacts::figures`].
+    figures: u32,
+    /// [`WalkFacts::code_language_unread`].
+    code_language_unread: u32,
     /// Marked `data` values written into cells, and those their tables took.
     values_made: u32,
     values_taken: u32,
@@ -869,8 +892,9 @@ struct Walker<'a> {
     max_svg_bytes: usize,
     /// [`WalkFacts::svg_scripts`], [`WalkFacts::svg_refs_out`], [`WalkFacts::foreign_parts`].
     svg_scripts: u32,
-    /// [`WalkFacts::nameless_links`].
+    /// [`WalkFacts::nameless_links`], [`WalkFacts::nameless_picture_links`].
     nameless_links: u32,
+    nameless_picture_links: u32,
     svg_refs_out: u32,
     foreign_parts: u32,
     /// [`WalkFacts::svg_left_out`], [`WalkFacts::math_links`],
@@ -1024,6 +1048,8 @@ pub fn walk(
         layout_tables: 0,
         nested_tables: 0,
         table_facts_left_out: 0,
+        figures: 0,
+        code_language_unread: 0,
         values_made: 0,
         values_taken: 0,
         inls: Inls::default(),
@@ -1043,6 +1069,7 @@ pub fn walk(
         max_svg_bytes: caps.max_svg_bytes,
         svg_scripts: 0,
         nameless_links: 0,
+        nameless_picture_links: 0,
         svg_refs_out: 0,
         foreign_parts: 0,
         svg_left_out: 0,
@@ -1197,6 +1224,13 @@ pub fn walk(
                     ""
                 };
                 w.apply_pending();
+                // A sort value inside a cell (the cell's own is read when the cell opens).
+                if w.open_cells > 0
+                    && !matches!(local, "td" | "th")
+                    && let Some(v) = tree.attr(id, "data-sort-value")
+                {
+                    w.sort_value_in_cell(v);
+                }
                 let flow = w.mode() == Mode::Flow;
                 let kind = w.landmark_kind(id, local);
                 if flow && (is_block(local) || local == "hr") {
@@ -1323,11 +1357,13 @@ pub fn walk(
         facts: WalkFacts {
             hidden_first: hidden.first_hidden_text(),
             hidden: hidden.count(),
+            hidden_markup: hidden.parts_with_markup(),
             noframes_raw: hidden.noframes_raw().saturating_add(w.raw_left_out),
             not_read: w.not_read,
             foreign_parts: w.foreign_parts,
             svg_scripts: w.svg_scripts,
             nameless_links: w.nameless_links,
+            nameless_picture_links: w.nameless_picture_links,
             svg_refs_out: w.svg_refs_out,
             svg_left_out: w.svg_left_out,
             math_links: w.math_links,
@@ -1345,6 +1381,8 @@ pub fn walk(
             table_model_errors: w.table_model_errors,
             table_stray_text: w.table_stray,
             layout_tables: w.layout_tables,
+            figures: w.figures,
+            code_language_unread: w.code_language_unread,
             nested_tables: w.nested_tables,
             table_facts_left_out: w.table_facts_left_out,
             landmarks_in_place: w.landmarks_in_place,
@@ -2174,10 +2212,23 @@ impl Walker<'_> {
                                 .flatten()
                         });
                         let lang = from_code.or_else(|| language(tree.attr(id, "class")));
+                        // A class that names no language Rezzer reads (`brush: js`, `hljs`).
+                        let has_class = |n| {
+                            tree.attr(n, "class")
+                                .is_some_and(|c: &str| !c.trim().is_empty())
+                        };
+                        let class_unread = lang.is_none()
+                            && (has_class(id)
+                                || tree.children(id).iter().any(|&c| {
+                                    tree.element(c)
+                                        .is_some_and(|e| e.ns == Ns::Html && e.local == "code")
+                                        && has_class(c)
+                                }));
                         self.push_frame(
                             id,
                             Kind::Code {
                                 lang,
+                                class_unread,
                                 id: own.clone(),
                                 text: String::new(),
                                 brk: false,
@@ -2227,6 +2278,9 @@ impl Walker<'_> {
                         id,
                         Kind::Quote {
                             cite: tree.attr(id, "cite").map(str::to_owned),
+                            mail: tree
+                                .attr(id, "type")
+                                .is_some_and(|t| t.trim().eq_ignore_ascii_case("cite")),
                             id: own.clone(),
                         },
                     ),
@@ -2555,6 +2609,23 @@ impl Walker<'_> {
         {
             self.empty_mains = self.empty_mains.saturating_add(1);
         }
+        // A figure that gives a block ([`WalkFacts::figures`]), counted before the parent is
+        // borrowed.
+        if let Kind::Figure { caption, .. } = &kind
+            && (!blocks.is_empty() || caption.as_ref().is_some_and(|c| !c.is_empty()))
+        {
+            self.figures = self.figures.saturating_add(1);
+        }
+        // A code block that gives a block with a class not read, counted the same way.
+        if let Kind::Code {
+            class_unread: true,
+            text,
+            ..
+        } = &kind
+            && !text.trim().is_empty()
+        {
+            self.code_language_unread = self.code_language_unread.saturating_add(1);
+        }
         let parent = self.top();
         match kind {
             Kind::Root | Kind::Table(_) => {}
@@ -2652,9 +2723,14 @@ impl Walker<'_> {
                     parent.emit(id_paragraph(id));
                 }
             }
-            Kind::Quote { cite, id } => {
+            Kind::Quote { cite, mail, id } => {
                 if !blocks.is_empty() {
-                    parent.emit(HBlock::Quote { blocks, cite, id });
+                    parent.emit(HBlock::Quote {
+                        blocks,
+                        cite,
+                        mail,
+                        id,
+                    });
                 } else if let Some(id) = id {
                     parent.emit(id_paragraph(id));
                 }

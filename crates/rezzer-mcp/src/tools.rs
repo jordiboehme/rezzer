@@ -580,6 +580,10 @@ pub fn rez(
     #[cfg(not(feature = "mail"))]
     let inline_mail = false;
     let result = if let Some(path) = &params.path {
+        // Never a request: the page is given as a file or as bytes.
+        if rezzer_pipeline::is_web_address(path.trim_start().as_bytes()) {
+            return rez_failed(rezzer_pipeline::NO_FETCH_TEXT.to_string());
+        }
         pipeline.run_path(Path::new(path), &request)
     } else if let Some(data) = inline {
         pipeline.run_bytes(&data.name, data.bytes, data.mime.as_deref(), &request)
@@ -587,7 +591,13 @@ pub fn rez(
         let max = pipeline.config().limits.inline_bytes();
         // The encoded text is consumed here, so it is gone before the pipeline runs.
         match parse_file_uri(file, max) {
-            Ok(data) => pipeline.run_bytes(&data.name, data.bytes, data.mime.as_deref(), &request),
+            Ok(data) => {
+                let request = Request {
+                    refused_type: data.refused,
+                    ..request
+                };
+                pipeline.run_bytes(&data.name, data.bytes, data.mime.as_deref(), &request)
+            }
             Err(message) => return rez_failed(message),
         }
     } else {
@@ -992,6 +1002,10 @@ pub fn inspect(pipeline: &Pipeline, args: Map<String, Value>) -> Answer {
     let Some(path) = params.path else {
         return simple_failed("inspect needs a path".to_string());
     };
+    // Never a request: as for `rez`, a web address is answered with how to give the page.
+    if rezzer_pipeline::is_web_address(path.trim_start().as_bytes()) {
+        return simple_failed(rezzer_pipeline::NO_FETCH_TEXT.to_string());
+    }
     let info = match pipeline.inspect(Path::new(&path)) {
         Ok(info) => info,
         Err(e) => return simple_failed(e.to_string()),

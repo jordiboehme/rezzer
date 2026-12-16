@@ -28,6 +28,13 @@ pub use work::work_steps;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MarkdownReader;
 
+/// Reads Markdown as [`MarkdownReader`] does without the `html` feature: every HTML block a
+/// code block, inline HTML literal text. For the tests that compare both reads.
+#[doc(hidden)]
+pub fn read_without_html(src: &Source, opts: &ReadOptions, budget: &Budget) -> ReadOutcome {
+    read(src, opts, budget, false)
+}
+
 impl Reader for MarkdownReader {
     fn id(&self) -> &'static str {
         "markdown"
@@ -41,47 +48,55 @@ impl Reader for MarkdownReader {
         &[FormatId::Markdown]
     }
 
-    fn read(&self, src: &Source, _opts: &ReadOptions, budget: &Budget) -> ReadOutcome {
-        let decoded = textenc::decode(src.bytes());
-        let mut info = source_info(src);
-        info.encoding = Some(decoded.encoding.to_string());
-        info.reader = Some(ReaderInfo {
-            id: self.id().to_string(),
-            version: self.version().to_string(),
+    fn read(&self, src: &Source, opts: &ReadOptions, budget: &Budget) -> ReadOutcome {
+        read(src, opts, budget, cfg!(feature = "html"))
+    }
+}
+
+/// Reads Markdown; `html` reads balanced HTML blocks through the HTML reader (with the
+/// `html` feature only).
+fn read(src: &Source, opts: &ReadOptions, budget: &Budget, html: bool) -> ReadOutcome {
+    let reader = MarkdownReader;
+    let decoded = textenc::decode(src.bytes());
+    let mut info = source_info(src);
+    info.encoding = Some(decoded.encoding.to_string());
+    info.reader = Some(ReaderInfo {
+        id: reader.id().to_string(),
+        version: reader.version().to_string(),
+    });
+    let mut doc = Document::new(info);
+
+    if !decoded.confident {
+        doc.losses.push(Loss {
+            location: "document".into(),
+            what: "some bytes could not be decoded and were replaced with U+FFFD".into(),
+            why: LossReason::Damaged,
+            severity: Severity::Warning,
         });
-        let mut doc = Document::new(info);
+    }
 
-        if !decoded.confident {
-            doc.losses.push(Loss {
-                location: "document".into(),
-                what: "some bytes could not be decoded and were replaced with U+FFFD".into(),
-                why: LossReason::Damaged,
-                severity: Severity::Warning,
-            });
-        }
+    let mut builder = Builder::new(budget, html, opts.extract_assets);
+    builder.run(&decoded.text);
+    let first_h1 = builder.first_h1.take();
+    builder.finish_into(&mut doc);
+    if doc.properties.title.is_none() {
+        doc.properties.title = first_h1;
+    }
+    builder.add_graph(&mut doc, &src.name);
+    let blobs = builder.take_blobs();
 
-        let mut builder = Builder::new(budget);
-        builder.run(&decoded.text);
-        let first_h1 = builder.first_h1.take();
-        builder.finish_into(&mut doc);
-        if doc.properties.title.is_none() {
-            doc.properties.title = first_h1;
-        }
-        builder.add_graph(&mut doc, &src.name);
-
-        let completeness = if doc
-            .losses
-            .iter()
-            .any(|l| matches!(l.why, LossReason::Limit | LossReason::Damaged))
-        {
-            Completeness::Partial
-        } else {
-            Completeness::Complete
-        };
-        ReadOutcome {
-            blobs: Vec::new(),
-            document: doc,
-            completeness,
-        }
+    let completeness = if doc
+        .losses
+        .iter()
+        .any(|l| matches!(l.why, LossReason::Limit | LossReason::Damaged))
+    {
+        Completeness::Partial
+    } else {
+        Completeness::Complete
+    };
+    ReadOutcome {
+        blobs,
+        document: doc,
+        completeness,
     }
 }

@@ -73,10 +73,11 @@ pub(crate) fn section(doc: &Document) -> Option<String> {
     Some(parts.join("\n\n"))
 }
 
-/// The base key of a datatype or language annotation (`datePublished` of
-/// `datePublished.@type`) with the annotation's value; `None` for any other property.
-fn annotation(p: &EntityProperty) -> Option<&str> {
-    if p.entity.is_some() {
+/// The base key of a JSON-LD datatype or language annotation (`datePublished` of
+/// `datePublished.@type`); `None` for any other property. Only JSON-LD writes annotations: a
+/// microdata name that ends in `.@type` is a property of its own.
+fn annotation<'p>(e: &Entity, p: &'p EntityProperty) -> Option<&'p str> {
+    if p.entity.is_some() || e.source != "json-ld" {
         return None;
     }
     p.key
@@ -92,13 +93,17 @@ const NAME_KEYS: [&str; 3] = ["name", "headline", "alternateName"];
 struct Shown<'a> {
     prop: &'a EntityProperty,
     notes: Vec<&'a str>,
+    /// An annotation with no value of its key before it: shown, but it takes none of the
+    /// [`SHOWN_PROPERTIES`] places and is not counted among the rest.
+    orphan: bool,
 }
 
 fn row(e: &Entity, all: &[Entity]) -> Vec<String> {
     let mut name_notes: Vec<&str> = Vec::new();
     let mut shown: Vec<Shown<'_>> = Vec::new();
     for p in &e.properties {
-        if let Some(base) = annotation(p) {
+        let base = annotation(e, p);
+        if let Some(base) = base {
             // The annotation belongs to the value written just before it with the same key.
             if let Some(s) = shown.last_mut()
                 && s.prop.key == base
@@ -119,12 +124,26 @@ fn row(e: &Entity, all: &[Entity]) -> Vec<String> {
         shown.push(Shown {
             prop: p,
             notes: Vec::new(),
+            orphan: base.is_some(),
         });
     }
-    let more = shown.len().saturating_sub(SHOWN_PROPERTIES) as u64 + u64::from(e.more_properties);
-    let mut items: Vec<String> = shown
+    // The six places go to the properties in order; an orphan annotation among them is
+    // shown without taking a place.
+    let mut places = 0usize;
+    let cut = shown
         .iter()
-        .take(SHOWN_PROPERTIES)
+        .position(|s| {
+            if s.orphan {
+                return false;
+            }
+            places += 1;
+            places > SHOWN_PROPERTIES
+        })
+        .unwrap_or(shown.len());
+    let rest = shown[cut..].iter().filter(|s| !s.orphan).count();
+    let more = rest as u64 + u64::from(e.more_properties);
+    let mut items: Vec<String> = shown[..cut]
+        .iter()
         .map(|s| {
             let value = match s.prop.entity {
                 Some(i) => format!("→ {}", target(all, i)),

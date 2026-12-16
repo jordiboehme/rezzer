@@ -500,6 +500,7 @@ pub(crate) fn read_html(
             declared_mime: Some(&part.media_type),
             base: web_base,
             resolver: Some(&resolver),
+            container: "mail",
             anchor_prefix: &prefix,
             asset_prefix: &prefix,
             loss_prefix: &loss_prefix,
@@ -734,6 +735,7 @@ fn part_ref(part: &Part) -> Result<PartRef<'_>, PartMiss> {
             Some(mimeparts::Cut::TooLarge) | None => {
                 return Err(PartMiss::Cut {
                     size: part.decoded_len,
+                    part: part.id.clone(),
                 });
             }
         };
@@ -978,6 +980,7 @@ impl<'a, 'b> Writer<'a, 'b> {
             self.out.blocks.push(Block::Quote {
                 blocks,
                 cite: self.cite.filter(|_| !self.forwarded).map(str::to_string),
+                kind: None,
                 anchor: None,
             });
         }
@@ -1085,6 +1088,7 @@ impl<'a, 'b> Writer<'a, 'b> {
         blocks.push(Block::Quote {
             blocks: history,
             cite: self.cite.filter(|_| !self.forwarded).map(str::to_string),
+            kind: None,
             anchor: None,
         });
     }
@@ -1326,6 +1330,7 @@ fn close_level(quote: &mut OpenQuote<'_>) {
         outer.push(Block::Quote {
             blocks,
             cite: None,
+            kind: None,
             anchor: None,
         });
     }

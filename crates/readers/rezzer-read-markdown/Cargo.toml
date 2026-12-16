@@ -6,10 +6,16 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Balanced HTML blocks are read through the HTML reader (spec 23); `fmt-html` turns it on.
+html = ["dep:rezzer-html", "dep:htmlparts"]
+
 [dependencies]
 rezzer-model = { path = "../../rezzer-model" }
 rezzer-limits = { path = "../../rezzer-limits" }
 textenc = { path = "../../formats/textenc" }
+rezzer-html = { path = "../../rezzer-html", optional = true }
+htmlparts = { path = "../../formats/htmlparts", optional = true }
 pulldown-cmark.workspace = true
 saphyr-parser.workspace = true
 serde_json.workspace = true

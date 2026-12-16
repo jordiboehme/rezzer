@@ -211,6 +211,9 @@ pub enum Block {
         /// document link the mail reader sets.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cite: Option<String>,
+        /// What kind of quote the source marks it as; `None` when it says nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<QuoteKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         anchor: Option<Anchor>,
     },
@@ -268,6 +271,13 @@ impl Block {
             anchor: None,
         }
     }
+
+    /// A paragraph that holds only anchor marks (at least one): it shows no text, it only
+    /// marks a place a link can land on.
+    pub fn marks_only(&self) -> bool {
+        matches!(self, Block::Paragraph { inlines, .. }
+            if !inlines.is_empty() && inlines.iter().all(|i| matches!(i, Inline::AnchorMark { .. })))
+    }
 }
 
 /// Spreadsheet column letters for a 0-based column: 0 is `A`, 25 is `Z`, 26 is `AA`.
@@ -294,6 +304,16 @@ pub enum SectionKind {
     Part,
     Layer,
     Other,
+}
+
+/// What kind of quote a [`Block::Quote`] is, when its source marks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuoteKind {
+    /// Quoted mail: the text of an earlier message in a reply or a forward, as mail programs
+    /// mark it in HTML (`blockquote type="cite"`). A mail reader can name the message it
+    /// quotes.
+    Cite,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -19,6 +19,7 @@ use rezzer_model::{
 };
 
 use crate::anchors::{collect, sheet_prefixes};
+use crate::page_facts as page;
 use crate::{Pass, walk};
 
 pub(crate) struct Overview;
@@ -279,14 +280,22 @@ fn size(section: &Block, totals: Option<(usize, usize)>) -> String {
             (None, None) => {}
         }
     }
-    let mut paragraphs = 0;
+    plural(paragraphs(blocks), "paragraph", "paragraphs")
+}
+
+/// The paragraphs of `blocks`, nested ones too, without those that hold only form field
+/// marks ([`rezzer_model::only_field_marks`]).
+pub(crate) fn paragraphs(blocks: &[Block]) -> usize {
+    let mut n = 0;
     walk::blocks(blocks, |b| {
-        if matches!(b, Block::Paragraph { .. }) {
-            paragraphs += 1;
+        if let Block::Paragraph { inlines, .. } = b
+            && !rezzer_model::only_field_marks(inlines)
+        {
+            n += 1;
         }
         true
     });
-    plural(paragraphs, "paragraph", "paragraphs")
+    n
 }
 
 /// The `rows` and `columns` counts a reader put in the properties, when both are whole numbers.
@@ -392,11 +401,17 @@ fn workbook_facts(doc: &Document, out: &mut Vec<(String, String)>) {
 
 /// The facts in display order; counts that are zero are left out. A workbook gets its own
 /// counts first and no graph count (its one graph is the dependency graph in Logic).
+/// A web page's facts come first, in the order of [`crate::page_facts::facts`], and the counts they say
+/// (links, pictures, scripts, embedded entries, form fields, dates) are not repeated after them.
 fn facts(doc: &Document) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let workbook = is_workbook(doc);
     if workbook {
         workbook_facts(doc, &mut out);
+    }
+    let page = doc.facets.page.as_ref();
+    if let Some(p) = page {
+        page::facts(doc, p, &mut out);
     }
     let mut count = |label: &str, n: usize| {
         if n > 0 {
@@ -406,18 +421,28 @@ fn facts(doc: &Document) -> Vec<(String, String)> {
     count("Pages", doc.body.iter().filter(|b| is_page(b)).count());
     if !workbook {
         count("Formulas", doc.facets.formulas.len());
-        count("Graphs", doc.facets.graphs.len());
+        // A page's entities graph is counted in its Entities fact.
+        count(
+            "Graphs",
+            doc.facets
+                .graphs
+                .iter()
+                .filter(|g| page.is_none() || g.id != "entities")
+                .count(),
+        );
     }
-    count(
-        "Links",
-        doc.facets
-            .graphs
-            .iter()
-            .flat_map(|g| &g.edges)
-            .filter(|e| e.kind == "links_to")
-            .count(),
-    );
-    let (places, distinct) = images(doc);
+    if page.is_none() {
+        count(
+            "Links",
+            doc.facets
+                .graphs
+                .iter()
+                .flat_map(|g| &g.edges)
+                .filter(|e| e.kind == "links_to")
+                .count(),
+        );
+    }
+    let (places, distinct) = if page.is_none() { images(doc) } else { (0, 0) };
     count("Images", places);
     // Barcodes and QR codes read, by kind; a picture that looks like one but gave none.
     let mut kinds: Vec<(&str, usize)> = Vec::new();
@@ -431,24 +456,39 @@ fn facts(doc: &Document) -> Vec<(String, String)> {
     if !workbook {
         count("Annotations", doc.facets.annotations.len());
     }
-    count("Form fields", doc.facets.fields.len());
-    count(
-        "Scripts",
-        doc.facets
-            .embedded
-            .iter()
-            .filter(|e| e.kind == "script")
-            .count(),
-    );
+    // A web page's fields stand in its Forms facts, with the main content's share.
+    let fields = doc.facets.fields.len();
+    if fields > 0 && page.is_none() {
+        out.push(("Form fields".into(), fields.to_string()));
+    }
+    let mut count = |label: &str, n: usize| {
+        if n > 0 {
+            out.push((label.to_string(), n.to_string()));
+        }
+    };
+    if page.is_none() {
+        count(
+            "Scripts",
+            doc.facets
+                .embedded
+                .iter()
+                .filter(|e| e.kind == "script")
+                .count(),
+        );
+    }
     count("Signatures", doc.facets.signatures.len());
     count("Changes", doc.facets.timeline.len());
-    // Scripts have their own count.
+    // Scripts have their own count; on a web page so do data blocks, frames and forms.
     count(
         "Embedded",
         doc.facets
             .embedded
             .iter()
-            .filter(|e| e.kind != "script")
+            .filter(|e| {
+                e.kind != "script"
+                    && (page.is_none()
+                        || !matches!(e.kind.as_str(), "data-block" | "iframe" | "form"))
+            })
             .count(),
     );
     // Losses that say something was not read: every loss but an uncertain one. An
@@ -468,7 +508,7 @@ fn facts(doc: &Document) -> Vec<(String, String)> {
     if unread > 0 {
         codes.push(("Codes not decoded".into(), unread.to_string()));
     }
-    let at = ["Images", "Links", "Graphs", "Formulas", "Pages"]
+    let at = ["Images", "Pictures", "Links", "Graphs", "Formulas", "Pages"]
         .iter()
         .find_map(|k| out.iter().position(|(l, _)| l == k))
         .map_or(0, |i| i + 1);
@@ -479,10 +519,12 @@ fn facts(doc: &Document) -> Vec<(String, String)> {
     {
         *v = format!("{places} ({distinct} distinct)");
     }
+    // A web page's dates stand in its Published and Modified facts, with their sources.
     let changed = [&doc.properties.modified, &doc.properties.created]
         .into_iter()
         .flatten()
-        .find_map(date_text);
+        .find_map(date_text)
+        .filter(|_| page.is_none());
     if let Some(changed) = changed {
         out.push(("Last changed".into(), changed));
     }
@@ -501,7 +543,7 @@ fn date_text(v: &Value) -> Option<String> {
 /// Media blocks and table cell pictures whose asset is an image, plus image inlines in the
 /// body: how many places, and how many distinct pictures (assets, and image inlines by their
 /// target).
-fn images(doc: &Document) -> (usize, usize) {
+pub(crate) fn images(doc: &Document) -> (usize, usize) {
     // A picture that shows a block of the text (a region kept as laid out) is no image of
     // the file.
     let mime: HashMap<&str, &str> = doc

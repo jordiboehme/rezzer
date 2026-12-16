@@ -437,13 +437,11 @@ pub fn render(doc: &Document, completeness: Completeness, opts: &RenderOptions) 
     // A part has its own title; a leading heading equal to it is the title line.
     let shown = frontmatter::shown_title(doc, opts).trim();
     // The heading that became the title keeps its links.
-    let title_line = match doc.body.first() {
-        Some(Block::Heading {
-            level: 1, inlines, ..
-        }) if plain_text(inlines).trim() == shown => blocks::inlines(inlines, blocks::Mode::Line)
+    let title_line = match title_heading(&doc.body, shown) {
+        Some((_, inlines)) => blocks::inlines(inlines, blocks::Mode::Line)
             .trim()
             .to_string(),
-        _ => blocks::line_text(shown),
+        None => blocks::line_text(shown),
     };
     let heading = format!("\n{}\n", blocks::heading_line(1, &title_line));
 
@@ -705,6 +703,19 @@ pub fn paginate(markdown: &str, page_tokens: usize) -> Vec<String> {
     paging::paginate(markdown, page_tokens)
 }
 
+/// The level 1 heading that leads the text and equals the title, with its place: the first
+/// block, or the first after paragraphs that hold only anchor marks (they show nothing, so
+/// the heading still leads what a reader sees).
+pub(crate) fn title_heading<'a>(body: &'a [Block], title: &str) -> Option<(usize, &'a [Inline])> {
+    let at = body.iter().position(|b| !b.marks_only())?;
+    match &body[at] {
+        Block::Heading {
+            level: 1, inlines, ..
+        } if plain_text(inlines).trim() == title => Some((at, inlines)),
+        _ => None,
+    }
+}
+
 fn content(
     doc: &Document,
     title: &str,
@@ -713,12 +724,9 @@ fn content(
     selection: Option<&Selection>,
 ) -> String {
     let mut body: &[Block] = &doc.body;
-    if let Some(Block::Heading {
-        level: 1, inlines, ..
-    }) = body.first()
-        && plain_text(inlines).trim() == title
-    {
-        body = &body[1..];
+    // The paragraphs of marks before it show nothing; they go with the heading.
+    if let Some((at, _)) = title_heading(body, title) {
+        body = &body[at + 1..];
     }
     let min = min_heading(body, 0).unwrap_or(2).max(1);
     let ctx = Ctx {

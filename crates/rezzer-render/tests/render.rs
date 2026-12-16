@@ -850,6 +850,7 @@ fn rich_document() -> Document {
         Block::Quote {
             blocks: vec![para("Quoted words.")],
             cite: None,
+            kind: None,
             anchor: None,
         },
         Block::Task {
@@ -1141,12 +1142,37 @@ fn headings_shift_below_the_title() {
 }
 
 #[test]
+fn a_title_heading_after_marks_only_is_the_title_line() {
+    // A paragraph of anchor marks shows nothing: the level 1 heading after it still leads the
+    // text, so it is the title line and is not written twice.
+    let heading = |level, text: &str| Block::Heading {
+        level,
+        inlines: vec![txt(text)],
+        anchor: None,
+    };
+    let marks = Block::paragraph(vec![Inline::AnchorMark {
+        anchor: Anchor("id:top".into()),
+    }]);
+    let mut d = doc();
+    d.properties.title = Some("Report".into());
+    d.body = vec![marks.clone(), heading(1, "Report"), heading(2, "A")];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert_eq!(md.matches("# Report\n").count(), 1, "{md}");
+    assert!(!md.contains("## Report") && md.contains("\n## A\n"), "{md}");
+    // Both ways: a paragraph with text before the heading keeps it in the text.
+    d.body = vec![para("Intro"), heading(1, "Report"), heading(2, "A")];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(md.contains("Intro\n\n## Report\n\n### A\n"), "{md}");
+}
+
+#[test]
 fn deep_nesting_is_cut_visibly() {
     let mut block = para("core");
     for _ in 0..1000 {
         block = Block::Quote {
             blocks: vec![block],
             cite: None,
+            kind: None,
             anchor: None,
         };
     }
@@ -3715,6 +3741,7 @@ fn a_note_too_deep_for_its_passage_stays_in_the_list() {
         inner = Block::Quote {
             blocks: vec![inner],
             cite: None,
+            kind: None,
             anchor: None,
         };
     }
@@ -7500,6 +7527,7 @@ fn spatial_empty_lines_and_nesting() {
     let md = body_of(vec![Block::Quote {
         blocks: vec![spatial(&[&[(0, "a"), (3, "b")], &[(0, "c")]])],
         cite: None,
+        kind: None,
         anchor: None,
     }]);
     assert!(md.contains("> a   b\\\n> c"), "{md}");
@@ -8986,6 +9014,7 @@ fn cited(cite: Option<&str>, text: &str) -> Block {
     Block::Quote {
         blocks: vec![para(text)],
         cite: cite.map(Into::into),
+        kind: None,
         anchor: None,
     }
 }
@@ -9348,4 +9377,273 @@ fn attachment_names_are_left_out_when_there_are_none() {
             "{md}"
         );
     }
+}
+
+// The page keys of a web page (spec 26) and its description.
+
+fn html_page_doc() -> Document {
+    let mut s = source();
+    s.format = FormatId::Html;
+    s.name = "p.html".into();
+    s.path = Some("/data/p.html".into());
+    s.file_tags = vec!["Red".into()];
+    s.downloaded_from = Some("https://example.org/p.html".into());
+    let mut d = Document::new(s);
+    d.facets.page = Some(rezzer_model::Page {
+        source_url: Some(rezzer_model::SourceUrl {
+            url: "https://example.com/a?q=\"x\"".into(),
+            from: "saved-from comment".into(),
+        }),
+        canonical: Some("https://example.com/a".into()),
+        ..rezzer_model::Page::default()
+    });
+    d
+}
+
+#[test]
+fn html_keys_follow_the_source_keys_and_are_quoted() {
+    let md = render(&html_page_doc(), Completeness::Complete, &opts());
+    assert!(
+        md.contains(
+            "\ndownloaded_from: \"https://example.org/p.html\"\n\
+             file_tags: [\"Red\"]\n\
+             source_url: \"https://example.com/a?q=\\\"x\\\"\"\n\
+             source_url_from: \"saved-from comment\"\n\
+             canonical_url: \"https://example.com/a\"\n\
+             format: html\n"
+        ),
+        "{md}"
+    );
+    // A one-word record is a plain token.
+    let mut d = html_page_doc();
+    let page = d.facets.page.as_mut().unwrap();
+    page.source_url.as_mut().unwrap().from = "mhtml".into();
+    page.canonical = None;
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(
+        md.contains("\nsource_url_from: mhtml\nformat: html\n"),
+        "{md}"
+    );
+    assert!(!md.contains("canonical_url"), "{md}");
+    // Empty values give no key.
+    let mut d = html_page_doc();
+    let page = d.facets.page.as_mut().unwrap();
+    page.source_url = None;
+    page.canonical = Some("  ".into());
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(!md.contains("source_url"), "{md}");
+    assert!(!md.contains("canonical_url"), "{md}");
+}
+
+#[test]
+fn no_page_facet_no_new_keys() {
+    let mut d = html_page_doc();
+    d.facets.page = None;
+    let md = render(&d, Completeness::Complete, &opts());
+    for key in ["source_url", "source_url_from", "canonical_url"] {
+        assert!(!md.contains(key), "{key}: {md}");
+    }
+    // An empty page facet gives none either.
+    let mut d = html_page_doc();
+    d.facets.page = Some(rezzer_model::Page::default());
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(
+        !md.contains("source_url") && !md.contains("canonical_url"),
+        "{md}"
+    );
+}
+
+#[test]
+fn save_date_is_inferred_after_own_dates() {
+    let saved = |date: &str| {
+        let mut d = html_page_doc();
+        d.facets.page.as_mut().unwrap().saved = Some(rezzer_model::SavedBy {
+            tool: None,
+            date: Some(date.into()),
+            date_written: None,
+        });
+        d
+    };
+    // The save date comes before the file system date.
+    let md = render(
+        &saved("2025-07-08T09:10:11Z"),
+        Completeness::Complete,
+        &opts(),
+    );
+    assert!(
+        md.contains("\nsource_date: 2025-07-08\ntemporal_confidence: inferred\n"),
+        "{md}"
+    );
+    // The document's own date comes first.
+    let mut d = saved("2025-07-08T09:10:11Z");
+    d.properties.modified = Some(Value::Date {
+        value: "2024-01-02".into(),
+    });
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(
+        md.contains("\nsource_date: 2024-01-02\ntemporal_confidence: explicit\n"),
+        "{md}"
+    );
+    // A save date that is no calendar date falls back to the file system.
+    let md = render(
+        &saved("2025-02-30T00:00:00Z"),
+        Completeness::Complete,
+        &opts(),
+    );
+    assert!(
+        md.contains("\nsource_date: 2026-01-05\ntemporal_confidence: inferred\n"),
+        "{md}"
+    );
+}
+
+fn mark_para(anchor: &str) -> Block {
+    Block::Paragraph {
+        inlines: vec![Inline::AnchorMark {
+            anchor: Anchor(anchor.into()),
+        }],
+        role: None,
+        anchor: None,
+    }
+}
+
+fn page_field(anchor: &str) -> rezzer_model::FormField {
+    rezzer_model::FormField {
+        anchor: Anchor(anchor.into()),
+        name: anchor.trim_start_matches("field:").into(),
+        label: None,
+        kind: "text".into(),
+        value: None,
+        role: None,
+        format: None,
+        calc_order: None,
+        actions: Vec::new(),
+        flags: Vec::new(),
+        options: Vec::new(),
+        pages: Vec::new(),
+        group: None,
+    }
+}
+
+/// A page whose main content has two headings and whose moved chrome has a heading and a
+/// search field.
+fn chrome_page(main_fields: bool) -> Document {
+    let mut d = html_page_doc();
+    d.facets.page.as_mut().unwrap().landmarks = vec![rezzer_model::Landmark {
+        kind: "outside".into(),
+        anchor: Some(Anchor("chrome:outside".into())),
+        section: Some(Anchor("h:outside-the-main-content".into())),
+        moved: true,
+        ..rezzer_model::Landmark::default()
+    }];
+    d.body = vec![
+        heading(1, "Title", None),
+        para("Text."),
+        heading(2, "More", None),
+    ];
+    if main_fields {
+        d.body.push(mark_para("field:form1/q"));
+        d.facets.fields.push(page_field("field:form1/q"));
+    }
+    d.body.push(Block::Section {
+        kind: SectionKind::Other,
+        title: Some("Outside the main content".into()),
+        anchor: Some(Anchor("h:outside-the-main-content".into())),
+        blocks: vec![heading(3, "Menu", None), mark_para("field:form2/s")],
+    });
+    d.facets.fields.push(page_field("field:form2/s"));
+    // A hidden field of the chrome's form has no mark: it goes with its form.
+    d.facets.fields.push(page_field("field:form2/token"));
+    d
+}
+
+#[test]
+fn html_description_counts_headings_first_and_main_content_fields() {
+    let md = render(&chrome_page(true), Completeness::Complete, &opts());
+    assert!(
+        md.contains("\ndescription: \"HTML, 42 bytes. 2 headings, 1 form field.\"\n"),
+        "{md}"
+    );
+    assert!(
+        md.contains("\ntags: [\"rezzer\", \"html\", \"form\", \"red\"]\n"),
+        "{md}"
+    );
+    // Only chrome fields: no form in the description or the tags.
+    let md = render(&chrome_page(false), Completeness::Complete, &opts());
+    assert!(
+        md.contains("\ndescription: \"HTML, 42 bytes. 2 headings.\"\n"),
+        "{md}"
+    );
+    assert!(
+        md.contains("\ntags: [\"rezzer\", \"html\", \"red\"]\n"),
+        "{md}"
+    );
+    // Other formats count no headings.
+    let mut d = chrome_page(true);
+    d.source.format = FormatId::Markdown;
+    d.facets.page = None;
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(!md.contains("headings"), "{md}");
+}
+
+/// Annotations fold into their value only for JSON-LD: a microdata key that happens to end in
+/// `.@type` is a property of its own. An orphan annotation (no value of its key before it) is
+/// shown and does not take one of the six places.
+#[test]
+fn annotations_fold_only_for_json_ld_and_orphans_take_no_place() {
+    let entities_md = |e: Entity| {
+        let mut d = doc();
+        d.facets.page = Some(Page {
+            entities: vec![e],
+            ..Page::default()
+        });
+        let md = render(&d, Completeness::Complete, &opts());
+        md.split("### Entities").nth(1).unwrap().to_string()
+    };
+    let md = entities_md(Entity {
+        types: vec!["Thing".into()],
+        source: "microdata".into(),
+        properties: vec![eprop("x", "1"), eprop("x.@type", "Date")],
+        ..Entity::default()
+    });
+    assert!(md.contains("x=1<br>x.@type=Date |"), "{md}");
+    let six: Vec<EntityProperty> = (1..=6).map(|i| eprop(&format!("k{i}"), "v")).collect();
+    let mut props = vec![eprop("lone.@type", "Date")];
+    props.extend(six.clone());
+    let md = entities_md(Entity {
+        types: vec!["Thing".into()],
+        source: "json-ld".into(),
+        properties: props,
+        ..Entity::default()
+    });
+    assert!(md.contains("lone.@type=Date<br>k1=v"), "{md}");
+    assert!(md.contains("k6=v |"), "{md}");
+    assert!(!md.contains("more"), "{md}");
+    // A seventh real property is counted.
+    let mut props = six;
+    props.push(eprop("k7", "v"));
+    let md = entities_md(Entity {
+        types: vec!["Thing".into()],
+        source: "json-ld".into(),
+        properties: props,
+        ..Entity::default()
+    });
+    assert!(md.contains("k6=v<br>and 1 more |"), "{md}");
+}
+
+/// Fields of one name in different forms are told apart in the Form table by their anchor
+/// (`form2/a`); a name used once stays the name.
+#[test]
+fn same_named_fields_show_their_anchor() {
+    let mut d = doc();
+    let mut a1 = form_field("a", Role::Input, None, &[]);
+    a1.anchor = Anchor("field:form1/a".into());
+    let mut a2 = form_field("a", Role::Input, None, &[]);
+    a2.anchor = Anchor("field:form2/a".into());
+    let mut b = form_field("b", Role::Input, None, &[]);
+    b.anchor = Anchor("field:form1/b".into());
+    d.facets.fields = vec![a1, a2, b];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(md.contains("\n| form1/a | text |"), "{md}");
+    assert!(md.contains("\n| form2/a | text |"), "{md}");
+    assert!(md.contains("\n| b | text |"), "{md}");
 }

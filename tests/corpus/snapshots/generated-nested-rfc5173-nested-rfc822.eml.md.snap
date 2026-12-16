@@ -32,6 +32,8 @@ mail_to: ["Someone"]
 | --- | --- | --- | --- | --- |
 | Forwarded mail: hello request | part | 1 paragraph |  |  |
 
+- Main content: the whole page, nothing moved (2 paragraphs)
+- Parser: html, no doctype (quirks mode)
 - Not read: 10
 
 | Field | Value |

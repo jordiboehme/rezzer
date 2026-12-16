@@ -29,7 +29,9 @@ mail_attachments:
 
 ## Overview
 
-- Images: 1
+- Main content: the whole page, nothing moved (1 paragraph)
+- Parser: html, no doctype (quirks mode)
+- Pictures: 1 carried, 1 needs vision
 - Not read: 3
 
 | Field | Value |

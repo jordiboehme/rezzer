@@ -458,3 +458,46 @@ fn the_description_says_when_no_main_content_is_left() {
         "{d}"
     );
 }
+
+#[test]
+fn an_mhtml_file_with_binary_parts_reads_as_mhtml_through_the_pipeline() {
+    // The second part holds raw bytes (`binary`): the file fails the text check, but its
+    // MIME header names a saved page.
+    let noise: Vec<u8> = (0..16 * 1024u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    let mut bytes = b"From: <Saved by Blink>\r\n\
+Snapshot-Content-Location: https://example.org/notes/\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/related; type=\"text/html\"; boundary=\"----B--1\"\r\n\
+\r\n\
+------B--1\r\n\
+Content-Type: text/html\r\n\
+Content-Location: https://example.org/notes/\r\n\
+\r\n\
+<html><body><p>The tide was low at noon.</p></body></html>\r\n\
+------B--1\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Transfer-Encoding: binary\r\n\
+Content-Location: https://example.org/notes/data.bin\r\n\
+\r\n"
+        .to_vec();
+    bytes.extend_from_slice(&noise);
+    bytes.extend_from_slice(b"\r\n------B--1--\r\n");
+    let out = pipeline().run_bytes("notes.mhtml", bytes, None, &Request::default());
+    let doc = out.document.expect("a document");
+    assert_eq!(doc.source.format, FormatId::Mhtml);
+    assert_eq!(
+        out.completeness,
+        rezzer_model::Completeness::Complete,
+        "{:?}",
+        doc.losses
+    );
+    assert!(
+        body_texts(&doc)
+            .iter()
+            .any(|t| t == "The tide was low at noon.")
+    );
+    let mhtml = doc.facets.page.as_ref().unwrap().mhtml.as_ref().unwrap();
+    assert_eq!((mhtml.parts, mhtml.unused_parts), (2, 1));
+}

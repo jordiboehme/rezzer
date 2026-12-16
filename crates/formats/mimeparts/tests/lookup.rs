@@ -280,3 +280,106 @@ fn a_location_is_found_in_its_serialised_form_both_ways() {
     assert_eq!(id("https://example.org/p/a+b.png"), None);
     assert_eq!(id("https://example.org/q/a b.png"), None);
 }
+
+#[test]
+fn a_unicode_host_finds_the_part_stored_under_its_punycode_host() {
+    let bytes = related(
+        "",
+        &[
+            ("text/html", None, Some("https://example.org/"), "<p>x</p>"),
+            (
+                "image/png",
+                None,
+                Some("https://xn--bcher-kva.example/a.png"),
+                "PNG",
+            ),
+            (
+                "image/png",
+                None,
+                Some("https://M\u{fc}nchen.example/b.png"),
+                "PNG",
+            ),
+        ],
+    );
+    let m = read(&bytes);
+    // Unicode written, punycode stored.
+    let found = m.lookup("x", "https://b\u{fc}cher.example/a.png").unwrap();
+    assert_eq!(
+        found.content_location.as_deref(),
+        Some("https://xn--bcher-kva.example/a.png")
+    );
+    // Uppercase Unicode is lowercased first.
+    assert!(m.lookup("x", "https://B\u{dc}CHER.example/a.png").is_some());
+    // Punycode written, Unicode stored.
+    assert!(
+        m.lookup("x", "https://xn--mnchen-3ya.example/b.png")
+            .is_some()
+    );
+    // A percent-encoded Unicode host is the same host.
+    assert!(m.lookup("x", "https://b%C3%BCcher.example/a.png").is_some());
+    // Another host is no match.
+    assert!(m.lookup("x", "https://bucher.example/a.png").is_none());
+    assert!(m.lookup("x", "https://b\u{fc}cher.example/c.png").is_none());
+}
+
+#[test]
+fn punycode_follows_rfc_3492() {
+    use mimeparts::location_key;
+    // RFC 3492 7.1 samples (B) and (L), each label alone, and common names.
+    for (host, ascii) in [
+        (
+            "\u{4ed6}\u{4eec}\u{4e3a}\u{4ec0}\u{4e48}\u{4e0d}\u{8bf4}\u{4e2d}\u{6587}",
+            "xn--ihqwcrb4cv8a8dqg056pqjye",
+        ),
+        (
+            "3\u{5e74}b\u{7d44}\u{91d1}\u{516b}\u{5148}\u{751f}",
+            "xn--3b-ww4c5e180e575a65lsy2b",
+        ),
+        ("b\u{fc}cher", "xn--bcher-kva"),
+        ("m\u{fc}nchen", "xn--mnchen-3ya"),
+        ("\u{fc}", "xn--tda"),
+    ] {
+        assert_eq!(
+            location_key(&format!("https://{host}.example/")),
+            format!("https://{ascii}.example/"),
+            "{host}"
+        );
+    }
+    // An ASCII host and a port stay as they are.
+    assert_eq!(
+        location_key("https://Example.org:8080/a"),
+        "https://example.org:8080/a"
+    );
+    assert_eq!(
+        location_key("https://b\u{fc}cher.example:8080/a"),
+        "https://xn--bcher-kva.example:8080/a"
+    );
+}
+
+#[test]
+fn a_host_label_is_converted_up_to_63_characters() {
+    use mimeparts::location_key;
+    // RFC 1035 2.3.4: a label holds at most 63 octets; a longer one is no host label and is
+    // compared as written (a miss, never a wrong part).
+    let at = "\u{fc}".repeat(mimeparts::MAX_HOST_LABEL_CHARS);
+    assert!(location_key(&format!("https://{at}.example/")).starts_with("https://xn--"));
+    let over = "\u{fc}".repeat(mimeparts::MAX_HOST_LABEL_CHARS + 1);
+    assert!(!location_key(&format!("https://{over}.example/")).contains("xn--"));
+    assert_eq!(mimeparts::MAX_HOST_LABEL_CHARS, 63);
+}
+
+#[test]
+fn host_conversion_work_is_linear_in_the_labels() {
+    let steps = |labels: usize| {
+        let host = vec!["\u{4ed6}\u{4eec}\u{4e3a}b\u{fc}cher"; labels].join(".");
+        let before = mimeparts::work_steps().unwrap_or(0);
+        let key = mimeparts::location_key(&format!("https://{host}/a"));
+        assert!(key.contains("xn--"));
+        mimeparts::work_steps().unwrap_or(0) - before
+    };
+    let (small, large) = (steps(1_000), steps(2_000));
+    if mimeparts::work_steps().is_some() {
+        assert!(large <= small * 9 / 4, "{small} -> {large}");
+        assert!(large >= small * 7 / 4, "{small} -> {large}");
+    }
+}

@@ -17,6 +17,7 @@ fn read_with(html: &str, caps: &Caps, base: Option<&str>) -> Body {
         declared_mime: None,
         base,
         resolver: None,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -453,6 +454,7 @@ fn a_noted_table_names_its_ordinal_as_an_anchor() {
                 declared_mime: None,
                 base: None,
                 resolver: None,
+                container: "archive",
                 anchor_prefix: "",
                 asset_prefix: "",
                 loss_prefix: "",
@@ -692,7 +694,7 @@ fn a_host_that_is_not_one_gives_no_target_both_ways() {
     assert_eq!(
         loss_with(&bad, "invalid host"),
         [
-            "1 links name an invalid host; their targets were not stored, they are left out of the \
+            "1 link names an invalid host; its target was not stored, it is left out of the \
           link list and the link statistics"
         ]
     );
@@ -733,8 +735,8 @@ fn assert_in_page(body: &Body, target: &str) {
     let s = &body.page.link_stats;
     assert_eq!((s.internal, s.external, s.broken), (2, 0, 1), "{s:?}");
     assert_eq!(
-        loss_with(body, "anchors"),
-        ["1 in-page links point at anchors that do not exist, first: #nope"]
+        loss_with(body, "that does not exist"),
+        ["1 in-page link points at an anchor that does not exist, first: #nope"]
     );
 }
 
@@ -762,6 +764,7 @@ fn read_limited(html: &str, base: Option<&str>, limits: Limits) -> Body {
         declared_mime: None,
         base,
         resolver: None,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -827,7 +830,7 @@ fn a_base_longer_than_the_link_cap_is_not_used_both_ways() {
         what,
         [
             "the base address is longer than the limit of 64 bytes; it was not used",
-            "1 links and 0 quote cites are relative to a base address that was not used; their \
+            "1 link and 0 quote cites are relative to a base address that was not used; their \
              targets are not known and were not stored, the links are left out of the link list \
              and the link statistics"
         ]
@@ -944,7 +947,7 @@ fn a_base_dropped_for_its_length_leaves_relative_targets_unknown() {
     assert_eq!(
         loss_with(&body, "relative to a base"),
         [
-            "5 links and 1 quote cites are relative to a base address that was not used; their \
+            "5 links and 1 quote cite are relative to a base address that was not used; their \
           targets are not known and were not stored, the links are left out of the link list \
           and the link statistics"
         ]
@@ -1015,7 +1018,7 @@ fn an_input_base_dropped_for_its_length_leaves_relative_targets_unknown() {
     let links = "<p><a href=\"x\">a</a> <a href=\"#s\">b</a> <a href=\"https:y\">c</a> \
                  <a href=\"https://abs.example/z\">d</a></p>\
                  <blockquote cite=\"c\"><p>q</p></blockquote><h2 id=s>S</h2>";
-    let want = "3 links and 1 quote cites are relative to a base address that was not used; \
+    let want = "3 links and 1 quote cite are relative to a base address that was not used; \
                 their targets are not known and were not stored, the links are left out of the \
                 link list and the link statistics";
     // No `base href`, and a `base href` that needs a base itself (`https:rel/` is a path on
@@ -1115,13 +1118,29 @@ fn the_counts_and_the_dropped_links_add_up_to_the_links_seen() {
         ..Limits::default()
     };
     let body = read_limited(links, Some("https://e.org/d/p"), small);
-    let cut = loss_with(&body, "link targets are over");
+    let cut = loss_with(&body, "link target is over");
     assert_eq!(
         cut,
         [
-            "1 link targets are over the limit of 24 bytes and were left out; the link text is \
-          kept, the links are left out of the link list and the link statistics"
+            "1 link target is over the limit of 24 bytes and was left out; the link text is \
+          kept, the link is left out of the link list and the link statistics"
         ]
     );
     check(&body, "text size");
+}
+
+#[test]
+fn under_an_unknown_base_an_in_page_link_names_no_id() {
+    // A base too long to use: a browser uses it all the same, so `#sec` points into the page
+    // at that base, which is not known. The scan of link targets skips it: `sec` gets no
+    // anchor.
+    let page = "<h1>T</h1><p id=sec>s</p><p><a href=\"#sec\">a</a></p>";
+    let long = format!("https://other.example/{}/", "a".repeat(9000));
+    let body = read_with(page, &Caps::default(), Some(&long));
+    let blocks = format!("{:?}", body.blocks);
+    assert!(!blocks.contains("id:sec"), "{blocks}");
+    // With a known base the same link names the id.
+    let body = read_with(page, &Caps::default(), Some("https://e.org/d/p"));
+    let blocks = format!("{:?}", body.blocks);
+    assert!(blocks.contains("id:sec"), "{blocks}");
 }

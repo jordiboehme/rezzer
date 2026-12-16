@@ -228,6 +228,9 @@ pub(super) enum OpenKind {
     },
     /// `q`: quotation marks around it.
     Quote,
+    /// `button`: a box in the line, so the words on both sides stay apart (see
+    /// [`Inl::edge`]); its text is read in place.
+    Box,
     /// `rp` in a ruby: not shown.
     Skip,
     /// `sub` or `sup` inside `pre`: the code text from byte `start` is raised or lowered by
@@ -324,6 +327,14 @@ pub(super) struct Inl {
     pub(super) space_marks: Marks,
     /// Content was added since the start or the last line break.
     pub(super) started: bool,
+    /// A box in the line (a button, a gauge) ended here, with the marks in force: the next
+    /// text starts apart from it when it starts with a letter or digit (see
+    /// [`Inl::edge_after`]).
+    pub(super) edge: Option<Marks>,
+    /// The last character of the page's own text in the line is a letter or digit. Values
+    /// the walk adds (a `data` value, a gauge's fallback) do not count: when they are written
+    /// depends on the container, and a box must read the same in a cell and outside it.
+    pub(super) word_end: bool,
     /// The id of the `p` it belongs to.
     pub(super) id: Option<String>,
     /// The open ranged elements with a part here: their index in the walker's open stack and
@@ -365,6 +376,17 @@ pub(super) fn collapse(s: &str) -> String {
         .join(" ")
 }
 
+/// Whether two texts say the same, for a comparison only (a sort key or a value against the
+/// shown text, an `abbr` against its full form): every Unicode white space run, the no-break
+/// space included, counts as one space, and the ends are trimmed. A no-break space changes
+/// where a line may break, not what the text says; a page puts one after a flag or between a
+/// number and its unit. The written text keeps it: [`collapse`] folds only HTML white space.
+pub(super) fn same_text(a: &str, b: &str) -> bool {
+    a.split(char::is_whitespace)
+        .filter(|w| !w.is_empty())
+        .eq(b.split(char::is_whitespace).filter(|w| !w.is_empty()))
+}
+
 impl Inl {
     /// Whether the last item that is not an id or a control's place is text ending in a
     /// space.
@@ -386,6 +408,7 @@ impl Inl {
         if s.is_empty() {
             return;
         }
+        self.edge = None;
         let seal = self.seal();
         let n = self.items.len();
         if n > seal
@@ -411,6 +434,8 @@ impl Inl {
                 self.items.push(HInline::Break);
                 self.started = false;
                 self.space = false;
+                self.edge = None;
+                self.word_end = false;
             }
             // A control's place shows nothing, as an id: white space after it at the start of
             // a line is not written.
@@ -439,6 +464,15 @@ impl Inl {
                     self.space = true;
                 }
             } else {
+                self.word_end = c.is_alphanumeric();
+                if run.is_empty()
+                    && let Some(em) = self.edge.take()
+                    && !self.space
+                    && c.is_alphanumeric()
+                {
+                    self.space = true;
+                    self.space_marks = em;
+                }
                 if gap {
                     run.push(' ');
                     gap = false;
@@ -530,9 +564,32 @@ impl Inl {
         }
     }
 
+    /// The start of a box in the line (a button, a gauge): a browser draws it with a border
+    /// and padding, so a word right before it stays apart from what it shows. A space waits
+    /// when the page's text before it ends with a letter or digit and no white space waits
+    /// already; after punctuation, as in `(<meter>`, none. `m` are the marks in force, so the
+    /// space keeps the marks of the text around it.
+    pub(super) fn edge_before(&mut self, m: Marks) {
+        if self.started && !self.space && self.word_end {
+            self.space = true;
+            self.space_marks = m;
+        }
+    }
+
+    /// The end of a box in the line: the next text starts apart from it when it starts with a
+    /// letter or digit and no white space comes first (`Go</button>back` reads `Go back`,
+    /// `Go</button>.` reads `Go.`).
+    pub(super) fn edge_after(&mut self, m: Marks) {
+        if self.started && !self.space {
+            self.edge = Some(m);
+        }
+    }
+
     /// Takes the paragraph; every open range starts again at its beginning.
     pub(super) fn take(&mut self) -> Vec<HInline> {
         self.space = false;
+        self.edge = None;
+        self.word_end = false;
         self.started = false;
         for s in &mut self.starts {
             s.1 = 0;
@@ -801,6 +858,7 @@ impl Walker<'_> {
                 fallback: meter_fallback(local == "meter", attr("value"), attr("max")),
             },
             "q" => OpenKind::Quote,
+            "button" => OpenKind::Box,
             _ => return false,
         };
         if kind.ranged() {
@@ -826,6 +884,10 @@ impl Walker<'_> {
                 self.inl_state.link = Some(idx);
             }
             _ => {}
+        }
+        // A button or gauge is a box with edges: a word before it stays apart from its text.
+        if matches!(kind, OpenKind::Box | OpenKind::Meter { .. }) {
+            self.top().inl.edge_before(marks);
         }
         let space_at_open = self.top().inl.space;
         if kind.ranged() {
@@ -953,6 +1015,8 @@ impl Walker<'_> {
                 self.close_code_inline(&open.kind);
                 return;
             }
+            // A word after a button stays apart from its text.
+            OpenKind::Box => self.top().inl.edge_after(marks),
             _ => {}
         }
         if !open.kind.ranged() {
@@ -972,6 +1036,10 @@ impl Walker<'_> {
             let (_, start) = self.frames[last].inl.starts.remove(j);
             self.finish(&mut open, start, true);
             self.resume(later);
+        }
+        // A word after a gauge stays apart from its value.
+        if matches!(open.kind, OpenKind::Meter { .. }) {
+            self.top().inl.edge_after(marks);
         }
         if matches!(open.kind, OpenKind::Link { .. }) && self.inl_state.link == Some(idx) {
             self.inl_state.link = self.inl_state.suspended.pop();
@@ -1117,6 +1185,10 @@ impl Walker<'_> {
                     if !shown.is_empty() {
                         if name.is_none() {
                             self.nameless_links = self.nameless_links.saturating_add(1);
+                            if content.iter().any(|i| matches!(i, HInline::Picture(_))) {
+                                self.nameless_picture_links =
+                                    self.nameless_picture_links.saturating_add(1);
+                            }
                         }
                         // The name takes the place of what the link held: a line break in it
                         // would split the name from the text before it.
@@ -1192,7 +1264,7 @@ impl Walker<'_> {
     /// The full form of an `abbr` whose (first) part reads `text`, at its first use.
     fn abbr_full_form(&mut self, title: &str, text: &str, marks: Marks) {
         if !text.is_empty()
-            && text != title
+            && !same_text(text, title)
             && self
                 .inl_state
                 .abbrs
@@ -1228,7 +1300,7 @@ impl Walker<'_> {
                         .literal_item(wrap(marks.text(value.clone())), marks);
                     return;
                 }
-                if open.parts == *value {
+                if same_text(&open.parts, value) {
                     return;
                 }
                 if *in_cell {

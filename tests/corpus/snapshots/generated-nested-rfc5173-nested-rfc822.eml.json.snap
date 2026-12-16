@@ -384,6 +384,14 @@ source: crates/rezzer/tests/corpus.rs
   "overview": {
     "facts": [
       [
+        "Main content",
+        "the whole page, nothing moved (1 paragraph)"
+      ],
+      [
+        "Parser",
+        "html, no doctype (quirks mode)"
+      ],
+      [
         "Not read",
         "8"
       ]

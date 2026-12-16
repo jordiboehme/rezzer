@@ -17,6 +17,7 @@ use htmlparts::{Caps, HValue, JsonLd, Microdata};
 use rezzer_model::{Edge, Entity, EntityProperty, Graph, LossReason, Node, Page};
 
 use crate::losses::Losses;
+use crate::plural::{count, its, pick, was};
 use crate::work;
 
 /// Where the losses of structured data are.
@@ -25,6 +26,23 @@ pub(crate) const STRUCTURED: &str = "structured data";
 /// The graph id and kind of the entities (spec 19.3).
 const GRAPH_ID: &str = "entities";
 const GRAPH_KIND: &str = "entity";
+
+/// Characters of a node label of the entities graph. Reason: the label names the entity in a
+/// drawing, where a box of a few hundred characters (an entity with many types, a long
+/// headline) hides the edges; eighty keep a box readable and the type with the start of the
+/// name. The page facet and the Entities table keep the whole name.
+const GRAPH_LABEL_CHARS: usize = 80;
+
+/// The mark after a text that was cut, as the Entities table writes it.
+const CUT_MARK: &str = "...";
+
+/// The label cut at [`GRAPH_LABEL_CHARS`] characters and marked when cut.
+fn capped_label(label: String) -> String {
+    match label.char_indices().nth(GRAPH_LABEL_CHARS) {
+        Some((at, _)) => format!("{}{CUT_MARK}", &label[..at]),
+        None => label,
+    }
+}
 
 /// Moves what [`htmlparts::json_ld`] and [`htmlparts::microdata`] read into the page facet,
 /// the graphs and the losses.
@@ -71,12 +89,20 @@ pub(crate) fn map(
             .map(|(i, e)| {
                 work::add(1);
                 let types = e.types.join(", ");
-                let label = match (&e.name, types.is_empty()) {
+                let name = e.name.as_ref().map(|n| {
+                    if e.name_cut {
+                        format!("{n}{CUT_MARK}")
+                    } else {
+                        n.clone()
+                    }
+                });
+                let label = match (name, types.is_empty()) {
                     (Some(n), false) => format!("{types}: {n}"),
-                    (Some(n), true) => n.clone(),
+                    (Some(n), true) => n,
                     (None, false) => types,
                     (None, true) => "entity".to_owned(),
                 };
+                let label = capped_label(label);
                 Node {
                     id: node_id(i),
                     label,
@@ -120,6 +146,7 @@ pub(crate) fn map(
                 })
                 .collect(),
             more_properties: e.more_properties,
+            foreign_context: e.foreign_context,
         })
         .collect();
 }
@@ -139,8 +166,8 @@ fn microdata_losses(md: &Microdata, l: &mut Losses) {
                     "element with itemprop stands",
                     "elements with itemprop stand"
                 ),
-                if n == 1 { "it is" } else { "they are" },
-                if n == 1 { "its" } else { "their" },
+                pick(n, "it is", "they are"),
+                its(n),
             ),
             LossReason::Damaged,
         );
@@ -228,22 +255,13 @@ fn node_id(index: usize) -> String {
     format!("e{}", index + 1)
 }
 
-/// `n` with the singular or the plural word.
-fn count(n: u64, one: &str, many: &str) -> String {
-    if n == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{n} {many}")
-    }
-}
-
 fn losses(ld: &JsonLd, caps: &Caps, l: &mut Losses) {
     if !ld.raw.is_empty() {
         let n = ld.raw.len() as u64;
         let mut what = format!(
             "{} not valid JSON; {} kept as written in the page facet (json_ld_raw) and not read",
             count(n, "JSON-LD block is", "JSON-LD blocks are"),
-            if n == 1 { "it is" } else { "they are" },
+            pick(n, "it is", "they are"),
         );
         if ld.raw_cut > 0 {
             what.push_str(&format!(
@@ -272,7 +290,7 @@ fn losses(ld: &JsonLd, caps: &Caps, l: &mut Losses) {
                     "JSON-LD context",
                     "JSON-LD contexts"
                 ),
-                if ld.contexts == 1 { "was" } else { "were" },
+                was(ld.contexts),
             ),
             LossReason::NotImplemented,
         );

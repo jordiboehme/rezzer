@@ -6,14 +6,12 @@
 
 use super::*;
 
-/// The body without the leading level-1 heading that is the title (as the content writes
-/// it).
+/// The body without the leading level-1 heading that is the title and the paragraphs of
+/// anchor marks before it (as the content writes it).
 pub(super) fn content_body<'d>(doc: &'d Document, title: &str) -> &'d [Block] {
-    match doc.body.first() {
-        Some(Block::Heading {
-            level: 1, inlines, ..
-        }) if rezzer_model::plain_text(inlines).trim() == title => &doc.body[1..],
-        _ => &doc.body,
+    match crate::title_heading(&doc.body, title) {
+        Some((at, _)) => &doc.body[at + 1..],
+        None => &doc.body,
     }
 }
 

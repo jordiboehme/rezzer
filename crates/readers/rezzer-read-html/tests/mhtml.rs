@@ -695,7 +695,8 @@ fn mime_resolver_finds_parts_and_says_why_it_does_not() {
     assert_eq!(
         r.resolve("a.png", "https://e.org/a.png").unwrap_err(),
         PartMiss::Cut {
-            size: png(40, 30).len() as u64
+            size: png(40, 30).len() as u64,
+            part: "2".into(),
         }
     );
 }
@@ -748,6 +749,7 @@ fn two_bodies_of_one_message_keep_their_notes_apart_by_prefix() {
             declared_mime: Some("text/html"),
             base: None,
             resolver: Some(&resolver),
+            container: "archive",
             anchor_prefix: prefix,
             asset_prefix: "",
             loss_prefix: "",
@@ -1025,10 +1027,65 @@ fn names_past_the_cap_inside_an_unopened_multipart_are_a_named_loss() {
         out.document
             .losses
             .iter()
-            .any(|l| l.location == "mhtml" && l.what.contains("1 more names were not kept"))
+            .any(|l| l.location == "mhtml" && l.what.contains("part names"))
     };
     assert!(!said(cap));
     assert!(said(cap + 1));
+    // The loss counts names, and says what a reference of each kind reads as.
+    let out = read(deep_archive(&names(cap + 2), "<p>T</p>").as_bytes());
+    let loss = out
+        .document
+        .losses
+        .iter()
+        .find(|l| l.location == "mhtml" && l.what.contains("part names"))
+        .unwrap();
+    assert_eq!(
+        loss.what,
+        format!(
+            "the multiparts that were not opened hold more than {cap} part names (Content-ID \
+             and Content-Location); 2 more were not kept, so a cid: reference to one of them \
+             reads as a missing part and an address reference as a remote address"
+        )
+    );
+}
+
+#[test]
+fn boundaries_past_the_cap_inside_an_unopened_multipart_are_a_named_loss() {
+    let cap = mimeparts::Caps::default().max_parts;
+    // The multipart not opened is the one of `b4`; it declares `b5`, and each block inside
+    // opens its own nested multipart (`n0` ...): with its own boundary that is `n + 2`.
+    let blocks = |n: usize| {
+        (0..n)
+            .map(|k| {
+                format!(
+                    "Content-Type: multipart/related; boundary=\"n{k}\"\r\n\r\n--n{k}\r\n\
+                     Content-Type: image/png\r\nContent-ID: <j{k}@x>\r\n\r\nx\r\n--n{k}--\r\n"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("--b5\r\n")
+    };
+    let loss = |n: usize| {
+        let out = read(deep_archive(&blocks(n), "<p>T</p>").as_bytes());
+        out.document
+            .losses
+            .iter()
+            .find(|l| l.location == "mhtml" && l.what.contains("boundaries"))
+            .map(|l| l.what.clone())
+    };
+    assert_eq!(loss(cap - 2), None);
+    assert_eq!(
+        loss(cap - 1).as_deref(),
+        Some(
+            format!(
+                "the multiparts that were not opened declare more than {cap} boundaries; 1 more \
+                 was not learned and the part names under it were not looked for, so a cid: \
+                 reference to a part under them reads as a missing part and an address \
+                 reference as a remote address"
+            )
+            .as_str()
+        )
+    );
 }
 
 #[test]
@@ -1043,7 +1100,7 @@ fn two_addresses_of_one_unread_part_count_as_one_part() {
     assert!(
         losses
             .iter()
-            .any(|l| l.starts_with("2 pictures name 1 parts nested deeper")),
+            .any(|l| l.starts_with("2 pictures name 1 part nested deeper")),
         "{losses:?}"
     );
 }
@@ -1147,4 +1204,205 @@ fn with_preamble(note: &str) -> Vec<u8> {
     let with = text.replacen(&first, &format!("\r\n\r\n{note}\r\n\r\n--{BOUNDARY}"), 1);
     assert_ne!(with, text, "the note is in the archive");
     with.into_bytes()
+}
+
+#[test]
+fn an_unopened_multipart_and_its_root_part_count_as_one_part() {
+    // The multipart that was not opened (the fourth level) has its own address; it stands
+    // for its first part, the multipart of the fifth level, whose names are inside it too. A
+    // page that names it and that first part names one part; it and a picture of the fifth
+    // level, two.
+    let deep = |page: &str| {
+        deep_archive(
+            "Content-Type: image/png\r\nContent-ID: <a@x>\r\n\r\nPNG\r\n",
+            page,
+        )
+        .replacen(
+            "boundary=\"b4\"\r\n",
+            "boundary=\"b4\"\r\nContent-Location: https://example.org/box\r\n",
+            1,
+        )
+        .replacen(
+            "boundary=\"b5\"\r\n",
+            "boundary=\"b5\"\r\nContent-ID: <inner@x>\r\n",
+            1,
+        )
+    };
+    let said = |page: &str| {
+        let losses = part_losses(&read(deep(page).as_bytes()));
+        losses
+            .iter()
+            .find(|l| l.contains("nested deeper"))
+            .unwrap_or_else(|| panic!("{losses:?}"))
+            .clone()
+    };
+    let root = said("<p>T</p><img src=\"box\" alt=\"A\"><img src=\"cid:inner@x\" alt=\"B\">");
+    assert!(
+        root.starts_with("2 pictures name 1 part nested deeper"),
+        "{root}"
+    );
+    let other = said("<p>T</p><img src=\"box\" alt=\"A\"><img src=\"cid:a@x\" alt=\"B\">");
+    assert!(
+        other.starts_with("2 pictures name 2 parts nested deeper"),
+        "{other}"
+    );
+}
+
+#[test]
+fn pictures_in_one_unopened_multipart_name_and_count_each_part() {
+    // Four pictures name four parts of one multipart nested too deep: by Content-ID and by
+    // address, the second part by both. Each part counts once and each is named.
+    let s = deep_archive(
+        "Content-Type: image/png\r\nContent-ID: <c1@x>\r\n\r\nPNG\r\n--b5\r\n\
+         Content-Type: image/png\r\nContent-ID: <c2@x>\r\n\
+         Content-Location: https://example.org/w.png\r\n\r\nPNG\r\n--b5\r\n\
+         Content-Type: image/png\r\nContent-ID: <n3@x>\r\n\r\nPNG\r\n--b5\r\n\
+         Content-Type: image/png\r\nContent-Location: https://example.org/f.png\r\n\r\nPNG\r\n",
+        "<p>T</p><img src=\"cid:c1@x\" alt=\"A\"><img src=\"w.png\" alt=\"B\">\
+         <img src=\"cid:c2@x\" alt=\"C\"><img src=\"cid:n3@x\" alt=\"D\">\
+         <img src=\"f.png\" alt=\"E\">",
+    );
+    let out = read(s.as_bytes());
+    let losses = part_losses(&out);
+    let loss = losses
+        .iter()
+        .find(|l| l.contains("nested deeper"))
+        .unwrap_or_else(|| panic!("{losses:?}"));
+    assert_eq!(
+        loss,
+        "5 pictures name 4 parts nested deeper than 4 levels in the archive (multiparts that \
+         deep are not opened); they were not extracted, their alt text is kept: cid:c1@x, \
+         https://example.org/w.png, cid:n3@x, https://example.org/f.png"
+    );
+}
+
+#[test]
+fn one_picture_of_one_part_is_said_in_the_singular() {
+    let s = deep_archive(
+        "Content-Type: image/png\r\nContent-ID: <p@x>\r\n\r\nPNG\r\n",
+        "<p>T</p><img src=\"cid:p@x\" alt=\"A\">",
+    );
+    let losses = part_losses(&read(s.as_bytes()));
+    assert!(
+        losses.iter().any(|l| l
+            == "1 picture names 1 part nested deeper than 4 levels in the archive \
+                (multiparts that deep are not opened); it was not extracted, its alt text is \
+                kept: cid:p@x"),
+        "{losses:?}"
+    );
+}
+
+#[test]
+fn a_unicode_host_finds_the_part_saved_under_its_punycode_host() {
+    // The page writes the host as people read it; the saving tool stored the part under the
+    // ASCII form a browser serialises. Absolute and relative references both find it.
+    let root = "<p>T</p><img src=3D\"https://b=C3=BCcher.example/a.png\" alt=3D\"Abs\">\
+<img src=3D\"b.png\" alt=3D\"Rel\">";
+    let picture = |location: &str, w: u32| {
+        part(
+            &[
+                "Content-Type: image/png",
+                "Content-Transfer-Encoding: base64",
+                &format!("Content-Location: {location}"),
+            ],
+            &base64(&png(w, 30)),
+        )
+    };
+    let out = read(&archive(
+        &[],
+        &[
+            part(
+                &[
+                    "Content-Type: text/html; charset=utf-8",
+                    "Content-Transfer-Encoding: quoted-printable",
+                    "Content-Location: https://m\u{fc}nchen.example/p/",
+                ],
+                root,
+            ),
+            picture("https://xn--bcher-kva.example/a.png", 41),
+            picture("https://xn--mnchen-3ya.example/p/b.png", 42),
+        ],
+    ));
+    assert_eq!(out.document.assets.len(), 2, "{:?}", loss_texts(&out));
+    let mhtml = page(&out).mhtml.clone().expect("the archive facts");
+    assert_eq!(mhtml.unused_parts, 0);
+}
+
+#[test]
+fn the_caller_names_what_holds_the_parts() {
+    // A mail is no archive: the losses about its parts and a frame's listed entry use the
+    // noun the caller gives.
+    let s = deep_archive(
+        "Content-Type: image/png\r\nContent-ID: <p@x>\r\n\r\nPNG\r\n--b5\r\n\
+         Content-Type: text/css\r\nContent-ID: <s@x>\r\n\r\np{}\r\n--b5\r\n\
+         Content-Type: text/html\r\nContent-ID: <f@x>\r\n\r\n<p>F</p>\r\n",
+        "",
+    );
+    let msg = message(s.as_bytes(), &mimeparts::Caps::default());
+    let page = b"<p>T</p><img src=\"cid:p@x\" alt=\"A\"><link rel=\"stylesheet\" href=\"cid:s@x\">\
+<iframe src=\"https://example.org/frame.html\"></iframe>";
+    let resolver = MimeResolver { message: &msg };
+    // A frame part of another message, listed and never read.
+    let framed = archive(
+        &[],
+        &[
+            part(&["Content-Type: text/html"], "<p>T</p>"),
+            part(
+                &[
+                    "Content-Type: text/html",
+                    "Content-Location: https://example.org/frame.html",
+                ],
+                "<p>F</p>",
+            ),
+        ],
+    );
+    let framed = message(&framed, &mimeparts::Caps::default());
+    let frame_parts = MimeResolver { message: &framed };
+    let caps = htmlparts::Caps::default();
+    let budget = Budget::new(Limits::default());
+    for noun in ["mail", "archive"] {
+        let input = BodyInput {
+            bytes: page,
+            name: "",
+            transport_charset: None,
+            declared_mime: Some("text/html"),
+            base: Some("https://example.org/"),
+            resolver: Some(&resolver),
+            container: noun,
+            anchor_prefix: "",
+            asset_prefix: "",
+            loss_prefix: "",
+            chrome: Chrome::Off,
+            extract_assets: false,
+            caps: &caps,
+        };
+        let body = read_body(&input, &mut BodyState::default(), &budget);
+        let said: Vec<&str> = body
+            .losses
+            .iter()
+            .map(|l| l.what.as_str())
+            .filter(|w| w.contains("nested deeper"))
+            .collect();
+        assert_eq!(said.len(), 2, "{:?}", body.losses);
+        for w in &said {
+            assert!(w.contains(&format!("levels in the {noun} (")), "{w}");
+        }
+        let other = if noun == "mail" { "archive" } else { "mail" };
+        assert!(!said.iter().any(|w| w.contains(other)), "{said:?}");
+        let input = BodyInput {
+            resolver: Some(&frame_parts),
+            ..input
+        };
+        let body = read_body(&input, &mut BodyState::default(), &budget);
+        let frame = body
+            .embedded
+            .iter()
+            .find(|e| e.kind == "iframe")
+            .expect("the frame is listed");
+        let detail = frame.detail.as_deref().unwrap_or("");
+        assert!(
+            detail.contains(&format!("{noun} part, not read")),
+            "{frame:?}"
+        );
+    }
 }

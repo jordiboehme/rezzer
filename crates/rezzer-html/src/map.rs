@@ -108,15 +108,16 @@ enum Lead {
 }
 
 impl Lead {
-    fn word(&self) -> &'static str {
+    /// The word of a listed entry; `container` names what holds the parts (`archive`).
+    fn word(&self, container: &str) -> String {
         match self {
-            Lead::Remote(_) => "remote",
-            Lead::Local(_) => "local",
-            Lead::Data(_) => "data",
-            Lead::Script => "script address, not run",
-            Lead::NoBase => "relative to a base address that was not used",
-            Lead::Unusable => "address not usable",
-            Lead::Part(_) => "archive part, not read",
+            Lead::Remote(_) => "remote".into(),
+            Lead::Local(_) => "local".into(),
+            Lead::Data(_) => "data".into(),
+            Lead::Script => "script address, not run".into(),
+            Lead::NoBase => "relative to a base address that was not used".into(),
+            Lead::Unusable => "address not usable".into(),
+            Lead::Part(_) => format!("{container} part, not read"),
         }
     }
 
@@ -263,6 +264,8 @@ pub(crate) struct Mapper<'a> {
     pub(crate) loose_nest: usize,
     /// The pictures whose bytes the page carries; `None` reads no picture.
     pub(crate) pics: Option<Pictures<'a>>,
+    /// What holds the page's parts (`archive`, `mail`), for the words of listed entries.
+    pub(crate) container: &'a str,
     /// The notes of the pictures, in page order.
     pub(crate) notes: Vec<PictureNote>,
     /// Picture addresses not stored because the page's total was reached.
@@ -331,6 +334,9 @@ pub(crate) struct Mapper<'a> {
     pub(crate) script_addresses: u32,
     /// `iframe` elements with a `srcdoc` document (not read).
     pub(crate) srcdocs: u32,
+    /// The largest listed data block whose size is known, as (its entry's name, bytes); the
+    /// first of equal sizes.
+    pub(crate) largest_data_block: Option<(String, u64)>,
     /// Addresses of listed entries resolved so far, for the clock ([`LINK_TIME_EVERY`]).
     listing_resolves: u64,
     /// The limit (`time` or `cancelled`) that stopped the listing.
@@ -391,6 +397,7 @@ impl<'a> Mapper<'a> {
             region_place: false,
             loose_nest: 0,
             pics: None,
+            container: "",
             notes: Vec::new(),
             pictures_over_total: 0,
             media_after: Vec::new(),
@@ -420,6 +427,7 @@ impl<'a> Mapper<'a> {
             tallies: std::collections::BTreeMap::new(),
             script_addresses: 0,
             srcdocs: 0,
+            largest_data_block: None,
             listing_resolves: 0,
             listing_stop: None,
             note_plan: notes::Plan::default(),
@@ -706,10 +714,16 @@ impl<'a> Mapper<'a> {
             && let Some(note) = self.tables.last_mut()
         {
             if anchor.is_none() {
-                *anchor = Some(Anchor(format!(
-                    "table:{}{}",
-                    self.anchor_prefix, self.noted_no
-                )));
+                // Another body of the document may have numbered its tables from 1 too.
+                let mut name = format!("table:{}{}", self.anchor_prefix, self.noted_no);
+                let mut n = self.noted_no;
+                while self.targets.is_used(&name) {
+                    crate::work::add(1);
+                    n = n.saturating_add(1);
+                    name = format!("table:{}{n}", self.anchor_prefix);
+                }
+                self.targets.mark_used(name.clone());
+                *anchor = Some(Anchor(name));
             }
             note.anchor = anchor.clone();
         }
@@ -760,7 +774,9 @@ impl<'a> Mapper<'a> {
                 items,
                 ..
             } => self.list(ordered, start, numbers, items, depth, out),
-            HBlock::Quote { blocks, cite, .. } => {
+            HBlock::Quote {
+                blocks, cite, mail, ..
+            } => {
                 if !self.charge() {
                     return;
                 }
@@ -769,6 +785,7 @@ impl<'a> Mapper<'a> {
                     out.push(Block::Quote {
                         blocks,
                         cite,
+                        kind: mail.then_some(rezzer_model::QuoteKind::Cite),
                         anchor: None,
                     });
                 }
@@ -1826,6 +1843,10 @@ impl<'a> Mapper<'a> {
             Listed::Frame { kind, .. } => (*kind, *kind),
         };
         let n = self.met(key);
+        let block_bytes = match &l {
+            Listed::DataBlock { bytes, .. } => *bytes,
+            _ => None,
+        };
         // Counted whatever happens to the entry: the script addresses of frames and objects,
         // and the srcdoc documents.
         if let Listed::Frame {
@@ -1944,7 +1965,7 @@ impl<'a> Mapper<'a> {
             } else {
                 parts.len()
             };
-            parts.insert(at, l.word().to_string());
+            parts.insert(at, l.word(self.container));
         }
         let (target, names) = lead.map_or((None, false), Lead::target);
         let name = match (&target, names, id) {
@@ -1962,6 +1983,11 @@ impl<'a> Mapper<'a> {
         }
         let t = self.tallies.entry(key).or_default();
         t.listed = t.listed.saturating_add(1);
+        if let Some(b) = block_bytes
+            && self.largest_data_block.as_ref().is_none_or(|(_, m)| b > *m)
+        {
+            self.largest_data_block = Some((name.clone(), b));
+        }
         self.picture_embedded.push(Embedded {
             kind: kind.into(),
             name,
@@ -2468,6 +2494,7 @@ mod tests {
         HBlock::Quote {
             blocks: vec![inner],
             cite: None,
+            mail: false,
             id: None,
         }
     }

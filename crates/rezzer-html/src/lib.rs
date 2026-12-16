@@ -23,6 +23,7 @@ mod losses;
 mod map;
 mod notes;
 mod page;
+pub mod plural;
 mod sniff;
 mod styles;
 mod work;
@@ -46,6 +47,8 @@ use rezzer_limits::Budget;
 use rezzer_model::text::SlugState;
 use rezzer_model::{Asset, Blob, Block, Embedded, FormField, Graph, Loss, Page};
 
+use crate::plural::{count, is, its, pick, was};
+
 /// State a caller owns across `read_body` and `read_fragment` calls, so heading slugs and
 /// picture numbers stay unique in one document.
 #[derive(Debug, Clone, Default)]
@@ -62,6 +65,19 @@ pub struct BodyState {
     /// Scripts, data blocks and frames met so far, by entry kind (`script <n>`, `data block
     /// <n>`, `iframe <n>` ...).
     pub listed: std::collections::BTreeMap<&'static str, u32>,
+    /// The `id:`, `field:` and `table:` anchors handed out so far, with their prefixes: no
+    /// later body takes one of them.
+    pub anchors: std::collections::BTreeSet<String>,
+    /// The footnote labels taken so far, each as `<anchor_prefix><label>` with ASCII letters
+    /// lowercased (Markdown compares labels with their case folded): no later body gives one of
+    /// them to a note. A caller whose document has footnotes of its own (a Markdown file)
+    /// adds their labels before the first read.
+    pub note_labels: std::collections::BTreeSet<String>,
+    /// The slug of the last heading before the next body, in output order: the read of a
+    /// fragment sets it to its own last heading, a caller sets it for headings of its own (a
+    /// Markdown file's). A link in a fragment to an element before the fragment's first heading
+    /// lands on it.
+    pub heading_before: Option<String>,
 }
 
 /// What happens to the page chrome (navigation, header, footer, sidebars).
@@ -93,10 +109,12 @@ pub enum PartMiss {
     /// No part has this address.
     NotFound,
     /// The part exists but its bytes were not kept: it is over the part cap (`size` is its
-    /// decoded size).
-    Cut { size: u64 },
+    /// decoded size). `part` is its id, so two addresses of one part count as one part.
+    Cut { size: u64, part: String },
     /// The part exists but its bytes were not kept for another reason. `part` is its id, so
-    /// two addresses of one part count as one part.
+    /// two addresses of one part count as one part; a part inside a multipart that was not
+    /// opened has the multipart's id and its header block (`1.2/3`), so the parts of one such
+    /// multipart count apart.
     Unread { why: PartCut, part: String },
 }
 
@@ -114,21 +132,28 @@ pub enum PartCut {
 }
 
 impl PartCut {
-    /// What the reason says after "parts" in a loss ("3 pictures name 2 parts ...").
-    pub(crate) fn says(self) -> String {
+    /// What the reason says after "parts" in a loss ("3 pictures name 2 parts ..."), for one
+    /// part or more; `container` names what holds the parts (`archive`, `mail`).
+    pub(crate) fn says(self, one: bool, container: &str) -> String {
+        let (they, their) = if one {
+            ("it", "its body was")
+        } else {
+            ("they", "their bodies were")
+        };
         match self {
-            PartCut::Undecodable => {
-                "whose transfer encoding is unknown or damaged, so they cannot be decoded".into()
-            }
-            PartCut::NotOpened => "in a multipart that was not opened (the search for its \
-                                   boundaries reached its budget)"
+            PartCut::Undecodable => format!(
+                "whose transfer encoding is unknown or damaged, so {they} cannot be decoded"
+            ),
+            PartCut::NotOpened => "whose multipart was not opened (the search for boundaries \
+                                   reached its budget)"
                 .into(),
             PartCut::HeaderOver => {
-                "whose header block is over the header limit, so their bodies were not read".into()
+                format!("whose header block is over the header limit, so {their} not read")
             }
-            PartCut::TooDeep { levels } => {
-                format!("nested deeper than {levels} levels in the archive, which were not opened")
-            }
+            PartCut::TooDeep { levels } => format!(
+                "nested deeper than {levels} levels in the {container} (multiparts that deep are \
+                 not opened)"
+            ),
         }
     }
 
@@ -166,30 +191,29 @@ pub struct MimeResolver<'a> {
 
 impl PartResolver for MimeResolver<'_> {
     fn resolve(&self, written: &str, resolved: &str) -> Result<PartRef<'_>, PartMiss> {
-        let part = self
+        let found = self
             .message
-            .lookup(written, resolved)
+            .find(written, resolved)
             .ok_or(PartMiss::NotFound)?;
+        let part = found.part;
         let Some(bytes) = part.bytes() else {
+            // A part inside a multipart that was not opened is told apart by its header block.
+            let id = match found.inner {
+                Some(block) => format!("{}/{block}", part.id),
+                None => part.id.clone(),
+            };
+            let unread = |why| PartMiss::Unread {
+                why,
+                part: id.clone(),
+            };
             return Err(match part.cut {
-                Some(mimeparts::Cut::Undecodable) => PartMiss::Unread {
-                    why: PartCut::Undecodable,
-                    part: part.id.clone(),
-                },
-                Some(mimeparts::Cut::NotOpened) => PartMiss::Unread {
-                    why: PartCut::NotOpened,
-                    part: part.id.clone(),
-                },
-                Some(mimeparts::Cut::HeaderOver) => PartMiss::Unread {
-                    why: PartCut::HeaderOver,
-                    part: part.id.clone(),
-                },
-                Some(mimeparts::Cut::TooDeep) => PartMiss::Unread {
-                    why: PartCut::TooDeep { levels: part.depth },
-                    part: part.id.clone(),
-                },
+                Some(mimeparts::Cut::Undecodable) => unread(PartCut::Undecodable),
+                Some(mimeparts::Cut::NotOpened) => unread(PartCut::NotOpened),
+                Some(mimeparts::Cut::HeaderOver) => unread(PartCut::HeaderOver),
+                Some(mimeparts::Cut::TooDeep) => unread(PartCut::TooDeep { levels: part.depth }),
                 Some(mimeparts::Cut::TooLarge) | None => PartMiss::Cut {
                     size: part.decoded_len,
+                    part: id.clone(),
                 },
             });
         };
@@ -216,6 +240,9 @@ pub struct BodyInput<'a> {
     /// A part's `Content-Location`, else `None`.
     pub base: Option<&'a str>,
     pub resolver: Option<&'a dyn PartResolver>,
+    /// What holds the resolver's parts, as losses name it: `"archive"` for an MHTML file,
+    /// `"mail"` for a mail.
+    pub container: &'a str,
     /// `""` for a page; it goes before `id:`, `field:` and `fn:` anchors, never `h:` ones.
     pub anchor_prefix: &'a str,
     /// `""`, or `[a-z0-9-]+` ending in `-`: it goes before asset ids.
@@ -293,36 +320,10 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     out.page.encoding_from = sniffed.from.name().to_string();
     out.page.declared_encoding = sniffed.declared.clone();
     page::provenance(&htmlparts::provenance(input.bytes), &mut out.page);
-    // The input's base goes through the same guard as a `base href`.
-    // An input base cut for its length leaves the page's address unknown, as a `base href`
-    // cut for its length does: an address that needs it gets no target.
-    let mut input_unknown = None;
-    let input_base = match input.base.map(|b| page::guarded_base(None, b, caps)) {
-        Some(Ok(b)) => b,
-        Some(Err(why)) => {
-            losses::base_dropped(&why, "the input base address", caps, &mut l);
-            if let page::BaseDrop::TooLong { scheme } = why {
-                input_unknown = Some(scheme);
-            }
-            None
-        }
-        None => None,
-    };
-    out.page.base = input_base
-        .as_ref()
-        .map(|b| htmlparts::stored_href(b.as_str()));
+    let bases = input_base(input.base, caps, &mut out, &mut l);
 
     // Checked before decoding, so an oversized page is never copied as text.
-    let max = budget.limits().max_markup_bytes;
-    let size = input.bytes.len() as u64;
-    if size > max {
-        losses::encoding(&sniffed, None, &mut l);
-        l.cut(
-            losses::MARKUP,
-            format!(
-                "the page has {size} bytes of markup, more than the limit of {max}; it was not read"
-            ),
-        );
+    if over_markup(input.bytes.len(), budget, &mut l, Some(&sniffed)) {
         return done(out, l);
     }
     let decoded = htmlparts::decode(input.bytes, &sniffed);
@@ -344,9 +345,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     };
     let (parsed, used) = htmlparts::parse_page(&decoded.text, xml, caps, &mut tick);
     drop(decoded);
-    let tree = &parsed.tree;
     out.page.parser = used.name().to_string();
-    out.page.counts.comments = u64::from(parsed.facts.comments);
     if let htmlparts::ParserUsed::XmlThenHtml { errors } = used {
         l.info(
             losses::MARKUP,
@@ -364,6 +363,160 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             LossReason::Damaged,
         );
     }
+    read_tree(input, &parsed, bases, &stop, (out, l), state, budget, false)
+}
+
+/// The input of [`read_fragment`] (R35): a piece of HTML in a larger document, read with the
+/// chrome left in place and no anchor, asset or loss prefix.
+#[derive(Clone, Copy)]
+pub struct FragmentInput<'a> {
+    pub html: &'a str,
+    /// The document's base address, else `None`: relative addresses stay relative.
+    pub base: Option<&'a str>,
+    pub caps: &'a htmlparts::Caps,
+    pub extract_assets: bool,
+}
+
+/// Reads a fragment of HTML (an HTML block of a Markdown file, spec 23) as [`read_body`]
+/// reads a page: parsed with `body` as its context ([`htmlparts::parse_fragment`]), with no
+/// encoding to sniff, no prolog and no resolver (nothing outside the text is read). `state`
+/// is the document's: its heading slugs, picture numbers, anchors and footnote labels go on
+/// across fragments. A link whose fragment names no element of the text is left as written
+/// (the document around it may hold its target).
+///
+/// `None` when the text does not close every element it opens ([`htmlparts::ParseFacts::
+/// balanced`]), when a cap or a stop cut its parse, or when it is over
+/// [`rezzer_limits::Limits::max_markup_bytes`]: the caller keeps the source as it is.
+pub fn read_fragment(
+    input: &FragmentInput<'_>,
+    state: &mut BodyState,
+    budget: &Budget,
+) -> Option<Body> {
+    let caps = input.caps;
+    if input.html.len() as u64 > budget.limits().max_markup_bytes {
+        return None;
+    }
+    let mut out = Body {
+        encoding: "UTF-8".into(),
+        ..Body::default()
+    };
+    out.page.encoding_from = "utf-8".into();
+    out.page.parser = htmlparts::ParserUsed::Html.name().into();
+    let mut l = Losses::new("");
+    let bases = input_base(input.base, caps, &mut out, &mut l);
+    let stop: Cell<Option<&'static str>> = Cell::new(None);
+    let mut tick = || match budget.check_time() {
+        Ok(()) => true,
+        Err(hit) => {
+            stop.set(Some(hit.limit));
+            false
+        }
+    };
+    let parsed = htmlparts::parse_fragment(input.html, caps, &mut tick);
+    if parsed.facts.balanced != Some(true) {
+        return None;
+    }
+    let body = BodyInput {
+        bytes: input.html.as_bytes(),
+        name: "",
+        transport_charset: None,
+        declared_mime: None,
+        base: input.base,
+        resolver: None,
+        container: "file",
+        anchor_prefix: "",
+        asset_prefix: "",
+        loss_prefix: "",
+        chrome: Chrome::Off,
+        extract_assets: input.extract_assets,
+        caps,
+    };
+    Some(read_tree(
+        &body,
+        &parsed,
+        bases,
+        &stop,
+        (out, l),
+        state,
+        budget,
+        true,
+    ))
+}
+
+/// The input's base address after the guard of a `base href`, and the scheme of one cut for
+/// its length (the page's address is then unknown: an address that needs it gets no target).
+fn input_base(
+    base: Option<&str>,
+    caps: &htmlparts::Caps,
+    out: &mut Body,
+    l: &mut Losses,
+) -> (Option<htmlparts::Base>, Option<String>) {
+    let mut input_unknown = None;
+    let input_base = match base.map(|b| page::guarded_base(None, b, caps)) {
+        Some(Ok(b)) => b,
+        Some(Err(why)) => {
+            losses::base_dropped(&why, "the input base address", caps, l);
+            if let page::BaseDrop::TooLong { scheme } = why {
+                input_unknown = Some(scheme);
+            }
+            None
+        }
+        None => None,
+    };
+    out.page.base = input_base
+        .as_ref()
+        .map(|b| htmlparts::stored_href(b.as_str()));
+    (input_base, input_unknown)
+}
+
+/// True, with a Limit Warning and a cut, when `size` bytes of markup are over the limit: they
+/// are not decoded or parsed.
+fn over_markup(
+    size: usize,
+    budget: &Budget,
+    l: &mut Losses,
+    sniffed: Option<&htmlparts::Sniffed>,
+) -> bool {
+    let max = budget.limits().max_markup_bytes;
+    let size = size as u64;
+    if size <= max {
+        return false;
+    }
+    if let Some(sniffed) = sniffed {
+        losses::encoding(sniffed, None, l);
+    }
+    l.cut(
+        losses::MARKUP,
+        format!(
+            "the page has {size} bytes of markup, more than the limit of {max}; it was not read"
+        ),
+    );
+    true
+}
+
+/// Everything after the parse: the head facts, the hidden check, the walk, the mapping and the
+/// final pass. `stop` keeps the budget limit that stopped a step.
+#[allow(clippy::too_many_arguments)]
+fn read_tree(
+    input: &BodyInput<'_>,
+    parsed: &htmlparts::Parsed,
+    (input_base, input_unknown): (Option<htmlparts::Base>, Option<String>),
+    stop: &Cell<Option<&'static str>>,
+    (mut out, mut l): (Body, Losses),
+    state: &mut BodyState,
+    budget: &Budget,
+    fragment: bool,
+) -> Body {
+    let caps = input.caps;
+    let mut tick = || match budget.check_time() {
+        Ok(()) => true,
+        Err(hit) => {
+            stop.set(Some(hit.limit));
+            false
+        }
+    };
+    let tree = &parsed.tree;
+    out.page.counts.comments = u64::from(parsed.facts.comments);
     for hit in &parsed.facts.cut {
         losses::parse_cap(hit, &mut l);
     }
@@ -429,6 +582,13 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         .base
         .as_ref()
         .map(|b| htmlparts::stored_href(b.as_str()));
+    out.page.base_target = page_prop(
+        "the base target of the page",
+        head.base_target.as_deref(),
+        budget,
+        &mut l,
+    );
+    out.page.counts.browser_links = u64::from(head.counted_links);
     // One sheet per scope: the `style` elements and the style sheet parts the page links or
     // imports (spec 14, 13.5).
     let styles = styles::build(
@@ -498,6 +658,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     let form_out = forms::fields(
         &forms,
         input.anchor_prefix,
+        &mut state.anchors,
         &forms::Bases {
             base: scan.base.as_ref(),
             unknown: scan.unknown_base.as_deref(),
@@ -520,7 +681,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         }
     }
     let late = late || form_out.stopped;
-    losses::withheld(form_out.withheld, &mut l);
+    // One loss for the page's withheld values: the form's and the head's secret metas.
+    losses::withheld(form_out.withheld, u64::from(head.withheld), &mut l);
     out.page.counts.withheld = out.page.counts.withheld.saturating_add(form_out.withheld);
     // Regions are read only when the chrome moves: with it off the page reads as it did.
     let regions = input.chrome == Chrome::Move;
@@ -580,6 +742,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         std::mem::take(&mut scan.present),
         input.anchor_prefix,
     );
+    targets.set_astray(std::mem::take(&mut scan.astray));
+    targets.reserve(std::mem::take(&mut state.anchors));
     // The notes that become footnotes: a reference may point forward, so all are found first.
     let note_plan = notes::plan(
         &walked.blocks,
@@ -587,10 +751,19 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         scan.base.as_ref(),
         scan.unknown_base.as_deref(),
         &targets,
+        &state.note_labels,
+        input.anchor_prefix,
         // Always on the clock, a late read too: each lookup may copy the base. A late read
         // then stops at the first reference and labels nothing.
         &mut tick,
     );
+    for label in note_plan.labels.values() {
+        state.note_labels.insert(format!(
+            "{}{}",
+            input.anchor_prefix,
+            label.to_ascii_lowercase()
+        ));
+    }
     if note_plan.stopped {
         if budget.is_cancelled() {
             l.note_stop("cancelled");
@@ -604,6 +777,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     }
     let book = links::LinkBook::new(caps, scan.base.as_ref());
     let mut mapper = map::Mapper::new(budget, scan.base.as_ref(), &mut targets, book);
+    mapper.container = input.container;
     mapper.note_plan = note_plan;
     mapper.anchor_prefix = input.anchor_prefix.to_string();
     mapper.field_marks = form_out
@@ -613,14 +787,16 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         .collect();
     mapper.max_addresses = caps.max_address_bytes;
     mapper.unknown_base = scan.unknown_base.take();
-    mapper.pics = Some(assets::Pictures::new(
+    let mut pics = assets::Pictures::new(
         input.resolver,
         caps,
         budget,
         input.asset_prefix,
         input.extract_assets,
         state.pictures,
-    ));
+    );
+    pics.container = input.container.to_string();
+    mapper.pics = Some(pics);
     if let Some(p) = &chrome_plan {
         mapper.region_nest = p.nest();
         mapper.region_place = *p == chrome::Plan::Move;
@@ -637,7 +813,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     for (remote, address) in &styles.listed {
         mapper.list_sheet(*remote, address.clone());
     }
-    styles.losses(mapper.sheets_over_total, caps, &mut l);
+    styles.losses(mapper.sheets_over_total, caps, input.container, &mut l);
     mapper.media_before = (state.videos, state.audios);
     mapper.listed_before = state.listed.clone();
     mapper.listing(walked.listed);
@@ -673,12 +849,16 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     };
     out.page.counts.scripts = u64::from(listing.met("script"));
     out.page.counts.data_blocks = u64::from(listing.met("data-block"));
+    out.page.counts.largest_data_block = mapper.largest_data_block.take();
     out.page.counts.frames = ["iframe", "frame", "portal", "fencedframe"]
         .iter()
         .map(|k| u64::from(listing.met(k)))
         .sum();
     out.page.counts.handlers = u64::from(walked.facts.handlers);
     out.page.counts.templates = u64::from(walked.facts.templates);
+    out.page.counts.layout_tables = u64::from(walked.facts.layout_tables);
+    out.page.counts.figures = u64::from(walked.facts.figures);
+    out.page.counts.code_language_unread = u64::from(walked.facts.code_language_unread);
     // Each name is an entry of the facet: charged as an element (at most
     // `htmlparts::MAX_CUSTOM_NAMES` of them); past the limit the loss still counts them.
     for (name, n) in &walked.facts.custom_empty {
@@ -705,10 +885,11 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.cut(
             losses::BODY,
             format!(
-                "{} text runs are over the limit of {} bytes (up to {}) and were left out",
-                mapper.text_cut,
+                "{} over the limit of {} bytes (up to {}) and {} left out",
+                count(mapper.text_cut, "text run is", "text runs are"),
                 budget.limits().max_text_bytes,
-                mapper.text_cut_max
+                mapper.text_cut_max,
+                was(mapper.text_cut)
             ),
         );
     }
@@ -716,10 +897,12 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::BODY,
             format!(
-                "{} link targets are over the limit of {} bytes and were left out; the link \
-                 text is kept, the links are left out of the link list and the link statistics",
-                mapper.targets_cut,
-                budget.limits().max_text_bytes
+                "{} over the limit of {} bytes and {} left out; the link text is kept, {} \
+                 left out of the link list and the link statistics",
+                count(mapper.targets_cut, "link target is", "link targets are"),
+                budget.limits().max_text_bytes,
+                was(mapper.targets_cut),
+                pick(mapper.targets_cut, "the link is", "the links are")
             ),
             LossReason::Limit,
         );
@@ -728,10 +911,12 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::LINKS,
             format!(
-                "{} link targets and {} quote cites were not stored: the addresses the page \
-                 stores reached the limit of {} bytes; their text is kept, the links are left \
-                 out of the link list and the link statistics",
-                mapper.targets_over_total, mapper.cites_over_total, caps.max_address_bytes
+                "{} and {} were not stored: the addresses the page stores reached the limit \
+                 of {} bytes; their text is kept, the links are left out of the link list and \
+                 the link statistics",
+                count(mapper.targets_over_total, "link target", "link targets"),
+                count(mapper.cites_over_total, "quote cite", "quote cites"),
+                caps.max_address_bytes
             ),
             LossReason::Limit,
         );
@@ -740,10 +925,17 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::BODY,
             format!(
-                "{} lists, quotes or boxes nested deeper than {} levels were written in place; \
-                 their text and item numbers are kept, their nesting is not",
-                mapper.flattened,
-                map::MAX_NEST
+                "{} nested deeper than {} levels {} written in place; {} text and item \
+                 numbers are kept, {} nesting is not",
+                count(
+                    mapper.flattened,
+                    "list, quote or box",
+                    "lists, quotes or boxes"
+                ),
+                map::MAX_NEST,
+                was(mapper.flattened),
+                its(mapper.flattened),
+                its(mapper.flattened)
             ),
             LossReason::Limit,
         );
@@ -787,9 +979,14 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::BODY,
             format!(
-                "{} fallback pictures of formulas with TeX (an img with the TeX as alt text, or \
-                 an altimg) were left out; the TeX is kept",
-                mapper.formula_fallbacks
+                "{} of formulas with TeX (an img with the TeX as alt text, or an altimg) {} \
+                 left out; the TeX is kept",
+                count(
+                    mapper.formula_fallbacks,
+                    "fallback picture",
+                    "fallback pictures"
+                ),
+                was(mapper.formula_fallbacks)
             ),
             LossReason::NotImplemented,
         );
@@ -798,9 +995,15 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::BODY,
             format!(
-                "{} formulas give no TeX and their MathML structure is not converted; their \
-                 characters are kept as code",
-                mapper.formulas_without_tex
+                "{} no TeX and {} MathML structure is not converted; {} characters are kept \
+                 as code",
+                count(
+                    mapper.formulas_without_tex,
+                    "formula gives",
+                    "formulas give"
+                ),
+                its(mapper.formulas_without_tex),
+                its(mapper.formulas_without_tex)
             ),
             LossReason::NotImplemented,
         );
@@ -809,9 +1012,16 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             assets::PICTURES,
             format!(
-                "{} inline SVG pictures went past the limit of {} SVG bytes per page; they \
-                 were not extracted, their alt text and drawn text are kept",
-                mapper.svg_over_total, caps.max_svg_bytes
+                "{} went past the limit of {} SVG bytes per page; {} not extracted, {} \
+                 alt text and drawn text are kept",
+                count(
+                    mapper.svg_over_total,
+                    "inline SVG picture",
+                    "inline SVG pictures"
+                ),
+                caps.max_svg_bytes,
+                pick(mapper.svg_over_total, "it was", "they were"),
+                its(mapper.svg_over_total)
             ),
             LossReason::Limit,
         );
@@ -820,37 +1030,71 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             assets::PICTURES,
             format!(
-                "{} inline SVG pictures draw nothing the page holds (they are empty, or hold \
-                 only references to shapes outside them); no asset was made, their alt text and \
-                 drawn text are kept",
-                mapper.svg_empty
+                "{} nothing the page holds ({}); no asset was made, {} alt text and drawn \
+                 text are kept",
+                count(
+                    mapper.svg_empty,
+                    "inline SVG picture draws",
+                    "inline SVG pictures draw"
+                ),
+                pick(
+                    mapper.svg_empty,
+                    "it is empty, or holds only references to shapes outside it",
+                    "they are empty, or hold only references to shapes outside them"
+                ),
+                its(mapper.svg_empty)
             ),
             LossReason::NotImplemented,
         );
     }
     if mapper.videos > 0 || mapper.audios > 0 {
+        // Only the kinds the page has: "1 video element", "2 audio elements", "1 video and 1
+        // audio elements".
+        let kinds = [(mapper.videos, "video"), (mapper.audios, "audio")]
+            .iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, kind)| format!("{n} {kind}"))
+            .collect::<Vec<_>>()
+            .join(" and ");
         let mut what = vec![format!(
-            "the page has {} video and {} audio elements; they are listed, not played",
-            mapper.videos, mapper.audios
+            "the page has {kinds} {}; {} listed, not played",
+            pick(
+                mapper.videos.saturating_add(mapper.audios),
+                "element",
+                "elements"
+            ),
+            pick(
+                mapper.videos.saturating_add(mapper.audios),
+                "it is",
+                "they are"
+            )
         )];
         if mapper.media_unusable > 0 {
             what.push(format!(
-                "{} media addresses cannot be used (blob:, script and other schemes) and are \
-                 not listed",
-                mapper.media_unusable
+                "{} be used (blob:, script and other schemes) and {} not listed",
+                count(
+                    mapper.media_unusable,
+                    "media address cannot",
+                    "media addresses cannot"
+                ),
+                is(mapper.media_unusable)
             ));
         }
         if mapper.media_unread > 0 {
             what.push(format!(
-                "{} media files were not read or not extracted (the reason is in the list)",
-                mapper.media_unread
+                "{} not read or not extracted (the reason is in the list)",
+                count(mapper.media_unread, "media file was", "media files were")
             ));
         }
         if mapper.media_over_total > 0 {
             what.push(format!(
-                "{} media addresses were not listed: the addresses the page stores reached the \
-                 limit of {} bytes",
-                mapper.media_over_total, caps.max_address_bytes
+                "{} not listed: the addresses the page stores reached the limit of {} bytes",
+                count(
+                    mapper.media_over_total,
+                    "media address was",
+                    "media addresses were"
+                ),
+                caps.max_address_bytes
             ));
         }
         what.push(
@@ -864,9 +1108,19 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             assets::PICTURES,
             format!(
-                "{} picture addresses were not stored: the addresses the page stores reached \
-                 the limit of {} bytes; the pictures keep their alt text",
-                mapper.pictures_over_total, caps.max_address_bytes
+                "{} not stored: the addresses the page stores reached the limit of {} bytes; \
+                 {} alt text",
+                count(
+                    mapper.pictures_over_total,
+                    "picture address was",
+                    "picture addresses were"
+                ),
+                caps.max_address_bytes,
+                pick(
+                    mapper.pictures_over_total,
+                    "the picture keeps its",
+                    "the pictures keep their"
+                )
             ),
             LossReason::Limit,
         );
@@ -896,14 +1150,20 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         let mut what = Vec::new();
         if links_unread > 0 || cites_unread == 0 {
             what.push(format!(
-                "{links_unread} links{after} keep their text, their targets were not read, they \
-                 are left out of the link list and the link statistics"
+                "{}{after} {} text, {} not read, {} left out of the link list and the link \
+                 statistics",
+                count(links_unread, "link", "links"),
+                pick(links_unread, "keeps its", "keep their"),
+                pick(links_unread, "its target was", "their targets were"),
+                pick(links_unread, "it is", "they are")
             ));
         }
         if cites_unread > 0 {
             what.push(format!(
-                "{cites_unread} quote cites{after} keep their quote, their addresses were not \
-                 read"
+                "{}{after} {} quote, {} not read",
+                count(cites_unread, "quote cite", "quote cites"),
+                pick(cites_unread, "keeps its", "keep their"),
+                pick(cites_unread, "its address was", "their addresses were")
             ));
         }
         l.cut(losses::LINKS, format!("{why} {place}; {}", what.join("; ")));
@@ -920,6 +1180,15 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     }
     // The forms with fields, after the other entries.
     out.embedded.extend(form_out.embedded);
+    // A hidden input has no place in the text by design: only the other fields are counted
+    // when they get no mark.
+    let mut placeable = vec![false; form_out.fields.len()];
+    for (c, &at) in forms.controls.iter().zip(&form_out.field_of) {
+        work::add(1);
+        if c.input_type.as_deref() != Some("hidden") {
+            placeable[at] = true;
+        }
+    }
     out.fields = form_out.fields;
 
     // The chrome move, before the final pass: the anchors and the in-page links follow the
@@ -936,9 +1205,14 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::BODY,
             format!(
-                "{note_refs_kept} note references name no note that could become a footnote (no \
-                 such element, a hidden one, or a note inside a table, a heading, a caption or \
-                 another note); they stay links"
+                "{} no note that could become a footnote (no such element, a hidden one, or a \
+                 note inside a table, a heading, a caption or another note); {}",
+                count(
+                    note_refs_kept,
+                    "note reference names",
+                    "note references name"
+                ),
+                pick(note_refs_kept, "it stays a link", "they stay links")
             ),
             LossReason::Uncertain,
         );
@@ -947,9 +1221,12 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::BODY,
             format!(
-                "{} items of a list with notes that became footnotes hold no such note; they \
-                 stay in the list, and the items whose notes became footnotes point at them",
-                lifted.items_kept
+                "{} of a list with notes that became footnotes {} no such note; {} in the \
+                 list, and the items whose notes became footnotes point at {}",
+                count(lifted.items_kept, "item", "items"),
+                pick(lifted.items_kept, "holds", "hold"),
+                pick(lifted.items_kept, "it stays", "they stay"),
+                pick(lifted.items_kept, "it", "them")
             ),
             LossReason::Uncertain,
         );
@@ -966,8 +1243,12 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         max_internal: caps.max_internal_links,
         want: book.fragments.iter().map(|(_, f)| f.clone()).collect(),
         chrome_moved,
+        outside: fragment,
+        heading_before: state.heading_before.clone(),
     };
     let facts = finish(&mut blocks, &targets, state, input.anchor_prefix, &plan);
+    state.anchors = targets.take_used();
+    finish::unplaced_fields(&mut blocks, &out.fields, &placeable, &mut l);
     for m in &mut out.page.landmarks {
         if let Some(slug) = m.anchor.as_ref().and_then(|a| facts.sections.get(&a.0)) {
             m.section = Some(rezzer_model::Anchor(format!("h:{slug}")));
@@ -980,13 +1261,30 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     }
     out.page.link_stats = book.stats(u64::from(facts.broken), &facts.first);
     out.page.more_links = book.unlisted;
-    if book.unlisted > 0 {
+    let capped = book.unlisted - book.over_total;
+    if capped > 0 {
         l.info(
             losses::LINKS,
             format!(
-                "{} links are not in the link list (it holds at most {} entries and addresses of \
-                 at most {} bytes); the link statistics count them",
-                book.unlisted, caps.max_links, caps.max_link_bytes
+                "{} not in the link list (it holds at most {} entries and addresses of at most \
+                 {} bytes); the link statistics count {}",
+                count(capped, "link is", "links are"),
+                caps.max_links,
+                caps.max_link_bytes,
+                pick(capped, "it", "them")
+            ),
+            LossReason::Limit,
+        );
+    }
+    if book.over_total > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} not in the link list: the addresses the link list stores reached the limit \
+                 of {} bytes; the link statistics count {}",
+                count(book.over_total, "link is", "links are"),
+                caps.max_address_bytes,
+                pick(book.over_total, "it", "them")
             ),
             LossReason::Limit,
         );
@@ -995,9 +1293,12 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::LINKS,
             format!(
-                "{} in-page links were not checked, past the limit of {} checked; their text is \
-                 kept and they are counted as internal",
-                facts.unchecked, caps.max_internal_links
+                "{} not checked, past the limit of {} checked; {} text is kept and {} counted \
+                 as internal",
+                count(facts.unchecked, "in-page link was", "in-page links were"),
+                caps.max_internal_links,
+                its(facts.unchecked),
+                pick(facts.unchecked, "it is", "they are")
             ),
             LossReason::Limit,
         );
@@ -1006,8 +1307,10 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::LINKS,
             format!(
-                "{} links held login details in their path; their targets were not stored",
-                book.no_target
+                "{} login details in {} path; {} not stored",
+                count(book.no_target, "link held", "links held"),
+                its(book.no_target),
+                pick(book.no_target, "its target was", "their targets were")
             ),
             LossReason::Unsupported,
         );
@@ -1016,9 +1319,11 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::LINKS,
             format!(
-                "{} links name an invalid host; their targets were not stored, they are left out \
-                 of the link list and the link statistics",
-                book.bad_host
+                "{} an invalid host; {} not stored, {} left out of the link list and the link \
+                 statistics",
+                count(book.bad_host, "link names", "links name"),
+                pick(book.bad_host, "its target was", "their targets were"),
+                pick(book.bad_host, "it is", "they are")
             ),
             LossReason::Damaged,
         );
@@ -1027,8 +1332,10 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::LINKS,
             format!(
-                "{cites_dropped} quote cites held login details in their path or named an \
-                 invalid host; they were not stored"
+                "{} login details in {} path or named an invalid host; {} not stored",
+                count(cites_dropped, "quote cite held", "quote cites held"),
+                its(cites_dropped),
+                pick(cites_dropped, "it was", "they were")
             ),
             LossReason::Unsupported,
         );
@@ -1040,9 +1347,11 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::LINKS,
             format!(
-                "{unknown_links} links and {unknown_cites} quote cites are relative to a base \
-                 address that was not used; their targets are not known and were not stored, the \
-                 links are left out of the link list and the link statistics"
+                "{} and {} are relative to a base address that was not used; their targets \
+                 are not known and were not stored, the links are left out of the link list and \
+                 the link statistics",
+                count(unknown_links, "link", "links"),
+                count(unknown_cites, "quote cite", "quote cites")
             ),
             LossReason::Limit,
         );
@@ -1051,8 +1360,12 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::LINKS,
             format!(
-                "{title_links} in-page links in captions and summaries were not checked; their \
-                 text is kept and they are counted as internal"
+                "{} in captions and summaries {} not checked; {} text is kept and {} counted \
+                 as internal",
+                count(title_links, "in-page link", "in-page links"),
+                was(title_links),
+                its(title_links),
+                pick(title_links, "it is", "they are")
             ),
             LossReason::Uncertain,
         );
@@ -1061,11 +1374,12 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::LINKS,
             format!(
-                "{} links use more than {} different schemes or a scheme of over {} bytes; they \
-                 are counted together as \"{}\"",
-                book.other_schemes,
+                "{} more than {} different schemes or a scheme of over {} bytes; {} counted \
+                 together as \"{}\"",
+                count(book.other_schemes, "link uses", "links use"),
                 links::MAX_SCHEMES,
                 links::MAX_SCHEME_BYTES,
+                pick(book.other_schemes, "it is", "they are"),
                 links::OTHER_SCHEMES
             ),
             LossReason::Limit,
@@ -1076,11 +1390,25 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::LINKS,
             format!(
-                "{} in-page links point at anchors that do not exist, first: {}",
-                facts.broken,
+                "{} at {} that {} not exist, first: {}",
+                count(facts.broken, "in-page link points", "in-page links point"),
+                pick(facts.broken, "an anchor", "anchors"),
+                pick(facts.broken, "does", "do"),
                 facts.first.join(", ")
             ),
             LossReason::Damaged,
+        );
+    }
+    if facts.astray > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} {} whose section has no heading of its own; {} text is kept",
+                count(facts.astray, "in-page link points", "in-page links point"),
+                pick(facts.astray, "at a place", "at places"),
+                its(facts.astray),
+            ),
+            LossReason::Uncertain,
         );
     }
     links::left_out_losses(&facts, tree, &hidden, &mut l);
@@ -1104,9 +1432,12 @@ fn style_losses(
         l.info(
             losses::STYLES,
             format!(
-                "{unmatched} hiding rules of the page's style sheets were not applied (selectors \
-                 or conditions Rezzer does not read, or rules that would hide the whole page); \
-                 content they may hide is kept"
+                "{} of the page's style sheets {} not applied (selectors or conditions Rezzer \
+                 does not read, or rules that would hide the whole page); content {} may hide \
+                 is kept",
+                count(unmatched, "hiding rule", "hiding rules"),
+                was(unmatched),
+                pick(unmatched, "it", "they")
             ),
             LossReason::Uncertain,
         );
@@ -1115,9 +1446,10 @@ fn style_losses(
         l.info(
             losses::STYLES,
             format!(
-                "{} rules of the page's style sheets position elements (absolute or fixed); \
-                 they are read in document order",
-                css.positioned
+                "{} of the page's style sheets {} elements (absolute or fixed); they are read \
+                 in document order",
+                count(css.positioned, "rule", "rules"),
+                pick(css.positioned, "positions", "position")
             ),
             LossReason::Uncertain,
         );
@@ -1126,9 +1458,9 @@ fn style_losses(
         l.info(
             losses::STYLES,
             format!(
-                "{} elements were not fully checked against the hiding rules (a cap was \
-                 reached); they are kept",
-                hidden.not_checked()
+                "{} not fully checked against the hiding rules (a cap was reached); {} kept",
+                count(hidden.not_checked(), "element was", "elements were"),
+                pick(hidden.not_checked(), "it is", "they are")
             ),
             LossReason::Uncertain,
         );

@@ -333,18 +333,47 @@ const ASSET_TYPES: [(&str, &str); 13] = [
     ("text/plain", "txt"),
 ];
 
+/// The media types a reader confirmed by the bytes that Rezzer writes under their own
+/// extension, though Crystalline 0.29.1 does not import them: an agent picks a picture, audio
+/// or video tool by the extension, and `.txt` for an SVG or `.bin` for a video says nothing.
+/// The type counts only when [`rezzer_detect::confirms_media_type`] finds its signature.
+const SIGNED_TYPES: [(&str, &str); 17] = [
+    ("image/svg+xml", "svg"),
+    ("image/avif", "avif"),
+    ("image/jxl", "jxl"),
+    ("image/bmp", "bmp"),
+    ("image/x-icon", "ico"),
+    ("text/vtt", "vtt"),
+    ("video/mp4", "mp4"),
+    ("audio/mp4", "m4a"),
+    ("video/quicktime", "mov"),
+    ("video/webm", "webm"),
+    ("audio/webm", "webm"),
+    ("video/ogg", "ogg"),
+    ("audio/ogg", "ogg"),
+    ("audio/flac", "flac"),
+    ("audio/wav", "wav"),
+    ("audio/mpeg", "mp3"),
+    ("audio/aac", "aac"),
+];
+
 /// The extension of a picture or attachment whose type its bytes do not confirm. The renderer
 /// names such a file in code and never links it (no Crystalline import takes it).
 const OTHER_EXTENSION: &str = rezzer_model::UNTYPED_ASSET_EXTENSION;
 
 /// Whether `name` is a name Rezzer gives a picture or attachment: an id of a
-/// shape the readers make, `page-<n>`, `page-<n>-pic-<m>`, `page-<n>-code-<m>` or
-/// `attachment-<n>`, then `.` and an extension [`asset_extension`] gives. Only such files are
-/// removed as stale, so a user's `logo.png` in the folder stays.
+/// shape the readers make, `page-<n>`, `page-<n>-pic-<m>`, `page-<n>-code-<m>`,
+/// `attachment-<n>`, or the HTML reader's `pic<n>` and `media<n>`, then `.` and an extension
+/// [`asset_extension`] gives. Only such files are removed as stale, so a user's `logo.png` in
+/// the folder stays.
 fn is_asset_name(name: &str) -> bool {
     let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
     let own_id = |id: &str| {
-        if let Some(n) = id.strip_prefix("attachment-") {
+        if let Some(n) = id
+            .strip_prefix("attachment-")
+            .or_else(|| id.strip_prefix("pic"))
+            .or_else(|| id.strip_prefix("media"))
+        {
             return number(n);
         }
         let Some(rest) = id.strip_prefix("page-") else {
@@ -361,25 +390,48 @@ fn is_asset_name(name: &str) -> bool {
         }
     };
     name.rsplit_once('.').is_some_and(|(id, ext)| {
-        own_id(id) && (ext == OTHER_EXTENSION || ASSET_TYPES.iter().any(|(_, e)| *e == ext))
+        own_id(id)
+            && (ext == OTHER_EXTENSION
+                || ASSET_TYPES
+                    .iter()
+                    .chain(&SIGNED_TYPES)
+                    .any(|(_, e)| *e == ext))
     })
 }
 
 /// The extension of a picture or attachment, from what its bytes confirm:
 /// a PNG attachment named `image.png` gets `png`, a file named `x.png` with other bytes
-/// gets `bin`. Neither the name nor the declared type counts. [`plan_assets`] names files by
-/// [`confirmed_asset_type`]; this is its extension alone, for the tests.
+/// gets `bin`. Neither the name nor a type alone counts: `mime`, the asset's type, gives the
+/// extension of [`SIGNED_TYPES`] only when the bytes carry its signature and confirm no
+/// other picture or file type (they are text, as SVG and WebVTT are, or unknown).
+/// [`plan_assets`] names files by [`confirmed_asset_type`]; this is its extension alone, for
+/// the tests.
 #[cfg(test)]
-fn asset_extension(bytes: &[u8]) -> &'static str {
-    confirmed_asset_type(bytes).map_or(OTHER_EXTENSION, |(_, ext)| ext)
+fn asset_extension(bytes: &[u8], mime: &str) -> &'static str {
+    confirmed_asset_type(bytes, mime).map_or(OTHER_EXTENSION, |(_, ext)| ext)
 }
 
-/// The media type and extension of [`ASSET_TYPES`] the bytes confirm, `None` for bytes of no
-/// type Rezzer can tell.
-fn confirmed_asset_type(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
-    rezzer_detect::confirmed_media_type(bytes)
-        .and_then(|mime| ASSET_TYPES.iter().find(|(m, _)| *m == mime))
-        .copied()
+/// The media type and extension the bytes confirm, `None` for bytes of no type Rezzer can
+/// tell: a type of [`ASSET_TYPES`] the bytes show, else `mime` with its extension of
+/// [`SIGNED_TYPES`] when the bytes carry its signature and confirm no other type.
+fn confirmed_asset_type(bytes: &[u8], mime: &str) -> Option<(&'static str, &'static str)> {
+    let confirmed = rezzer_detect::confirmed_media_type(bytes);
+    let own = || {
+        SIGNED_TYPES
+            .iter()
+            .find(|(m, _)| *m == mime)
+            .filter(|_| rezzer_detect::confirms_media_type(mime, bytes))
+            .copied()
+    };
+    match confirmed {
+        None | Some("text/plain") => own(),
+        _ => None,
+    }
+    .or_else(|| {
+        confirmed
+            .and_then(|c| ASSET_TYPES.iter().find(|(m, _)| *m == c))
+            .copied()
+    })
 }
 
 /// The names writers give JPEG besides `image/jpeg`: `image/jpg` (no registered type, but
@@ -476,7 +528,7 @@ pub(crate) fn plan_assets(document: &mut Document, blobs: Vec<Blob>, stem: &str)
             });
             continue;
         }
-        let confirmed = confirmed_asset_type(&blob.bytes);
+        let confirmed = confirmed_asset_type(&blob.bytes, &asset.mime);
         let file = format!(
             "{}.{}",
             asset.id,

@@ -95,6 +95,8 @@ pub struct Hidden {
     checks: u64,
     cut: Vec<CapHit>,
     noframes_raw: u32,
+    /// Parts with no plain text whose raw text holds markup (see [`Hidden::parts_with_markup`]).
+    with_markup: u32,
 }
 
 impl Hidden {
@@ -141,6 +143,13 @@ impl Hidden {
     /// white space. Left out like content that is not content: never shown, never named.
     pub fn noframes_raw(&self) -> u32 {
         self.noframes_raw
+    }
+
+    /// The author-hidden parts that hold no text but raw text with markup in it (a
+    /// `noembed` with tags in it): their text is not read, so the part is not named, but it
+    /// is not empty either.
+    pub fn parts_with_markup(&self) -> u32 {
+        self.with_markup
     }
 
     /// Keys looked up and rules tested in the style sheets, for the caller's work budget.
@@ -204,6 +213,8 @@ struct Walk {
     lazy: Vec<Option<u32>>,
     /// Whether each part has text yet.
     texty: Vec<bool>,
+    /// Whether each part has raw text with markup.
+    markup: Vec<bool>,
     first_root: Option<u32>,
     first_len: usize,
     first_full: bool,
@@ -220,6 +231,7 @@ impl Walk {
         let r = out.count;
         out.count = out.count.saturating_add(1);
         self.texty.push(false);
+        self.markup.push(false);
         r
     }
 
@@ -325,6 +337,7 @@ pub fn hidden_with(
     let mut w = Walk {
         lazy: Vec::new(),
         texty: Vec::new(),
+        markup: Vec::new(),
         first_root: None,
         first_len: 0,
         first_full: false,
@@ -581,8 +594,14 @@ pub fn hidden_with(
                 // them) never names a hidden part; raw text without a `<` or `&` is plain
                 // words and may.
                 let markup = raw && t.contains(['<', '&']);
-                if let (Under::Author(r), false) = (under, markup) {
-                    w.text(r, t, &mut out);
+                match (under, markup) {
+                    (Under::Author(r), false) => w.text(r, t, &mut out),
+                    (Under::Author(r), true) if !t.trim().is_empty() => {
+                        if let Some(m) = w.markup.get_mut(r as usize) {
+                            *m = true;
+                        }
+                    }
+                    _ => {}
                 }
             }
             NodeKind::Document => {
@@ -610,6 +629,12 @@ pub fn hidden_with(
             }
         }
     }
+    out.with_markup = w
+        .markup
+        .iter()
+        .zip(&w.texty)
+        .map(|(&m, &t)| u32::from(m && !t))
+        .sum();
     if w.first_full
         && let Some(buf) = out.first_text.as_mut()
     {

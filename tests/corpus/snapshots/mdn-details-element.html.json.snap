@@ -855,6 +855,8 @@ source: crates/rezzer/tests/corpus.rs
     "page": {
       "canonical": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details",
       "counts": {
+        "browser_links": 5,
+        "code_language_unread": 8,
         "comments": 306,
         "custom_elements": [
           [
@@ -890,6 +892,7 @@ source: crates/rezzer/tests/corpus.rs
             1
           ]
         ],
+        "figures": 1,
         "frames": 4,
         "scripts": 7
       },
@@ -1247,7 +1250,7 @@ source: crates/rezzer/tests/corpus.rs
     {
       "location": "style sheets",
       "severity": "info",
-      "what": "18 style sheets in the folder next to the page were not read; their hiding rules are not applied; their addresses are listed",
+      "what": "18 style sheets at addresses from the root of the site or disk the page came from (starting with \"/\") were not read; their hiding rules are not applied; their addresses are listed",
       "why": "not_implemented"
     },
     {
@@ -1285,32 +1288,61 @@ source: crates/rezzer/tests/corpus.rs
   "overview": {
     "facts": [
       [
-        "Images",
-        "11 (10 distinct)"
+        "Main content",
+        "the main region (8,125 characters, 51 paragraphs)"
       ],
       [
-        "Form fields",
-        "22"
+        "Moved after it",
+        "1 run of other content, 1 header, 1 aside, 1 footer (4,952 characters)"
       ],
       [
-        "Scripts",
-        "7"
+        "Headings",
+        "23 (h1 1, h2 10, h3 6, h4 6)"
       ],
       [
-        "Embedded",
-        "22"
+        "Tables",
+        "2 data tables"
       ],
       [
-        "Not read",
-        "8"
-      ]
+        "Lists",
+        "4 unordered"
+      ],
+      [
+        "Figures",
+        "1 in the whole page"
+      ],
+      [
+        "Code blocks",
+        "8 (language not read 8)"
+      ],
+      [
+        "Encoding",
+        "UTF-8 (meta)"
+      ],
+      [
+        "Parser",
+        "html, doctype html"
+      ],
+      [
+        "Site name",
+        "MDN Web Docs"
+      ],
+      [
+        "Canonical address",
+        "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details"
+      ],
+      [
+        "Links",
+        "434 internal, 19 external"
+      ],
+      "<10 more items>"
     ],
     "parts": [
       {
         "id": "h:outside-the-main-content",
         "kind": "other",
         "name": "Outside the main content",
-        "size": "434 paragraphs"
+        "size": "430 paragraphs"
       }
     ]
   },

@@ -202,12 +202,25 @@ fn found_date(doc: &Document) -> Option<&rezzer_model::FoundDate> {
         .filter(|f| f.date.len() == 10 && date_prefix(&f.date).is_some_and(is_real_date))
 }
 
-/// The date of the source with how sure it is: the document's own date is `explicit`, a
-/// file system date (modified, else created) `inferred`. Only a real calendar date counts
-/// (Crystalline's T003); without one there is no date.
+/// The date of the source with how sure it is: the document's own date is `explicit`; the
+/// date a web page was saved (`page.saved.date`, an MHTML or SingleFile record) is `inferred`,
+/// as it says when the copy was made, not when the content dates from; then a file system date
+/// (modified, else created), `inferred`. Only a real calendar date counts (Crystalline's T003);
+/// without one there is no date.
 pub fn source_date(doc: &Document) -> Option<(&str, &'static str)> {
     if let Some(date) = own_date(doc) {
         return Some((date, "explicit"));
+    }
+    if let Some(date) = doc
+        .facets
+        .page
+        .as_ref()
+        .and_then(|p| p.saved.as_ref())
+        .and_then(|s| s.date.as_deref())
+        .and_then(date_prefix)
+        .filter(|d| is_real_date(d))
+    {
+        return Some((date, "inferred"));
     }
     let s = &doc.source;
     [&s.modified, &s.created]
@@ -220,10 +233,10 @@ pub fn source_date(doc: &Document) -> Option<(&str, &'static str)> {
 /// The frontmatter block with both `---` lines and a final newline. Key order: the OKF keys
 /// (`type`, `title`, `description`, `resource`, `tags`, `generated`, `source_date`,
 /// `temporal_confidence`, `sources`, `status`), then Rezzer's: the source and its file
-/// system facts, the read, the part keys, the unit keys, the mail keys ([`mail_keys`]), the
-/// attachment keys, the file facts, the render options, the document
-/// properties, then what the reader found in the document's text (`title_from`,
-/// `document_date`, `document_date_from`).
+/// system facts, a web page's addresses ([`page_keys`]), the read, the part keys, the unit
+/// keys, the mail keys ([`mail_keys`]), the attachment keys, the file facts, the render
+/// options, the document properties, then what the reader found in the document's text
+/// (`title_from`, `document_date`, `document_date_from`).
 pub(crate) fn render(doc: &Document, completeness: Completeness, opts: &RenderOptions) -> String {
     let p = &doc.properties;
     let s = &doc.source;
@@ -278,6 +291,7 @@ pub(crate) fn render(doc: &Document, completeness: Completeness, opts: &RenderOp
     if !s.file_tags.is_empty() {
         out.push_str(&format!("file_tags: {}\n", quoted_list(&s.file_tags)));
     }
+    page_keys(doc, &mut out);
     out.push_str(&format!("format: {}\n", format_name(s.format)));
     out.push_str(&format!("detected_by: {}\n", quote(&s.detection.evidence)));
     if let Some(e) = &s.encoding {
@@ -484,6 +498,25 @@ fn address_text(a: &MailAddress) -> Option<String> {
 fn attachment_keys(a: &AttachmentFacts, out: &mut String) {
     if !a.names.is_empty() {
         out.push_str(&format!("attachment_names: {}\n", quoted_list(&a.names)));
+    }
+}
+
+/// The addresses of a web page (spec 26), each only when the page facet has it: where the
+/// page was saved from (`source_url`, quoted) and which record says so (`source_url_from`, a
+/// token), then the address the page claims for itself (`canonical_url`, quoted).
+fn page_keys(doc: &Document, out: &mut String) {
+    let Some(page) = &doc.facets.page else {
+        return;
+    };
+    let given = |v: &str| !v.trim().is_empty();
+    if let Some(su) = page.source_url.as_ref().filter(|su| given(&su.url)) {
+        out.push_str(&format!("source_url: {}\n", quote(&su.url)));
+        if given(&su.from) {
+            out.push_str(&format!("source_url_from: {}\n", token(&su.from)));
+        }
+    }
+    if let Some(c) = page.canonical.as_deref().filter(|c| given(c)) {
+        out.push_str(&format!("canonical_url: {}\n", quote(c)));
     }
 }
 

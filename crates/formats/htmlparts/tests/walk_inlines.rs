@@ -532,6 +532,7 @@ fn ids_never_cross_a_block() {
             HBlock::Quote {
                 blocks: vec![para(vec![plain("q")])],
                 cite: None,
+                mail: false,
                 id: None
             },
         ]

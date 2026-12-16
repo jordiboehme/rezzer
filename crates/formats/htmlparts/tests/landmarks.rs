@@ -211,9 +211,15 @@ fn unwrap(blocks: Vec<HBlock>) -> Vec<HBlock> {
                 items: items.into_iter().map(unwrap).collect(),
                 id,
             }),
-            HBlock::Quote { blocks, cite, id } => out.push(HBlock::Quote {
+            HBlock::Quote {
+                blocks,
+                cite,
+                mail,
+                id,
+            } => out.push(HBlock::Quote {
                 blocks: unwrap(blocks),
                 cite,
+                mail,
                 id,
             }),
             HBlock::Aside { blocks, id } => out.push(HBlock::Aside {

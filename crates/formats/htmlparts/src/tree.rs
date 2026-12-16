@@ -27,23 +27,40 @@ pub(crate) fn inline(e: &Element) -> bool {
         && (INLINE.contains(&e.local.as_str()) || e.local == "slot" || e.local.contains('-'))
 }
 
-/// HTML elements outside [`INLINE`] that still make no line of their own: replaced and form
-/// elements a browser lays out inside the line, and elements that make no box at all (their
-/// content is never text). A word before one and a word after it stay one word in element
-/// text, as on the screen.
-const IN_LINE_BOXES: [&str; 25] = [
-    "area", "audio", "base", "button", "canvas", "embed", "iframe", "img", "input", "link", "map",
-    "meta", "noembed", "noframes", "object", "param", "picture", "script", "select", "source",
-    "style", "template", "textarea", "title", "track",
+/// HTML elements outside [`INLINE`] that still make no line of their own: replaced elements
+/// a browser lays out inside the line, and elements that make no box at all (their content is
+/// never text). A word before one and a word after it stay one word in element text, as on
+/// the screen.
+const IN_LINE_BOXES: [&str; 21] = [
+    "area", "audio", "base", "canvas", "embed", "iframe", "img", "link", "map", "meta", "noembed",
+    "noframes", "object", "param", "picture", "script", "source", "style", "template", "title",
+    "track",
 ];
+
+/// Form controls and gauges: a browser draws each as a box with a border and padding inside
+/// the line, so the words before and after one stand apart on the screen, as at a line break
+/// (`Press<button>Go</button>back` shows three words). `meter` and `progress` are in
+/// [`INLINE`] for the walk, which reads their text in the line.
+const CONTROL_BOXES: [&str; 6] = ["button", "input", "meter", "progress", "select", "textarea"];
 
 /// True for an element that keeps the words before and after it apart in element text (an
 /// accessible name or description, an alt text): an HTML element that breaks the line (not
-/// [`inline`] and not one of [`IN_LINE_BOXES`]) and `br`. MathML and SVG elements do not: a
-/// formula's `mi` and `mn` read as one token, as without them.
+/// [`inline`] and not one of [`IN_LINE_BOXES`]), a shown control of [`CONTROL_BOXES`], and
+/// `br`. A hidden input shows no box. MathML and SVG elements do not: a formula's `mi` and
+/// `mn` read as one token, as without them.
 pub(crate) fn breaks_words(e: &Element) -> bool {
     e.ns == Ns::Html
-        && (e.local == "br" || !(inline(e) || IN_LINE_BOXES.contains(&e.local.as_str())))
+        && (e.local == "br"
+            || (CONTROL_BOXES.contains(&e.local.as_str()) && !hidden_input(e))
+            || !(inline(e) || IN_LINE_BOXES.contains(&e.local.as_str())))
+}
+
+/// True for `<input type=hidden>`, which a browser does not draw.
+fn hidden_input(e: &Element) -> bool {
+    e.local == "input"
+        && e.attrs
+            .iter()
+            .any(|(n, v)| n == "type" && v.trim().eq_ignore_ascii_case("hidden"))
 }
 
 /// A node in a [`Tree`]: an index into its arena.

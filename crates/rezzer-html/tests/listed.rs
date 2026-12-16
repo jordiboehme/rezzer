@@ -23,6 +23,7 @@ fn input<'a>(bytes: &'a [u8], caps: &'a Caps) -> BodyInput<'a> {
         declared_mime: None,
         base: None,
         resolver: None,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -248,9 +249,9 @@ fn inline_script_text_appears_nowhere() {
         "{}",
         l.what
     );
-    assert!(l.what.contains("1 event handler attributes"), "{}", l.what);
+    assert!(l.what.contains("1 event handler attribute "), "{}", l.what);
     assert!(
-        l.what.contains("1 links point at script addresses"),
+        l.what.contains("1 link points at a script address ("),
         "{}",
         l.what
     );
@@ -260,7 +261,7 @@ fn inline_script_text_appears_nowhere() {
         "{}",
         l.what
     );
-    assert_eq!(losses_with(&body, "point at script addresses").len(), 1);
+    assert_eq!(losses_with(&body, "at a script address").len(), 1);
     // A `noframes` inside `noframes` content of a frameset page stays raw text: never shown,
     // never named, counted as left out.
     let page = "<html><frameset><frame src=\"a.html\"></frameset><noframes><p>Outer</p>\
@@ -287,7 +288,11 @@ fn inline_script_text_appears_nowhere() {
         }
         assert!(md.contains("Outer"), "{md}");
         let l = one_loss(&body, "noframes", LossReason::Unsupported);
-        assert!(l.what.starts_with("1 noframes elements"), "{}", l.what);
+        assert!(
+            l.what.starts_with("1 noframes element inside"),
+            "{}",
+            l.what
+        );
     }
 }
 
@@ -394,7 +399,7 @@ fn iframe_is_listed_never_loaded() {
     );
     let l = one_loss(&body, "srcdoc", LossReason::NotImplemented);
     assert!(
-        l.what.starts_with("1 iframe srcdoc documents"),
+        l.what.starts_with("1 iframe srcdoc document is"),
         "{}",
         l.what
     );
@@ -418,9 +423,9 @@ fn object_fallback_text_is_read() {
     assert!(md.contains("Get the PDF"), "{md}");
     assert!(md.contains("Your browser cannot draw"), "{md}");
     assert_eq!(body.page.counts.frames, 0);
-    one_loss(&body, "object elements", LossReason::NotImplemented);
-    one_loss(&body, "embed elements", LossReason::NotImplemented);
-    one_loss(&body, "canvas elements", LossReason::NotImplemented);
+    one_loss(&body, "object element", LossReason::NotImplemented);
+    one_loss(&body, "embed element", LossReason::NotImplemented);
+    one_loss(&body, "canvas element", LossReason::NotImplemented);
     assert!(losses_with(&body, "frames").is_empty(), "{:?}", body.losses);
 }
 
@@ -453,7 +458,7 @@ fn links_to_a_frame_land_on_it() {
                 <p>Video: <iframe id=\"player\" src=\"https://v.example/e\"></iframe></p>";
     let body = read(page);
     assert!(
-        losses_with(&body, "in-page links").is_empty(),
+        losses_with(&body, "in-page link").is_empty(),
         "{:?}",
         body.losses
     );
@@ -473,10 +478,10 @@ fn links_into_frame_content_say_so() {
     let body = read_with(page, |i| i.name = "page.xhtml");
     assert_eq!(body.page.parser, "xml");
     assert!(!text_of(&body).contains("INNERTEXT"));
-    let l = one_loss(&body, "in-page links", LossReason::NotImplemented);
+    let l = one_loss(&body, "in-page link", LossReason::NotImplemented);
     assert_eq!(
         l.what,
-        "1 in-page links point at content inside frames, which is not loaded; their text is kept"
+        "1 in-page link points at content inside frames, which is not loaded; its text is kept"
     );
 }
 
@@ -561,7 +566,7 @@ fn the_custom_element_loss_names_a_few_names_both_ways() {
     assert!(l.what.contains(&format!("c-{}", at - 1)), "{}", l.what);
     let body = read(&names(at + 1));
     let l = one_loss(&body, "custom elements", LossReason::NotImplemented);
-    assert!(l.what.contains("and 1 more names"), "{}", l.what);
+    assert!(l.what.contains("and 1 more name)"), "{}", l.what);
     assert!(!l.what.contains(&format!("c-{at})")), "{}", l.what);
 }
 
@@ -843,4 +848,46 @@ fn a_style_in_noframes_content_styles_that_content_only() {
         // Inside the content it applies, as in a browser without frames.
         assert!(!md.contains("GONE"), "{md}");
     }
+}
+
+/// The largest listed data block with a known size is kept by its entry's name and size, as a
+/// typed fact for the Overview (not read back from the entry's detail); the first of equal
+/// sizes wins.
+#[test]
+fn largest_data_block_is_named_with_its_size() {
+    let html = format!(
+        "<body><script type=application/json id=small>{}</script>\
+         <script type=application/json id=__NEXT_DATA__>{}</script>\
+         <script type=application/json>{}</script><p>x</p></body>",
+        "a".repeat(10),
+        "b".repeat(300),
+        "c".repeat(300)
+    );
+    let b = read(&html);
+    assert_eq!(b.page.counts.data_blocks, 3);
+    assert_eq!(
+        b.page.counts.largest_data_block,
+        Some(("__NEXT_DATA__".to_string(), 300))
+    );
+    // No data block, no fact.
+    assert_eq!(
+        read("<body><p>x</p></body>").page.counts.largest_data_block,
+        None
+    );
+}
+
+/// The base target and the head links that only serve the browser (spec 6.1) are facts of the
+/// page facet: the target as written, the links counted.
+#[test]
+fn base_target_and_browser_links_are_kept() {
+    let b = read(
+        "<head><base target=_blank><link rel=icon href=/f.ico>\
+         <link rel=preconnect href=https://cdn.example><link rel=alternate href=/x></head>\
+         <body><p>x</p></body>",
+    );
+    assert_eq!(b.page.base_target.as_deref(), Some("_blank"));
+    assert_eq!(b.page.counts.browser_links, 2);
+    let b = read("<body><p>x</p></body>");
+    assert_eq!(b.page.base_target, None);
+    assert_eq!(b.page.counts.browser_links, 0);
 }

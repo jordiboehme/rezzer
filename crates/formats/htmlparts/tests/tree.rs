@@ -525,6 +525,12 @@ fn caps_default_values_are_pinned() {
     assert_eq!(c.max_forms, 1_000);
     assert_eq!(c.max_fields, 10_000);
     assert_eq!(c.max_options, 10_000);
+    assert_eq!(c.max_links, 100_000);
+    assert_eq!(c.max_internal_links, 1_000_000);
+    assert_eq!(c.max_link_bytes, 8 << 10);
+    assert_eq!(c.max_address_bytes, 16 << 20);
+    assert_eq!(c.max_caption_bytes, 16 << 20);
+    assert_eq!(c.max_svg_bytes, 16 << 20);
     assert_eq!(WORK_ALLOWANCE, 1 << 16);
 }
 

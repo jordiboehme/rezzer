@@ -64,6 +64,7 @@ fn input<'a>(bytes: &'a [u8], caps: &'a Caps) -> BodyInput<'a> {
         declared_mime: None,
         base: None,
         resolver: None,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -159,7 +160,7 @@ fn mediawiki_formula_keeps_latex_and_drops_the_fallback_picture() {
     let formula: Vec<_> = losses_with(&b, "formula");
     assert_eq!(formula.len(), 1, "{:?}", b.losses);
     assert!(
-        formula[0].what.contains("fallback pictures"),
+        formula[0].what.contains("fallback picture"),
         "{:?}",
         formula[0]
     );
@@ -247,7 +248,7 @@ fn svg_script_is_absent_from_the_asset() {
         assert!(!svg.contains(t), "{t} in {svg}");
         assert!(!all.contains(t), "{t} in {all}");
     }
-    let l = one_loss(&b, "event handlers", LossReason::NotImplemented);
+    let l = one_loss(&b, "event handler", LossReason::NotImplemented);
     assert!(l.what.starts_with("2 "), "{}", l.what);
 }
 
@@ -306,7 +307,7 @@ fn svg_serializer_leaves_out_every_kind_of_script_and_outside_reference() {
         b.embedded
     );
     // use, a, animate, set, style element, two style attributes.
-    let l = one_loss(&b, "event handlers", LossReason::NotImplemented);
+    let l = one_loss(&b, "event handler", LossReason::NotImplemented);
     assert!(l.what.starts_with("7 "), "{}", l.what);
     let l = one_loss(&b, "outside the picture", LossReason::NotImplemented);
     assert!(l.what.starts_with("1 "), "{}", l.what);
@@ -426,7 +427,7 @@ fn svg_link_lands_as_a_link_and_a_script_link_is_dropped() {
         .expect("drawn text");
     assert_eq!(plain_text(&text), "Text in the picture: More Run");
     assert!(text.iter().any(|i| matches!(i, Inline::Link { .. })));
-    one_loss(&b, "event handlers", LossReason::NotImplemented);
+    one_loss(&b, "event handler", LossReason::NotImplemented);
 }
 
 #[test]
@@ -496,9 +497,27 @@ fn video_is_listed_and_its_poster_is_a_picture() {
     assert_eq!(
         l.what,
         "the page has 1 video and 1 audio elements; they are listed, not played; 1 media \
-         addresses cannot be used (blob:, script and other schemes) and are not listed; \
+         address cannot be used (blob:, script and other schemes) and is not listed; \
          their fallback content, which a browser shows only when it cannot play them, is not \
          read"
+    );
+}
+
+#[test]
+fn the_media_loss_names_only_the_kinds_the_page_has() {
+    let what = |html: &str| -> String {
+        let b = read(html);
+        one_loss(&b, "the page has", LossReason::NotImplemented)
+            .what
+            .clone()
+    };
+    assert!(
+        what("<video src=\"https://v.example/a.mp4\"></video>")
+            .starts_with("the page has 1 video element; it is listed, not played"),
+    );
+    assert!(
+        what("<audio src=\"https://v.example/a.mp3\"></audio><audio src=\"https://v.example/b.mp3\"></audio>")
+            .starts_with("the page has 2 audio elements; they are listed, not played"),
     );
 }
 
@@ -512,16 +531,16 @@ fn svg_that_draws_nothing_the_page_holds_is_no_asset() {
     assert!(b.assets.is_empty(), "{:?}", b.assets);
     assert!(b.page.pictures.is_empty());
     assert_eq!(plain_text(&paragraph_inlines(&b)), "Find Search here");
-    let l = one_loss(&b, "draw nothing", LossReason::NotImplemented);
+    let l = one_loss(&b, "nothing the page holds", LossReason::NotImplemented);
     assert!(l.what.starts_with("1 "), "{}", l.what);
     one_loss(&b, "outside the picture", LossReason::NotImplemented);
     // An empty svg (a chart a script fills) too; a use of a shape inside it draws.
     let b = read("<p><svg width=\"100\"></svg></p>");
     assert!(b.assets.is_empty());
-    one_loss(&b, "draw nothing", LossReason::NotImplemented);
+    one_loss(&b, "nothing the page holds", LossReason::NotImplemented);
     let b = read("<p><svg><defs><circle id=\"c\" r=\"1\"/></defs><use href=\"#c\"/></svg></p>");
     assert_eq!(b.assets.len(), 1);
-    assert!(losses_with(&b, "draw nothing").is_empty());
+    assert!(losses_with(&b, "nothing the page holds").is_empty());
 }
 
 #[test]
@@ -588,7 +607,7 @@ fn a_fallback_picture_right_after_the_formula_is_dropped_and_counted() {
     );
     assert!(b.page.pictures.is_empty(), "{:?}", b.page.pictures);
     assert_eq!(plain_text(&paragraph_inlines(&b)), "So y^2 holds.");
-    counted_loss(&b, "fallback pictures", 1);
+    counted_loss(&b, "fallback picture", 1);
 }
 
 fn counted_loss(b: &Body, word: &str, n: u32) {
@@ -617,7 +636,7 @@ fn altimg_is_the_fallback_with_tex_and_a_picture_without() {
     assert!(inl.contains(&Inline::Math {
         latex: "y^2".into()
     }));
-    counted_loss(&b, "fallback pictures", 1);
+    counted_loss(&b, "fallback picture", 1);
 }
 
 #[test]
@@ -666,7 +685,7 @@ fn an_svg_of_only_raster_images_is_no_asset_and_a_cut_image_is_a_picture() {
     );
     assert!(b.assets.is_empty(), "{:?}", b.assets);
     assert_eq!(b.page.pictures.len(), 2, "{:?}", b.page.pictures);
-    counted_loss(&b, "draw nothing", 1);
+    counted_loss(&b, "nothing the page holds", 1);
     // A data image over the cap: a picture with its cut, beside the drawing.
     let caps = Caps {
         max_data_url_bytes: 1000,
@@ -728,7 +747,7 @@ fn a_link_to_an_id_in_the_same_svg_lands() {
 fn a_drawing_of_only_defs_is_empty_and_source_namespaces_are_not_written() {
     let b = read("<p><svg><defs><circle id=\"c\" r=\"1\"/></defs></svg></p>");
     assert!(b.assets.is_empty(), "{:?}", b.assets);
-    counted_loss(&b, "draw nothing", 1);
+    counted_loss(&b, "nothing the page holds", 1);
     let b = read("<p><svg xmlns=\"evil\"><rect width=\"1\" xmlns:x=\"evil2\"/></svg></p>");
     let svg = blob_text(&b, &b.assets[0].id);
     assert!(!svg.contains("evil"), "{svg}");

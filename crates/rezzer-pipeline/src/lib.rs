@@ -44,6 +44,7 @@ pub use folder::{
     EntryKind, Folder, Meta, WriteMode, Written, file_meta, is_plain_component, same_but_generated,
 };
 pub use panics::contained;
+pub use rezzer_detect::MimeRefused;
 pub use rezzer_limits::{CancelToken, Clock, check_part_size};
 pub use rezzer_render::{NoteLevel, OutputSection, TableStyle};
 
@@ -63,6 +64,19 @@ pub const GENERATED_AT_ENV: &str = "REZZER_GENERATED_AT";
 
 /// Text of the body paragraph for a format Rezzer detects but has no reader for.
 pub const NO_READER_TEXT: &str = "Rezzer can't read this format yet.";
+/// The answer to a path that is a web address: Rezzer never fetches one (no network request
+/// is made), and says how to give the page instead.
+pub const NO_FETCH_TEXT: &str = "Rezzer does not fetch web addresses. Save the page as HTML or MHTML and give the file, or pass its bytes as a data: URI";
+
+/// True when a path as given starts with `http://` or `https://` (any case): a web address,
+/// answered with [`NO_FETCH_TEXT`] before anything is opened. Bytes, so a path that is no
+/// UTF-8 is simply no web address.
+pub fn is_web_address(path: &[u8]) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        path.get(..scheme.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(scheme.as_bytes()))
+    })
+}
 /// Text of the body paragraph for a format Rezzer does not know.
 pub const UNKNOWN_TEXT: &str = "Rezzer doesn't know this format.";
 /// Text of the body paragraph for an empty file.
@@ -124,6 +138,11 @@ pub struct Request {
     /// as a folder run with hidden files on reads them. Default false: each is an Info loss.
     /// Only the mail writer looks at it; no reader does, so it is not part of the cache key.
     pub include_hidden: bool,
+    /// Why the caller dropped the type the sender declared for bytes before it reached
+    /// [`Pipeline::run_bytes`] (the `data:` URI parser drops a type with an unclosed quote or
+    /// past [`rezzer_limits::MAX_MIME_BYTES`] without copying it). The read then names it in a
+    /// note, as it names a type it refuses itself.
+    pub refused_type: Option<MimeRefused>,
 }
 
 impl Default for Request {
@@ -143,6 +162,7 @@ impl Default for Request {
             geometry: false,
             account_addresses: None,
             include_hidden: false,
+            refused_type: None,
         }
     }
 }
@@ -592,6 +612,7 @@ impl Pipeline {
                 main: Some(place.main_name),
                 read: Some(read),
                 check,
+                refused: None,
             },
         )
     }
@@ -649,8 +670,23 @@ impl Pipeline {
         mime: Option<&str>,
         req: &Request,
     ) -> RunResult {
+        // A declared type that is not used is named, never applied: the caller's reason, else
+        // the detector's own.
+        let refused = req
+            .refused_type
+            .or_else(|| mime.and_then(|m| rezzer_detect::check_declared_mime(m).err()));
+        // Only a type that is used reaches the detector: a refused type is no hint either, the
+        // content alone decides.
+        let mime = if refused.is_some() { None } else { mime };
         match self.open_bytes(name, bytes, mime) {
-            Ok(opened) => self.run_source(&opened, req, Target::default()),
+            Ok(opened) => self.run_source(
+                &opened,
+                req,
+                Target {
+                    refused,
+                    ..Target::default()
+                },
+            ),
             Err(e) => RunResult::failed(e.to_string()),
         }
     }
@@ -731,6 +767,7 @@ impl Pipeline {
             main: main_leaf,
             read: custom,
             check,
+            refused,
         } = target;
         // A run into a handle reads as if `output_dir` were set.
         let writes = req.output_dir.is_some() || handle.is_some();
@@ -764,6 +801,19 @@ impl Pipeline {
                 custom,
             ),
         };
+        // Added after the cache: the cached read keeps no note about this request's type.
+        if let Some(refused) = refused {
+            document.losses.push(Loss {
+                location: "document".into(),
+                what: format!(
+                    "the declared type was not used: {}; the format was found without it and \
+                     no charset parameter was applied",
+                    refused.says()
+                ),
+                why: LossReason::Damaged,
+                severity: Severity::Info,
+            });
+        }
         // The caller's check: a refused document is not rendered or written.
         if let Some(check) = check
             && let Err(message) = check(&document)
@@ -1187,6 +1237,9 @@ struct Target<'a> {
     /// The caller's check of the document before anything is written
     /// ([`Pipeline::run_into_checked`]).
     check: Option<CheckFn<'a>>,
+    /// Why the declared type of the bytes was not used ([`Pipeline::run_bytes`]): named in a
+    /// note after the cache.
+    refused: Option<MimeRefused>,
 }
 
 /// Where [`Pipeline::run_into_with`] writes: the main file is `<main_name>.md`, `owned` as in

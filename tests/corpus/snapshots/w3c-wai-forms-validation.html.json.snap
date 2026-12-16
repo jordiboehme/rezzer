@@ -1,0 +1,1087 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "assets": [
+    {
+      "alt": "W3C homepage",
+      "id": "pic1",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "2a7beff21bc56f46b10d01f6206d705f8601171b35839e16f9dc7de1d04501f1"
+    },
+    {
+      "alt": "Web Accessibility Initiative (WAI) homepage",
+      "id": "pic2",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "20beacf08d3a15f18e1ed936f378ea0a9ee053f291d5005ab159bc9a46e600f2"
+    }
+  ],
+  "body": [
+    {
+      "inlines": [
+        {
+          "anchor": "id:top",
+          "type": "anchor_mark"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "anchor": "id:main",
+          "type": "anchor_mark"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:validating-input",
+      "inlines": [
+        {
+          "text": "Validating Input",
+          "type": "text"
+        }
+      ],
+      "level": 1,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "text": "in ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Forms Tutorial",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "/WAI/tutorials/forms/",
+          "type": "link"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "blocks": [
+        {
+          "anchor": "h:overview",
+          "inlines": [
+            {
+              "text": "Overview",
+              "type": "text"
+            }
+          ],
+          "level": 2,
+          "type": "heading"
+        },
+        {
+          "inlines": [
+            {
+              "text": "In addition to providing instructions, validate user input to help users avoid mistakes. HTML5 defines a range of built-in functionality to validate common types of input, such as email addresses and dates. In some situations, such as validating custom controls or supporting legacy browsers, additional scripting may be necessary to validate user input.",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        }
+      ],
+      "kind": "note",
+      "title": "Sidebar",
+      "type": "callout"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Page Contents",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Validating required input",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#validating-required-input",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Validating common input",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#validating-common-input",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Validating patterned input",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#validating-patterned-input",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "items": [
+              [
+                {
+                  "inlines": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "Car license plate numbers",
+                          "type": "text"
+                        }
+                      ],
+                      "internal": true,
+                      "target": "#car-license-plate-numbers",
+                      "type": "link"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ]
+            ],
+            "ordered": false,
+            "type": "list"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Be forgiving of different input formats",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#be-forgiving-of-different-input-formats",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Client-side validation benefits",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#client-side-validation-benefits",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Validation by the user",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#validation-by-the-user",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "items": [
+              [
+                {
+                  "inlines": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "Require user confirmation",
+                          "type": "text"
+                        }
+                      ],
+                      "internal": true,
+                      "target": "#require-user-confirmation",
+                      "type": "link"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              [
+                {
+                  "inlines": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "Provide undo functionality",
+                          "type": "text"
+                        }
+                      ],
+                      "internal": true,
+                      "target": "#provide-undo-functionality",
+                      "type": "link"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ]
+            ],
+            "ordered": false,
+            "type": "list"
+          }
+        ]
+      ],
+      "ordered": false,
+      "type": "list"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Custom validation needs to notify users in an accessible way as described in the ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "User Notifications",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "/WAI/tutorials/forms/notifications/",
+          "type": "link"
+        },
+        {
+          "text": " part of this tutorial. Client-side validation alone does not ensure security; therefore data needs to be validated on the server-side as well.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:validating-required-input",
+      "inlines": [
+        {
+          "anchor": "id:validating-required-input",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "Validating required input",
+          "type": "text"
+        }
+      ],
+      "level": 2,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Forms frequently include required input that needs to be clearly identified using labels. Also, the ",
+          "type": "text"
+        },
+        {
+          "text": "required",
+          "type": "code"
+        },
+        {
+          "text": " attribute can be added to form controls, to programmatically indicate that they are required. Most current web browsers support this attribute and will communicate missing required input to the user, using standard web browser dialog mechanisms. These dialogs are expected to respect the settings and preferences of the user in the web browser (and operating system), such as default font-size, colors, and language.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "In the example below, the ",
+          "type": "text"
+        },
+        {
+          "text": "required",
+          "type": "code"
+        },
+        {
+          "text": " attribute is added to the input field. If your web browser supports HTML5, it will not allow you to submit the form without entering text into the input field. Instead, it will display a message that is generated by the web browser itself.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Note that the label also displays “(required)”, to inform users that don’t use assistive technology or use older web browsers that do not support the HTML5 ",
+          "type": "text"
+        },
+        {
+          "text": "required",
+          "type": "code"
+        },
+        {
+          "text": " attribute.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    "<32 more items>"
+  ],
+  "facets": {
+    "embedded": [
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-translations",
+        "kind": "local-resource",
+        "name": "local picture 1",
+        "target": "/WAI/assets/images/icons.svg#icon-translations"
+      },
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-menu",
+        "kind": "local-resource",
+        "name": "local picture 2",
+        "target": "/WAI/assets/images/icons.svg#icon-menu"
+      },
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-search",
+        "kind": "local-resource",
+        "name": "local picture 3",
+        "target": "/WAI/assets/images/icons.svg#icon-search"
+      },
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-default",
+        "kind": "local-resource",
+        "name": "local picture 4",
+        "target": "/WAI/assets/images/icons.svg#icon-default"
+      },
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-arrow-left",
+        "kind": "local-resource",
+        "name": "local picture 5",
+        "target": "/WAI/assets/images/icons.svg#icon-arrow-left"
+      },
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-arrow-right",
+        "kind": "local-resource",
+        "name": "local picture 6",
+        "target": "/WAI/assets/images/icons.svg#icon-arrow-right"
+      },
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-comments",
+        "kind": "local-resource",
+        "name": "local picture 7",
+        "target": "/WAI/assets/images/icons.svg#icon-comments"
+      },
+      {
+        "detail": "/WAI/assets/images/icons.svg#icon-arrow-up",
+        "kind": "local-resource",
+        "name": "local picture 8",
+        "target": "/WAI/assets/images/icons.svg#icon-arrow-up"
+      },
+      {
+        "detail": "/WAI/assets/images/email.svg",
+        "kind": "local-resource",
+        "name": "local picture 9",
+        "target": "/WAI/assets/images/email.svg"
+      },
+      {
+        "detail": "/WAI/assets/images/social/linkedin.svg",
+        "kind": "local-resource",
+        "name": "local picture 10",
+        "target": "/WAI/assets/images/social/linkedin.svg"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 1",
+        "target": "https://www.w3.org/assets/website-2021/svg/mastodon.svg"
+      },
+      {
+        "detail": "/WAI/assets/images/social/youtube.svg",
+        "kind": "local-resource",
+        "name": "local picture 11",
+        "target": "/WAI/assets/images/social/youtube.svg"
+      },
+      "<11 more items>"
+    ],
+    "fields": [
+      {
+        "anchor": "field:openmenu",
+        "kind": "button",
+        "name": "openmenu",
+        "value": {
+          "type": "text",
+          "value": "Menu"
+        }
+      },
+      {
+        "anchor": "field:form1/q",
+        "format": "search",
+        "kind": "text",
+        "label": "Search:",
+        "name": "q"
+      },
+      {
+        "anchor": "field:form1/field3",
+        "kind": "button",
+        "name": "field3"
+      },
+      {
+        "anchor": "field:form2/name",
+        "flags": [
+          "required"
+        ],
+        "kind": "text",
+        "label": "Name (required):",
+        "name": "name"
+      },
+      {
+        "anchor": "field:form2/field5",
+        "kind": "button",
+        "name": "field5",
+        "value": {
+          "type": "text",
+          "value": "Submit"
+        }
+      },
+      {
+        "anchor": "field:form3/email",
+        "format": "email address",
+        "kind": "text",
+        "label": "Email:",
+        "name": "email"
+      },
+      {
+        "anchor": "field:form3/url",
+        "format": "web address",
+        "kind": "text",
+        "label": "Website:",
+        "name": "url"
+      },
+      {
+        "anchor": "field:form3/number",
+        "format": "number from 0 to 100 in steps of 10",
+        "kind": "text",
+        "label": "Number:",
+        "name": "number",
+        "value": {
+          "type": "text",
+          "value": "0"
+        }
+      },
+      {
+        "anchor": "field:form3/range",
+        "format": "number from 0 to 100 in steps of 10",
+        "kind": "text",
+        "label": "Range:",
+        "name": "range",
+        "value": {
+          "type": "text",
+          "value": "0"
+        }
+      },
+      {
+        "anchor": "field:form3/date",
+        "format": "date",
+        "kind": "text",
+        "label": "Date:",
+        "name": "date"
+      },
+      {
+        "anchor": "field:form3/time",
+        "format": "time",
+        "kind": "text",
+        "label": "Time:",
+        "name": "time"
+      },
+      {
+        "anchor": "field:form3/field12",
+        "kind": "button",
+        "name": "field12",
+        "value": {
+          "type": "text",
+          "value": "Submit"
+        }
+      },
+      "<1 more items>"
+    ],
+    "graphs": [
+      {
+        "edges": [
+          {
+            "from": "e1",
+            "kind": "author",
+            "to": "e2"
+          }
+        ],
+        "id": "entities",
+        "kind": "entity",
+        "nodes": [
+          {
+            "id": "e1",
+            "label": "WebPage: Validating Input"
+          },
+          {
+            "id": "e2",
+            "label": "Person: W3C Web Accessibility Initiative (WAI)"
+          }
+        ]
+      }
+    ],
+    "page": {
+      "canonical": "https://www.w3.org/WAI/tutorials/forms/validation/",
+      "counts": {
+        "browser_links": 2,
+        "code_language_unread": 3,
+        "comments": 4,
+        "data_blocks": 1,
+        "largest_data_block": [
+          "data block 1",
+          431
+        ],
+        "scripts": 5
+      },
+      "declared_encoding": "utf-8",
+      "doctype": "html",
+      "encoding_from": "meta",
+      "entities": [
+        {
+          "name": "Validating Input",
+          "properties": [
+            {
+              "entity": 1,
+              "key": "author",
+              "value": ""
+            },
+            {
+              "key": "description",
+              "value": "Accessibility resources free online from the international standards organization: W3C Web Accessibility Initiative (WAI)."
+            },
+            {
+              "key": "image",
+              "value": "https://www.w3.org/WAI/content-images/tutorials/forms/social.png"
+            },
+            {
+              "key": "url",
+              "value": "https://www.w3.org/WAI/tutorials/forms/validation/"
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "WebPage"
+          ]
+        },
+        {
+          "name": "W3C Web Accessibility Initiative (WAI)",
+          "source": "json-ld",
+          "types": [
+            "Person"
+          ]
+        }
+      ],
+      "landmarks": [
+        {
+          "anchor": "chrome:outside",
+          "characters": 1955,
+          "kind": "outside",
+          "moved": true,
+          "section": "h:outside-the-main-content"
+        },
+        {
+          "anchor": "chrome:1",
+          "characters": 58,
+          "kind": "navigation",
+          "label": "Skip Link and Language Selector",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:navigation-skip-link-and-language-selector"
+        },
+        {
+          "anchor": "chrome:2",
+          "characters": 150,
+          "kind": "header",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:banner"
+        },
+        {
+          "anchor": "chrome:3",
+          "characters": 112,
+          "kind": "navigation",
+          "label": "Main",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:navigation-main"
+        },
+        {
+          "anchor": "chrome:4",
+          "characters": 50,
+          "kind": "navigation",
+          "label": "Breadcrumb",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:navigation-breadcrumb"
+        },
+        {
+          "anchor": "chrome:5",
+          "characters": 836,
+          "kind": "navigation",
+          "label": "Secondary",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:navigation-secondary"
+        },
+        {
+          "characters": 9086,
+          "kind": "main"
+        },
+        {
+          "anchor": "chrome:6",
+          "characters": 293,
+          "kind": "footer",
+          "label": "Page",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:footer-page"
+        },
+        {
+          "anchor": "chrome:7",
+          "characters": 456,
+          "kind": "footer",
+          "label": "Site",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:footer-site"
+        }
+      ],
+      "link_list": [
+        {
+          "anchor": "h:validating-input",
+          "href": "#main",
+          "target": "#main",
+          "text": "Skip to Content"
+        },
+        {
+          "href": "/WAI/meta/customize/",
+          "target": "/WAI/meta/customize/",
+          "text": "Change Text Size or Colors"
+        },
+        {
+          "href": "/WAI/translations/",
+          "target": "/WAI/translations/",
+          "text": "All Translations"
+        },
+        {
+          "href": "https://www.w3.org/",
+          "target": "https://www.w3.org/",
+          "text": "W3C homepage"
+        },
+        {
+          "href": "/WAI/",
+          "target": "/WAI/",
+          "text": ""
+        },
+        {
+          "href": "/WAI/about/participating/",
+          "target": "/WAI/about/participating/",
+          "text": "Get Involved"
+        },
+        {
+          "href": "/WAI/about/",
+          "target": "/WAI/about/",
+          "text": "About W3C WAI"
+        },
+        {
+          "href": "/WAI/fundamentals/",
+          "target": "/WAI/fundamentals/",
+          "text": "Accessibility Fundamentals"
+        },
+        {
+          "href": "/WAI/planning/",
+          "target": "/WAI/planning/",
+          "text": "Planning & Policies"
+        },
+        {
+          "href": "/WAI/design-develop/",
+          "target": "/WAI/design-develop/",
+          "text": "Design & Develop"
+        },
+        {
+          "href": "/WAI/test-evaluate/",
+          "target": "/WAI/test-evaluate/",
+          "text": "Test & Evaluate"
+        },
+        {
+          "href": "/WAI/teach-advocate/",
+          "target": "/WAI/teach-advocate/",
+          "text": "Teach & Advocate"
+        },
+        "<115 more items>"
+      ],
+      "link_stats": {
+        "by_scheme": [
+          [
+            "https",
+            24
+          ],
+          [
+            "mailto",
+            2
+          ]
+        ],
+        "external": 24,
+        "internal": 101,
+        "top_hosts": [
+          [
+            "www.w3.org",
+            19
+          ],
+          [
+            "github.com",
+            2
+          ],
+          [
+            "w3c.social",
+            1
+          ],
+          [
+            "www.linkedin.com",
+            1
+          ],
+          [
+            "www.youtube.com",
+            1
+          ]
+        ]
+      },
+      "links": [
+        {
+          "href": "https://www.w3.org/WAI/tutorials/forms/validation/",
+          "rel": "canonical"
+        },
+        {
+          "href": "/WAI/feed.xml",
+          "rel": "alternate",
+          "type": "application/rss+xml"
+        }
+      ],
+      "main_entity": 0,
+      "meta": [
+        [
+          "viewport",
+          "width=device-width, initial-scale=1, viewport-fit=cover"
+        ],
+        [
+          "X-UA-Compatible",
+          "IE=edge"
+        ],
+        [
+          "generator",
+          "Jekyll v4.4.1"
+        ],
+        [
+          "author",
+          "W3C Web Accessibility Initiative (WAI)"
+        ],
+        [
+          "description",
+          "Accessibility resources free online from the international standards organization: W3C Web Accessibility Initiative (WAI)."
+        ]
+      ],
+      "open_graph": [
+        [
+          "og:title",
+          "Validating Input"
+        ],
+        [
+          "og:locale",
+          "en"
+        ],
+        [
+          "og:description",
+          "Accessibility resources free online from the international standards organization: W3C Web Accessibility Initiative (WAI)."
+        ],
+        [
+          "og:url",
+          "https://www.w3.org/WAI/tutorials/forms/validation/"
+        ],
+        [
+          "og:site_name",
+          "Web Accessibility Initiative (WAI)"
+        ],
+        [
+          "og:image",
+          "https://www.w3.org/WAI/content-images/tutorials/forms/social.png"
+        ],
+        [
+          "og:type",
+          "website"
+        ]
+      ],
+      "parser": "html",
+      "pictures": [
+        {
+          "alt": "W3C homepage",
+          "height": "46",
+          "kind": "svg",
+          "target": "",
+          "width": "46"
+        },
+        {
+          "alt": "Web Accessibility Initiative (WAI) homepage",
+          "height": "45.9",
+          "kind": "svg",
+          "target": "",
+          "width": "162.5"
+        },
+        {
+          "decorative": [
+            "alt",
+            "aria-hidden"
+          ],
+          "height": "30",
+          "kind": "local",
+          "target": "/WAI/assets/images/email.svg",
+          "width": "30"
+        },
+        {
+          "decorative": [
+            "alt",
+            "aria-hidden"
+          ],
+          "height": "30",
+          "kind": "local",
+          "target": "/WAI/assets/images/social/linkedin.svg",
+          "width": "30"
+        },
+        {
+          "decorative": [
+            "alt",
+            "aria-hidden"
+          ],
+          "height": "30",
+          "kind": "remote",
+          "target": "https://www.w3.org/assets/website-2021/svg/mastodon.svg",
+          "width": "30"
+        },
+        {
+          "decorative": [
+            "alt",
+            "aria-hidden"
+          ],
+          "height": "30",
+          "kind": "local",
+          "target": "/WAI/assets/images/social/youtube.svg",
+          "width": "30"
+        }
+      ],
+      "title": "Validating Input | Web Accessibility Initiative (WAI) | W3C",
+      "twitter": [
+        [
+          "twitter:card",
+          "summary_large_image"
+        ],
+        [
+          "twitter:image",
+          "https://www.w3.org/WAI/content-images/tutorials/forms/social.png"
+        ],
+        [
+          "twitter:title",
+          "Validating Input"
+        ],
+        [
+          "twitter:site",
+          "@w3c_wai"
+        ],
+        [
+          "twitter:creator",
+          "@W3C Web Accessibility Initiative (WAI)"
+        ]
+      ]
+    }
+  },
+  "losses": [
+    {
+      "location": "markup",
+      "severity": "info",
+      "what": "the page is marked up with RDFa (vocab or prefix on 1 element); RDFa is not read, only the Open Graph meta tags",
+      "why": "not_implemented"
+    },
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "1 style sheet at an address from the root of the site or disk the page came from (starting with \"/\") was not read; its hiding rules are not applied; its address is listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "the page has 5 scripts; content they build when the page is shown is not here",
+      "why": "not_implemented"
+    },
+    {
+      "location": "picture 5",
+      "severity": "info",
+      "what": "1 picture at a remote address was not fetched; 1 address is listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "picture 3",
+      "severity": "info",
+      "what": "11 pictures at addresses from the root of the site or disk the page came from (starting with \"/\") are not read; 11 addresses are listed as written",
+      "why": "not_implemented"
+    },
+    {
+      "location": "picture 1",
+      "severity": "info",
+      "what": "pictures of a kind not scanned for codes: 2 SVG pictures (pictures 1, 2); only PNG and JPEG pictures are read for barcodes and QR codes",
+      "why": "unsupported"
+    },
+    {
+      "location": "pictures",
+      "severity": "info",
+      "what": "28 parts of the SVG pictures that Rezzer does not write into a picture file (style sheets, style and class attributes, url() values naming other files, unknown elements and attributes) were left out; the drawing may look different",
+      "why": "not_implemented"
+    },
+    {
+      "location": "pictures",
+      "severity": "info",
+      "what": "8 inline SVG pictures draw nothing the page holds (they are empty, or hold only references to shapes outside them); no asset was made, their alt text and drawn text are kept",
+      "why": "not_implemented"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Main content",
+        "the main region (9,086 characters, 71 paragraphs)"
+      ],
+      [
+        "Moved after it",
+        "4 navigation regions, 1 header, 2 footers (1,955 characters)"
+      ],
+      [
+        "Headings",
+        "12 (h1 1, h2 8, h3 3)"
+      ],
+      [
+        "Lists",
+        "9 unordered"
+      ],
+      [
+        "Code blocks",
+        "3 (language not read 3)"
+      ],
+      [
+        "Encoding",
+        "UTF-8 (meta)"
+      ],
+      [
+        "Parser",
+        "html, doctype html"
+      ],
+      [
+        "Site name",
+        "Web Accessibility Initiative (WAI)"
+      ],
+      [
+        "Canonical address",
+        "https://www.w3.org/WAI/tutorials/forms/validation/"
+      ],
+      [
+        "Generator",
+        "Jekyll v4.4.1"
+      ],
+      [
+        "Entities",
+        "2 (WebPage 1, Person 1)"
+      ],
+      [
+        "Main entity",
+        "WebPage: Validating Input, author W3C Web Accessibility Initiative (WAI)"
+      ],
+      "<11 more items>"
+    ],
+    "parts": [
+      {
+        "id": "h:outside-the-main-content",
+        "kind": "other",
+        "name": "Outside the main content",
+        "size": "108 paragraphs"
+      }
+    ]
+  },
+  "properties": {
+    "authors": [
+      "W3C Web Accessibility Initiative (WAI)"
+    ],
+    "description": "Accessibility resources free online from the international standards organization: W3C Web Accessibility Initiative (WAI).",
+    "language": "en",
+    "title": "Validating Input | Web Accessibility Initiative (WAI) | W3C"
+  },
+  "source": {
+    "detection": {
+      "confidence": "certain",
+      "evidence": "html doctype"
+    },
+    "encoding": "UTF-8",
+    "format": "html",
+    "modified": "<modified>",
+    "name": "w3c-wai-forms-validation.html",
+    "path": "<corpus>/html/w3c-wai-forms-validation.html",
+    "reader": {
+      "id": "html",
+      "version": "0.1.1"
+    },
+    "sha256": "b6f0acb0ca3de97227a96752e6e8adf0ce92240ca2433dd9dea0d67f7303591d",
+    "size": 58225
+  }
+}

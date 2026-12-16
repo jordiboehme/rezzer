@@ -3168,6 +3168,7 @@ dependencies = [
  "rezzer-model",
  "rezzer-pipeline",
  "rezzer-read-csv",
+ "rezzer-read-html",
  "rezzer-read-mail",
  "rezzer-read-markdown",
  "rezzer-read-sheet",
@@ -3271,7 +3272,9 @@ dependencies = [
 name = "rezzer-read-markdown"
 version = "0.1.1"
 dependencies = [
+ "htmlparts",
  "pulldown-cmark",
+ "rezzer-html",
  "rezzer-limits",
  "rezzer-model",
  "saphyr-parser",

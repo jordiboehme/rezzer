@@ -64,6 +64,10 @@ pub struct HEntity {
     pub properties: Vec<(String, HValue)>,
     /// How many more properties the entity had than the cap kept.
     pub more_properties: u32,
+    /// True when the entity's block names a context other than schema.org, or holds an inline
+    /// context that is not read: its bare keys and types are not known to be schema.org terms.
+    /// Every entity of such a block is marked, a nested or `@graph` one too.
+    pub foreign_context: bool,
 }
 
 /// The value of one property.
@@ -133,6 +137,7 @@ pub fn json_ld(blocks: &[String], caps: &Caps, tick: &mut dyn FnMut() -> bool) -
         block_seen: BTreeSet::new(),
         contexts: BTreeSet::new(),
         inline_contexts: 0,
+        block_foreign: false,
     };
     let mut raw = Vec::new();
     let mut raw_cut = 0;
@@ -223,6 +228,7 @@ pub fn json_ld(blocks: &[String], caps: &Caps, tick: &mut dyn FnMut() -> bool) -
                 })
                 .collect(),
             more_properties: b.more_properties,
+            foreign_context: b.foreign,
         })
         .collect();
     JsonLd {
@@ -399,6 +405,8 @@ struct Built {
     name_cut: bool,
     properties: Vec<(String, Pend)>,
     more_properties: u32,
+    /// [`HEntity::foreign_context`].
+    foreign: bool,
     /// The first text of `name`, `headline` and `alternateName`, with the place among the
     /// properties where it was written, the value count then (the order of writing), the key
     /// as written and whether the text was cut.
@@ -437,6 +445,9 @@ struct Reader<'a> {
     /// Every context of the page, stored.
     contexts: BTreeSet<String>,
     inline_contexts: u32,
+    /// The current block names a context other than schema.org or holds an inline one not
+    /// read ([`HEntity::foreign_context`]).
+    block_foreign: bool,
 }
 
 impl Reader<'_> {
@@ -455,6 +466,7 @@ impl Reader<'_> {
         self.tops.clear();
         self.block_contexts.clear();
         self.block_seen.clear();
+        self.block_foreign = false;
         if let Err(stop) = self.node(json, None) {
             self.built.truncate(start);
             self.inline_contexts = inline_before;
@@ -476,6 +488,12 @@ impl Reader<'_> {
             }
         }
         self.tops = tops;
+        if self.block_foreign {
+            work::add((self.built.len() - start) as u64);
+            for b in &mut self.built[start..] {
+                b.foreign = true;
+            }
+        }
         // Counted for the page only when the block was read whole.
         self.contexts.extend(contexts.iter().cloned());
         self.block_contexts = contexts;
@@ -745,6 +763,7 @@ impl Reader<'_> {
         }
         match v {
             J::Str(s) if !schema_org(s) => {
+                self.block_foreign = true;
                 // The set compares the text a few times per level: charged by its length.
                 work::add(1 + s.len() as u64);
                 if let Some(c) = self.ident(s)
@@ -758,7 +777,13 @@ impl Reader<'_> {
                     self.context(item)?;
                 }
             }
-            J::Obj(_) => self.inline_contexts = self.inline_contexts.saturating_add(1),
+            // An object that only keeps schema.org as its vocabulary is read as schema.org;
+            // any other is counted, not read, and its block's keys are not schema.org's.
+            J::Obj(entries) if schema_vocab_only(entries) => {}
+            J::Obj(_) => {
+                self.inline_contexts = self.inline_contexts.saturating_add(1);
+                self.block_foreign = true;
+            }
             _ => {}
         }
         Ok(())
@@ -960,6 +985,19 @@ fn take(entries: &mut Vec<(String, J)>, key: &str) -> Option<J> {
 
 /// True for a context that names schema.org (`https://schema.org`, with or without `www.`, a
 /// path or a trailing slash, any case).
+/// True for an inline context that keeps schema.org's terms and defines none of its own: only
+/// `@vocab` with a schema.org address, `@language` and `@version`. Another `@vocab` or a term
+/// definition could give a bare key another meaning, so any other key makes the context one
+/// not read.
+fn schema_vocab_only(entries: &[(String, J)]) -> bool {
+    work::add(entries.len() as u64);
+    entries.iter().all(|(k, v)| match (k.as_str(), v) {
+        ("@vocab", J::Str(s)) => schema_org(s),
+        ("@language" | "@version", _) => true,
+        _ => false,
+    })
+}
+
 fn schema_org(context: &str) -> bool {
     let c = context.trim().to_ascii_lowercase();
     let rest = c

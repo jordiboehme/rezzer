@@ -1,0 +1,1451 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "inlines": [
+        {
+          "anchor": "field:vector-page-titlebar-toc-checkbox",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "Toggle the table of contents",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:list-of-nobel-laureates-in-physics",
+      "inlines": [
+        {
+          "text": "List of Nobel laureates in Physics",
+          "type": "text"
+        }
+      ],
+      "level": 1,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "anchor": "field:p-lang-btn-checkbox",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "54 languages",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Alemannisch",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://als.wikipedia.org/wiki/Liste_der_Nobelpreistr%C3%A4ger_f%C3%BCr_Physik",
+                "title": "Liste der Nobelpreisträger für Physik – Alemannic",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "العربية",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://ar.wikipedia.org/wiki/%D9%82%D8%A7%D8%A6%D9%85%D8%A9_%D8%A7%D9%84%D8%AD%D8%A7%D8%B5%D9%84%D9%8A%D9%86_%D8%B9%D9%84%D9%89_%D8%AC%D8%A7%D8%A6%D8%B2%D8%A9_%D9%86%D9%88%D8%A8%D9%84_%D9%81%D9%8A_%D8%A7%D9%84%D9%81%D9%8A%D8%B2%D9%8A%D8%A7%D8%A1",
+                "title": "قائمة الحاصلين على جائزة نوبل في الفيزياء – Arabic",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "অসমীয়া",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://as.wikipedia.org/wiki/%E0%A6%A8%27%E0%A6%AC%E0%A7%87%E0%A6%B2_%E0%A6%AC%E0%A6%81%E0%A6%9F%E0%A6%BE_%E0%A6%AC%E0%A6%BF%E0%A6%9C%E0%A6%AF%E0%A6%BC%E0%A7%80_(%E0%A6%AA%E0%A6%A6%E0%A6%BE%E0%A7%B0%E0%A7%8D%E0%A6%A5_%E0%A6%AC%E0%A6%BF%E0%A6%9C%E0%A7%8D%E0%A6%9E%E0%A6%BE%E0%A6%A8)",
+                "title": "ন'বেল বঁটা বিজয়ী (পদাৰ্থ বিজ্ঞান) – Assamese",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Azərbaycanca",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://az.wikipedia.org/wiki/Fizika_%C3%BCzr%C9%99_Nobel_m%C3%BCkafat%C4%B1_laureatlar%C4%B1n%C4%B1n_siyah%C4%B1s%C4%B1",
+                "title": "Fizika üzrə Nobel mükafatı laureatlarının siyahısı – Azerbaijani",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Беларуская",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://be.wikipedia.org/wiki/%D0%A1%D0%BF%D1%96%D1%81_%D0%BB%D0%B0%D1%9E%D1%80%D1%8D%D0%B0%D1%82%D0%B0%D1%9E_%D0%9D%D0%BE%D0%B1%D0%B5%D0%BB%D0%B5%D1%9E%D1%81%D0%BA%D0%B0%D0%B9_%D0%BF%D1%80%D1%8D%D0%BC%D1%96%D1%96_%D0%BF%D0%B0_%D1%84%D1%96%D0%B7%D1%96%D1%86%D1%8B",
+                "title": "Спіс лаўрэатаў Нобелеўскай прэміі па фізіцы – Belarusian",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "বাংলা",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://bn.wikipedia.org/wiki/%E0%A6%AA%E0%A6%A6%E0%A6%BE%E0%A6%B0%E0%A7%8D%E0%A6%A5%E0%A6%AC%E0%A6%BF%E0%A6%9C%E0%A7%8D%E0%A6%9E%E0%A6%BE%E0%A6%A8%E0%A7%87_%E0%A6%A8%E0%A7%8B%E0%A6%AC%E0%A7%87%E0%A6%B2_%E0%A6%AC%E0%A6%BF%E0%A6%9C%E0%A6%AF%E0%A6%BC%E0%A7%80%E0%A6%A6%E0%A7%87%E0%A6%B0_%E0%A6%A4%E0%A6%BE%E0%A6%B2%E0%A6%BF%E0%A6%95%E0%A6%BE",
+                "title": "পদার্থবিজ্ঞানে নোবেল বিজয়ীদের তালিকা – Bangla",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Bosanski",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://bs.wikipedia.org/wiki/Spisak_dobitnika_Nobelove_nagrade_za_fiziku",
+                "title": "Spisak dobitnika Nobelove nagrade za fiziku – Bosnian",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Català",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://ca.wikipedia.org/wiki/Llista_de_guardonats_amb_el_Premi_Nobel_de_F%C3%ADsica",
+                "title": "Llista de guardonats amb el Premi Nobel de Física – Catalan",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "کوردی",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://ckb.wikipedia.org/wiki/%D9%BE%DB%8E%DA%95%D8%B3%D8%AA%DB%8C_%D9%88%DB%95%D8%B1%DA%AF%D8%B1%D8%A7%D9%86%DB%8C_%D8%AE%DB%95%DA%B5%D8%A7%D8%AA%DB%8C_%D9%86%DB%86%D8%A8%DB%8E%D9%84_%D9%84%DB%95_%D9%81%DB%8C%D8%B2%DB%8C%DA%A9",
+                "title": "پێڕستی وەرگرانی خەڵاتی نۆبێل لە فیزیک – Central Kurdish",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Čeština",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://cs.wikipedia.org/wiki/Seznam_nositel%C5%AF_Nobelovy_ceny_za_fyziku",
+                "title": "Seznam nositelů Nobelovy ceny za fyziku – Czech",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Deutsch",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://de.wikipedia.org/wiki/Liste_der_Nobelpreistr%C3%A4ger_f%C3%BCr_Physik",
+                "title": "Liste der Nobelpreisträger für Physik – German",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Español",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://es.wikipedia.org/wiki/Anexo:Ganadores_del_Premio_Nobel_de_F%C3%ADsica",
+                "title": "Anexo:Ganadores del Premio Nobel de Física – Spanish",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "<42 more items>"
+      ],
+      "ordered": false,
+      "type": "list"
+    },
+    {
+      "inlines": [
+        {
+          "inlines": [
+            {
+              "text": "Edit links",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "https://www.wikidata.org/wiki/Special:EntityPage/Q852317#sitelinks-wikipedia",
+          "title": "Edit interlanguage links",
+          "type": "link"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Article",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/wiki/List_of_Nobel_laureates_in_Physics",
+                "title": "View the content page [c]",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Talk",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/wiki/Talk:List_of_Nobel_laureates_in_Physics",
+                "title": "Discuss improvements to the content page [t]",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ]
+      ],
+      "ordered": false,
+      "type": "list"
+    },
+    {
+      "inlines": [
+        {
+          "anchor": "field:vector-variants-dropdown-checkbox",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "English",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Read",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/wiki/List_of_Nobel_laureates_in_Physics",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Edit",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/w/index.php?title=List_of_Nobel_laureates_in_Physics&action=edit&oldid=1381788123",
+                "title": "Edit the source code of this page [e]",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "View history",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/w/index.php?title=List_of_Nobel_laureates_in_Physics&action=history",
+                "title": "Past revisions of this page [h]",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Save",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#list-of-nobel-laureates-in-physics",
+                "title": "Add this page to your saved items",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ]
+      ],
+      "ordered": false,
+      "type": "list"
+    },
+    {
+      "inlines": [
+        {
+          "anchor": "field:vector-page-tools-dropdown-checkbox",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "Tools",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Tools",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "anchor": "field:field16",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "move to sidebar ",
+          "type": "text"
+        },
+        {
+          "anchor": "field:field17",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "hide",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Actions",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    "<50 more items>"
+  ],
+  "facets": {
+    "embedded": [
+      {
+        "detail": "/static/images/icons/enwiki-25.svg",
+        "kind": "local-resource",
+        "name": "local picture 1",
+        "target": "/static/images/icons/enwiki-25.svg"
+      },
+      {
+        "detail": "/static/images/mobile/copyright/wikipedia-wordmark-en-25.svg",
+        "kind": "local-resource",
+        "name": "local picture 2",
+        "target": "/static/images/mobile/copyright/wikipedia-wordmark-en-25.svg"
+      },
+      {
+        "detail": "/static/images/mobile/copyright/wikipedia-tagline-en-25.svg",
+        "kind": "local-resource",
+        "name": "local picture 3",
+        "target": "/static/images/mobile/copyright/wikipedia-tagline-en-25.svg"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 1",
+        "target": "//thumb.wikimedia.org/wikipedia/en/thumb/e/e7/Cscr-featured.svg/20px-Cscr-featured.svg.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 2",
+        "target": "//thumb.wikimedia.org/wikipedia/en/thumb/6/6a/Nobel_medal.png/250px-Nobel_medal.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 3",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/4/4a/WilhelmR%C3%B6ntgen.JPG/120px-WilhelmR%C3%B6ntgen.JPG?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 4",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/1/1f/Flag_of_Germany_%281867%E2%80%931918%29.svg/40px-Flag_of_Germany_%281867%E2%80%931918%29.svg.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 5",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/2/2d/H_A_Lorentz_%28Nobel%29.jpg/120px-H_A_Lorentz_%28Nobel%29.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 6",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/2/20/Flag_of_the_Netherlands.svg/40px-Flag_of_the_Netherlands.svg.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 7",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/7/71/Pieter_Zeeman_1902.jpg/120px-Pieter_Zeeman_1902.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 8",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/3/3a/Henri_Becquerel_1903.jpg/120px-Henri_Becquerel_1903.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 9",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/c/c3/Flag_of_France.svg/40px-Flag_of_France.svg.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      "<275 more items>"
+    ],
+    "fields": [
+      {
+        "anchor": "field:vector-main-menu-dropdown-checkbox",
+        "kind": "checkbox",
+        "label": "Main menu",
+        "name": "vector-main-menu-dropdown-checkbox",
+        "options": [
+          "on"
+        ]
+      },
+      {
+        "anchor": "field:field2",
+        "kind": "button",
+        "label": "Move Main menu to sidebar",
+        "name": "field2",
+        "value": {
+          "type": "text",
+          "value": "move to sidebar"
+        }
+      },
+      {
+        "anchor": "field:field3",
+        "kind": "button",
+        "label": "Hide Main menu",
+        "name": "field3",
+        "value": {
+          "type": "text",
+          "value": "hide"
+        }
+      },
+      {
+        "anchor": "field:form1/search",
+        "format": "search, autocomplete off",
+        "kind": "text",
+        "label": "Search Wikipedia",
+        "name": "search"
+      },
+      {
+        "anchor": "field:form1/title",
+        "format": "hidden field, value withheld",
+        "kind": "text",
+        "name": "title"
+      },
+      {
+        "anchor": "field:form1/field6",
+        "kind": "button",
+        "name": "field6",
+        "value": {
+          "type": "text",
+          "value": "Search"
+        }
+      },
+      {
+        "anchor": "field:vector-appearance-dropdown-checkbox",
+        "kind": "checkbox",
+        "label": "Appearance",
+        "name": "vector-appearance-dropdown-checkbox",
+        "options": [
+          "on"
+        ]
+      },
+      {
+        "anchor": "field:vector-user-links-dropdown-checkbox",
+        "kind": "checkbox",
+        "label": "Personal tools",
+        "name": "vector-user-links-dropdown-checkbox",
+        "options": [
+          "on"
+        ]
+      },
+      {
+        "anchor": "field:field9",
+        "kind": "button",
+        "label": "Move Contents to sidebar",
+        "name": "field9",
+        "value": {
+          "type": "text",
+          "value": "move to sidebar"
+        }
+      },
+      {
+        "anchor": "field:field10",
+        "kind": "button",
+        "label": "Hide Contents",
+        "name": "field10",
+        "value": {
+          "type": "text",
+          "value": "hide"
+        }
+      },
+      {
+        "anchor": "field:field11",
+        "kind": "button",
+        "name": "field11",
+        "value": {
+          "type": "text",
+          "value": "Toggle Laureates subsection"
+        }
+      },
+      {
+        "anchor": "field:vector-page-titlebar-toc-checkbox",
+        "kind": "checkbox",
+        "label": "Toggle the table of contents",
+        "name": "vector-page-titlebar-toc-checkbox",
+        "options": [
+          "on"
+        ]
+      },
+      "<13 more items>"
+    ],
+    "graphs": [
+      {
+        "edges": [
+          {
+            "from": "e1",
+            "kind": "author",
+            "to": "e2"
+          },
+          {
+            "from": "e1",
+            "kind": "publisher",
+            "to": "e3"
+          },
+          {
+            "from": "e3",
+            "kind": "logo",
+            "to": "e4"
+          }
+        ],
+        "id": "entities",
+        "kind": "entity",
+        "nodes": [
+          {
+            "id": "e1",
+            "label": "Article: List of Nobel laureates in Physics"
+          },
+          {
+            "id": "e2",
+            "label": "Organization: Contributors to Wikimedia projects"
+          },
+          {
+            "id": "e3",
+            "label": "Organization: Wikimedia Foundation, Inc."
+          },
+          {
+            "id": "e4",
+            "label": "ImageObject"
+          }
+        ]
+      }
+    ],
+    "page": {
+      "canonical": "https://en.wikipedia.org/wiki/List_of_Nobel_laureates_in_Physics",
+      "counts": {
+        "browser_links": 5,
+        "comments": 9,
+        "data_blocks": 1,
+        "figures": 1,
+        "largest_data_block": [
+          "data block 1",
+          802
+        ],
+        "scripts": 4,
+        "tracking_pixels": 1,
+        "withheld": 2
+      },
+      "dates": [
+        {
+          "key": "published",
+          "source": "json-ld",
+          "value": "2008-10-09T00:01:33Z"
+        },
+        {
+          "key": "modified",
+          "source": "json-ld",
+          "value": "2026-10-24T20:40:37Z"
+        }
+      ],
+      "declared_encoding": "UTF-8",
+      "doctype": "html",
+      "encoding_from": "meta",
+      "entities": [
+        {
+          "name": "List of Nobel laureates in Physics",
+          "properties": [
+            {
+              "key": "url",
+              "value": "https://en.wikipedia.org/wiki/List_of_Nobel_laureates_in_Physics"
+            },
+            {
+              "key": "sameAs",
+              "value": "http://www.wikidata.org/entity/Q852317"
+            },
+            {
+              "key": "mainEntity",
+              "value": "http://www.wikidata.org/entity/Q852317"
+            },
+            {
+              "entity": 1,
+              "key": "author",
+              "value": ""
+            },
+            {
+              "entity": 2,
+              "key": "publisher",
+              "value": ""
+            },
+            {
+              "key": "datePublished",
+              "value": "2008-10-09T00:01:33Z"
+            },
+            {
+              "key": "dateModified",
+              "value": "2026-10-24T20:40:37Z"
+            },
+            {
+              "key": "image",
+              "value": "https://upload.wikimedia.org/wikipedia/en/6/6a/Nobel_medal.png?utm_source=en.wikipedia.org&utm_campaign=index&utm_content=original"
+            },
+            {
+              "key": "headline",
+              "value": "Wikimedia list article"
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "Article"
+          ]
+        },
+        {
+          "name": "Contributors to Wikimedia projects",
+          "source": "json-ld",
+          "types": [
+            "Organization"
+          ]
+        },
+        {
+          "name": "Wikimedia Foundation, Inc.",
+          "properties": [
+            {
+              "entity": 3,
+              "key": "logo",
+              "value": ""
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "Organization"
+          ]
+        },
+        {
+          "properties": [
+            {
+              "key": "url",
+              "value": "https://www.wikimedia.org/static/images/wmf-hor-googpub.png"
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "ImageObject"
+          ]
+        }
+      ],
+      "landmarks": [
+        {
+          "anchor": "chrome:outside",
+          "characters": 1171,
+          "kind": "outside",
+          "moved": true,
+          "section": "h:outside-the-main-content"
+        },
+        {
+          "anchor": "chrome:1",
+          "characters": 15,
+          "kind": "other",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:other-content-outside-the-main-region"
+        },
+        {
+          "anchor": "chrome:2",
+          "characters": 319,
+          "kind": "header",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:banner"
+        },
+        {
+          "anchor": "chrome:3",
+          "kind": "navigation",
+          "label": "Site",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:navigation-site"
+        },
+        {
+          "anchor": "chrome:4",
+          "characters": 179,
+          "kind": "navigation",
+          "label": "Contents",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:navigation-contents"
+        },
+        {
+          "characters": 63513,
+          "kind": "main"
+        },
+        {
+          "anchor": "chrome:5",
+          "characters": 549,
+          "kind": "footer",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:footer"
+        },
+        {
+          "anchor": "chrome:6",
+          "characters": 6,
+          "kind": "other",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:other-content-outside-the-main-region-1"
+        },
+        {
+          "anchor": "chrome:7",
+          "characters": 6,
+          "kind": "search",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:search"
+        },
+        {
+          "anchor": "chrome:8",
+          "characters": 28,
+          "kind": "navigation",
+          "label": "Contents",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:navigation-contents-1"
+        },
+        {
+          "anchor": "chrome:9",
+          "characters": 69,
+          "kind": "other",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:other-content-outside-the-main-region-2"
+        }
+      ],
+      "link_list": [
+        {
+          "anchor": "h:list-of-nobel-laureates-in-physics",
+          "href": "#bodyContent",
+          "target": "#bodyContent",
+          "text": "Jump to content"
+        },
+        {
+          "href": "/wiki/Main_Page",
+          "target": "/wiki/Main_Page",
+          "text": "Main page"
+        },
+        {
+          "href": "/wiki/Wikipedia:Contents",
+          "target": "/wiki/Wikipedia:Contents",
+          "text": "Contents"
+        },
+        {
+          "href": "/wiki/Portal:Current_events",
+          "target": "/wiki/Portal:Current_events",
+          "text": "Current events"
+        },
+        {
+          "href": "/wiki/Special:Random",
+          "target": "/wiki/Special:Random",
+          "text": "Random article"
+        },
+        {
+          "href": "/wiki/Wikipedia:About",
+          "target": "/wiki/Wikipedia:About",
+          "text": "About Wikipedia"
+        },
+        {
+          "href": "//en.wikipedia.org/wiki/Wikipedia:Contact_us",
+          "target": "//en.wikipedia.org/wiki/Wikipedia:Contact_us",
+          "text": "Contact us"
+        },
+        {
+          "href": "/wiki/Help:Contents",
+          "target": "/wiki/Help:Contents",
+          "text": "Help"
+        },
+        {
+          "href": "/wiki/Help:Introduction",
+          "target": "/wiki/Help:Introduction",
+          "text": "Learn to edit"
+        },
+        {
+          "href": "/wiki/Wikipedia:Community_portal",
+          "target": "/wiki/Wikipedia:Community_portal",
+          "text": "Community portal"
+        },
+        {
+          "href": "/wiki/Special:RecentChanges",
+          "target": "/wiki/Special:RecentChanges",
+          "text": "Recent changes"
+        },
+        {
+          "href": "/wiki/Wikipedia:File_upload_wizard",
+          "target": "/wiki/Wikipedia:File_upload_wizard",
+          "text": "Upload file"
+        },
+        "<2084 more items>"
+      ],
+      "link_stats": {
+        "broken": 1,
+        "broken_first": [
+          "#1901"
+        ],
+        "by_scheme": [
+          [
+            "http",
+            111
+          ],
+          [
+            "https",
+            1609
+          ],
+          [
+            "javascript",
+            1
+          ]
+        ],
+        "external": 1724,
+        "internal": 371,
+        "top_hosts": [
+          [
+            "en.wikipedia.org",
+            1391
+          ],
+          [
+            "web.archive.org",
+            128
+          ],
+          [
+            "nobelprize.org",
+            110
+          ],
+          [
+            "www.nobelprize.org",
+            19
+          ],
+          [
+            "foundation.wikimedia.org",
+            4
+          ],
+          [
+            "commons.wikimedia.org",
+            2
+          ],
+          [
+            "donate.wikimedia.org",
+            2
+          ],
+          [
+            "www.mediawiki.org",
+            2
+          ],
+          [
+            "www.ncbi.nlm.nih.gov",
+            2
+          ],
+          [
+            "www.wikidata.org",
+            2
+          ]
+        ]
+      },
+      "links": [
+        {
+          "href": "https://en.wikipedia.org/w/rest.php/discord/v0-internal/discord-preview?title=List+of+Nobel+laureates+in+Physics&db=enwiki&lang=en",
+          "rel": "discord:component-embed",
+          "type": "application/json"
+        },
+        {
+          "href": "/w/index.php?title=List_of_Nobel_laureates_in_Physics&action=edit",
+          "rel": "alternate",
+          "title": "Edit this page",
+          "type": "application/x-wiki"
+        },
+        {
+          "href": "/w/rest.php/v1/search",
+          "rel": "search",
+          "title": "Wikipedia (en)",
+          "type": "application/opensearchdescription+xml"
+        },
+        {
+          "href": "//en.wikipedia.org/w/api.php?action=rsd",
+          "rel": "EditURI",
+          "type": "application/rsd+xml"
+        },
+        {
+          "href": "https://en.wikipedia.org/wiki/List_of_Nobel_laureates_in_Physics",
+          "rel": "canonical"
+        },
+        {
+          "href": "https://creativecommons.org/licenses/by-sa/4.0/deed.en",
+          "rel": "license"
+        },
+        {
+          "href": "/w/index.php?title=Special:RecentChanges&feed=atom",
+          "rel": "alternate",
+          "title": "Wikipedia Atom feed",
+          "type": "application/atom+xml"
+        },
+        {
+          "href": "./Category:Articles_with_short_description",
+          "rel": "mw:PageProp/Category"
+        },
+        {
+          "href": "./Category:Short_description_is_different_from_Wikidata",
+          "rel": "mw:PageProp/Category"
+        },
+        {
+          "href": "./Category:Featured_lists",
+          "rel": "mw:PageProp/Category"
+        },
+        {
+          "href": "./Category:Use_British_English_from_October_2022",
+          "rel": "mw:PageProp/Category"
+        },
+        {
+          "href": "./Category:All_Wikipedia_articles_written_in_British_English",
+          "rel": "mw:PageProp/Category"
+        },
+        "<188 more items>"
+      ],
+      "main_entity": 0,
+      "meta": [
+        [
+          "generator",
+          "MediaWiki 1.48.0-wmf.8"
+        ],
+        [
+          "referrer",
+          "origin"
+        ],
+        [
+          "referrer",
+          "origin-when-cross-origin"
+        ],
+        [
+          "robots",
+          "noindex,nofollow,max-image-preview:standard"
+        ],
+        [
+          "format-detection",
+          "telephone=no"
+        ],
+        [
+          "viewport",
+          "width=1120"
+        ]
+      ],
+      "open_graph": [
+        [
+          "og:image",
+          "https://upload.wikimedia.org/wikipedia/en/6/6a/Nobel_medal.png?utm_source=en.wikipedia.org&utm_campaign=index&utm_content=thumbnail_unscaled"
+        ],
+        [
+          "og:image:width",
+          "1200"
+        ],
+        [
+          "og:image:height",
+          "1200"
+        ],
+        [
+          "og:title",
+          "List of Nobel laureates in Physics - Wikipedia"
+        ],
+        [
+          "og:type",
+          "website"
+        ]
+      ],
+      "parser": "html",
+      "picture_sources": [
+        [
+          "/static/images/footer/wikimedia-button.svg"
+        ],
+        [
+          "/w/resources/assets/poweredby_mediawiki.svg"
+        ]
+      ],
+      "pictures": [
+        {
+          "decorative": [
+            "alt",
+            "aria-hidden"
+          ],
+          "height": "50",
+          "kind": "local",
+          "target": "/static/images/icons/enwiki-25.svg",
+          "width": "50"
+        },
+        {
+          "alt": "Wikipedia",
+          "kind": "local",
+          "target": "/static/images/mobile/copyright/wikipedia-wordmark-en-25.svg"
+        },
+        {
+          "alt": "The Free Encyclopedia",
+          "height": "11",
+          "kind": "local",
+          "target": "/static/images/mobile/copyright/wikipedia-tagline-en-25.svg",
+          "width": "140"
+        },
+        {
+          "alt": "This is a featured list. Click here for more information.",
+          "height": "19",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/en/thumb/e/e7/Cscr-featured.svg/40px-Cscr-featured.svg.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/en/thumb/e/e7/Cscr-featured.svg/20px-Cscr-featured.svg.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "20"
+        },
+        {
+          "height": "250",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/en/thumb/6/6a/Nobel_medal.png/500px-Nobel_medal.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/en/thumb/6/6a/Nobel_medal.png/250px-Nobel_medal.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "250"
+        },
+        {
+          "height": "120",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/4/4a/WilhelmR%C3%B6ntgen.JPG/250px-WilhelmR%C3%B6ntgen.JPG?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/4/4a/WilhelmR%C3%B6ntgen.JPG/120px-WilhelmR%C3%B6ntgen.JPG?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "80"
+        },
+        {
+          "decorative": [
+            "alt"
+          ],
+          "height": "15",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/1/1f/Flag_of_Germany_%281867%E2%80%931918%29.svg/60px-Flag_of_Germany_%281867%E2%80%931918%29.svg.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/1/1f/Flag_of_Germany_%281867%E2%80%931918%29.svg/40px-Flag_of_Germany_%281867%E2%80%931918%29.svg.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "23"
+        },
+        {
+          "height": "113",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/2/2d/H_A_Lorentz_%28Nobel%29.jpg/250px-H_A_Lorentz_%28Nobel%29.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/2/2d/H_A_Lorentz_%28Nobel%29.jpg/120px-H_A_Lorentz_%28Nobel%29.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "80"
+        },
+        {
+          "decorative": [
+            "alt"
+          ],
+          "height": "15",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/2/20/Flag_of_the_Netherlands.svg/60px-Flag_of_the_Netherlands.svg.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/2/20/Flag_of_the_Netherlands.svg/40px-Flag_of_the_Netherlands.svg.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "23"
+        },
+        {
+          "height": "113",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/7/71/Pieter_Zeeman_1902.jpg/250px-Pieter_Zeeman_1902.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/7/71/Pieter_Zeeman_1902.jpg/120px-Pieter_Zeeman_1902.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "80"
+        },
+        {
+          "height": "113",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/3/3a/Henri_Becquerel_1903.jpg/250px-Henri_Becquerel_1903.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/3/3a/Henri_Becquerel_1903.jpg/120px-Henri_Becquerel_1903.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "80"
+        },
+        {
+          "decorative": [
+            "alt"
+          ],
+          "height": "15",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/c/c3/Flag_of_France.svg/60px-Flag_of_France.svg.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/c/c3/Flag_of_France.svg/40px-Flag_of_France.svg.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "23"
+        },
+        "<439 more items>"
+      ],
+      "tables": [
+        {
+          "anchor": "table:1",
+          "sort_keys": [
+            [
+              "Name",
+              231
+            ]
+          ]
+        },
+        {
+          "anchor": "table:3",
+          "header_column": true
+        }
+      ],
+      "title": "List of Nobel laureates in Physics - Wikipedia"
+    }
+  },
+  "losses": [
+    {
+      "location": "head",
+      "severity": "info",
+      "what": "190 entries were left out: each of the meta, Open Graph, Twitter card, head link and Content-Language lists holds at most 200",
+      "why": "limit"
+    },
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "7 hiding rules of the page's style sheets were not applied (selectors or conditions Rezzer does not read, or rules that would hide the whole page); content they may hide is kept",
+      "why": "uncertain"
+    },
+    {
+      "location": "page",
+      "severity": "info",
+      "what": "2 form values were withheld: password, hidden and other secret form fields are listed without their values",
+      "why": "unsupported"
+    },
+    {
+      "location": "links",
+      "severity": "info",
+      "what": "240 links have no text and no name (no aria-labelledby, aria-label or title), 233 of them only a picture with no alt text; their address is shown as their text",
+      "why": "damaged"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "1 hidden part of the page was left out; its text: \"Revision as of 20:40, 24 October 2026 by IJVin ( talk | contribs ) ( → Laureates...\"",
+      "why": "unsupported"
+    },
+    {
+      "location": "tables",
+      "severity": "info",
+      "what": "4 data tables inside table cells were flattened into their cell (cells joined with \" / \", rows with \"; \")",
+      "why": "not_implemented"
+    },
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "2 style sheets at addresses from the root of the site or disk the page came from (starting with \"/\") were not read; their hiding rules are not applied; their addresses are listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "the page has 4 scripts; content they build when the page is shown is not here; 1 link points at a script address (javascript:, vbscript:, livescript:); its text is kept, the script is not run",
+      "why": "not_implemented"
+    },
+    {
+      "location": "pictures",
+      "severity": "info",
+      "what": "1 tracking picture (remote, 1 by 1 pixel) was left out: it is counted, not extracted or listed; a non-empty alt text is kept",
+      "why": "unsupported"
+    },
+    {
+      "location": "picture 4",
+      "severity": "info",
+      "what": "446 pictures at remote addresses were not fetched; 273 addresses are listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "picture 1",
+      "severity": "info",
+      "what": "5 pictures at addresses from the root of the site or disk the page came from (starting with \"/\") are not read; 5 addresses are listed as written",
+      "why": "not_implemented"
+    },
+    {
+      "location": "links",
+      "severity": "info",
+      "what": "1 in-page link points at an anchor that does not exist, first: #1901",
+      "why": "damaged"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Main content",
+        "the main region (63,513 characters, 281 paragraphs)"
+      ],
+      [
+        "Moved after it",
+        "3 runs of other content, 1 header, 3 navigation regions, 1 footer, 1 search region (1,171 characters)"
+      ],
+      [
+        "Headings",
+        "8 (h1 1, h2 6, h3 1)"
+      ],
+      [
+        "Tables",
+        "4 data tables"
+      ],
+      [
+        "Lists",
+        "16 (14 unordered, 2 numbered)"
+      ],
+      [
+        "Figures",
+        "1 in the whole page"
+      ],
+      [
+        "Encoding",
+        "UTF-8 (meta)"
+      ],
+      [
+        "Parser",
+        "html, doctype html"
+      ],
+      [
+        "Canonical address",
+        "https://en.wikipedia.org/wiki/List_of_Nobel_laureates_in_Physics"
+      ],
+      [
+        "Generator",
+        "MediaWiki 1.48.0-wmf.8"
+      ],
+      [
+        "Robots",
+        "noindex,nofollow,max-image-preview:standard"
+      ],
+      [
+        "Published",
+        "2008-10-09T00:01:33Z (json-ld)"
+      ],
+      "<14 more items>"
+    ],
+    "parts": [
+      {
+        "id": "h:outside-the-main-content",
+        "kind": "other",
+        "name": "Outside the main content",
+        "size": "69 paragraphs"
+      }
+    ]
+  },
+  "properties": {
+    "authors": [
+      "Contributors to Wikimedia projects"
+    ],
+    "created": {
+      "type": "date_time",
+      "value": "2008-10-09T00:01:33Z"
+    },
+    "language": "en",
+    "modified": {
+      "type": "date_time",
+      "value": "2026-10-24T20:40:37Z"
+    },
+    "title": "List of Nobel laureates in Physics - Wikipedia"
+  },
+  "source": {
+    "detection": {
+      "confidence": "certain",
+      "evidence": "html doctype"
+    },
+    "encoding": "UTF-8",
+    "format": "html",
+    "modified": "<modified>",
+    "name": "wikipedia-nobel-physics.html",
+    "path": "<corpus>/html/wikipedia-nobel-physics.html",
+    "reader": {
+      "id": "html",
+      "version": "0.1.1"
+    },
+    "sha256": "b94552d7c3915d0079ae96dd5199086cbec65131810ac2e0a8b560f73e5e0e43",
+    "size": 1164121
+  }
+}

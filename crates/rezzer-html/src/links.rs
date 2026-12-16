@@ -133,8 +133,22 @@ pub(crate) struct LinkBook {
     pub(crate) list: Vec<PageLink>,
     /// The fragment of each in-page entry of `list`, by its index.
     pub(crate) fragments: Vec<(usize, String)>,
-    /// Links that are not in the list: over the entry cap or with an address over the byte cap.
+    /// Links that are not in the list: over the entry cap, with an address over the byte cap,
+    /// or past the list's address total.
     pub(crate) unlisted: u64,
+    /// `Caps::max_address_bytes`: the most bytes of targets the list stores, each with
+    /// [`crate::map::STORED_ADDRESS_COST`]. The body's own total does not bound the list: an
+    /// in-page link keeps `#id` in the body but the page address and the fragment in its
+    /// entry, and a link in a caption or summary keeps no address in the body at all, so
+    /// under a long base each entry would copy the base with nothing counting it.
+    max_addresses: usize,
+    /// The bytes of the list's targets so far, each with its string cost.
+    addresses: usize,
+    /// True once an entry did not fit the total: no later entry is listed, so the list holds
+    /// the links of the page up to a point.
+    addresses_full: bool,
+    /// Links left out of the list because of the address total (also counted in `unlisted`).
+    pub(crate) over_total: u64,
     internal: u64,
     external: u64,
     schemes: BTreeMap<String, u64>,
@@ -159,6 +173,10 @@ impl LinkBook {
             list: Vec::new(),
             fragments: Vec::new(),
             unlisted: 0,
+            max_addresses: caps.max_address_bytes,
+            addresses: 0,
+            addresses_full: false,
+            over_total: 0,
             internal: 0,
             external: 0,
             schemes: BTreeMap::new(),
@@ -227,6 +245,11 @@ impl LinkBook {
             self.unlisted = self.unlisted.saturating_add(1);
             return;
         }
+        if !self.store_address(target.len()) {
+            self.unlisted = self.unlisted.saturating_add(1);
+            self.over_total = self.over_total.saturating_add(1);
+            return;
+        }
         // A link past the check cap was not looked up: it has no place, whatever its fragment
         // gave for the links before it.
         if let (Kind::InPage, Some(f)) = (l.kind, l.fragment)
@@ -241,6 +264,27 @@ impl LinkBook {
             rel: l.rel.to_vec(),
             anchor: None,
         });
+    }
+
+    /// Adds a target of `len` bytes, and its string cost, to the list's total; false (and
+    /// nothing added) when it would pass the total, and for every later target.
+    fn store_address(&mut self, len: usize) -> bool {
+        if self.addresses_full {
+            return false;
+        }
+        match self
+            .addresses
+            .checked_add(len.saturating_add(crate::map::STORED_ADDRESS_COST))
+        {
+            Some(t) if t <= self.max_addresses => {
+                self.addresses = t;
+                true
+            }
+            _ => {
+                self.addresses_full = true;
+                false
+            }
+        }
     }
 
     /// Counts a link whose target is not stored: a path with login text counts internal, an
@@ -314,11 +358,14 @@ pub(crate) struct IdTargets {
     prefix: String,
     /// Id as written -> its anchor, for the first element with that id.
     by_id: BTreeMap<String, Anchor>,
-    /// Anchor names given.
+    /// Anchor names given, in this body and before it in the document ([`Self::reserve`]).
     used: BTreeSet<String>,
     /// The next number per anchor name that clashed or was cut, so numbering never probes a
     /// name twice.
     next: BTreeMap<String, u32>,
+    /// The elements whose heading before them stands in a section that does not hold them
+    /// (see [`crate::page::Scan::astray`]).
+    astray: BTreeSet<NodeId>,
 }
 
 impl IdTargets {
@@ -333,6 +380,42 @@ impl IdTargets {
             prefix: prefix.to_string(),
             ..IdTargets::default()
         }
+    }
+
+    /// Takes the elements whose heading before them names another section.
+    pub(crate) fn set_astray(&mut self, astray: BTreeSet<NodeId>) {
+        self.astray = astray;
+    }
+
+    /// True when the element a fragment names stands where the heading before it names
+    /// another section: a link to it does not land on that heading.
+    pub(crate) fn is_astray(&self, element: &str) -> bool {
+        self.node_of(element)
+            .is_some_and(|n| self.astray.contains(&n))
+    }
+
+    /// Takes the anchor names other bodies of the document gave (the caller's
+    /// [`crate::BodyState::anchors`]): no anchor of this body takes one of them.
+    pub(crate) fn reserve(&mut self, taken: BTreeSet<String>) {
+        // Called before any claim: the set moves in, so a document of many bodies does not
+        // copy it once per body.
+        debug_assert!(self.used.is_empty());
+        self.used = taken;
+    }
+
+    /// True when the anchor name is given, in this body or before it.
+    pub(crate) fn is_used(&self, name: &str) -> bool {
+        self.used.contains(name)
+    }
+
+    /// Notes an anchor name given outside the id claims (a table's `table:<n>`).
+    pub(crate) fn mark_used(&mut self, name: String) {
+        self.used.insert(name);
+    }
+
+    /// Gives back every anchor name given, for the caller's [`crate::BodyState::anchors`].
+    pub(crate) fn take_used(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.used)
     }
 
     /// The anchor of the element with this id, when a link points at it and no element
@@ -492,7 +575,11 @@ pub(crate) fn left_out_losses(
         };
         l.info(
             crate::losses::LINKS,
-            format!("{n} in-page links point at {what}; their text is kept"),
+            format!(
+                "{} at {what}; {} text is kept",
+                crate::plural::count(n, "in-page link points", "in-page links point"),
+                crate::plural::its(n)
+            ),
             why,
         );
     }

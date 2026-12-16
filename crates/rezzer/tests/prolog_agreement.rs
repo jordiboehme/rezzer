@@ -6,9 +6,11 @@
 //! prolog (`htmlparts::prolog`) walk the same prologs to the same answer. Detection calls a
 //! text HTML by its prolog exactly when `prolog` finds an `html` doctype or an `html` root.
 //!
-//! Left out of that rule, by name: `head_or_body_first`. Detection calls a page whose first
-//! element is `head` or `body` HTML (Likely); `prolog` has no `html` root there, and the reader
-//! reads such a page with html5ever either way. Those cases are checked on their own.
+//! Left out of that rule, by name: `head_or_body_first` and `head_element_or_div_first`.
+//! Detection calls a page whose first element is `head` or `body` HTML (Likely), and one whose
+//! first element is a head element or a `div` when its text has HTML structure; `prolog` has
+//! no `html` root there, and the reader reads such a page with html5ever either way. Those
+//! cases are checked on their own.
 
 use rezzer_detect::detect;
 use rezzer_model::{Confidence, FormatId};
@@ -117,6 +119,19 @@ fn head_or_body_first() {
     for s in [
         "<head><title>t</title></head><body>x</body>",
         "<!-- a -->\n<body>x</body>",
+    ] {
+        let (format, d) = detect("x", s.as_bytes());
+        assert_eq!((format, d.confidence), (FormatId::Html, Confidence::Likely));
+        let p = htmlparts::prolog(s);
+        assert!(!p.html_root && !p.xhtml_root && p.doctype.is_none(), "{s}");
+    }
+}
+
+#[test]
+fn head_element_or_div_first() {
+    for s in [
+        "<meta charset=\"utf-8\"><title>Report</title>\n<h1>Report</h1>\n",
+        "<div dir=\"ltr\">Hi,<div><br></div><div>Thanks.</div></div>\n",
     ] {
         let (format, d) = detect("x", s.as_bytes());
         assert_eq!((format, d.confidence), (FormatId::Html, Confidence::Likely));

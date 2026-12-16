@@ -431,8 +431,8 @@ fn inside_forward(id: &str, forwards: &[&str]) -> bool {
 /// forward's own read's). One of a part
 /// inside a forward is the forward's own read's (none here): the forward is read again from
 /// its bytes, which that problem does not touch. Whole-parse problems are always reported:
-/// `PartsCut`, `Unterminated`, `ListCut`, `InnerNamesCut`, and `HeadersTotalCut`, whose `part` names only the
-/// first block of a cut that runs on in document order, past the end of a forward into the
+/// `PartsCut`, `Unterminated`, `ListCut`, `InnerNamesCut`, `InnerBoundariesCut`, and
+/// `HeadersTotalCut`, whose `part` names only the first block of a cut that runs on in document order, past the end of a forward into the
 /// mail's own parts.
 ///
 /// A mail whose body is one part (no multipart) has that part as `1` at depth 0, and its
@@ -474,7 +474,8 @@ fn problem_part(problem: &Problem) -> Option<&str> {
         Problem::PartsCut { .. }
         | Problem::Unterminated
         | Problem::ListCut { .. }
-        | Problem::InnerNamesCut { .. } => None,
+        | Problem::InnerNamesCut { .. }
+        | Problem::InnerBoundariesCut { .. } => None,
     }
 }
 
@@ -618,6 +619,18 @@ fn part_loss(problem: &Problem, caps: &Caps, forwards: &[&str]) -> Loss {
                 "the parts that were not opened name more than {kept} parts by Content-ID or \
                  Content-Location: {more} more names were not kept, and a reference of the \
                  HTML body to one of them reads as a missing part"
+            ),
+            LossReason::Limit,
+            Severity::Info,
+        ),
+        Problem::InnerBoundariesCut { kept, more } => loss(
+            "parts",
+            format!(
+                "the parts that were not opened declare more than {kept} boundaries: {more} \
+                 more {} not learned and the part names under {} were not looked for, so a \
+                 reference of the HTML body to one of those parts reads as a missing part",
+                if *more == 1 { "was" } else { "were" },
+                if *more == 1 { "it" } else { "them" },
             ),
             LossReason::Limit,
             Severity::Info,

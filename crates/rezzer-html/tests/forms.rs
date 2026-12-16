@@ -19,6 +19,7 @@ fn input<'a>(bytes: &'a [u8], caps: &'a Caps) -> BodyInput<'a> {
         declared_mime: None,
         base: None,
         resolver: None,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -622,6 +623,66 @@ fn a_cancel_while_writing_fields_stops_them() {
 }
 
 #[test]
+fn fields_past_a_stop_are_counted_as_not_placed() {
+    // A cancel after the forms were read but before the text reached every control: the
+    // fields past the stop have no mark, and the loss counts each of them, none twice.
+    let big = 1_000_000u64;
+    let (_, token) = cancelled_fields(big);
+    let mut left = 0u64;
+    while !token.is_cancelled() {
+        left += 1;
+    }
+    let asked = big - left;
+    let mut seen = 0;
+    for q in 0..asked {
+        let (body, _) = cancelled_fields(q);
+        let placed = marks(&body.blocks).len();
+        let missing = body.fields.len() - placed;
+        match not_placed(&body) {
+            Some(what) => {
+                let n: usize = what.split(' ').next().unwrap().parse().unwrap();
+                assert_eq!(n, missing, "{q}: {what}");
+                seen += 1;
+            }
+            None => assert_eq!(missing, 0, "{q}"),
+        }
+    }
+    assert!(
+        seen > 0,
+        "no cancel point fell between the forms and the text"
+    );
+}
+
+/// The work steps of the not-placed check for `n` fields whose controls are not shown.
+fn unplaced_steps(n: usize) -> u64 {
+    let page = format!(
+        "<form><div hidden>{}</div></form>",
+        "<input name=a>".repeat(n)
+    );
+    let steps = || htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0);
+    let before = steps();
+    let body = read(&page);
+    let after = steps();
+    let what = not_placed(&body).unwrap_or_else(|| panic!("{:?}", body.losses));
+    assert!(
+        what.starts_with(&format!("{n} form fields not placed")),
+        "{what}"
+    );
+    after - before
+}
+
+#[test]
+fn unplaced_fields_cost_linear_work() {
+    if htmlparts::work_steps().is_none() {
+        return;
+    }
+    let small = unplaced_steps(1_000);
+    let large = unplaced_steps(4_000);
+    // Four times the fields cost about four times the work, never sixteen times.
+    assert!(large <= small * 9 / 2, "{small} -> {large}");
+}
+
+#[test]
 fn a_control_between_two_words_keeps_them_apart() {
     let line = |html: &str| -> String {
         let body = read(html);
@@ -660,4 +721,121 @@ fn a_control_between_two_words_keeps_them_apart() {
         line("<p>ab<input type=hidden name=h value=v>cd</p>"),
         "abcd"
     );
+}
+
+/// The `what` of the loss about fields with no place in the text.
+fn not_placed(body: &Body) -> Option<&str> {
+    body.losses
+        .iter()
+        .find(|l| l.what.contains("not placed"))
+        .map(|l| l.what.as_str())
+}
+
+#[test]
+fn fields_with_no_place_in_the_text_are_counted() {
+    // A control in a part the page does not show is a field with no mark; a hidden input has
+    // no place by design and is not counted.
+    let body = read(
+        "<form><p>Name <input name=a></p><div hidden><input name=b>\
+         <select name=c><option>x</select></div><input type=hidden name=d value=1></form>",
+    );
+    assert_eq!(marks(&body.blocks), ["field:form1/a"]);
+    assert_eq!(body.fields.len(), 4);
+    let what = not_placed(&body).unwrap_or_else(|| panic!("{:?}", body.losses));
+    assert_eq!(
+        what,
+        "2 form fields not placed: no mark in the text shows where their controls stand; they \
+         are listed with the form fields: field:form1/b, field:form1/c"
+    );
+    assert!(!what.contains("hidden"), "{what}");
+    let loss = body.losses.iter().find(|l| l.what == what).unwrap();
+    assert_eq!(
+        (loss.severity, loss.why),
+        (Severity::Info, LossReason::Unsupported)
+    );
+    // One is said in the singular.
+    let body = read("<form><p>Name <input name=a></p><div hidden><input name=b></div></form>");
+    assert_eq!(
+        not_placed(&body),
+        Some(
+            "1 form field not placed: no mark in the text shows where its control stands; it \
+             is listed with the form fields: field:form1/b"
+        )
+    );
+    // Every field placed, or only hidden inputs: nothing to say.
+    assert_eq!(
+        not_placed(&read(
+            "<form><input name=a><input type=hidden name=t></form>"
+        )),
+        None
+    );
+}
+
+#[test]
+fn a_loss_about_unplaced_fields_names_the_first_five() {
+    let shown: String = (0..7).map(|k| format!("<input name=f{k}>")).collect();
+    let body = read(&format!(
+        "<form><div style=\"display:none\">{shown}</div></form>"
+    ));
+    let what = not_placed(&body).unwrap_or_else(|| panic!("{:?}", body.losses));
+    assert!(
+        what.starts_with("7 form fields not placed")
+            && what.ends_with(
+                "field:form1/f0, field:form1/f1, field:form1/f2, field:form1/f3, \
+                 field:form1/f4 and 2 more"
+            ),
+        "{what}"
+    );
+}
+
+#[test]
+fn a_button_or_meter_between_two_words_keeps_them_apart() {
+    let line = |html: &str| -> String {
+        let body = read(html);
+        body.blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph { inlines, .. } => plain_text(inlines),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    // A button, a meter and a progress bar are boxes with edges: the words around them stay
+    // apart, with white space or without.
+    assert_eq!(
+        line("<p>Press <button>Go</button>back to start.</p>"),
+        "Press Go back to start."
+    );
+    assert_eq!(line("<p>Press<button>Go</button>back</p>"), "Press Go back");
+    assert_eq!(
+        line("<p>Press <button>Go</button> back</p>"),
+        "Press Go back"
+    );
+    assert_eq!(
+        line("<p>Level<meter value=0.5>half</meter>done</p>"),
+        "Level half done"
+    );
+    assert_eq!(
+        line("<p>Load<progress value=1 max=2>half</progress>ing</p>"),
+        "Load half ing"
+    );
+    // Punctuation next to a box gets no space.
+    assert_eq!(line("<p>Press <button>Go</button>.</p>"), "Press Go.");
+    assert_eq!(line("<p>(<meter value=0.6>60%</meter>)</p>"), "(60%)");
+    // An inline element is no box: the words join as the page shows them.
+    assert_eq!(line("<p>a<span>b</span>c</p>"), "abc");
+}
+
+#[test]
+fn a_label_from_text_with_a_button_keeps_the_words_apart() {
+    let body = read(
+        "<form><p><span id=lb>Press<button>Go</button>back</span> \
+         <input name=x aria-labelledby=lb></p></form>",
+    );
+    assert_eq!(field(&body, "x").label.as_deref(), Some("Press Go back"));
+    // Inline elements in the label text join.
+    let body =
+        read("<form><p><span id=lb>a<b>b</b>c</span> <input name=x aria-labelledby=lb></p></form>");
+    assert_eq!(field(&body, "x").label.as_deref(), Some("abc"));
 }

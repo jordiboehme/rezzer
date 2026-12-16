@@ -13,7 +13,6 @@ thread_local! {
 
 /// Counts `n` steps of work on this thread.
 #[inline]
-#[allow(dead_code, reason = "the first user comes with the first parser task")]
 pub(crate) fn add(n: u64) {
     #[cfg(debug_assertions)]
     STEPS.with(|s| s.set(s.get().saturating_add(n)));

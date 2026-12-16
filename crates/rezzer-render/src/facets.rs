@@ -282,6 +282,7 @@ pub(crate) fn annotation_item(a: &Annotation, depth: usize) -> Vec<Block> {
         item.push(Block::Quote {
             blocks: vec![paragraph(vec![text(q)])],
             cite: None,
+            kind: None,
             anchor: None,
         });
     }
@@ -330,6 +331,7 @@ pub(crate) fn passage_note(a: &Annotation) -> Block {
         item.push(Block::Quote {
             blocks: vec![paragraph(vec![text(q)])],
             cite: None,
+            kind: None,
             anchor: None,
         });
     }

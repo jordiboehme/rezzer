@@ -121,11 +121,37 @@ pub(crate) fn js_date(s: &str) -> Option<String> {
     ))
 }
 
+/// True for an absolute `http` or `https` address with a host: the model's one rule, which
+/// the Overview's feeds and alternates use too.
+fn is_web(address: &str) -> bool {
+    rezzer_model::is_web_address(address)
+}
+
+/// The page's own claim of its web address (`link rel=canonical` or `og:url`, spec 6.2) as
+/// stored, login removed: only an absolute http(s) address, or a relative one resolved against
+/// an http(s) base. A `file:` path names a folder on the machine that built or saved the page,
+/// and a `javascript:` or `data:` address or an unresolved path is no web address: `None`.
+fn web_claim(written: &str, base: Option<&htmlparts::Base>) -> Option<String> {
+    work::add(1 + written.len() as u64 / 64);
+    let stored = htmlparts::stored_written_href_with(base, written);
+    if is_web(&stored) {
+        return Some(stored);
+    }
+    let b = base.filter(|b| is_web(b.as_str()))?;
+    if htmlparts::scheme(&stored).is_some() {
+        return None;
+    }
+    htmlparts::resolve_checked_with(Some(b), written)
+        .ok()
+        .map(|r| htmlparts::stored_href(&r))
+        .filter(|r| is_web(r))
+}
+
 /// The head facts into the page facet (spec 6.1): the `meta`, Open Graph and Twitter pairs, the
 /// refresh, the head links with their addresses stored without login and resolved against the
-/// page's base, the canonical address (`link rel=canonical`, else `og:url`) and the withheld
-/// count; the caps and the RDFa marks give their losses. The title and the languages go to the
-/// properties through the caller.
+/// page's base, the canonical address (`link rel=canonical`, else `og:url`, each only as a web
+/// address, [`web_claim`]) and the withheld count; the caps and the RDFa marks give their
+/// losses. The title and the languages go to the properties through the caller.
 pub(crate) fn head_facts(
     head: &mut htmlparts::Head,
     base: Option<&htmlparts::Base>,
@@ -169,7 +195,7 @@ pub(crate) fn head_facts(
             .split(' ')
             .any(|w| w.eq_ignore_ascii_case("canonical"));
         if canonical && page.canonical.is_none() {
-            page.canonical = Some(resolved.clone().unwrap_or_else(|| href.clone()));
+            page.canonical = web_claim(&raw.href, base);
         }
         page.links.push(HeadLink {
             rel: raw.rel,
@@ -185,7 +211,7 @@ pub(crate) fn head_facts(
             .open_graph
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("og:url"))
-            .map(|(_, v)| v.clone());
+            .and_then(|(_, v)| web_claim(v, base));
     }
     let n = |v: u32| v as usize;
     if head.left_out > 0 {
@@ -209,14 +235,11 @@ pub(crate) fn head_facts(
         ));
     }
     if head.long_addresses > 0 {
-        let (one, many) = if head.long_addresses == 1 {
-            ("address", "was")
-        } else {
-            ("addresses", "were")
-        };
         cut.push(format!(
-            "{} {one} longer than {} bytes {many} left out",
-            head.long_addresses, caps.max_link_bytes
+            "{} longer than {} bytes {} left out",
+            crate::plural::count(head.long_addresses, "address", "addresses"),
+            caps.max_link_bytes,
+            crate::plural::was(head.long_addresses)
         ));
     }
     if !cut.is_empty() {
@@ -241,11 +264,11 @@ pub(crate) fn head_facts(
 
 /// `1 <one> was` or `<n> <many> were`.
 fn were(n: usize, one: &str, many: &str) -> String {
-    if n == 1 {
-        format!("1 {one} was")
-    } else {
-        format!("{n} {many} were")
-    }
+    format!(
+        "{} {}",
+        crate::plural::count(n, one, many),
+        crate::plural::was(n)
+    )
 }
 
 /// What the scan of the tree found.
@@ -264,6 +287,10 @@ pub(crate) struct Scan {
     /// name, with the first such element: a link to one of them that lands nowhere points at
     /// content the read left out, it is not broken.
     pub(crate) present: BTreeMap<String, htmlparts::NodeId>,
+    /// The elements of `present` whose heading before them (in document order) stands in a
+    /// sectioning element (`section`, `article`, `aside`, `nav`) that does not hold them: that
+    /// heading names another part of the page, so a link to them does not land on it.
+    pub(crate) astray: BTreeSet<htmlparts::NodeId>,
     /// The page's style sheets in document order, each with its scope: the text of each
     /// `style` element (an SVG one too) and each `link rel=stylesheet`. [`crate::styles`]
     /// joins them into one sheet per scope.
@@ -300,16 +327,29 @@ pub(crate) fn scan(
     let mut raw: Vec<RawStyle> = Vec::new();
     let mut first_base: Option<Result<Option<htmlparts::Base>, BaseDrop>> = None;
     let mut hrefs: Vec<&str> = Vec::new();
-    let mut named: BTreeMap<&str, htmlparts::NodeId> = BTreeMap::new();
+    // Each id (and `a` name) with its first element, and whether the heading before that
+    // element stands in a section that does not hold it.
+    let mut named: BTreeMap<&str, (htmlparts::NodeId, bool)> = BTreeMap::new();
+    // The last heading of the document tree met so far, in document order, with the
+    // sectioning element around it as its place in `open` (`None`: the body).
+    let mut heading: Option<(htmlparts::NodeId, Option<(usize, htmlparts::NodeId)>)> = None;
+    // The sectioning elements (`section`, `article`, `aside`, `nav`) around the node being
+    // visited, outermost first, each with its depth. A node of depth `d` closes every open one
+    // at depth `d` or deeper: in document order it comes after their content.
+    let mut open: Vec<(u32, htmlparts::NodeId)> = Vec::new();
     // Each node with the shadow root of its tree (`None`: the document).
-    let mut stack: Vec<(htmlparts::NodeId, Option<htmlparts::NodeId>)> = tree
+    // Each with its depth below the document.
+    let mut stack: Vec<(htmlparts::NodeId, Option<htmlparts::NodeId>, u32)> = tree
         .children(tree.document())
         .iter()
         .rev()
-        .map(|&c| (c, None))
+        .map(|&c| (c, None, 0))
         .collect();
-    while let Some((id, scope)) = stack.pop() {
+    while let Some((id, scope, depth)) = stack.pop() {
         work::add(1);
+        while open.last().is_some_and(|&(d, _)| d >= depth) {
+            open.pop();
+        }
         // A node the depth cap lifted out of a shadow tree is still of that tree.
         let scope = tree.lifted_scope(id).or(scope);
         let sheet_scope = match scope {
@@ -330,14 +370,27 @@ pub(crate) fn scan(
             // A fragment names an element of the document tree only, never one inside a
             // shadow tree.
             NodeKind::Element(e) if scope.is_none() => {
+                // A heading counts before its own id: a link to it lands on it.
+                if e.ns == Ns::Html && is_heading(&e.local) {
+                    heading = Some((id, open.len().checked_sub(1).map(|i| (i, open[i].1))));
+                }
+                // The heading before stands in a section that does not hold this element.
+                let astray = heading.is_some_and(|(_, around)| {
+                    around.is_some_and(|(i, s)| open.get(i).is_none_or(|&(_, o)| o != s))
+                });
                 if let Some(v) = tree.attr(id, "id").filter(|v| !v.is_empty()) {
-                    named.entry(v).or_insert(id);
+                    named.entry(v).or_insert((id, astray));
                 }
                 if e.ns == Ns::Html
                     && e.local == "a"
                     && let Some(v) = tree.attr(id, "name").filter(|v| !v.is_empty())
                 {
-                    named.entry(v).or_insert(id);
+                    named.entry(v).or_insert((id, astray));
+                }
+                if e.ns == Ns::Html
+                    && matches!(e.local.as_str(), "section" | "article" | "aside" | "nav")
+                {
+                    open.push((depth, id));
                 }
             }
             _ => {}
@@ -426,9 +479,19 @@ pub(crate) fn scan(
         }
         // A host's shadow tree is part of the page: its sheets, links and targets count.
         if let Some(root) = tree.element(id).and_then(|e| e.shadow) {
-            stack.extend(tree.children(root).iter().rev().map(|&c| (c, Some(root))));
+            stack.extend(
+                tree.children(root)
+                    .iter()
+                    .rev()
+                    .map(|&c| (c, Some(root), depth + 1)),
+            );
         }
-        stack.extend(tree.children(id).iter().rev().map(|&c| (c, scope)));
+        stack.extend(
+            tree.children(id)
+                .iter()
+                .rev()
+                .map(|&c| (c, scope, depth + 1)),
+        );
     }
     for r in raw {
         r.finish(caps, &mut out);
@@ -495,12 +558,20 @@ pub(crate) fn scan(
             }
         }
     }
-    out.present = out
-        .keep
-        .iter()
-        .filter_map(|f| named.get(f.as_str()).map(|&n| (f.clone(), n)))
-        .collect();
+    for f in &out.keep {
+        if let Some(&(n, astray)) = named.get(f.as_str()) {
+            out.present.insert(f.clone(), n);
+            if astray {
+                out.astray.insert(n);
+            }
+        }
+    }
     out
+}
+
+/// True for the HTML heading elements `h1` to `h6`.
+fn is_heading(local: &str) -> bool {
+    matches!(local, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
 }
 
 /// Why a base address was not used.

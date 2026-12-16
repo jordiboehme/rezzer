@@ -406,7 +406,13 @@ pub struct Page {
     /// input came with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
-    /// The address the page claims for itself (`link rel=canonical`, else `og:url`).
+    /// The `target` of the first `base` element that has one, as written: where the page's
+    /// links open (`_blank`, a frame name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_target: Option<String>,
+    /// The address the page claims for itself (`link rel=canonical`, else `og:url`): only an
+    /// absolute http(s) address, or a relative one resolved against an http(s) base, login
+    /// removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical: Option<String>,
     /// The address the page was saved from, with the record it comes from.
@@ -438,6 +444,10 @@ pub struct Page {
     /// Things the page describes as structured data (JSON-LD and microdata).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entities: Vec<Entity>,
+    /// The index in `entities` of the page's main entity (spec 6.6: the article, posting or
+    /// other creative work the page is), when the page has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_entity: Option<u32>,
     /// JSON-LD blocks that did not parse, as written, each cut at 64 KiB.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub json_ld_raw: Vec<String>,
@@ -447,8 +457,8 @@ pub struct Page {
     /// The links of the body, in document order, up to a cap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_list: Vec<PageLink>,
-    /// How many links are not in `link_list`: they came after its entry cap, or their address is
-    /// over the byte cap.
+    /// How many links are not in `link_list`: they came after its entry cap, their address is
+    /// over the byte cap, or they came after the list's addresses reached their total.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub more_links: u64,
     /// Counts and groupings over all the links of the body.
@@ -548,6 +558,33 @@ pub struct HeadLink {
     pub title: Option<String>,
 }
 
+impl HeadLink {
+    /// The link's web address: the resolved form, else the address as written, whichever is
+    /// an absolute http(s) address ([`is_web_address`]). `None` for a `file:` path, a
+    /// `javascript:` or `data:` address, or a relative one with no web base to resolve it.
+    pub fn web_address(&self) -> Option<&str> {
+        self.resolved
+            .as_deref()
+            .filter(|r| is_web_address(r))
+            .or_else(|| Some(self.href.as_str()).filter(|h| is_web_address(h)))
+    }
+}
+
+/// True for an absolute http(s) address with a host (`https://ex.org/a`, any case): the only
+/// addresses that name a place on the web. A `file:` path names a folder on a machine, a
+/// `javascript:` or `data:` address goes nowhere, and a relative or scheme-relative one
+/// (`/a`, `//cdn.example/p`) or a scheme without `//` (`https:ex.org`) is no absolute address.
+pub fn is_web_address(address: &str) -> bool {
+    let Some((scheme, rest)) = address.split_once(':') else {
+        return false;
+    };
+    let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    web && rest
+        .strip_prefix("//")
+        .and_then(|r| r.chars().next())
+        .is_some_and(|c| !matches!(c, '/' | '?' | '#' | '\\'))
+}
+
 /// A date the page states about itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -590,6 +627,11 @@ pub struct Entity {
     /// The properties kept, in document order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<EntityProperty>,
+    /// True when the entity's keys and types are not known to be schema.org terms: its JSON-LD
+    /// block names a context of another vocabulary, or holds an inline context that was not
+    /// read. Such an entity gives no schema.org author, publisher, date or main entity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub foreign_context: bool,
     /// How many more properties the entity had than the cap kept.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub more_properties: u32,
@@ -719,7 +761,8 @@ pub struct TableNote {
     /// reader does not fill it: it unwraps layout tables and counts them in a loss.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<String>,
-    /// The description the page gives the table (`caption` or `aria-describedby`).
+    /// The description the page gives the table (`summary` or `aria-describedby`; the
+    /// caption is written with the table, not here).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
@@ -787,15 +830,35 @@ pub struct PageCounts {
     /// Data blocks (`script` of a data type, `template` data).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub data_blocks: u64,
+    /// The largest data block whose size is known, as (name, size in bytes): the name its
+    /// `Embedded` entry has (its `id`, else `data block <n>`). Only listed data blocks are
+    /// looked at: one past the listing's limits is counted in `data_blocks` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub largest_data_block: Option<(String, u64)>,
     /// Event handler attributes (`on...`).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub handlers: u64,
     /// Comments in the source.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub comments: u64,
+    /// Head links that only serve the browser (icons, preload, prefetch, preconnect,
+    /// dns-prefetch, modulepreload): counted, not listed (spec 6.1).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub browser_links: u64,
     /// `template` elements.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub templates: u64,
+    /// Tables used for page layout: unwrapped, their cells read as text (spec 9.2).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub layout_tables: u64,
+    /// `figure` elements of the whole page, nested ones too. A figure leaves no block of its
+    /// own (its pictures and caption stand in the flow), so the reader counts them.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub figures: u64,
+    /// Code blocks with no language whose element has a class the reader does not read for
+    /// one (`brush: js`; the HTML reader reads only `language-*`), in the whole page.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub code_language_unread: u64,
     /// Frames (`iframe`, `frame`).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub frames: u64,

@@ -135,9 +135,6 @@ markup5ever = "=0.40.0"
 # wrong value. It adds no crate: encoding_rs is already linked (textenc, htmlparts). MHTML
 # headers get the same decoding.
 mail-parser = { version = "=1.0.1", default-features = false, features = ["full_encoding"] }
-# Dev-dependency only, never in the binary: the comparison reader of the HTML tests. Removed in
-# C8b if the comparison is dropped.
-html-to-markdown-rs = "=3.22.2"
 # The versions hayro already brings; they follow hayro.
 png = "=0.18.1"
 zune-jpeg = "=0.5.15"

@@ -66,7 +66,8 @@ pub use jsonld::{HEntity, HValue, JsonLd, json_ld, schema_term};
 pub use landmarks::{LABEL_CHARS, LABEL_READ, LABEL_TARGETS, LandmarkKind, Landmarks, landmark};
 pub use microdata::{MICRODATA_VALUE_CHARS, MICRODATA_VALUE_NODES, Microdata, microdata};
 pub use parse::{
-    ParseFacts, Parsed, ParserUsed, WORK_ALLOWANCE, parse_html, parse_page, token_work_bound,
+    ParseFacts, Parsed, ParserUsed, WORK_ALLOWANCE, parse_fragment, parse_html, parse_page,
+    token_work_bound,
 };
 pub use probe::{Probe, parser_steps, probe, xml_parser_steps};
 pub use prolog::{PROLOG_BYTES, Prolog, prolog, wants_xml};

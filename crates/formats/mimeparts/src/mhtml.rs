@@ -26,9 +26,11 @@ pub(crate) struct Index {
     /// Content-Location in its serialised form ([`location_key`]) to the first part with it.
     by_location_key: HashMap<String, usize>,
     /// The Content-ID keys and the Content-Location keys of the header lines inside a
-    /// multipart that was not opened, to that multipart.
-    inner_cid: HashMap<Vec<u8>, usize>,
-    inner_location: HashMap<String, usize>,
+    /// multipart that was not opened, to that multipart and the header block inside it.
+    inner_cid: HashMap<Vec<u8>, (usize, u32)>,
+    inner_location: HashMap<String, (usize, u32)>,
+    /// The root block of each multipart that was not opened ([`root_block`]), by its place.
+    root_block: HashMap<usize, u32>,
     root: Option<usize>,
 }
 
@@ -61,15 +63,21 @@ impl Index {
                     .entry(location_key(location))
                     .or_insert(at);
             }
+            if part.cut.is_some() && part.media_type.starts_with("multipart/") {
+                index.root_block.insert(at, root_block(part));
+            }
             for inner in part.inner() {
                 match inner {
-                    Inner::Id(id) => {
+                    Inner::Id(id, block) => {
                         if let Some(key) = cid::id_key(id) {
-                            index.inner_cid.entry(key).or_insert(at);
+                            index.inner_cid.entry(key).or_insert((at, *block));
                         }
                     }
-                    Inner::Location(l) => {
-                        index.inner_location.entry(location_key(l)).or_insert(at);
+                    Inner::Location(l, block) => {
+                        index
+                            .inner_location
+                            .entry(location_key(l))
+                            .or_insert((at, *block));
                     }
                 }
             }
@@ -92,6 +100,41 @@ impl Index {
     }
 }
 
+/// The part a reference names ([`Message::find`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Found<'a> {
+    pub part: &'a Part,
+    /// For a multipart that was not opened, found by a name inside it: the header block that
+    /// holds the name, counted from 1 in that multipart. The names of one block name one part,
+    /// so a caller counts the parts a page names by `(part.id, inner)`. Found by its own
+    /// Content-ID or Content-Location, such a multipart stands for its root (RFC 2387): the
+    /// block whose Content-ID its `start` parameter names, else the first block. `None` for
+    /// any other part.
+    pub inner: Option<u32>,
+}
+
+/// The root block of a multipart that was not opened (RFC 2387): the header block whose
+/// Content-ID its `start` parameter names, else the first block. One pass over the names
+/// inside it, done once when the index is built.
+fn root_block(part: &Part) -> u32 {
+    crate::work::add(part.inner().len() as u64 + 1);
+    let Some(key) = part
+        .params
+        .iter()
+        .find(|(n, _)| n == "start")
+        .and_then(|(_, v)| cid::id_key(v))
+    else {
+        return 1;
+    };
+    part.inner()
+        .iter()
+        .find_map(|i| match i {
+            Inner::Id(id, block) if cid::id_key(id).as_ref() == Some(&key) => Some(*block),
+            _ => None,
+        })
+        .unwrap_or(1)
+}
+
 impl Message {
     /// The root page: the part the top multipart's `start` parameter names, else the first
     /// part of its `type` parameter's type, else the first `text/html` part.
@@ -102,7 +145,7 @@ impl Message {
     /// The first part with this Content-ID (given with or without angle brackets; the
     /// domain compares without case).
     pub fn by_content_id(&self, cid: &str) -> Option<&Part> {
-        self.by_cid_key(&cid::id_key(cid)?)
+        self.by_cid_key(&cid::id_key(cid)?).map(|f| f.part)
     }
 
     /// The first part whose Content-Location is exactly `location`. The whole string is
@@ -115,39 +158,66 @@ impl Message {
     /// Last, a multipart that was not opened is found by a Content-Location inside it; it has
     /// no bytes and its [`Part::cut`] says why.
     pub fn by_location(&self, location: &str) -> Option<&Part> {
+        self.find_location(location).map(|f| f.part)
+    }
+
+    /// A part found by its own Content-ID or Content-Location (see [`Found::inner`]): a
+    /// multipart that was not opened stands for its root block, looked up in the index.
+    fn own<'m>(&'m self, part: &'m Part, at: usize) -> Found<'m> {
+        let inner = (part.cut.is_some() && part.media_type.starts_with("multipart/"))
+            .then(|| self.index.root_block.get(&at).copied().unwrap_or(1));
+        Found { part, inner }
+    }
+
+    fn find_location(&self, location: &str) -> Option<Found<'_>> {
         crate::work::add(location.len() as u64 + 1);
         if let Some(&at) = self.index.by_location.get(location) {
             let part = self.parts.get(at)?;
             // A stale index (the public parts changed since parse) finds nothing rather
             // than the wrong part.
-            return (part.content_location.as_deref() == Some(location)).then_some(part);
+            return (part.content_location.as_deref() == Some(location))
+                .then(|| self.own(part, at));
         }
         let key = location_key(location);
         if let Some(&at) = self.index.by_location_key.get(&key) {
             let part = self.parts.get(at)?;
             let current = part.content_location.as_deref().map(location_key);
-            return (current.as_deref() == Some(key.as_str())).then_some(part);
+            return (current.as_deref() == Some(key.as_str())).then(|| self.own(part, at));
         }
-        let part = self.parts.get(*self.index.inner_location.get(&key)?)?;
-        part.cut.is_some().then_some(part)
+        let &(at, block) = self.index.inner_location.get(&key)?;
+        let part = self.parts.get(at)?;
+        part.cut.is_some().then_some(Found {
+            part,
+            inner: Some(block),
+        })
     }
 
     /// The part the index holds for a Content-ID key, if it still carries that key; else a
     /// multipart that was not opened and holds the key in a header line inside it.
-    fn by_cid_key(&self, key: &[u8]) -> Option<&Part> {
+    fn by_cid_key(&self, key: &[u8]) -> Option<Found<'_>> {
         if let Some(&at) = self.index.by_cid.get(key) {
             let part = self.parts.get(at)?;
             let current = part.content_id.as_deref().and_then(cid::id_key)?;
-            return (current == key).then_some(part);
+            return (current == key).then(|| self.own(part, at));
         }
-        let part = self.parts.get(*self.index.inner_cid.get(key)?)?;
-        part.cut.is_some().then_some(part)
+        let &(at, block) = self.index.inner_cid.get(key)?;
+        let part = self.parts.get(at)?;
+        part.cut.is_some().then_some(Found {
+            part,
+            inner: Some(block),
+        })
     }
 
     /// The part a reference names: a `cid:` address (`written`, the address as the page
     /// wrote it) by its Content-ID, any other by `resolved`, the address resolved against
     /// the page's base. Cut parts are found too; their `bytes()` is `None`.
     pub fn lookup(&self, written: &str, resolved: &str) -> Option<&Part> {
+        self.find(written, resolved).map(|f| f.part)
+    }
+
+    /// [`Message::lookup`], and for a multipart that was not opened, which header block
+    /// inside it holds the name.
+    pub fn find(&self, written: &str, resolved: &str) -> Option<Found<'_>> {
         let trimmed = written.trim();
         let is_cid = trimmed
             .get(..4)
@@ -155,13 +225,22 @@ impl Message {
         if is_cid {
             self.by_cid_key(&cid::reference_key(trimmed)?)
         } else {
-            self.by_location(resolved)
+            self.find_location(resolved)
         }
     }
 }
 
+/// The longest host label turned into its ASCII form, in characters. Reason: RFC 1035 2.3.4
+/// allows a DNS label 63 octets, so a longer label names no host; and the encoder's work grows
+/// with the square of a label's length. A longer label is compared as written: a miss, never
+/// a wrong part.
+pub const MAX_HOST_LABEL_CHARS: usize = 63;
+
 /// An address in the form URL serialisation gives it (WHATWG URL), for comparing a page's
-/// reference with a part's Content-Location: the scheme and the host lowercased, white space,
+/// reference with a part's Content-Location: the scheme and the host lowercased, a host with
+/// non-ASCII characters (written, or percent-encoded as UTF-8) in its ASCII form (each such
+/// label lowercased and Punycode-encoded with `xn--`, RFC 3492; the full IDNA mapping of UTS 46
+/// is not applied), white space,
 /// controls, non-ASCII characters (as UTF-8) and the characters `"<>`{}` percent-encoded, and
 /// the hex digits of every escape uppercased. Nothing is decoded: `%2F` never becomes a path
 /// step, and `%41` stays apart from `A`, as a browser keeps them.
@@ -188,15 +267,147 @@ pub fn location_key(address: &str) -> String {
                 Some((user, host)) => {
                     escape(user, &mut out);
                     out.push('@');
-                    out.push_str(&host.to_ascii_lowercase());
+                    push_host(host, &mut out);
                 }
-                None => out.push_str(&authority.to_ascii_lowercase()),
+                None => push_host(authority, &mut out),
             }
             rest = tail;
         }
     }
     escape(rest, &mut out);
     out
+}
+
+/// Writes a host (with its port, if any) in the form [`location_key`] compares.
+fn push_host(host: &str, out: &mut String) {
+    let decoded;
+    let host = if host.contains('%') {
+        decoded = percent_encoding::percent_decode_str(host).decode_utf8();
+        match &decoded {
+            // Only a host that decodes to non-ASCII text is read decoded; any other stays
+            // as written, as before.
+            Ok(text) if !text.is_ascii() => text.as_ref(),
+            _ => host,
+        }
+    } else {
+        host
+    };
+    if host.is_ascii() {
+        out.push_str(&host.to_ascii_lowercase());
+        return;
+    }
+    let (name, port) = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => (name, Some(port)),
+        _ => (host, None),
+    };
+    // The full stops UTS 46 maps to a dot separate labels too.
+    for (i, label) in name
+        .split(['.', '\u{3002}', '\u{FF0E}', '\u{FF61}'])
+        .enumerate()
+    {
+        crate::work::add(1 + label.len() as u64 / 16);
+        if i > 0 {
+            out.push('.');
+        }
+        if label.is_ascii() {
+            out.push_str(&label.to_ascii_lowercase());
+            continue;
+        }
+        let lower: Vec<char> = label.chars().flat_map(char::to_lowercase).collect();
+        let ascii = (lower.len() <= MAX_HOST_LABEL_CHARS)
+            .then(|| punycode(&lower))
+            .flatten();
+        match ascii {
+            Some(a) => {
+                out.push_str("xn--");
+                out.push_str(&a);
+            }
+            None => out.extend(lower),
+        }
+    }
+    if let Some(port) = port {
+        out.push(':');
+        out.push_str(port);
+    }
+}
+
+/// The Punycode form of a label (RFC 3492 section 6.3, its parameters from section 5): the
+/// basic characters in order, a hyphen when there are any, then the insertions as
+/// generalized variable-length integers. `None` on an overflow, which a label of at most
+/// [`MAX_HOST_LABEL_CHARS`] characters never reaches.
+fn punycode(input: &[char]) -> Option<String> {
+    const BASE: u32 = 36;
+    const TMIN: u32 = 1;
+    const TMAX: u32 = 26;
+    const SKEW: u32 = 38;
+    const DAMP: u32 = 700;
+    const INITIAL_BIAS: u32 = 72;
+    const INITIAL_N: u32 = 128;
+    let digit = |d: u32| -> char {
+        // 0 to 25 are a to z, 26 to 35 are 0 to 9.
+        char::from(if d < 26 {
+            b'a' + d as u8
+        } else {
+            b'0' + (d - 26) as u8
+        })
+    };
+    let adapt = |delta: u32, points: u32, first: bool| -> u32 {
+        let mut delta = if first { delta / DAMP } else { delta / 2 };
+        delta += delta / points;
+        let mut k = 0;
+        while delta > ((BASE - TMIN) * TMAX) / 2 {
+            delta /= BASE - TMIN;
+            k += BASE;
+        }
+        k + (BASE - TMIN + 1) * delta / (delta + SKEW)
+    };
+    crate::work::add(input.len() as u64);
+    let mut out: String = input.iter().filter(|c| c.is_ascii()).collect();
+    let basic = out.len() as u32;
+    let mut handled = basic;
+    if basic > 0 {
+        out.push('-');
+    }
+    let (mut n, mut delta, mut bias) = (INITIAL_N, 0u32, INITIAL_BIAS);
+    let total = input.len() as u32;
+    while handled < total {
+        crate::work::add(input.len() as u64);
+        let m = input.iter().map(|&c| c as u32).filter(|&c| c >= n).min()?;
+        delta = delta.checked_add((m - n).checked_mul(handled + 1)?)?;
+        n = m;
+        for &c in input {
+            let c = c as u32;
+            if c < n {
+                delta = delta.checked_add(1)?;
+            }
+            if c == n {
+                let mut q = delta;
+                let mut k = BASE;
+                loop {
+                    let t = if k <= bias {
+                        TMIN
+                    } else if k >= bias + TMAX {
+                        TMAX
+                    } else {
+                        k - bias
+                    };
+                    if q < t {
+                        break;
+                    }
+                    out.push(digit(t + (q - t) % (BASE - t)));
+                    q = (q - t) / (BASE - t);
+                    k += BASE;
+                }
+                out.push(digit(q));
+                bias = adapt(delta, handled + 1, handled == basic);
+                delta = 0;
+                handled += 1;
+            }
+        }
+        delta = delta.checked_add(1)?;
+        n = n.checked_add(1)?;
+    }
+    Some(out)
 }
 
 /// Percent-encodes what URL serialisation encodes and uppercases the hex of the escapes.

@@ -93,7 +93,10 @@ impl PartResolver for Parts {
                 .push((written.to_owned(), resolved.to_owned()));
         }
         if let Some(size) = self.cut.get(written).or_else(|| self.cut.get(resolved)) {
-            return Err(PartMiss::Cut { size: *size });
+            return Err(PartMiss::Cut {
+                size: *size,
+                part: written.to_owned(),
+            });
         }
         let (id, mime, bytes) = self
             .by_address
@@ -118,6 +121,7 @@ fn input<'a>(bytes: &'a [u8], caps: &'a Caps) -> BodyInput<'a> {
         declared_mime: None,
         base: None,
         resolver: None,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -811,7 +815,11 @@ fn the_cut_part_loss_is_at_the_first_picture_it_names() {
         .unwrap_or_else(|| panic!("{:?}", body.losses));
     // The second note of the page is the first place; one line for both places.
     assert_eq!(l.location, "picture 2");
-    assert!(l.what.starts_with("2 pictures name 1 parts"), "{}", l.what);
+    assert!(
+        l.what.starts_with("2 pictures name 1 part over"),
+        "{}",
+        l.what
+    );
     assert_eq!(body.page.pictures[1].target, "cid:big");
 }
 
@@ -912,7 +920,7 @@ fn same_bytes_are_charged_once_and_join_past_the_limit() {
         .iter()
         .find(|l| l.what.contains("unpacked"))
         .unwrap_or_else(|| panic!("{:?}", body.losses));
-    assert!(l.what.contains("; 1 pictures"), "{}", l.what);
+    assert!(l.what.contains("; 1 picture was"), "{}", l.what);
 }
 
 #[test]
@@ -1012,7 +1020,7 @@ fn a_part_with_known_bytes_joins_without_a_charge() {
         .iter()
         .find(|l| l.what.contains("unpacked"))
         .unwrap_or_else(|| panic!("{:?}", body.losses));
-    assert!(l.what.contains("; 1 pictures"), "{}", l.what);
+    assert!(l.what.contains("; 1 picture was"), "{}", l.what);
     assert_eq!(
         body.used_parts,
         vec!["part-a".to_owned(), "part-c".to_owned()]
@@ -1215,8 +1223,11 @@ fn each_stored_address_costs_its_length_and_a_fixed_cost() {
 struct CutAll;
 
 impl PartResolver for CutAll {
-    fn resolve(&self, _: &str, _: &str) -> Result<PartRef<'_>, PartMiss> {
-        Err(PartMiss::Cut { size: 99_000_000 })
+    fn resolve(&self, written: &str, _: &str) -> Result<PartRef<'_>, PartMiss> {
+        Err(PartMiss::Cut {
+            size: 99_000_000,
+            part: written.to_owned(),
+        })
     }
 }
 
@@ -1246,7 +1257,7 @@ fn remote_pictures_share_the_address_total_with_links() {
     assert!(
         body.losses
             .iter()
-            .any(|l| l.what.contains("1 link targets") && l.why == LossReason::Limit),
+            .any(|l| l.what.contains("1 link target") && l.why == LossReason::Limit),
         "{:?}",
         body.losses
     );

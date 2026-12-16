@@ -47,6 +47,9 @@ pub(crate) struct LinkFacts {
     pub(crate) left_at: BTreeMap<NodeId, u32>,
     /// In-page links past the check cap: counted, never looked up, written as text.
     pub(crate) unchecked: u32,
+    /// In-page links whose target has no heading of its own and stands after a heading of
+    /// another section (see [`crate::page::Scan::astray`]): written as text.
+    pub(crate) astray: u32,
     /// In-page links looked up so far (the ones that count against the cap).
     checked: usize,
     /// For each fragment the link list asked for (see [`Plan::want`]): the slug of the
@@ -67,6 +70,16 @@ pub(crate) struct Plan {
     /// The chrome was moved after the main content: no heading or section from the first
     /// chrome section on is the top of the page.
     pub(crate) chrome_moved: bool,
+    /// The body is a fragment of a larger document (an HTML block of a Markdown file): the
+    /// document around it may hold what a link names. A link whose fragment names no element
+    /// of the body, `#`, `#top`, and a link to an element before the body's first heading are
+    /// left as written, as the document's own links are, never counted as broken.
+    pub(crate) outside: bool,
+    /// With `outside`: the slug of the document's last heading before the body. A link to an
+    /// element of the body before its first heading lands on it; with none, the link text
+    /// stays text (as on a page without headings). Never `#<id>` as written: the document
+    /// may have a heading whose slug spells the same.
+    pub(crate) heading_before: Option<String>,
 }
 
 /// The next thing a frame gives.
@@ -125,6 +138,66 @@ pub(crate) fn each_line(block: &mut Block, f: &mut dyn FnMut(&mut Vec<Inline>)) 
     }
 }
 
+/// The fields whose control has no mark in the text (`placeable` leaves out the hidden
+/// inputs, which have none by design), as one Info loss that counts them and names the first
+/// few. A field gets no mark when its control stands in a part of the page that is not shown,
+/// or when a cap or a stop cut the read before its place; the loss names neither cause.
+pub(crate) fn unplaced_fields(
+    blocks: &mut [Block],
+    fields: &[rezzer_model::FormField],
+    placeable: &[bool],
+    l: &mut crate::losses::Losses,
+) {
+    /// The field anchors one loss names. Reason: as the archive's part losses, a few say
+    /// where to look and the count says how many.
+    const NAMED: usize = 5;
+    if !placeable.iter().any(|p| *p) {
+        return;
+    }
+    let mut placed: Vec<String> = Vec::new();
+    each_block(blocks, &mut |b| {
+        each_line(b, &mut |line| marks(line, &mut placed));
+    });
+    let placed: std::collections::HashSet<&str> = placed
+        .iter()
+        .map(String::as_str)
+        .filter(|a| a.starts_with("field:"))
+        .collect();
+    let missing: Vec<&str> = fields
+        .iter()
+        .zip(placeable)
+        .filter(|(f, p)| {
+            work::add(1);
+            **p && !placed.contains(f.anchor.0.as_str())
+        })
+        .map(|(f, _)| f.anchor.0.as_str())
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let n = missing.len();
+    let mut named = missing[..n.min(NAMED)].join(", ");
+    if n > NAMED {
+        named.push_str(&format!(" and {} more", n - NAMED));
+    }
+    let what = if n == 1 {
+        format!(
+            "1 form field not placed: no mark in the text shows where its control stands; it is \
+             listed with the form fields: {named}"
+        )
+    } else {
+        format!(
+            "{n} form fields not placed: no mark in the text shows where their controls stand; \
+             they are listed with the form fields: {named}"
+        )
+    };
+    l.info(
+        crate::losses::FORMS,
+        what,
+        rezzer_model::LossReason::Unsupported,
+    );
+}
+
 /// The anchors of the marks in `list` and its link texts, in order. Link texts nest at most
 /// [`crate::map::MAX_NEST`] levels, which bounds the recursion.
 fn marks(list: &[Inline], out: &mut Vec<String>) {
@@ -162,6 +235,11 @@ fn block_anchor(b: &Block) -> Option<&str> {
 struct Places {
     at: BTreeMap<String, Option<String>>,
     first: Option<String>,
+    /// The slug of the last heading or titled section in output order.
+    last: Option<String>,
+    /// The anchors that landed on the heading after them (marks directly before a heading),
+    /// not on the one before.
+    forward: BTreeSet<String>,
     /// The slug each chrome section got, by its reserved name.
     sections: BTreeMap<String, String>,
 }
@@ -173,8 +251,20 @@ struct Places {
 /// shows the target at the top of the next section: a paragraph that holds only marks and
 /// stands directly before a heading (no content between them) lands on that heading. This is
 /// how an `a name` before a heading (`<a name="x"></a><h2>`) and an ancestor id of a heading
-/// (`<section id="x"><h2>`, whose id the walk puts before the heading) are read.
-fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str, chrome_moved: bool) -> Places {
+/// (`<section id="x"><h2>`, whose id the walk puts before the heading) are read. An anchor
+/// that would land on the heading before it, while that heading stands in a section that does
+/// not hold the target (a `section` with no heading of its own after another section's last
+/// heading), lands nowhere: its links stay text (see [`crate::page::Scan::astray`]).
+///
+/// In a fragment (`outside`) the reader's own `Footnotes` section gets no slug and no anchor:
+/// the caller moves its definitions into the document's footnotes.
+fn slugs(
+    blocks: &mut [Block],
+    state: &mut BodyState,
+    ids: &str,
+    chrome_moved: bool,
+    outside: bool,
+) -> Places {
     let mut places = Places::default();
     // Once a moved chrome section is met, everything after it is chrome (the trailing section).
     let mut in_chrome = false;
@@ -213,6 +303,12 @@ fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str, chrome_moved: b
                     *anchor = Some(Anchor(format!("h:{slug}")));
                     Some(slug)
                 }
+                (Some(_), Some(_))
+                    if outside && reserved.as_deref() == Some(notes::SECTION_ANCHOR) =>
+                {
+                    *anchor = None;
+                    None
+                }
                 (Some(t), Some(_)) if reserved.is_some() => {
                     let slug = state.slugs.unique(t);
                     *anchor = Some(Anchor(format!("h:{slug}")));
@@ -250,6 +346,9 @@ fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str, chrome_moved: b
                 Some(s.clone())
             };
             for a in waiting.drain(..) {
+                if !moved {
+                    places.forward.insert(a.clone());
+                }
                 places.at.insert(a, named.clone());
             }
             current = Some(s.clone());
@@ -277,6 +376,7 @@ fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str, chrome_moved: b
     for a in waiting {
         places.at.insert(a, current.clone());
     }
+    places.last = current;
     places
 }
 
@@ -296,7 +396,17 @@ impl Resolver<'_> {
             && let Some(anchor) = self.targets.find(element)
         {
             return match self.places.at.get(&anchor.0) {
+                // The heading before names a section that does not hold the target: a wrong
+                // place is worse than the link text alone.
+                Some(Some(_))
+                    if !self.places.forward.contains(&anchor.0)
+                        && self.targets.is_astray(element) =>
+                {
+                    facts.astray = facts.astray.saturating_add(1);
+                    None
+                }
                 Some(Some(slug)) => Some(slug.clone()),
+                Some(None) if self.plan.outside => self.plan.heading_before.clone(),
                 Some(None) => self.places.first.clone(),
                 // Claimed, but the element limit dropped its mark.
                 None => {
@@ -312,6 +422,9 @@ impl Resolver<'_> {
             let n = facts.left_at.entry(node).or_insert(0);
             *n = n.saturating_add(1);
             return None;
+        }
+        if self.plan.outside {
+            return Some(fragment.to_string());
         }
         let directive = element.len() != fragment.len();
         if element.is_empty() || directive || element.eq_ignore_ascii_case("top") {
@@ -387,7 +500,10 @@ pub(crate) fn finish(
     plan: &Plan,
 ) -> LinkFacts {
     let ids = format!("id:{anchor_prefix}");
-    let places = slugs(blocks, state, &ids, plan.chrome_moved);
+    let places = slugs(blocks, state, &ids, plan.chrome_moved, plan.outside);
+    if let Some(last) = &places.last {
+        state.heading_before = Some(last.clone());
+    }
     let resolver = Resolver {
         targets,
         places: &places,

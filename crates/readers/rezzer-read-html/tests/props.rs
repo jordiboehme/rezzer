@@ -789,9 +789,13 @@ fn json_ld_main_entity_comes_before_microdata() {
              <time itemprop="datePublished" datetime="2026-10-01">x</time></article>"#,
     ));
     assert_eq!(doc.properties.created, date("2026-09-30"));
+    // The microdata date is listed after it (the Overview shows both), never used.
     assert_eq!(
         page(&doc).dates,
-        vec![pd("published", "2026-09-30", "json-ld")]
+        vec![
+            pd("published", "2026-09-30", "json-ld"),
+            pd("published", "2026-10-01", "microdata"),
+        ]
     );
 }
 
@@ -830,4 +834,370 @@ fn only_a_schema_org_address_makes_a_microdata_main_entity() {
              <time itemprop="datePublished" datetime="2026-10-01">y</time></div>"#,
     ));
     assert_eq!(doc.properties.created, date("2026-10-01"));
+}
+
+/// Withheld values give one loss per page: the secret form values and the secret meta values
+/// together, each counted, no value and no length.
+#[test]
+fn one_withheld_loss_covers_form_and_meta_values() {
+    let withheld = |doc: &Document| -> Vec<String> {
+        doc.losses
+            .iter()
+            .filter(|l| l.what.contains("withheld"))
+            .map(|l| l.what.clone())
+            .collect()
+    };
+    let html = head(
+        "<meta name=\"csrf-token\" content=\"TOKENaaa\">\
+         <meta http-equiv=\"set-cookie\" content=\"COOKIEbbb\">",
+    )
+    .replace(
+        "</body>",
+        "<form><input type=password value=PASSccc><input type=hidden name=h value=HIDddd>\
+         </form></body>",
+    );
+    let doc = read(&html);
+    let found = withheld(&doc);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with(
+            "4 values were withheld: 2 form values (password, hidden and other secret form \
+             fields are listed without their values) and 2 meta values (CSRF token and \
+             set-cookie meta tags are listed without their values)"
+        ),
+        "{found:?}"
+    );
+    assert_eq!(page(&doc).counts.withheld, 4);
+    // The loss speaks of the whole page, not only its forms.
+    let loss = doc
+        .losses
+        .iter()
+        .find(|l| l.what.contains("withheld"))
+        .unwrap();
+    assert_eq!(loss.location, "page");
+    // Meta values alone.
+    let doc = read(&head("<meta name=\"csrf-param\" content=\"x\">"));
+    assert_eq!(
+        withheld(&doc),
+        [
+            "1 meta value was withheld: CSRF token and set-cookie meta tags are listed without \
+          their values"
+        ]
+    );
+    // Form values alone keep their sentence.
+    let doc = read("<!doctype html><body><form><input type=password value=p></form></body>");
+    assert_eq!(
+        withheld(&doc),
+        [
+            "1 form value was withheld: password, hidden and other secret form fields are listed \
+          without their values"
+        ]
+    );
+}
+
+/// When the page has a main entity in JSON-LD and another in microdata, the dates of the other
+/// one are listed too (source `microdata`), so the Overview shows where they differ; only the
+/// main entity's date gives `created`.
+#[test]
+fn microdata_dates_beside_json_ld_dates_are_listed_not_used() {
+    let doc = read(
+        "<html><head><script type=\"application/ld+json\">\
+         {\"@context\":\"https://schema.org\",\"@type\":\"Article\",\"datePublished\":\"2026-09-30\"}\
+         </script></head><body><main><article itemscope itemtype=\"https://schema.org/Article\">\
+         <h1 itemprop=headline>H</h1><time itemprop=datePublished datetime=2026-10-01>1 Oct</time>\
+         <meta itemprop=dateModified content=2026-10-05></article></main></body></html>",
+    );
+    assert_eq!(doc.properties.created, date("2026-09-30"));
+    assert_eq!(doc.properties.modified, None);
+    assert_eq!(
+        page(&doc).dates,
+        vec![
+            pd("published", "2026-09-30", "json-ld"),
+            pd("published", "2026-10-01", "microdata"),
+            pd("modified", "2026-10-05", "microdata"),
+        ]
+    );
+    // A microdata main entity alone gives the dates as before.
+    let doc = read(
+        "<html><body><main><article itemscope itemtype=\"https://schema.org/Article\">\
+         <time itemprop=datePublished datetime=2026-10-01>1 Oct</time></article></main></body></html>",
+    );
+    assert_eq!(doc.properties.created, date("2026-10-01"));
+    assert_eq!(
+        page(&doc).dates,
+        vec![pd("published", "2026-10-01", "microdata")]
+    );
+}
+
+// The page's own claim of its address (`canonical_url`, the Overview's Canonical address) is
+// only an absolute http(s) address: a relative one is resolved against an http(s) base, any
+// other gives no key and no line. One test per review probe.
+
+/// The `canonical_url` key of the Markdown and the Overview's Canonical address line.
+fn canonical_out(html: &str) -> (Option<String>, Option<String>, String) {
+    let (_, md) = json_and_markdown(html);
+    let key = md
+        .lines()
+        .find_map(|l| l.strip_prefix("canonical_url: "))
+        .map(str::to_string);
+    let line = md
+        .lines()
+        .find_map(|l| l.strip_prefix("- Canonical address: "))
+        .map(str::to_string);
+    (key, line, md)
+}
+
+fn titled(head_inner: &str) -> String {
+    format!(
+        "<!doctype html><html><head><meta charset=utf-8><title>T</title>{head_inner}</head>\
+         <body><main><h1>H</h1><p>Text.</p></main></body></html>"
+    )
+}
+
+#[test]
+fn canonical_p1_file_link_gives_no_canonical() {
+    let html = titled("<link rel=canonical href=\"file:///Users/alice/site/a.html\">");
+    let (key, line, md) = canonical_out(&html);
+    assert_eq!((key, line), (None, None), "{md}");
+    assert!(!md.contains("alice"), "{md}");
+    let doc = read(&html);
+    assert_eq!(page(&doc).canonical, None);
+    // The head link stays listed in the facet.
+    assert!(page(&doc).links.iter().any(|l| l.rel == "canonical"));
+}
+
+#[test]
+fn canonical_p2_file_og_url_gives_no_canonical() {
+    let html = titled("<meta property=\"og:url\" content=\"file:///home/alice/secret/a.html\">");
+    let (key, line, md) = canonical_out(&html);
+    assert_eq!((key, line), (None, None), "{md}");
+    assert!(!md.contains("secret"), "{md}");
+}
+
+#[test]
+fn canonical_p3_og_url_login_is_removed() {
+    let html = titled("<meta property=\"og:url\" content=\"https://user:pw@example.com/a\">");
+    let (key, line, md) = canonical_out(&html);
+    assert_eq!(key.as_deref(), Some("\"https://example.com/a\""), "{md}");
+    assert_eq!(line.as_deref(), Some("https://example.com/a"), "{md}");
+    assert!(!md.contains("user:pw"), "{md}");
+}
+
+#[test]
+fn canonical_p4_link_and_source_logins_are_removed() {
+    let html = format!(
+        "<!-- saved from url=(0035)https://bob:secret@example.com/a?x -->\n{}",
+        titled("<link rel=canonical href=\"https://u:p@example.com/c\">")
+    );
+    let (key, _, md) = canonical_out(&html);
+    assert_eq!(key.as_deref(), Some("\"https://example.com/c\""), "{md}");
+    assert!(
+        md.contains("\nsource_url: \"https://example.com/a?x\"\n"),
+        "{md}"
+    );
+    assert!(!md.contains("secret") && !md.contains("u:p@"), "{md}");
+}
+
+#[test]
+fn canonical_p5_singlefile_save_date_is_inferred() {
+    let html = "<!DOCTYPE html> <html lang=\"en\"><!--\n Page saved with SingleFile \n url: \
+                https://example.com/post \n saved date: Mon Nov 03 2025 10:00:00 GMT+0100 \
+                (Central European Standard Time)\n--><head><meta charset=utf-8><title>T</title>\
+                </head><body><main><h1>H</h1><p>Text.</p></main></body></html>";
+    let (_, md) = json_and_markdown(html);
+    assert!(
+        md.contains("\nsource_date: 2025-11-03\ntemporal_confidence: inferred\n"),
+        "{md}"
+    );
+    assert!(
+        md.contains("\nsource_url: \"https://example.com/post\"\n"),
+        "{md}"
+    );
+}
+
+#[test]
+fn canonical_p9_relative_script_and_data_give_none_without_a_web_base() {
+    for href in ["/a", "javascript:alert(1)", "data:text/html,hi"] {
+        let html = titled(&format!("<link rel=canonical href=\"{href}\">"));
+        let (key, line, md) = canonical_out(&html);
+        assert_eq!((key, line), (None, None), "{href}: {md}");
+    }
+    // A relative one with a web base is resolved against it.
+    let html = titled("<base href=\"https://ex.org/d/\"><link rel=canonical href=\"a\">");
+    let (key, _, md) = canonical_out(&html);
+    assert_eq!(key.as_deref(), Some("\"https://ex.org/d/a\""), "{md}");
+    // A relative og:url too.
+    let html = titled("<base href=\"https://ex.org/d/\"><meta property=\"og:url\" content=\"/b\">");
+    let (key, _, md) = canonical_out(&html);
+    assert_eq!(key.as_deref(), Some("\"https://ex.org/b\""), "{md}");
+    // A file: base resolves nothing into a canonical address.
+    let html = titled("<base href=\"file:///home/x/\"><link rel=canonical href=\"a\">");
+    let (key, _, md) = canonical_out(&html);
+    assert_eq!(key, None, "{md}");
+}
+
+#[test]
+fn canonical_p10_file_link_with_web_base_gives_none() {
+    let html = "<!doctype html><html><head><base href=\"https://ex.org/d/\">\
+                <link rel=canonical href=\"file:///C:/Users/bob/a.html\"></head>\
+                <body><p>x</p></body></html>";
+    let (key, line, md) = canonical_out(html);
+    assert_eq!((key, line), (None, None), "{md}");
+    assert!(!md.contains("bob"), "{md}");
+}
+
+fn overview_line(md: &str, key: &str) -> Option<String> {
+    let prefix = format!("- {key}: ");
+    md.lines()
+        .find_map(|l| l.strip_prefix(prefix.as_str()))
+        .map(str::to_string)
+}
+
+/// Probe p14: the Alternates and Feeds lines list only web addresses; a `file:` path and a
+/// `javascript:` stub are left out, and so is a relative address without a web base.
+#[test]
+fn alternates_p14_and_feeds_list_only_web_addresses() {
+    let html = titled(
+        "<link rel=\"alternate\" hreflang=\"de\" href=\"https://ex.de/a\">\
+         <link rel=\"alternate\" hreflang=\"fr\" href=\"file:///Users/alice/fr.html\">\
+         <link rel=\"alternate\" hreflang=\"x-default|evil\" href=\"javascript:alert(1)\">\
+         <link rel=\"alternate\" hreflang=\"it\" href=\"/it\">\
+         <link rel=\"alternate\" type=\"application/rss+xml\" href=\"file:///Users/alice/f.xml\">\
+         <link rel=\"alternate\" type=\"application/rss+xml\" href=\"/rel.xml\">\
+         <link rel=\"alternate\" type=\"application/rss+xml\" href=\"https://ex.de/f.xml\">",
+    );
+    let (_, md) = json_and_markdown(&html);
+    assert_eq!(
+        overview_line(&md, "Alternates").as_deref(),
+        Some("de https://ex.de/a"),
+        "{md}"
+    );
+    assert_eq!(
+        overview_line(&md, "Feeds").as_deref(),
+        Some("https://ex.de/f.xml (application/rss+xml)"),
+        "{md}"
+    );
+    let overview = md.split("## Overview").nth(1).unwrap_or_default();
+    let overview = overview.split("\n## ").next().unwrap_or_default();
+    for bad in ["alice", "javascript", "rel.xml", "/it"] {
+        assert!(!overview.contains(bad), "{bad}: {md}");
+    }
+    // With a web base, relative ones resolve against it; a login is removed.
+    let html = "<!doctype html><html><head><base href=\"https://u:pw@ex.org/d/\">\
+                <link rel=\"alternate\" hreflang=\"it\" href=\"it\">\
+                <link rel=\"alternate\" type=\"application/atom+xml\" href=\"f.xml\">\
+                <title>T</title></head><body><p>x</p></body></html>";
+    let (_, md) = json_and_markdown(html);
+    assert_eq!(
+        overview_line(&md, "Alternates").as_deref(),
+        Some("it https://ex.org/d/it"),
+        "{md}"
+    );
+    assert_eq!(
+        overview_line(&md, "Feeds").as_deref(),
+        Some("https://ex.org/d/f.xml (application/atom+xml)"),
+        "{md}"
+    );
+    assert!(!md.contains("u:pw"), "{md}");
+}
+
+/// The figures of the page are counted in the page facet, a nested one too, and shown in the
+/// Overview with their scope; a page without one has no line.
+#[test]
+fn figures_are_counted_in_the_whole_page() {
+    let html = "<!doctype html><html><head><title>T</title></head><body><main>\
+                <figure><img src=\"a.png\" alt=\"A\"><figcaption>One</figcaption></figure>\
+                <figure><figure><p>Inner</p></figure><figcaption>Two</figcaption></figure>\
+                </main></body></html>";
+    assert_eq!(page(&read(html)).counts.figures, 3);
+    let (_, md) = json_and_markdown(html);
+    assert_eq!(
+        overview_line(&md, "Figures").as_deref(),
+        Some("3 in the whole page"),
+        "{md}"
+    );
+    let (_, md) = json_and_markdown(&titled(""));
+    assert_eq!(overview_line(&md, "Figures"), None, "{md}");
+}
+
+fn ld_page(block: &str) -> String {
+    format!(
+        "<!doctype html><html><head><meta charset=utf-8><title>T</title>\
+         <script type=\"application/ld+json\">{block}</script></head>\
+         <body><main><h1>H</h1><p>Text.</p></main></body></html>"
+    )
+}
+
+/// Probes p15 to p17: an entity whose context names another vocabulary, or holds an inline
+/// context Rezzer does not read, is no schema.org entity: no main entity, no author or
+/// publisher, no frontmatter authors and no dates from it.
+#[test]
+fn another_vocabulary_gives_no_main_entity_and_no_authors() {
+    for block in [
+        // p15: another @vocab, inline.
+        r#"{"@context":{"@vocab":"https://example.org/v/"},"@type":"Article","name":"A","author":{"@type":"Person","name":"X"},"datePublished":"2020-01-02"}"#,
+        // p16: schema.org with an inline object of term definitions, not read.
+        r#"{"@context":["https://schema.org",{"ex":"https://example.org/"}],"@type":"WebPage","mainEntity":{"@type":"Article","name":"A","author":{"@type":"Person","name":"X"}}}"#,
+        // p17: a string context of another vocabulary, the article in a @graph.
+        r##"{"@context":"https://example.org/ctx","@graph":[{"@type":"WebPage","mainEntity":{"@id":"#a"}},{"@id":"#a","@type":"Article","name":"A","author":{"@type":"Person","name":"X"}}]}"##,
+    ] {
+        let html = ld_page(block);
+        let doc = read(&html);
+        assert_eq!(page(&doc).main_entity, None, "{block}");
+        assert!(doc.properties.authors.is_empty(), "{block}");
+        assert_eq!(doc.properties.created, None, "{block}");
+        let (_, md) = json_and_markdown(&html);
+        assert_eq!(overview_line(&md, "Main entity"), None, "{md}");
+        assert!(!md.contains("authors:"), "{md}");
+    }
+}
+
+/// Probe p18 and an inline context that keeps schema.org as its @vocab: schema.org.
+#[test]
+fn schema_org_contexts_give_the_main_entity_and_its_authors() {
+    for block in [
+        r#"{"@context":"https://schema.org","@type":"Article","name":"A","author":{"@type":"Person","name":"X"},"publisher":{"@type":"Organization","name":"P"}}"#,
+        r#"{"@context":{"@vocab":"https://schema.org/"},"@type":"Article","name":"A","author":{"@type":"Person","name":"X"},"publisher":{"@type":"Organization","name":"P"}}"#,
+    ] {
+        let html = ld_page(block);
+        let doc = read(&html);
+        assert_eq!(page(&doc).main_entity, Some(0), "{block}");
+        assert_eq!(doc.properties.authors, vec!["X"], "{block}");
+        let (_, md) = json_and_markdown(&html);
+        assert_eq!(
+            overview_line(&md, "Main entity").as_deref(),
+            Some("Article: A, author X, publisher P"),
+            "{md}"
+        );
+    }
+}
+
+/// A code block whose element has a class Rezzer does not read for a language (`brush: js`,
+/// spec 8.3) is counted, and the Overview says "language not read" then; "no language" only
+/// where no code block had such a class. An empty `pre` gives no block and is not counted.
+#[test]
+fn code_blocks_with_a_class_not_read_say_so() {
+    let html = "<!doctype html><html><head><title>T</title></head><body><main>\
+                <pre class=\"brush: js\">a()</pre>\
+                <pre><code class=\"hljs\">b()</code></pre>\
+                <pre>c()</pre>\
+                <pre class=\"language-rust\">d()</pre>\
+                <pre class=\"brush: js\"> </pre>\
+                </main></body></html>";
+    assert_eq!(page(&read(html)).counts.code_language_unread, 2);
+    let (_, md) = json_and_markdown(html);
+    assert_eq!(
+        overview_line(&md, "Code blocks").as_deref(),
+        Some("4 (language not read 3, rust 1)"),
+        "{md}"
+    );
+    let html = "<!doctype html><html><head><title>T</title></head><body><main>\
+                <pre>c()</pre></main></body></html>";
+    assert_eq!(page(&read(html)).counts.code_language_unread, 0);
+    let (_, md) = json_and_markdown(html);
+    assert_eq!(
+        overview_line(&md, "Code blocks").as_deref(),
+        Some("1 (no language 1)"),
+        "{md}"
+    );
 }

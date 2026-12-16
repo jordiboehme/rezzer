@@ -20,6 +20,7 @@ fn read(html: &str, caps: &Caps, xhtml: bool, chrome: Chrome) -> Body {
         declared_mime: xhtml.then_some("application/xhtml+xml"),
         base: None,
         resolver: None,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -360,4 +361,36 @@ fn lifted_alt_and_tex_take_no_raw_text() {
         }
     }
     assert!(leaks.is_empty(), "{} leaks: {:#?}", leaks.len(), leaks);
+}
+
+#[test]
+fn a_hidden_part_whose_text_is_markup_says_so() {
+    let hidden_loss = |html: &str| -> String {
+        let body = read(html, &Caps::default(), false, Chrome::Off);
+        body.losses
+            .iter()
+            .find(|l| l.what.contains("hidden part"))
+            .map(|l| l.what.clone())
+            .unwrap_or_default()
+    };
+    // The noembed holds text, but as markup: its text is not read, and the loss says that.
+    let one = hidden_loss("<p>A</p><noembed><p>Fallback words</p></noembed>");
+    assert_eq!(
+        one,
+        "1 hidden part of the page was left out; its text holds markup, which is not read"
+    );
+    assert!(!one.contains("Fallback"), "{one}");
+    let two = hidden_loss(
+        "<p>A</p><noembed><p>Fallback words</p></noembed><div hidden><img src=x.png></div>",
+    );
+    assert_eq!(
+        two,
+        "2 hidden parts of the page were left out; 1 holds text with markup, which is not \
+         read, and none other has text"
+    );
+    // Both ways: an empty hidden part still says it has no text.
+    assert_eq!(
+        hidden_loss("<p>A</p><div hidden><img src=x.png></div>"),
+        "1 hidden part of the page, with no text, was left out"
+    );
 }

@@ -176,6 +176,7 @@ fn input<'a>(bytes: &'a [u8], caps: &'a Caps) -> BodyInput<'a> {
         declared_mime: None,
         base: None,
         resolver: None,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -432,7 +433,7 @@ fn saved_complete_page_pictures_stay_local_and_relative() {
         ]
     );
     assert!(embedded_of(&body, "remote-resource").is_empty());
-    let l = one_loss(&body, "next to the page", LossReason::NotImplemented);
+    let l = one_loss(&body, "relative to the page", LossReason::NotImplemented);
     assert!(l.what.contains("4 pictures"), "{}", l.what);
     assert_eq!(l.location, "picture 1");
 }
@@ -514,7 +515,7 @@ fn a_picture_under_a_base_that_was_not_used_keeps_its_alt_text() {
     assert_eq!(first_text(&body), "A cat sits");
     assert!(body.page.pictures.is_empty());
     assert!(embedded_of(&body, "local-resource").is_empty());
-    one_loss(&body, "pictures are relative", LossReason::Limit);
+    one_loss(&body, "relative to a base address", LossReason::Limit);
 }
 
 #[test]
@@ -759,11 +760,7 @@ fn a_listed_address_costs_its_entry_both_ways() {
             listed,
             "{total}"
         );
-        assert_eq!(
-            losses_with(&body, "picture addresses were not stored").len(),
-            1,
-            "{total}"
-        );
+        assert_eq!(losses_with(&body, "picture address").len(), 1, "{total}");
     }
 }
 
@@ -863,7 +860,7 @@ fn a_zero_size_is_a_broken_picture_not_a_spacer() {
         // Its own clause: no address reason is named for it.
         let l = one_loss(&body, "size of 0", LossReason::Unsupported);
         assert!(
-            l.what.starts_with("1 pictures cannot be drawn"),
+            l.what.starts_with("1 picture cannot be drawn"),
             "{}",
             l.what
         );
@@ -878,7 +875,7 @@ fn a_zero_size_is_a_broken_picture_not_a_spacer() {
     let l = one_loss(&body, "size of 0", LossReason::Unsupported);
     assert!(
         l.what.starts_with("2 pictures cannot be used")
-            && l.what.contains("; 1 pictures cannot be drawn"),
+            && l.what.contains("; 1 picture cannot be drawn"),
         "{}",
         l.what
     );
@@ -955,9 +952,9 @@ fn the_remote_loss_says_how_many_are_listed() {
     );
     // All listed: no word of leaving out. Same for local.
     let body = read("<p><img src=\"a.png\"></p><p><img src=\"a.png\"></p>");
-    let l = one_loss(&body, "next to the page", LossReason::NotImplemented);
+    let l = one_loss(&body, "relative to the page", LossReason::NotImplemented);
     assert!(
-        l.what.contains("2 pictures") && l.what.contains("1 addresses are listed"),
+        l.what.contains("2 pictures") && l.what.contains("1 address is listed"),
         "{}",
         l.what
     );
@@ -1165,7 +1162,7 @@ fn a_cut_of_one_kind_is_said_only_in_its_own_loss() {
     let body = run(&input(html.as_bytes(), &caps));
     let r = one_loss(&body, "not fetched", LossReason::NotImplemented);
     assert!(r.what.contains("left out"), "{}", r.what);
-    let l = one_loss(&body, "next to the page", LossReason::NotImplemented);
+    let l = one_loss(&body, "relative to the page", LossReason::NotImplemented);
     assert!(!l.what.contains("left out"), "{}", l.what);
     // Only local pictures cut, a remote one listed before them.
     let local: String = (0..60)
@@ -1175,6 +1172,45 @@ fn a_cut_of_one_kind_is_said_only_in_its_own_loss() {
     let body = run(&input(html.as_bytes(), &caps));
     let r = one_loss(&body, "not fetched", LossReason::NotImplemented);
     assert!(!r.what.contains("left out"), "{}", r.what);
-    let l = one_loss(&body, "next to the page", LossReason::NotImplemented);
+    let l = one_loss(&body, "relative to the page", LossReason::NotImplemented);
     assert!(l.what.contains("left out"), "{}", l.what);
+}
+
+/// An address from a root (`/w/x.png`) names a path from the root of the site or disk the
+/// page came from, not a file next to the page: the loss says so apart. A relative address
+/// keeps the next-to-the-page reason; a scheme relative `//host` address is remote.
+#[test]
+fn a_local_address_from_the_root_has_its_own_reason() {
+    let l = |html: &str| {
+        let body = read(html);
+        one_loss(&body, "not read;", LossReason::NotImplemented)
+            .what
+            .clone()
+    };
+    let near = l("<p><img src=\"Page_files/x.png\" alt=\"X\"></p>");
+    assert!(
+        near.starts_with(
+            "1 picture at an address relative to the page or on the machine that saved it"
+        ),
+        "{near}"
+    );
+    assert!(!near.contains("root"), "{near}");
+    let root = l("<p><img src=\"/w/x.png\" alt=\"X\"><img src=\"/w/y.png\" alt=\"Y\"></p>");
+    assert!(
+        root.starts_with(
+            "2 pictures at addresses from the root of the site or disk the page came from \
+             (starting with \"/\") are not read"
+        ),
+        "{root}"
+    );
+    let both = l("<p><img src=\"a.png\" alt=\"A\"><img src=\"/b.png\" alt=\"B\"></p>");
+    assert!(
+        both.starts_with(
+            "2 pictures (1 at an address relative to the page or on the machine that saved it, \
+             1 at an address from the root"
+        ),
+        "{both}"
+    );
+    let body = read("<p><img src=\"//cdn.example/b.png\" alt=\"B\"></p>");
+    assert!(losses_with(&body, "root").is_empty(), "{:?}", body.losses);
 }

@@ -21,6 +21,7 @@ fn input<'a>(bytes: &'a [u8], caps: &'a Caps) -> BodyInput<'a> {
         declared_mime: None,
         base: None,
         resolver: None,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -445,7 +446,7 @@ fn a_link_target_over_the_text_limit_is_dropped_without_a_cut() {
     assert_eq!(body.losses.len(), 1, "{:?}", body.losses);
     let l = &body.losses[0];
     assert_eq!((l.why, l.severity), (LossReason::Limit, Severity::Info));
-    assert!(l.what.contains("link targets"), "{}", l.what);
+    assert!(l.what.contains("link target"), "{}", l.what);
 }
 
 /// `n` characters of plain words.
@@ -542,7 +543,7 @@ fn a_target_a_limit_left_out_is_not_a_broken_anchor() {
         (LossReason::Limit, Severity::Info)
     );
     assert!(
-        left[0].what.starts_with("1 in-page links"),
+        left[0].what.starts_with("1 in-page link "),
         "{}",
         left[0].what
     );
@@ -638,7 +639,9 @@ fn data_links_are_numbered_across_bodies() {
 fn left_out_losses(body: &Body) -> Vec<&rezzer_model::Loss> {
     body.losses
         .iter()
-        .filter(|l| l.what.contains("in-page links point at"))
+        .filter(|l| {
+            l.what.contains("in-page links point at") || l.what.contains("in-page link points at")
+        })
         .collect()
 }
 
@@ -653,7 +656,7 @@ fn a_target_not_read_yet_says_so() {
     assert_eq!(left.len(), 1, "{:?}", body.losses);
     assert_eq!(
         left[0].what,
-        "1 in-page links point at content not read yet (select, textarea); their text is kept"
+        "1 in-page link points at content not read yet (select, textarea); its text is kept"
     );
     assert_eq!(
         (left[0].why, left[0].severity),
@@ -670,7 +673,7 @@ fn a_hidden_target_says_hidden() {
     assert_eq!(left.len(), 1, "{:?}", body.losses);
     assert_eq!(
         left[0].what,
-        "1 in-page links point at hidden content, which is left out; their text is kept"
+        "1 in-page link points at hidden content, which is left out; its text is kept"
     );
     assert_eq!(
         (left[0].why, left[0].severity),
@@ -732,6 +735,42 @@ fn a_link_without_content_or_name_shows_its_address_and_names_the_loss() {
             "2 links have no text and no name (no aria-labelledby, aria-label or title); their \
              address is shown as their text"
         ]
+    );
+}
+
+#[test]
+fn a_picture_link_without_alt_text_is_said_as_such() {
+    let losses = |html: &str| -> Vec<String> {
+        read(html)
+            .losses
+            .iter()
+            .filter(|l| l.what.contains("no name"))
+            .map(|l| l.what.clone())
+            .collect()
+    };
+    // Only picture links: the loss says that they hold a picture with no alt text.
+    assert_eq!(
+        losses("<p><a href=\"https://x.example/a\"><img src=\"https://x.example/a.png\"></a></p>"),
+        [
+            "1 link holds only a picture with no alt text and has no name (no aria-labelledby, \
+             aria-label or title); its address is shown as its text"
+        ]
+    );
+    // Picture links and empty links: both counts.
+    assert_eq!(
+        losses(
+            "<p><a href=\"https://x.example/a\"><img src=\"https://x.example/a.png\"></a>\
+             <a href=\"https://x.example/b\"></a><a href=\"https://x.example/c\"></a></p>"
+        ),
+        [
+            "3 links have no text and no name (no aria-labelledby, aria-label or title), 1 of \
+             them only a picture with no alt text; their address is shown as their text"
+        ]
+    );
+    // A picture with alt text names the link: no loss.
+    assert!(
+        losses("<p><a href=\"https://x.example/a\"><img src=\"a.png\" alt=\"A\"></a></p>")
+            .is_empty()
     );
 }
 
@@ -816,8 +855,8 @@ fn a_link_that_shows_only_a_picture_without_text_takes_its_name() {
     let losses: Vec<String> = body.losses.iter().map(|l| l.what.clone()).collect();
     assert!(
         losses.contains(
-            &"2 links have no text and no name (no aria-labelledby, aria-label or title); \
-              their address is shown as their text"
+            &"2 links hold only a picture with no alt text and have no name (no \
+              aria-labelledby, aria-label or title); their address is shown as their text"
                 .to_owned()
         ),
         "{losses:?}"
@@ -850,8 +889,8 @@ fn an_svg_link_is_named_by_its_alt_text_not_by_its_drawn_text() {
     let losses: Vec<String> = body.losses.iter().map(|l| l.what.clone()).collect();
     assert!(
         losses.contains(
-            &"1 links have no text and no name (no aria-labelledby, aria-label or title); \
-              their address is shown as their text"
+            &"1 link holds only a picture with no alt text and has no name (no \
+              aria-labelledby, aria-label or title); its address is shown as its text"
                 .to_owned()
         ),
         "{losses:?}"
@@ -888,8 +927,8 @@ fn a_link_without_text_is_named_by_its_labelledby_targets() {
     let losses: Vec<String> = body.losses.iter().map(|l| l.what.clone()).collect();
     assert!(
         losses.contains(
-            &"1 links have no text and no name (no aria-labelledby, aria-label or title); \
-              their address is shown as their text"
+            &"1 link holds only a picture with no alt text and has no name (no \
+              aria-labelledby, aria-label or title); its address is shown as its text"
                 .to_owned()
         ),
         "{losses:?}"
@@ -926,7 +965,7 @@ fn a_link_holding_only_a_line_break_is_named_like_an_empty_link() {
     assert!(
         losses
             .iter()
-            .any(|l| l.starts_with("1 links have no text and no name")),
+            .any(|l| l.starts_with("1 link has no text and no name")),
         "{losses:?}"
     );
 }
@@ -968,4 +1007,81 @@ fn a_block_holding_only_a_form_control_gives_no_empty_block() {
     }
     assert!(md.contains("Before\n\n"), "{md}");
     assert!(md.contains("| Ann |"), "{md}");
+}
+
+fn astray_losses(body: &Body) -> Vec<String> {
+    body.losses
+        .iter()
+        .filter(|l| l.what.contains("section has no heading of its own"))
+        .inspect(|l| assert_eq!((l.severity, l.why), (Severity::Info, LossReason::Uncertain)))
+        .map(|l| l.what.clone())
+        .collect()
+}
+
+#[test]
+fn a_target_in_a_section_without_a_heading_does_not_take_the_heading_of_another_section() {
+    // The Standard Ebooks shape: the heading before `#dedication` and `#epigraph` belongs to
+    // the introduction's last part, a section that does not hold them.
+    let page = "<section id=\"introduction\"><h2>Introduction</h2>\
+                <section id=\"intro-3\"><h3>III</h3><p>c</p></section></section>\
+                <section id=\"dedication\"><p>To the memory of</p></section>\
+                <section id=\"epigraph\"><blockquote><p>The grand principle</p></blockquote>\
+                </section>\
+                <section id=\"chapter-1\"><h2>Chapter I</h2><p>d</p></section>\
+                <nav><p><a href=\"#dedication\">Dedication</a> <a href=\"#epigraph\">Epigraph</a> \
+                <a href=\"#intro-3\">3</a> <a href=\"#chapter-1\">One</a></p></nav>";
+    let body = read(page);
+    assert_eq!(
+        links(&body.blocks),
+        [link("3", "#iii", true), link("One", "#chapter-i", true)]
+    );
+    assert_eq!(
+        astray_losses(&body),
+        [
+            "2 in-page links point at places whose section has no heading of its own; their \
+          text is kept"
+        ]
+    );
+    // The link text stays.
+    let text = format!("{:?}", body.blocks);
+    assert!(
+        text.contains("Dedication") && text.contains("Epigraph"),
+        "{text}"
+    );
+    // One such link is said in the singular.
+    let one = read(
+        "<section id=\"introduction\"><h2>Introduction</h2><p>c</p></section>\
+         <section id=\"dedication\"><p>To the memory of</p></section>\
+         <nav><p><a href=\"#dedication\">Dedication</a></p></nav>",
+    );
+    assert_eq!(
+        astray_losses(&one),
+        [
+            "1 in-page link points at a place whose section has no heading of its own; its \
+             text is kept"
+        ]
+    );
+}
+
+#[test]
+fn a_target_in_the_section_of_the_heading_before_still_lands_on_it() {
+    // The heading's section is the body (main is not a sectioning element): it holds the
+    // target.
+    let body = read(
+        "<main><h1>T</h1><section id=\"intro\"><p>i</p></section></main><p><a href=\"#intro\">a</a></p>",
+    );
+    assert_eq!(links(&body.blocks), [link("a", "#t", true)]);
+    assert!(astray_losses(&body).is_empty(), "{:?}", body.losses);
+    // A target inside the heading's own section.
+    let body = read(
+        "<section><h2>A</h2><div><p id=\"in\">x</p></div></section><p><a href=\"#in\">a</a></p>",
+    );
+    assert_eq!(links(&body.blocks), [link("a", "#a", true)]);
+    // A section that opens with its own heading lands on it, whatever stands before.
+    let body = read(
+        "<section><h2>A</h2></section><section id=\"x\"><h2>B</h2><p>b</p></section>\
+         <p><a href=\"#x\">a</a></p>",
+    );
+    assert_eq!(links(&body.blocks), [link("a", "#b", true)]);
+    assert!(body.losses.is_empty(), "{:?}", body.losses);
 }

@@ -349,8 +349,16 @@ source: crates/rezzer/tests/corpus.rs
   "overview": {
     "facts": [
       [
-        "Images",
-        "1"
+        "Main content",
+        "the whole page, nothing moved (1 paragraph)"
+      ],
+      [
+        "Parser",
+        "html, no doctype (quirks mode)"
+      ],
+      [
+        "Pictures",
+        "1 carried, 1 needs vision"
       ],
       [
         "Not read",

@@ -14,7 +14,9 @@
 //! A fact is `{ "pointer": "/json/pointer", "equals"?: v, "len"?: n, "min_len"?: n,
 //! "contains"?: "text", "absent"?: true }`. `absent`: the pointer must not exist. `pointer` points into the Document JSON; `contains` is a substring
 //! of the rendered Markdown (without a `pointer`) or of the JSON value at the pointer
-//! (serialized, for a non-string value). Corpus files are untrusted data and are only read.
+//! (serialized, for a non-string value; object keys then come in alphabetical order).
+//! `known_limit`: words only, not checked: why the fact pins an honest fallback instead of
+//! what the file should prove. Corpus files are untrusted data and are only read.
 #![cfg(all(
     feature = "fmt-text",
     feature = "fmt-markdown",
@@ -138,11 +140,28 @@ fn mail_golden_name(rel: &str) -> String {
 /// examples and a sidebar inside its main region, a standards document (a PEP) with a field
 /// list of terms ending in colons, a site title and breadcrumbs before its main region and a
 /// sidebar and footer after it, and a book chapter (mdBook) with Rust code blocks, tables and
-/// a table of contents in a navigation region.
-const GOLDEN_HTML: [&str; 3] = [
+/// a table of contents in a navigation region; two Wikipedia articles (MathML without TeX,
+/// references as in-page links, broken in-page links, JSON-LD) and a Wikipedia list with
+/// row spans, sort keys and many remote pictures; a Korean article; a GOV.UK guide with
+/// JSON-LD entities and forms with withheld values; a WHATWG chapter with example tables
+/// (captions, spans, `thead`, `tfoot`, a header column); two WAI form tutorials (rules,
+/// input types, fieldset groups, radio groups, `optgroup`); a schema.org microdata example;
+/// a Standard Ebooks XHTML edition with endnotes marked by `epub:type`; and an Aozora Bunko
+/// XHTML page in Shift_JIS with ruby.
+const GOLDEN_HTML: [&str; 13] = [
     "mdn-details-element.html",
     "python-pep-758.html",
     "rust-book-chapter.html",
+    "wikipedia-pythagorean-theorem.html",
+    "wikipedia-nobel-physics.html",
+    "ko-wikipedia-pythagoras.html",
+    "govuk-highway-code.html",
+    "whatwg-tables.html",
+    "w3c-wai-forms-validation.html",
+    "w3c-wai-forms-grouping.html",
+    "schemaorg-microdata-blogposting.html",
+    "standardebooks-on-liberty.html",
+    "aozora-botchan.html",
 ];
 
 struct Output {

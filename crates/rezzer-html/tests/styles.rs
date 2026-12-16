@@ -44,7 +44,10 @@ impl PartResolver for Parts {
     fn resolve(&self, written: &str, resolved: &str) -> Result<PartRef<'_>, PartMiss> {
         self.calls.set(self.calls.get() + 1);
         if let Some(&size) = self.cut.get(resolved) {
-            return Err(PartMiss::Cut { size });
+            return Err(PartMiss::Cut {
+                size,
+                part: resolved.to_owned(),
+            });
         }
         let (id, bytes) = self
             .by_address
@@ -75,6 +78,7 @@ fn read_with(html: &str, parts: Option<&Parts>, caps: &Caps) -> Body {
         declared_mime: None,
         base: parts.map(|_| BASE),
         resolver: parts.map(|p| p as &dyn PartResolver),
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -317,7 +321,12 @@ fn remote_and_local_style_sheets_are_listed_not_read() {
         "{}",
         l.what
     );
-    assert!(l.what.contains("1 style sheet in the folder"), "{}", l.what);
+    assert!(
+        l.what
+            .contains("1 style sheet at an address relative to the page"),
+        "{}",
+        l.what
+    );
 }
 
 /// Carry 3 (B5b): style text the depth cap lifted out of a document `style` is read into the
@@ -571,6 +580,7 @@ fn a_part_without_a_label_takes_the_page_encoding() {
         declared_mime: None,
         base: Some(BASE),
         resolver: Some(&parts),
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -608,7 +618,9 @@ fn a_link_into_a_shadow_tree_does_not_land() {
     );
     assert!(text(&body).contains("SHADOWTARGET"));
     assert!(
-        loss(&body, LossReason::Damaged, "anchors that do not exist").is_some(),
+        loss(&body, LossReason::Damaged, "that do not exist")
+            .or_else(|| loss(&body, LossReason::Damaged, "that does not exist"))
+            .is_some(),
         "{:?}",
         body.losses
     );
@@ -685,6 +697,7 @@ fn quirks_mode_needs_the_page_origin() {
             declared_mime: None,
             base,
             resolver: Some(&parts),
+            container: "archive",
             anchor_prefix: "",
             asset_prefix: "",
             loss_prefix: "",
@@ -705,4 +718,45 @@ fn quirks_mode_needs_the_page_origin() {
         &parts,
     );
     assert_eq!(text(&body), "KEPT");
+}
+
+/// A style sheet at an address from a root (`/w/load.php`) is not at an address relative to
+/// the page: its loss names the root instead.
+#[test]
+fn a_style_sheet_from_the_root_has_its_own_reason() {
+    let what = |html: &str| {
+        let body = read(html);
+        loss(&body, LossReason::NotImplemented, "style sheet")
+            .expect("a loss")
+            .what
+            .clone()
+    };
+    let w = what("<link rel=stylesheet href=\"/w/load.php?x=1\"><p>KEPT</p>");
+    assert!(
+        w.starts_with(
+            "1 style sheet at an address from the root of the site or disk the page came from \
+             (starting with \"/\") was not read"
+        ),
+        "{w}"
+    );
+    let w = what(
+        "<link rel=stylesheet href=\"/a.css\"><link rel=stylesheet href=\"b.css\">\
+         <link rel=stylesheet href=\"/c.css\"><p>KEPT</p>",
+    );
+    assert!(
+        w.starts_with(
+            "3 style sheets (1 at an address relative to the page, 2 at addresses from the root"
+        ),
+        "{w}"
+    );
+    let w = what("<link rel=stylesheet href=\"b.css\"><p>KEPT</p>");
+    assert!(
+        w.starts_with("1 style sheet at an address relative to the page was not read"),
+        "{w}"
+    );
+    let w = what("<link rel=stylesheet href=\"https://cdn.example/a.css\"><p>KEPT</p>");
+    assert!(
+        w.starts_with("1 style sheet at a remote address was not fetched"),
+        "{w}"
+    );
 }

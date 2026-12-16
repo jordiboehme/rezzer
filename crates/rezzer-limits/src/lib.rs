@@ -201,7 +201,9 @@ pub struct CancelToken {
 impl CancelToken {
     /// A token that answers the first `questions` calls of [`CancelToken::is_cancelled`]
     /// with false and then cancels itself, so a test can place a cancel at a fixed point of
-    /// the work, the way [`Clock::steps`] places a time limit.
+    /// the work, the way [`Clock::steps`] places a time limit. For tests only: hidden from the
+    /// documentation, as no reader or caller needs it.
+    #[doc(hidden)]
     pub fn after(questions: u64) -> CancelToken {
         CancelToken {
             flag: Arc::default(),

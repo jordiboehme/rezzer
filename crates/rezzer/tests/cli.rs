@@ -109,6 +109,39 @@ fn missing_path_exits_1() {
 }
 
 #[test]
+fn web_address_path_is_refused_without_a_request() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let env = Env::new();
+    for scheme in ["http", "https", "HTTP", "hTTps"] {
+        let address = format!("{scheme}://127.0.0.1:{port}/page.html");
+        env.cmd()
+            .args(["read", &address])
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(format!("rezzer: {}\n", rezzer_pipeline::NO_FETCH_TEXT));
+    }
+    // Leading white space is trimmed as MCP does, and the address is refused before a
+    // password is read.
+    let address = format!("  https://127.0.0.1:{port}/page.html");
+    env.cmd()
+        .args(["read", &address])
+        .assert()
+        .code(1)
+        .stderr(format!("rezzer: {}\n", rezzer_pipeline::NO_FETCH_TEXT));
+    env.cmd()
+        .args(["read", "--password-stdin", &address])
+        .assert()
+        .code(1)
+        .stderr(format!("rezzer: {}\n", rezzer_pipeline::NO_FETCH_TEXT));
+    let err = listener.accept().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(env.cache_entries(), 0);
+}
+
+#[test]
 fn broken_csv_exits_2() {
     let env = Env::new();
     let csv = env.file("broken.csv", broken_csv().as_bytes());
@@ -1456,4 +1489,77 @@ fn rezzer_read_eml_prints_a_mail() {
             .any(|l| l.starts_with("| 2 ") && l.contains("dingusfish.gif")),
         "{text}"
     );
+}
+
+/// Two 4 by 4 PNG pictures, red and blue: big enough not to be spacers.
+const PNG_A: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGP4z8AARwzEcQCukw/x0F8jngAAAABJRU5ErkJggg==";
+const PNG_B: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGNgYPiPhIjiAACOsw/xs6MvMwAAAABJRU5ErkJggg==";
+
+/// The names in a folder, sorted.
+fn names_in(dir: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+#[cfg(feature = "fmt-html")]
+#[test]
+fn a_second_html_read_removes_the_pictures_the_page_no_longer_has() {
+    let env = Env::new();
+    let dir = env.root.path().join("out");
+    let page = |pics: &[&str]| {
+        let imgs: String = pics
+            .iter()
+            .map(|p| format!("<p><img alt=\"x\" src=\"data:image/png;base64,{p}\"></p>"))
+            .collect();
+        format!("<!DOCTYPE html><title>T</title><h1>T</h1>{imgs}")
+    };
+    let file = env.file("page.html", page(&[PNG_A, PNG_B]).as_bytes());
+    env.cmd()
+        .arg("read")
+        .arg(&file)
+        .arg("-o")
+        .arg(&dir)
+        .assert()
+        .code(0);
+    let assets = dir.join("page.html.assets");
+    assert_eq!(names_in(&assets), ["pic1.png", "pic2.png"]);
+    // A file of the user's own stays.
+    std::fs::write(assets.join("logo.png"), b"mine").unwrap();
+    env.file("page.html", page(&[PNG_A]).as_bytes());
+    env.cmd()
+        .arg("read")
+        .arg(&file)
+        .arg("-o")
+        .arg(&dir)
+        .assert()
+        .code(0);
+    assert_eq!(names_in(&assets), ["logo.png", "pic1.png"]);
+}
+
+#[cfg(feature = "fmt-html")]
+#[test]
+fn an_html_svg_picture_is_written_as_svg() {
+    let env = Env::new();
+    let dir = env.root.path().join("out");
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'>\
+               <rect width='40' height='40'/></svg>";
+    let file = env.file(
+        "page.html",
+        format!("<!DOCTYPE html><title>T</title><h1>T</h1><p><img alt=\"logo\" src=\"data:image/svg+xml,{svg}\"></p>")
+            .as_bytes(),
+    );
+    env.cmd()
+        .arg("read")
+        .arg(&file)
+        .arg("-o")
+        .arg(&dir)
+        .assert()
+        .code(0);
+    assert_eq!(names_in(&dir.join("page.html.assets")), ["pic1.svg"]);
+    let md = std::fs::read_to_string(dir.join("page.html.md")).unwrap();
+    assert!(md.contains("page.html.assets/pic1.svg"), "{md}");
 }

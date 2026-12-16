@@ -14,7 +14,7 @@
 mod container;
 mod magic;
 mod source;
-pub use source::declared_mime;
+pub use source::{MimeRefused, check_declared_mime, declared_mime};
 mod text;
 mod zipwalk;
 
@@ -173,6 +173,9 @@ pub fn detect_with_hints(name: &str, mime: Option<&str>, bytes: &[u8]) -> (Forma
     if bytes.starts_with(magic::ZIP_MAGIC) || bytes.starts_with(magic::ZIP_EMPTY_MAGIC) {
         return container::zip(bytes);
     }
+    if let Some(f) = text::mhtml_head(bytes) {
+        return f;
+    }
     if let Some(f) = magic::detect_patterns(bytes) {
         return f;
     }
@@ -299,6 +302,124 @@ pub fn confirmed_picture_type(bytes: &[u8]) -> Option<&'static str> {
 /// Valid UTF-8 without a NUL byte: what [`confirmed_media_type`] calls plain text.
 fn is_plain_text(bytes: &[u8]) -> bool {
     !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+}
+
+/// Every media type [`confirms_media_type`] can confirm: pictures, audio, video and caption
+/// files a reader types by their bytes that [`confirmed_media_type`] does not know.
+pub const SIGNED_MEDIA_TYPES: [&str; 17] = [
+    "image/svg+xml",
+    "image/avif",
+    "image/jxl",
+    "image/bmp",
+    "image/x-icon",
+    "text/vtt",
+    "video/mp4",
+    "audio/mp4",
+    "video/quicktime",
+    "video/webm",
+    "audio/webm",
+    "video/ogg",
+    "audio/ogg",
+    "audio/flac",
+    "audio/wav",
+    "audio/mpeg",
+    "audio/aac",
+];
+
+/// The bytes an SVG check looks at for the root element. Reason: a prolog (XML declaration,
+/// comments, a doctype) of an SVG file written by an editor is well under a kilobyte; 4 KiB
+/// leaves room for a long licence comment and keeps the check cheap.
+const SVG_PROBE: usize = 4096;
+
+/// The largest first `ftyp` box taken for an ISO box-format file (AVIF, MP4, QuickTime), in
+/// bytes. Reason: the box holds a major brand, a version and 4 bytes per compatible brand;
+/// real files list a handful (well under 100 bytes), so 4096 leaves room for a thousand, and
+/// text never passes (any 4 printable bytes read as a size are above 500,000,000).
+const MAX_FTYP_BYTES: u32 = 4096;
+
+/// Whether the bytes carry the signature of `mime`, one of [`SIGNED_MEDIA_TYPES`] (any other
+/// type is never confirmed). A reader that typed the bytes by their structure names the type;
+/// this check only refuses a type the bytes contradict, such as a declared type of an
+/// attachment, so the type never counts alone. Coarse on purpose: the readers check more.
+pub fn confirms_media_type(mime: &str, bytes: &[u8]) -> bool {
+    let at = |i: usize, sig: &[u8]| bytes.get(i..i + sig.len()) == Some(sig);
+    let brand = ftyp_brand(bytes);
+    match mime {
+        "image/svg+xml" => is_svg(bytes),
+        "text/vtt" => {
+            let rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+            rest.strip_prefix(b"WEBVTT").is_some_and(|after| {
+                matches!(after.first(), None | Some(b' ' | b'\t' | b'\n' | b'\r'))
+            })
+        }
+        "image/avif" => matches!(brand, Some(b"avif" | b"avis")),
+        "image/jxl" => at(0, &[0xff, 0x0a]) || at(0, b"\0\0\0\x0cJXL \r\n\x87\n"),
+        // A BMP file header: "BM", a size, then two reserved fields of zero.
+        "image/bmp" => at(0, b"BM") && at(6, &[0, 0, 0, 0]),
+        // An icon directory: reserved 0, type 1, at least one image.
+        "image/x-icon" => at(0, &[0, 0, 1, 0]) && bytes.len() >= 6 && bytes[4..6] != [0, 0],
+        "video/quicktime" => brand == Some(b"qt  "),
+        "video/mp4" | "audio/mp4" => {
+            brand.is_some_and(|b| !matches!(b, b"avif" | b"avis" | b"qt  "))
+        }
+        "video/webm" | "audio/webm" => at(0, &[0x1a, 0x45, 0xdf, 0xa3]),
+        "video/ogg" | "audio/ogg" => at(0, b"OggS\0"),
+        "audio/flac" => at(0, b"fLaC"),
+        "audio/wav" => at(0, b"RIFF") && at(8, b"WAVE"),
+        // An ID3 tag, or an MPEG audio frame header: 11 sync bits, a layer that is not the
+        // reserved 0, a bitrate index that is not the bad 15.
+        "audio/mpeg" => {
+            at(0, b"ID3")
+                || (bytes.len() >= 3
+                    && bytes[0] == 0xff
+                    && bytes[1] & 0xe0 == 0xe0
+                    && bytes[1] & 0x06 != 0
+                    && bytes[2] & 0xf0 != 0xf0)
+        }
+        // An ADTS frame header: 12 sync bits, then layer 0.
+        "audio/aac" => bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] & 0xf6 == 0xf0,
+        _ => false,
+    }
+}
+
+/// The major brand of an ISO box-format file: the first box is `ftyp` with a sane size (at
+/// least 16 bytes, a whole number of 4-byte brands, at most [`MAX_FTYP_BYTES`]).
+fn ftyp_brand(b: &[u8]) -> Option<&[u8]> {
+    let size = u32::from_be_bytes(b.get(..4)?.try_into().ok()?);
+    (b.get(4..8) == Some(b"ftyp") && (16..=MAX_FTYP_BYTES).contains(&size) && size % 4 == 0)
+        .then(|| b.get(8..12))
+        .flatten()
+}
+
+/// Whether the bytes are an SVG file: after a byte order mark, white space, an XML
+/// declaration or processing instructions, comments and a doctype, the root element is
+/// `svg`.
+fn is_svg(b: &[u8]) -> bool {
+    let b = &b[..b.len().min(SVG_PROBE)];
+    let mut s = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b);
+    loop {
+        s = s.trim_ascii_start();
+        let skip_to = |s: &[u8], end: &[u8]| -> Option<usize> {
+            s.windows(end.len())
+                .position(|w| w == end)
+                .map(|p| p + end.len())
+        };
+        let next = if s.starts_with(b"<?") {
+            skip_to(s, b"?>")
+        } else if s.starts_with(b"<!--") {
+            skip_to(s, b"-->")
+        } else if s.starts_with(b"<!") {
+            skip_to(s, b">")
+        } else {
+            return s.starts_with(b"<svg")
+                && s.get(4)
+                    .is_none_or(|c| c.is_ascii_whitespace() || matches!(c, b'>' | b'/'));
+        };
+        match next {
+            Some(n) => s = &s[n..],
+            None => return false,
+        }
+    }
 }
 
 /// `json` for a JSON object or array, `plain` for other valid UTF-8 without a NUL byte.

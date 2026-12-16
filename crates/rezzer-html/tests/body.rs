@@ -21,6 +21,7 @@ fn input<'a>(bytes: &'a [u8], caps: &'a Caps) -> BodyInput<'a> {
         declared_mime: None,
         base: None,
         resolver: None,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -296,6 +297,7 @@ fn outlook_reply_header_stays_a_paragraph_before_the_quote() {
             Block::Quote {
                 blocks: vec![para("Original text")],
                 cite: None,
+                kind: Some(rezzer_model::QuoteKind::Cite),
                 anchor: None,
             },
         ]
@@ -657,8 +659,8 @@ fn walk_counts_become_named_losses() {
         (LossReason::Unsupported, "Secret passage"),
         (LossReason::Uncertain, "page layout"),
         (LossReason::NotImplemented, "inside table cells"),
-        (LossReason::Uncertain, "position elements"),
-        (LossReason::Uncertain, "hiding rules"),
+        (LossReason::Uncertain, "elements (absolute or fixed)"),
+        (LossReason::Uncertain, "hiding rule"),
         (LossReason::Damaged, "internal subset"),
         (LossReason::Damaged, "x-no-such-label"),
     ] {
@@ -1164,4 +1166,99 @@ fn a_cancel_while_reading_forms_says_the_content_is_lost() {
         "{l:?}"
     );
     assert!(!l.what.contains("still read"), "{l:?}");
+}
+
+#[test]
+fn a_mail_quote_keeps_its_kind_in_the_model() {
+    let body = read(
+        "<p>Thanks!</p><blockquote type=\"cite\"><p>Earlier</p>\
+         <blockquote><p>Quoted line</p></blockquote></blockquote>",
+    );
+    let quote = body
+        .blocks
+        .iter()
+        .find(|b| matches!(b, Block::Quote { .. }))
+        .expect("a quote");
+    let Block::Quote { kind, blocks, .. } = quote else {
+        unreachable!()
+    };
+    assert_eq!(*kind, Some(rezzer_model::QuoteKind::Cite));
+    // A plain quote inside it is no mail quote of its own.
+    let inner = blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Quote { kind, .. } => Some(*kind),
+            _ => None,
+        })
+        .expect("the inner quote");
+    assert_eq!(inner, None);
+}
+
+/// The plural words after a count of one in `text`: `1 frames`, `1 hidden parts`. A word
+/// that ends in `ss` (`address`, `class`) is singular.
+fn plural_after_one(text: &str) -> Vec<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words
+        .windows(2)
+        .filter(|w| w[0] == "1" || w[0].ends_with("(1"))
+        .filter(|w| {
+            let next = w[1].trim_end_matches([',', ';', ':', ')', '.']);
+            next.ends_with('s') && !next.ends_with("ss") && next != "canvas"
+        })
+        .map(|w| format!("{} {}", w[0], w[1]))
+        .collect()
+}
+
+/// One of each thing that gives a counted loss.
+const ONE_OF_EACH: &str = "<html><head><style>.pos{position:absolute}</style></head><body>\
+     <p hidden>Secret passage</p>\
+     <p onclick=\"x()\">Click</p>\
+     <p><a href=\"javascript:x()\">run</a></p>\
+     <script>var a = 1;</script>\
+     <iframe src=\"https://example.com/f\"></iframe>\
+     <iframe srcdoc=\"<p>in</p>\"></iframe>\
+     <object data=\"https://example.com/o\">fallback</object>\
+     <embed src=\"https://example.com/e\">\
+     <canvas>drawn</canvas>\
+     <x-empty></x-empty>\
+     <p><img alt=\"none\"></p>\
+     <p><img src=\"https://example.com/r.png\" alt=\"remote\"></p>\
+     <p><img src=\"file:///c/l.png\" alt=\"local\"></p>\
+     <p><img src=\"data:image/png;base64,!!!!\" alt=\"bad\"></p>\
+     <p><img src=\"about:blank\" alt=\"unusable\"></p>\
+     <p>Shown</p></body></html>";
+
+#[test]
+fn a_count_of_one_is_said_in_the_singular() {
+    let body = read(ONE_OF_EACH);
+    assert!(body.losses.len() >= 8, "{:#?}", body.losses);
+    let wrong: Vec<String> = body
+        .losses
+        .iter()
+        .flat_map(|l| plural_after_one(&l.what))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:?}\n{:#?}", body.losses);
+    for said in [
+        "1 hidden part of the page was left out",
+        "1 iframe srcdoc document is not read; its length is listed",
+        "1 canvas element is drawn by scripts",
+        "2 frames are not loaded; their addresses are listed",
+        "1 picture has no address",
+        "1 picture at a remote address was not fetched; 1 address is listed",
+    ] {
+        assert!(
+            body.losses.iter().any(|l| l.what.contains(said)),
+            "{said}\n{:#?}",
+            body.losses
+        );
+    }
+}
+
+#[test]
+fn the_plural_check_finds_a_plural_after_one() {
+    assert_eq!(plural_after_one("1 frames are not loaded"), ["1 frames"]);
+    assert!(plural_after_one("1 frame is not loaded; 2 frames").is_empty());
+    assert!(plural_after_one("1 address is listed").is_empty());
+    assert!(plural_after_one("1 canvas element").is_empty());
+    assert_eq!(plural_after_one("pictures (1 parts)"), ["(1 parts)"]);
 }

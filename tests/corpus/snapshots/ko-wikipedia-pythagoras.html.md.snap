@@ -1,0 +1,828 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "피타고라스 정리 - 위키백과, 우리 모두의 백과사전"
+description: "HTML, 331 paragraphs, \"피타고라스 정리 - 위키백과, 우리 모두의 백과사전\", 2026-05-10. 19 headings, 2 tables, 8 form fields, 10 parts not read."
+resource: "<corpus>/html/ko-wikipedia-pythagoras.html"
+tags: ["rezzer", "html", "form"]
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+source_date: <modified>
+temporal_confidence: explicit
+status: stable
+source_sha256: "48bc7f16e71ac9ad82175e22c16ee9e003582ae7d985a7e9e84e81af5f087fd8"
+source_size: 309793
+file_modified: <modified>
+canonical_url: "https://ko.wikipedia.org/wiki/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC"
+format: html
+detected_by: "html doctype"
+encoding: "UTF-8"
+reader: "html/0.1.1"
+completeness: complete
+losses: 11
+authors: ["위키미디어 프로젝트 기여자"]
+language: "ko"
+created: "2005-11-23T13:17:32Z"
+modified: "2026-05-10T20:33:02Z"
+---
+
+# 피타고라스 정리 - 위키백과, 우리 모두의 백과사전
+
+## Overview
+
+| Part | Kind | Size | Role | Reads from |
+| --- | --- | --- | --- | --- |
+| Outside the main content | other | 82 paragraphs |  |  |
+
+- Main content: the main region (13,211 characters, 331 paragraphs)
+- Moved after it: 3 runs of other content, 1 header, 3 navigation regions, 1 footer, 1 search region (731 characters)
+- Headings: 19 (h1 1, h2 8, h3 10)
+- Tables: 2 data tables
+- Lists: 29 (28 unordered, 1 numbered)
+- Figures: 6 in the whole page
+- Encoding: UTF-8 (meta)
+- Parser: html, doctype html
+- Canonical address: https://ko.wikipedia.org/wiki/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4\_%EC%A0%95%EB%A6%AC
+- Generator: MediaWiki 1.48.0-wmf.8
+- Robots: noindex,nofollow,max-image-preview:standard
+- Published: 2005-11-23T13:17:32Z (json-ld)
+- Modified: 2026-05-10T20:33:02Z (json-ld)
+- Entities: 4 (Article 1, Organization 2, ImageObject 1)
+- Main entity: Article: 피타고라스 정리, author 위키미디어 프로젝트 기여자, publisher 위키미디어 재단
+- Links: 138 internal, 304 external, 5 broken (#CITEREFNeugebauer1969, #CITEREFRobson2008, #CITEREFRobson2001, #CITEREFBoyerMerzbach2011)
+- Top hosts: ko.wikipedia.org 116, foundation.wikimedia.org 5, www.wikidata.org 3, archive.org 2, books.google.com 2, commons.wikimedia.org 2, donate.wikimedia.org 2, dx.doi.org 2, planetmath.org 2, proofwiki.org 2
+- Pictures: 15 (5 local, 10 remote), 14 distinct; 6 decorative; 1 tracking pixel
+- Scripts: 4, not run
+- Data blocks: 1
+- Source comments: 7, not shown
+- Forms: 2
+- Form fields: 28 (8 in the main content)
+- Withheld values: 2, not shown
+- Embedded: 17
+- Not read: 10
+
+목차 토글
+
+## 피타고라스 정리
+
+140개 언어
+
+- [Afrikaans](https://af.wikipedia.org/wiki/Pythagoras_se_stelling "Pythagoras se stelling – 아프리칸스어")
+- [Alemannisch](https://als.wikipedia.org/wiki/Satz_des_Pythagoras "Satz des Pythagoras – 알레만어")
+- [አማርኛ](https://am.wikipedia.org/wiki/%E1%8D%93%E1%8B%AD%E1%89%B3%E1%8C%8E%E1%88%A8%E1%88%B5_%E1%8A%A5%E1%88%AD%E1%8C%89%E1%8C%A5 "ፓይታጎረስ እርጉጥ – 암하라어")
+- [Aragonés](https://an.wikipedia.org/wiki/Teorema_de_Pitagoras "Teorema de Pitagoras – 아라곤어")
+- [العربية](https://ar.wikipedia.org/wiki/%D9%85%D8%A8%D8%B1%D9%87%D9%86%D8%A9_%D9%81%D9%8A%D8%AB%D8%A7%D8%BA%D9%88%D8%B1%D8%B3 "مبرهنة فيثاغورس – 아랍어")
+- [مصرى](https://arz.wikipedia.org/wiki/%D9%86%D8%B8%D8%B1%D9%8A%D8%A9_%D8%A8%D9%8A%D8%AB%D8%A7%D8%AC%D9%88%D8%B1%D8%A7%D8%B3 "نظرية بيثاجوراس – 이집트 아랍어")
+- [অসমীয়া](https://as.wikipedia.org/wiki/%E0%A6%AA%E0%A6%BE%E0%A6%87%E0%A6%A5%E0%A6%BE%E0%A6%97%E0%A7%8B%E0%A7%B0%E0%A6%BE%E0%A6%9B%E0%A7%B0_%E0%A6%89%E0%A6%AA%E0%A6%AA%E0%A6%BE%E0%A6%A6%E0%A7%8D%E0%A6%AF "পাইথাগোৰাছৰ উপপাদ্য – 아삼어")
+- [Asturianu](https://ast.wikipedia.org/wiki/Teorema_de_Pit%C3%A1gores "Teorema de Pitágores – 아스투리아어")
+- [अवधी](https://awa.wikipedia.org/wiki/%E0%A4%AA%E0%A4%BE%E0%A4%87%E0%A4%A5%E0%A4%BE%E0%A4%97%E0%A5%8B%E0%A4%B0%E0%A4%B8_%E0%A4%AA%E0%A5%8D%E0%A4%B0%E0%A4%AE%E0%A5%87%E0%A4%AF "पाइथागोरस प्रमेय – 아와히어")
+- [Azərbaycanca](https://az.wikipedia.org/wiki/Pifaqor_teoremi "Pifaqor teoremi – 아제르바이잔어")
+- [تۆرکجه](https://azb.wikipedia.org/wiki/%D9%81%DB%8C%D8%AB%D8%A7%D8%BA%D9%88%D8%B1%D8%B3_%D8%AA%D8%A6%D9%88%D8%B1%DB%8C%D8%B3%DB%8C "فیثاغورس تئوریسی – 남아제르바이잔어")
+- [Башҡортса](https://ba.wikipedia.org/wiki/%D0%9F%D0%B8%D1%84%D0%B0%D0%B3%D0%BE%D1%80_%D1%82%D0%B5%D0%BE%D1%80%D0%B5%D0%BC%D0%B0%D2%BB%D1%8B "Пифагор теоремаһы – 바슈키르어")
+- [Basa Bali](https://ban.wikipedia.org/wiki/Rumus_Pythagoras "Rumus Pythagoras – 발리어")
+- [Boarisch](https://bar.wikipedia.org/wiki/Sotz_vum_Pythagoras "Sotz vum Pythagoras – 바이에른어")
+- [Žemaitėška](https://bat-smg.wikipedia.org/wiki/P%C4%97taguora_teuorema "Pėtaguora teuorema – 사모기티아어")
+- [Bikol Central](https://bcl.wikipedia.org/wiki/Teorema_ni_Pythagoras "Teorema ni Pythagoras – 중부 비콜어")
+- [Беларуская (тарашкевіца)](https://be-tarask.wikipedia.org/wiki/%D0%A2%D1%8D%D0%B0%D1%80%D1%8D%D0%BC%D0%B0_%D0%9F%D1%96%D1%82%D0%B0%D0%B3%D0%BE%D1%80%D0%B0 "Тэарэма Пітагора – 벨라루스어 (타라슈케비차 철자법)")
+- [Беларуская](https://be.wikipedia.org/wiki/%D0%A2%D1%8D%D0%B0%D1%80%D1%8D%D0%BC%D0%B0_%D0%9F%D1%96%D1%84%D0%B0%D0%B3%D0%BE%D1%80%D0%B0 "Тэарэма Піфагора – 벨라루스어")
+- [Български](https://bg.wikipedia.org/wiki/%D0%9F%D0%B8%D1%82%D0%B0%D0%B3%D0%BE%D1%80%D0%BE%D0%B2%D0%B0_%D1%82%D0%B5%D0%BE%D1%80%D0%B5%D0%BC%D0%B0 "Питагорова теорема – 불가리아어")
+- [বাংলা](https://bn.wikipedia.org/wiki/%E0%A6%AA%E0%A6%BF%E0%A6%A5%E0%A6%BE%E0%A6%97%E0%A7%8B%E0%A6%B0%E0%A6%BE%E0%A6%B8%E0%A7%87%E0%A6%B0_%E0%A6%89%E0%A6%AA%E0%A6%AA%E0%A6%BE%E0%A6%A6%E0%A7%8D%E0%A6%AF "পিথাগোরাসের উপপাদ্য – 벵골어")
+- [Brezhoneg](https://br.wikipedia.org/wiki/Teorem_Pythagoras "Teorem Pythagoras – 브르타뉴어")
+- [Bosanski](https://bs.wikipedia.org/wiki/Pitagorina_teorema "Pitagorina teorema – 보스니아어")
+- [Català](https://ca.wikipedia.org/wiki/Teorema_de_Pit%C3%A0gores "Teorema de Pitàgores – 카탈로니아어")
+- [کوردی](https://ckb.wikipedia.org/wiki/%D8%AA%DB%8C%DB%86%D8%B1%D9%85%DB%8C_%D9%BE%DB%8C%D8%AA%D8%A7%DA%AF%DB%86%D8%B1%D8%B3 "تیۆرمی پیتاگۆرس – 소라니 쿠르드어")
+- [Corsu](https://co.wikipedia.org/wiki/Tiurema_di_Pitagora "Tiurema di Pitagora – 코르시카어")
+- [Čeština](https://cs.wikipedia.org/wiki/Pythagorova_v%C4%9Bta "Pythagorova věta – 체코어")
+- [Чӑвашла](https://cv.wikipedia.org/wiki/%D0%9F%D0%B8%D1%84%D0%B0%D0%B3%D0%BE%D1%80_%D1%82%D0%B5%D0%BE%D1%80%D0%B5%D0%BC%D0%B8 "Пифагор теореми – 추바시어")
+- [Cymraeg](https://cy.wikipedia.org/wiki/Theorem_Pythagoras "Theorem Pythagoras – 웨일스어")
+- [Dansk](https://da.wikipedia.org/wiki/Den_pythagor%C3%A6iske_l%C3%A6res%C3%A6tning "Den pythagoræiske læresætning – 덴마크어")
+- [Deutsch](https://de.wikipedia.org/wiki/Satz_des_Pythagoras "Satz des Pythagoras – 독일어")
+- [Zazaki](https://diq.wikipedia.org/wiki/Teorem%C3%AA_Pisagori "Teoremê Pisagori – 딤리어")
+- [Kadazandusun](https://dtp.wikipedia.org/wiki/Teorem_Pythagoras "Teorem Pythagoras – 중앙 두순어")
+- [Ελληνικά](https://el.wikipedia.org/wiki/%CE%A0%CF%85%CE%B8%CE%B1%CE%B3%CF%8C%CF%81%CE%B5%CE%B9%CE%BF_%CE%B8%CE%B5%CF%8E%CF%81%CE%B7%CE%BC%CE%B1 "Πυθαγόρειο θεώρημα – 그리스어")
+- [Emiliàn e rumagnòl](https://eml.wikipedia.org/wiki/Tior%C3%A9ma_%27d_Pit%C3%A0gora "Tioréma 'd Pitàgora – 에밀리아로마냐어")
+- [English](https://en.wikipedia.org/wiki/Pythagorean_theorem "Pythagorean theorem – 영어")
+- [Esperanto](https://eo.wikipedia.org/wiki/Teoremo_de_Pitagoro "Teoremo de Pitagoro – 에스페란토어")
+- [Español](https://es.wikipedia.org/wiki/Teorema_de_Pit%C3%A1goras "Teorema de Pitágoras – 스페인어")
+- [Eesti](https://et.wikipedia.org/wiki/Pythagorase_teoreem "Pythagorase teoreem – 에스토니아어")
+- [Euskara](https://eu.wikipedia.org/wiki/Pitagorasen_teorema "Pitagorasen teorema – 바스크어")
+- [فارسی](https://fa.wikipedia.org/wiki/%D9%82%D8%B6%DB%8C%D9%87_%D9%81%DB%8C%D8%AB%D8%A7%D8%BA%D9%88%D8%B1%D8%B3 "قضیه فیثاغورس – 페르시아어")
+- [Suomi](https://fi.wikipedia.org/wiki/Pythagoraan_lause "Pythagoraan lause – 핀란드어")
+- [Français](https://fr.wikipedia.org/wiki/Th%C3%A9or%C3%A8me_de_Pythagore "Théorème de Pythagore – 프랑스어")
+- [Nordfriisk](https://frr.wikipedia.org/wiki/Pythagoras_sin_reegel "Pythagoras sin reegel – 북부 프리지아어")
+- [Gaeilge](https://ga.wikipedia.org/wiki/Teoirim_Ph%C3%ADotagar%C3%A1sach "Teoirim Phíotagarásach – 아일랜드어")
+- [Galego](https://gl.wikipedia.org/wiki/Teorema_de_Pit%C3%A1goras "Teorema de Pitágoras – 갈리시아어")
+- [Avañe'ẽ](https://gn.wikipedia.org/wiki/Pit%C3%A1gora_remimoa%C3%B1eter%C3%A3 "Pitágora remimoañeterã – 과라니어")
+- [ગુજરાતી](https://gu.wikipedia.org/wiki/%E0%AA%AA%E0%AA%BE%E0%AA%AF%E0%AA%A5%E0%AA%BE%E0%AA%97%E0%AB%8B%E0%AA%B0%E0%AA%B8%E0%AA%A8%E0%AB%81%E0%AA%82_%E0%AA%AA%E0%AB%8D%E0%AA%B0%E0%AA%AE%E0%AB%87%E0%AA%AF "પાયથાગોરસનું પ્રમેય – 구자라트어")
+- [עברית](https://he.wikipedia.org/wiki/%D7%9E%D7%A9%D7%A4%D7%98_%D7%A4%D7%99%D7%AA%D7%92%D7%95%D7%A8%D7%A1 "משפט פיתגורס – 히브리어")
+- [हिन्दी](https://hi.wikipedia.org/wiki/%E0%A4%AA%E0%A4%BE%E0%A4%87%E0%A4%A5%E0%A4%BE%E0%A4%97%E0%A5%8B%E0%A4%B0%E0%A4%B8_%E0%A4%AA%E0%A5%8D%E0%A4%B0%E0%A4%AE%E0%A5%87%E0%A4%AF "पाइथागोरस प्रमेय – 힌디어")
+- [Fiji Hindi](https://hif.wikipedia.org/wiki/Pythagorean_theorem "Pythagorean theorem – 피지 힌디어")
+- [Hrvatski](https://hr.wikipedia.org/wiki/Pitagorin_pou%C4%8Dak "Pitagorin poučak – 크로아티아어")
+- [Hornjoserbsce](https://hsb.wikipedia.org/wiki/Sada_Pythagorasa "Sada Pythagorasa – 고지 소르비아어")
+- [Magyar](https://hu.wikipedia.org/wiki/Pitagorasz-t%C3%A9tel "Pitagorasz-tétel – 헝가리어")
+- [Հայերեն](https://hy.wikipedia.org/wiki/%D5%8A%D5%B5%D5%B8%D6%82%D5%A9%D5%A1%D5%A3%D5%B8%D6%80%D5%A1%D5%BD%D5%AB_%D5%A9%D5%A5%D5%B8%D6%80%D5%A5%D5%B4 "Պյութագորասի թեորեմ – 아르메니아어")
+- [Interlingua](https://ia.wikipedia.org/wiki/Theorema_de_Pythagoras "Theorema de Pythagoras – 인터링구아")
+- [Jaku Iban](https://iba.wikipedia.org/wiki/Teorem_Pythagoras "Teorem Pythagoras – 이반어")
+- [Bahasa Indonesia](https://id.wikipedia.org/wiki/Teorema_Pythagoras "Teorema Pythagoras – 인도네시아어")
+- [Ido](https://io.wikipedia.org/wiki/Teoremo_di_Pitagoro "Teoremo di Pitagoro – 이도어")
+- [Íslenska](https://is.wikipedia.org/wiki/Regla_P%C3%BD%C3%BEag%C3%B3rasar "Regla Pýþagórasar – 아이슬란드어")
+- [Medžuslovjansky](https://isv.wikipedia.org/wiki/%D0%A2%D0%B5%D0%BE%D1%80%D0%B5%D0%BC%D0%B0_%D0%9F%D0%B8%D1%82%D0%B0%D0%B3%D0%BE%D1%80%D0%B0%D1%81%D0%B0 "Теорема Питагораса – 인터슬라빅")
+- [Italiano](https://it.wikipedia.org/wiki/Teorema_di_Pitagora "Teorema di Pitagora – 이탈리아어")
+- [日本語](https://ja.wikipedia.org/wiki/%E3%83%94%E3%82%BF%E3%82%B4%E3%83%A9%E3%82%B9%E3%81%AE%E5%AE%9A%E7%90%86 "ピタゴラスの定理 – 일본어")
+- [ქართული](https://ka.wikipedia.org/wiki/%E1%83%9E%E1%83%98%E1%83%97%E1%83%90%E1%83%92%E1%83%9D%E1%83%A0%E1%83%90%E1%83%A1_%E1%83%97%E1%83%94%E1%83%9D%E1%83%A0%E1%83%94%E1%83%9B%E1%83%90 "პითაგორას თეორემა – 조지아어")
+- [Taqbaylit](https://kab.wikipedia.org/wiki/Asekkud_n_Pythagore "Asekkud n Pythagore – 커바일어")
+- [Адыгэбзэ](https://kbd.wikipedia.org/wiki/%D0%9F%D0%B8%D1%84%D0%B0%D0%B3%D0%BE%D1%80_%D0%B8_%D1%82%D0%B5%D0%BE%D1%80%D0%B5%D0%BC%D1%8D "Пифагор и теоремэ – 카바르디어")
+- [Қазақша](https://kk.wikipedia.org/wiki/%D0%9F%D0%B8%D1%84%D0%B0%D0%B3%D0%BE%D1%80_%D1%82%D0%B5%D0%BE%D1%80%D0%B5%D0%BC%D0%B0%D1%81%D1%8B "Пифагор теоремасы – 카자흐어")
+- [ភាសាខ្មែរ](https://km.wikipedia.org/wiki/%E1%9E%91%E1%9F%92%E1%9E%9A%E1%9E%B9%E1%9E%9F%E1%9F%92%E1%9E%8F%E1%9E%B8%E1%9E%94%E1%9E%91%E1%9E%96%E1%9E%B8%E1%9E%8F%E1%9E%B6%E1%9E%80%E1%9E%9A "ទ្រឹស្តីបទពីតាករ – 크메르어")
+- [Kurdî](https://ku.wikipedia.org/wiki/Teorema_P%C3%AEtagoras "Teorema Pîtagoras – 쿠르드어")
+- [Кыргызча](https://ky.wikipedia.org/wiki/%D0%9F%D0%B8%D1%84%D0%B0%D0%B3%D0%BE%D1%80_%D1%82%D0%B5%D0%BE%D1%80%D0%B5%D0%BC%D0%B0%D1%81%D1%8B "Пифагор теоремасы – 키르기스어")
+- [Latina](https://la.wikipedia.org/wiki/Theorema_Pythagorae "Theorema Pythagorae – 라틴어")
+- [Lingua Franca Nova](https://lfn.wikipedia.org/wiki/Teorem_de_Pitagora "Teorem de Pitagora – 링구아 프랑카 노바")
+- [Lombard](https://lmo.wikipedia.org/wiki/Teorema_de_Pitagora "Teorema de Pitagora – 롬바르드어")
+- [Lingála](https://ln.wikipedia.org/wiki/Bondeko_ya_mpanzi-mis%C3%A1to "Bondeko ya mpanzi-misáto – 링갈라어")
+- [ລາວ](https://lo.wikipedia.org/wiki/%E0%BA%AB%E0%BA%BC%E0%BA%B1%E0%BA%81%E0%BA%81%E0%BA%B2%E0%BA%99%E0%BA%9B%E0%BA%B5%E0%BA%95%E0%BA%B2%E0%BA%81%E0%BB%8D "ຫຼັກການປີຕາກໍ – 라오어")
+- [Lietuvių](https://lt.wikipedia.org/wiki/Pitagoro_teorema "Pitagoro teorema – 리투아니아어")
+- [Latviešu](https://lv.wikipedia.org/wiki/Pitagora_teor%C4%93ma "Pitagora teorēma – 라트비아어")
+- [Madhurâ](https://mad.wikipedia.org/wiki/Teorema_Pythagoras "Teorema Pythagoras – 마두라어")
+- [मगही](https://mag.wikipedia.org/wiki/%E0%A4%AA%E0%A4%BE%E0%A4%87%E0%A4%A5%E0%A4%BE%E0%A4%97%E0%A5%8B%E0%A4%B0%E0%A4%B8_%E0%A4%AA%E0%A5%8D%E0%A4%B0%E0%A4%AE%E0%A5%87%E0%A4%AF "पाइथागोरस प्रमेय – 마가히어")
+- [Malagasy](https://mg.wikipedia.org/wiki/Raikitr%27_Pytagore "Raikitr' Pytagore – 말라가시어")
+- [Македонски](https://mk.wikipedia.org/wiki/%D0%9F%D0%B8%D1%82%D0%B0%D0%B3%D0%BE%D1%80%D0%BE%D0%B2%D0%B0_%D1%82%D0%B5%D0%BE%D1%80%D0%B5%D0%BC%D0%B0 "Питагорова теорема – 마케도니아어")
+- [മലയാളം](https://ml.wikipedia.org/wiki/%E0%B4%AA%E0%B5%88%E0%B4%A4%E0%B4%97%E0%B5%8B%E0%B4%B1%E0%B4%B8%E0%B5%8D_%E0%B4%B8%E0%B4%BF%E0%B4%A6%E0%B5%8D%E0%B4%A7%E0%B4%BE%E0%B4%A8%E0%B5%8D%E0%B4%A4%E0%B4%82 "പൈതഗോറസ് സിദ്ധാന്തം – 말라얄람어")
+- [Монгол](https://mn.wikipedia.org/wiki/%D0%9F%D0%B8%D1%84%D0%B0%D0%B3%D0%BE%D1%80%D1%8B%D0%BD_%D1%82%D0%B5%D0%BE%D1%80%D0%B5%D0%BC "Пифагорын теорем – 몽골어")
+- [मराठी](https://mr.wikipedia.org/wiki/%E0%A4%AA%E0%A4%BE%E0%A4%AF%E0%A4%A5%E0%A4%BE%E0%A4%97%E0%A5%8B%E0%A4%B0%E0%A4%B8%E0%A4%9A%E0%A4%BE_%E0%A4%B8%E0%A4%BF%E0%A4%A6%E0%A5%8D%E0%A4%A7%E0%A4%BE%E0%A4%A8%E0%A5%8D%E0%A4%A4 "पायथागोरसचा सिद्धान्त – 마라티어")
+- [Bahasa Melayu](https://ms.wikipedia.org/wiki/Teorem_Pythagoras "Teorem Pythagoras – 말레이어")
+- [မြန်မာဘာသာ](https://my.wikipedia.org/wiki/%E1%80%95%E1%80%AD%E1%80%AF%E1%80%80%E1%80%BA%E1%80%9E%E1%80%AC%E1%80%82%E1%80%AD%E1%80%AF%E1%80%9B%E1%80%95%E1%80%BA%E1%80%85%E1%80%BA_%E1%80%9E%E1%80%AE%E1%80%A1%E1%80%AD%E1%80%AF%E1%80%9B%E1%80%99%E1%80%BA "ပိုက်သာဂိုရပ်စ် သီအိုရမ် – 버마어")
+- [مازِرونی](https://mzn.wikipedia.org/wiki/%D9%81%DB%8C%D8%AB%D8%A7%D8%BA%D9%88%D8%B1%D8%B3_%D9%82%D8%A7%D9%86%D9%88%D9%86 "فیثاغورس قانون – 마잔데라니어")
+- [Plattdüütsch](https://nds.wikipedia.org/wiki/Satz_van_Pythagoras "Satz van Pythagoras – 저지 독일어")
+- [नेपाली](https://ne.wikipedia.org/wiki/%E0%A4%AA%E0%A4%BE%E0%A4%87%E0%A4%A5%E0%A4%BE%E0%A4%97%E0%A5%8B%E0%A4%B0%E0%A4%B8_%E0%A4%B8%E0%A4%BE%E0%A4%A7%E0%A5%8D%E0%A4%AF "पाइथागोरस साध्य – 네팔어")
+- [Nederlands](https://nl.wikipedia.org/wiki/Stelling_van_Pythagoras "Stelling van Pythagoras – 네덜란드어")
+- [Norsk nynorsk](https://nn.wikipedia.org/wiki/Den_pytagoreiske_l%C3%A6resetninga "Den pytagoreiske læresetninga – 노르웨이어(니노르스크)")
+- [Norsk bokmål](https://no.wikipedia.org/wiki/Pytagoras%E2%80%99_l%C3%A6resetning "Pytagoras’ læresetning – 노르웨이어(보크말)")
+- [Occitan](https://oc.wikipedia.org/wiki/Teor%C3%A8ma_de_Pitag%C3%B2ras "Teorèma de Pitagòras – 오크어")
+- [Ирон](https://os.wikipedia.org/wiki/%D0%9F%D0%B8%D1%84%D0%B0%D0%B3%D0%BE%D1%80%D1%8B_%D1%82%D0%B5%D0%BE%D1%80%D0%B5%D0%BC%C3%A6 "Пифагоры теоремæ – 오세트어")
+- [ਪੰਜਾਬੀ](https://pa.wikipedia.org/wiki/%E0%A8%AA%E0%A8%BE%E0%A8%88%E0%A8%A5%E0%A8%BE%E0%A8%97%E0%A9%8B%E0%A8%B0%E0%A8%B8_%E0%A8%A5%E0%A8%BF%E0%A8%8A%E0%A8%B0%E0%A8%AE "ਪਾਈਥਾਗੋਰਸ ਥਿਊਰਮ – 펀자브어")
+- [Polski](https://pl.wikipedia.org/wiki/Twierdzenie_Pitagorasa "Twierdzenie Pitagorasa – 폴란드어")
+- [Piemontèis](https://pms.wikipedia.org/wiki/Teorema_%C3%ABd_Pit%C3%A0gora "Teorema ëd Pitàgora – 피에몬테어")
+- [پنجابی](https://pnb.wikipedia.org/wiki/%D9%85%D8%B3%D9%84%DB%81_%D9%81%DB%8C%D8%B3%D8%A7%D8%BA%D9%88%D8%B1%D8%B3 "مسلہ فیساغورس – 서부 펀자브어")
+- [Português](https://pt.wikipedia.org/wiki/Teorema_de_Pit%C3%A1goras "Teorema de Pitágoras – 포르투갈어")
+- [Pinayuanan](https://pwn.wikipedia.org/wiki/sasusuan_ni_pitaguras "sasusuan ni pitaguras – 파이완어")
+- [Română](https://ro.wikipedia.org/wiki/Teorema_lui_Pitagora "Teorema lui Pitagora – 루마니아어")
+- [Русский](https://ru.wikipedia.org/wiki/%D0%A2%D0%B5%D0%BE%D1%80%D0%B5%D0%BC%D0%B0_%D0%9F%D0%B8%D1%84%D0%B0%D0%B3%D0%BE%D1%80%D0%B0 "Теорема Пифагора – 러시아어")
+- [Саха тыла](https://sah.wikipedia.org/wiki/%D0%9F%D0%B8%D1%84%D0%B0%D0%B3%D0%BE%D1%80_%D1%82%D0%B5%D0%BE%D1%80%D0%B5%D0%BC%D0%B0%D1%82%D0%B0 "Пифагор теоремата – 야쿠트어")
+- [ᱥᱟᱱᱛᱟᱲᱤ](https://sat.wikipedia.org/wiki/%E1%B1%AF%E1%B1%9F%E1%B1%AD%E1%B1%9B%E1%B1%B7%E1%B1%B3%E1%B1%9C%E1%B1%B3%E1%B1%A8%E1%B1%9A%E1%B1%B1_%E1%B1%9B%E1%B1%B7%E1%B1%A4%E1%B1%AD%E1%B1%9A%E1%B1%A8%E1%B1%9A%E1%B1%A2 "ᱯᱟᱭᱛᱷᱳᱜᱳᱨᱚᱱ ᱛᱷᱤᱭᱚᱨᱚᱢ – 산탈리어")
+- [Sicilianu](https://scn.wikipedia.org/wiki/Tiurema_di_Pitagora "Tiurema di Pitagora – 시칠리아어")
+- [سنڌي](https://sd.wikipedia.org/wiki/%D9%81%D9%8A%D8%AB%D8%A7%DA%AF%D9%88%D8%B1%D8%B3_%D8%AC%D9%88_%D8%B3%DA%8C%D9%8A%D8%A7%D9%86 "فيثاگورس جو سڌيان – 신디어")
+- [Davvisámegiella](https://se.wikipedia.org/wiki/Pythagorasa_cealkka "Pythagorasa cealkka – 북부 사미어")
+- [Srpskohrvatski / српскохрватски](https://sh.wikipedia.org/wiki/Pitagorina_teorema "Pitagorina teorema – 세르비아-크로아티아어")
+- [සිංහල](https://si.wikipedia.org/wiki/%E0%B6%B4%E0%B6%BA%E0%B7%92%E0%B6%AD%E0%B6%9C%E0%B6%BB%E0%B7%83%E0%B7%8A_%E0%B6%B4%E0%B7%8A%E2%80%8D%E0%B6%BB%E0%B6%B8%E0%B7%9A%E0%B6%BA%E0%B6%BA "පයිතගරස් ප්‍රමේයය – 싱할라어")
+- [Simple English](https://simple.wikipedia.org/wiki/Pythagorean_theorem "Pythagorean theorem – 쉬운 영어")
+- [Slovenčina](https://sk.wikipedia.org/wiki/Pytagorova_veta "Pytagorova veta – 슬로바키아어")
+- [سرائیکی](https://skr.wikipedia.org/wiki/%D9%85%D8%B3%D8%A6%D9%84%DB%81_%D9%81%DB%8C%D8%AB%D8%A7_%D8%BA%D9%88%D8%B1%D8%AB "مسئلہ فیثا غورث – 사라이키어")
+- [Slovenščina](https://sl.wikipedia.org/wiki/Pitagorov_izrek "Pitagorov izrek – 슬로베니아어")
+- [ChiShona](https://sn.wikipedia.org/wiki/Dudzirazivo_raPythagoras "Dudzirazivo raPythagoras – 쇼나어")
+- [Soomaaliga](https://so.wikipedia.org/wiki/Aragtida_Baytagoras "Aragtida Baytagoras – 소말리아어")
+- [Shqip](https://sq.wikipedia.org/wiki/Teorema_e_Pitagor%C3%ABs "Teorema e Pitagorës – 알바니아어")
+- [Српски / srpski](https://sr.wikipedia.org/wiki/%D0%9F%D0%B8%D1%82%D0%B0%D0%B3%D0%BE%D1%80%D0%B8%D0%BD%D0%B0_%D1%82%D0%B5%D0%BE%D1%80%D0%B5%D0%BC%D0%B0 "Питагорина теорема – 세르비아어")
+- [Svenska](https://sv.wikipedia.org/wiki/Pythagoras_sats "Pythagoras sats – 스웨덴어")
+- [Kiswahili](https://sw.wikipedia.org/wiki/Uhakiki_wa_Pythagoras "Uhakiki wa Pythagoras – 스와힐리어")
+- [Ślůnski](https://szl.wikipedia.org/wiki/Twjerdzy%C5%84y_Pitagorasa "Twjerdzyńy Pitagorasa – 실레시아어")
+- [தமிழ்](https://ta.wikipedia.org/wiki/%E0%AE%AA%E0%AE%BF%E0%AE%A4%E0%AF%8D%E0%AE%A4%E0%AF%87%E0%AE%95%E0%AF%8B%E0%AE%B0%E0%AE%9A%E0%AF%81_%E0%AE%A4%E0%AF%87%E0%AE%B1%E0%AF%8D%E0%AE%B1%E0%AE%AE%E0%AF%8D "பித்தேகோரசு தேற்றம் – 타밀어")
+- [తెలుగు](https://te.wikipedia.org/wiki/%E0%B0%AA%E0%B1%88%E0%B0%A5%E0%B0%BE%E0%B0%97%E0%B0%B0%E0%B0%B8%E0%B1%8D_%E0%B0%B8%E0%B0%BF%E0%B0%A6%E0%B1%8D%E0%B0%A7%E0%B0%BE%E0%B0%82%E0%B0%A4%E0%B0%82 "పైథాగరస్ సిద్ధాంతం – 텔루구어")
+- [ไทย](https://th.wikipedia.org/wiki/%E0%B8%97%E0%B8%A4%E0%B8%A9%E0%B8%8E%E0%B8%B5%E0%B8%9A%E0%B8%97%E0%B8%9E%E0%B8%B5%E0%B8%97%E0%B8%B2%E0%B9%82%E0%B8%81%E0%B8%A3%E0%B8%B1%E0%B8%AA "ทฤษฎีบทพีทาโกรัส – 태국어")
+- [Türkmençe](https://tk.wikipedia.org/wiki/Pifagory%C5%88_teoremasy "Pifagoryň teoremasy – 투르크멘어")
+- [Tagalog](https://tl.wikipedia.org/wiki/Teorema_ni_Pitagoras "Teorema ni Pitagoras – 타갈로그어")
+- [Toki pona](https://tok.wikipedia.org/wiki/sona_pali_pi_jan_Putakola "sona pali pi jan Putakola – 도기 보나")
+- [Türkçe](https://tr.wikipedia.org/wiki/Pisagor_teoremi "Pisagor teoremi – 튀르키예어")
+- [Татарча / tatarça](https://tt.wikipedia.org/wiki/Pifagor_teoremas%C4%B1 "Pifagor teoreması – 타타르어")
+- [Українська](https://uk.wikipedia.org/wiki/%D0%A2%D0%B5%D0%BE%D1%80%D0%B5%D0%BC%D0%B0_%D0%9F%D1%96%D1%84%D0%B0%D0%B3%D0%BE%D1%80%D0%B0 "Теорема Піфагора – 우크라이나어")
+- [اردو](https://ur.wikipedia.org/wiki/%D9%85%D8%B3%D8%A6%D9%84%DB%82_%D9%81%DB%8C%D8%AB%D8%A7_%D8%BA%D9%88%D8%B1%D8%AB "مسئلۂ فیثا غورث – 우르두어")
+- [Oʻzbekcha / ўзбекча](https://uz.wikipedia.org/wiki/Pifagor_teoremasi "Pifagor teoremasi – 우즈베크어")
+- [Vepsän kel’](https://vep.wikipedia.org/wiki/Pifagoran_teorem "Pifagoran teorem – 벱스어")
+- [Tiếng Việt](https://vi.wikipedia.org/wiki/%C4%90%E1%BB%8Bnh_l%C3%BD_Pythagoras "Định lý Pythagoras – 베트남어")
+- [Winaray](https://war.wikipedia.org/wiki/Pitagorasnon_nga_teyorema "Pitagorasnon nga teyorema – 와라이어")
+- [吴语](https://wuu.wikipedia.org/wiki/%E5%8B%BE%E8%82%A1%E5%AE%9A%E7%90%86 "勾股定理 – 우어")
+- [ייִדיש](https://yi.wikipedia.org/wiki/%D7%A4%D7%99%D7%98%D7%90%D7%92%D7%90%D7%A8%D7%90%D7%A1_%D7%A4%D7%A8%D7%99%D7%A0%D7%A6%D7%99%D7%A4 "פיטאגאראס פרינציפ – 이디시어")
+- [Yorùbá](https://yo.wikipedia.org/wiki/%C3%80gb%C3%A9r%C3%B2_Pythagoras "Àgbérò Pythagoras – 요루바어")
+- [文言](https://zh-classical.wikipedia.org/wiki/%E5%8B%BE%E8%82%A1%E5%AE%9A%E7%90%86 "勾股定理 – 문어 중국어")
+- [閩南語 / Bân-lâm-gí](https://zh-min-nan.wikipedia.org/wiki/Pythagoras_t%C4%93ng-l%C3%AD "Pythagoras tēng-lí – 민난어")
+- [粵語](https://zh-yue.wikipedia.org/wiki/%E7%95%A2%E6%B0%8F%E5%AE%9A%E7%90%86 "畢氏定理 – 광둥어")
+- [中文](https://zh.wikipedia.org/wiki/%E5%8B%BE%E8%82%A1%E5%AE%9A%E7%90%86 "勾股定理 – 중국어")
+
+[링크 편집](https://www.wikidata.org/wiki/Special:EntityPage/Q11518#sitelinks-wikipedia "언어 간 링크 편집")
+
+- [문서](/wiki/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC "본문 보기 \[c\]")
+- [토론](/wiki/%ED%86%A0%EB%A1%A0:%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC "문서의 내용에 대한 토론 문서 \[t\]")
+
+한국어
+
+- [읽기](/wiki/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC)
+- [편집](/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC\&action=edit\&oldid=41768717 "이 문서의 원본 코드를 편집 \[e\]")
+- [역사 보기](/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC\&action=history "이 문서의 과거 편집 내역입니다. \[h\]")
+- [저장](#피타고라스-정리 "이 문서를 저장된 항목에 추가")
+
+도구
+
+도구
+
+사이드바로 이동 숨기기
+
+작업
+
+- [읽기](/wiki/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC)
+- [편집](/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC\&action=edit\&oldid=41768717 "이 문서의 원본 코드를 편집 \[e\]")
+- [역사 보기](/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC\&action=history "이 문서의 과거 편집 내역입니다. \[h\]")
+- [저장](#피타고라스-정리 "이 문서를 저장된 항목에 추가")
+
+일반
+
+- [여기를 가리키는 문서](/wiki/%ED%8A%B9%EC%88%98:%EA%B0%80%EB%A6%AC%ED%82%A4%EB%8A%94%EB%AC%B8%EC%84%9C/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC "여기를 가리키는 모든 위키 문서의 목록 \[j\]")
+- [가리키는 글의 최근 바뀜](/wiki/%ED%8A%B9%EC%88%98:%EB%A7%81%ED%81%AC%EC%B5%9C%EA%B7%BC%EB%B0%94%EB%80%9C/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC "이 문서에서 링크한 문서의 최근 바뀜 \[k\]")
+- [파일 올리기](//ko.wikipedia.org/wiki/위키백과:파일_올리기 "파일 업로드 \[u\]")
+- [고유 링크](/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC\&oldid=41768717 "이 문서의 이 판에 대한 고유 링크")
+- [문서 정보](/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC\&action=info "이 문서에 대한 자세한 정보")
+- [이 문서 인용하기](/w/index.php?title=%ED%8A%B9%EC%88%98:%EC%9D%B4%EB%AC%B8%EC%84%9C%EC%9D%B8%EC%9A%A9\&page=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC\&id=41768717\&wpFormIdentifier=titleform "이 문서를 인용하는 방법에 대한 정보")
+- [축약된 URL 얻기](/w/index.php?title=%ED%8A%B9%EC%88%98:UrlShortener\&url=https%3A%2F%2Fko.wikipedia.org%2Fw%2Findex.php%3Ftitle%3D%25ED%2594%25BC%25ED%2583%2580%25EA%25B3%25A0%25EB%259D%25BC%25EC%258A%25A4_%25EC%25A0%2595%25EB%25A6%25AC%26oldid%3D41768717)
+- [기존 파서로 전환](/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC\&oldid=41768717\&useparsoid=0)
+
+인쇄/내보내기
+
+- [책 만들기](/w/index.php?title=%ED%8A%B9%EC%88%98:%EC%B1%85\&bookcmd=book_creator\&referer=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4+%EC%A0%95%EB%A6%AC)
+- 인쇄용 판
+
+다른 프로젝트
+
+- [추상 위키백과](https://abstract.wikipedia.org/wiki/Q11518)
+- [위키미디어 공용](https://commons.wikimedia.org/wiki/Category:Pythagorean_theorem)
+- [위키데이터 항목](https://www.wikidata.org/wiki/Special:EntityPage/Q11518 "데이터 저장소에 연결된 항목을 가리키는 링크 \[g\]")
+
+외관
+
+사이드바로 이동 숨기기
+
+위키백과, 우리 모두의 백과사전.
+
+[InternetArchiveBot](/wiki/%EC%82%AC%EC%9A%A9%EC%9E%90:InternetArchiveBot "사용자:InternetArchiveBot") ([토론](/wiki/%EC%82%AC%EC%9A%A9%EC%9E%90%ED%86%A0%EB%A1%A0:InternetArchiveBot "사용자토론:InternetArchiveBot") \| [기여](/wiki/%ED%8A%B9%EC%88%98:%EA%B8%B0%EC%97%AC/InternetArchiveBot "특수:기여/InternetArchiveBot"))님의 2026년 5월 11일 (월) 05:33 판 (1 개의 출처 구조, 0 개의 링크를 깨진 것으로 표시) #IABot (v2.0.9.5)
+
+([차이](/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC\&diff=prev\&oldid=41768717 "피타고라스 정리")) [← 이전 판](/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC\&direction=prev\&oldid=41768717 "피타고라스 정리") \| [최신판](/wiki/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC "피타고라스 정리") ([차이](/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC\&diff=cur\&oldid=41768717 "피타고라스 정리")) \| [다음 판 →](/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC\&direction=next\&oldid=41768717 "피타고라스 정리") ([차이](/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC\&diff=next\&oldid=41768717 "피타고라스 정리"))
+
+[![](//thumb.wikimedia.org/wikipedia/commons/thumb/d/d2/Pythagorean.svg/250px-Pythagorean.svg.png?utm_source=ko.wikipedia.org\&utm_campaign=parser\&utm_content=thumbnail)https://ko.wikipedia.org/wiki/파일:Pythagorean.svg](https://ko.wikipedia.org/wiki/파일:Pythagorean.svg)
+
+빗변을 변으로 하는 정사각형의 넓이는 나머지 두 변을 변으로 한 정사각형의 넓이의 합과 같다.
+
+[유클리드 기하학](https://ko.wikipedia.org/wiki/유클리드_기하학 "유클리드 기하학")에서, **피타고라스 정리**([문화어](https://ko.wikipedia.org/wiki/문화어 "문화어"): 세 평방의 정리, [영어](https://ko.wikipedia.org/wiki/영어 "영어"): Pythagorean theorem, Pythagoras' theorem)는 [직각 삼각형](https://ko.wikipedia.org/wiki/직각_삼각형 "직각 삼각형")의 [빗변](https://ko.wikipedia.org/wiki/빗변 "빗변")의 길이의 제곱이 나머지 두 [변](https://ko.wikipedia.org/wiki/모서리 "모서리")의 길이의 제곱의 합과 같다는 [정리](https://ko.wikipedia.org/wiki/정리 "정리")이다.
+
+빗변의 길이를 `c`, 나머지 두 변의 길이를 `a,b`라 하면 피타고라스 정리는 다음과 같은 [방정식](https://ko.wikipedia.org/wiki/방정식 "방정식")으로 쓸 수 있다.^([\[1\]](#각주))
+
+- `a2+b2=c2`
+
+위의 식을 만족시키는 세 양의 [정수](https://ko.wikipedia.org/wiki/정수 "정수")의 쌍을 **피타고라스 삼조**라고 한다. 피타고라스 정리는 고대부터 현대까지 다양한 방식으로 [증명](https://ko.wikipedia.org/wiki/증명_%28수학%29 "증명 (수학)")되었으며, [기하적](https://ko.wikipedia.org/wiki/기하학 "기하학")인 증명부터 [대수적](https://ko.wikipedia.org/wiki/대수학 "대수학")인 증명까지 다양한 분야를 망라한, 가장 많은 증명을 가진 정리 중 하나이다.
+
+피타고라스 정리는 [유클리드 공간](https://ko.wikipedia.org/wiki/유클리드_공간 "유클리드 공간")이나 [유클리드 공간이 아닌 공간](https://ko.wikipedia.org/wiki/비유클리드_기하학 "비유클리드 기하학")으로 [일반화](https://ko.wikipedia.org/wiki/일반화 "일반화")할 수 있다. 이때 대상은 직각 삼각형 외에 [n차원](https://ko.wikipedia.org/wiki/차원 "차원") 도형으로 일반화된다. 예를 들어 유클리드 공간에서 [직교 좌표계](https://ko.wikipedia.org/wiki/직교_좌표계 "직교 좌표계")가 주어지면, 서로 떨어져 있는 두 점 사이의 [거리](https://ko.wikipedia.org/wiki/거리 "거리")는 피타고라스 정리처럼 표현된다.
+
+### 정리
+
+[직각 삼각형](https://ko.wikipedia.org/wiki/직각_삼각형 "직각 삼각형")의 두 [직각변](https://ko.wikipedia.org/wiki/직각변 "직각변")(밑변과 높이)의 [길이](https://ko.wikipedia.org/wiki/길이 "길이")를 각각 `a,b`, 빗변의 길이를 `c`라 하면 다음과 같은 관계가 성립한다.
+
+- `a2+b2=c2`
+
+즉, `c`의 [제곱](https://ko.wikipedia.org/wiki/제곱 "제곱")은 `a`와 `b`의 제곱의 합이다. 이는 `c`를 변으로 하는 [정사각형](https://ko.wikipedia.org/wiki/정사각형 "정사각형")의 [넓이](https://ko.wikipedia.org/wiki/넓이 "넓이")가 `a`를 변으로 하는 정사각형의 넓이와 `b`를 변으로 하는 정사각형의 넓이의 합과 같음을 의미한다.
+
+#### 변의 길이 계산과 끼인각의 판별
+
+직각 삼각형에서 직각변의 길이를 알고 있다면 빗변의 길이는 피타고라스 정리에 [제곱근](https://ko.wikipedia.org/wiki/제곱근 "제곱근")을 취해 다음과 같이 계산할 수 있다.
+
+- `c=a2+b2`
+
+비슷하게, 빗변과 한쪽 직각변의 길이가 알려진 경우 다른 쪽 변의 길이는 다음과 같이 계산할 수 있다.
+
+- `a=c2−b2`
+
+또는
+
+- `b=c2−a2`
+
+피타고라스 정리는 삼각형이 직각 삼각형인 경우에 대한 정리이므로, 직각 삼각형이 아닌 경우에는 이를 일반화한 [코사인 법칙](https://ko.wikipedia.org/wiki/코사인_법칙 "코사인 법칙")을 이용하여 변의 길이를 계산할 수 있다.
+
+또한 빗변의 맞은편 각 `∠C`에 대해, 다음이 성립한다.
+
+- `a2+b2=c2`이면, `∠C`는 [직각](https://ko.wikipedia.org/wiki/직각 "직각")이다.
+
+  `a2+b2<c2`이면, `∠C`는 [둔각](https://ko.wikipedia.org/wiki/둔각 "둔각")이다.
+
+  `a2+b2>c2`이면, `∠C`는 [예각](https://ko.wikipedia.org/wiki/예각 "예각")이다.
+
+#### 피타고라스 삼조
+
+![](//thumb.wikimedia.org/wikipedia/commons/thumb/5/52/Icons8_flat_search.svg/20px-Icons8_flat_search.svg.png?utm_source=ko.wikipedia.org\&utm_campaign=parser\&utm_content=thumbnail) 이 부분의 본문은 [피타고라스 삼조](https://ko.wikipedia.org/wiki/피타고라스_삼조 "피타고라스 삼조")입니다.
+
+피타고라스 정리의 방정식을 만족시키는 세 양의 정수의 쌍을 [**피타고라스 삼조**](https://ko.wikipedia.org/wiki/피타고라스_삼조 "피타고라스 삼조")라고 한다. 예를 들어, `(3,4,5)`는 피타고라스 수이다.
+
+### 증명
+
+피타고라스 정리를 증명하는 방법은 여러 가지가 있다.
+
+#### 대수적 증명
+
+[![](//thumb.wikimedia.org/wikipedia/commons/thumb/8/84/Pythagoras_proof.svg/250px-Pythagoras_proof.svg.png?utm_source=ko.wikipedia.org\&utm_campaign=parser\&utm_content=thumbnail)https://ko.wikipedia.org/wiki/파일:Pythagoras_proof.svg](https://ko.wikipedia.org/wiki/파일:Pythagoras_proof.svg)
+
+대수적 증명
+
+피타고라스 정리는 다음과 같이 [대수적](https://ko.wikipedia.org/wiki/대수학 "대수학")으로 증명할 수 있다. 먼저 위의 그림과 같이 직각변이 `a,b`, 빗변이 `c`인 4개의 직각 삼각형을 적절히 배열하여 큰 정사각형을 만들 수 있다. 이 큰 정사각형은 `(a+b)`를 변으로 하므로 그 넓이는 `(a+b)2`이다. 또한, 이는 `c`를 변으로 하는 작은 정사각형의 넓이 `c2`와 직각 삼각형의 넓이 `12ab`의 4배의 합과 같다.
+
+- `(a+b)2=c2+4⋅12ab=c2+2ab`
+
+이를 정리하면 피타고라스 정리를 얻는다.
+
+- `c2=(a+b)2−2ab=a2+2ab+b2−2ab=a2+b2`
+
+#### 삼각형의 닮음을 통한 증명
+
+[![](//thumb.wikimedia.org/wikipedia/commons/thumb/f/fb/Pythagoras_similar_triangles_simplified.svg/250px-Pythagoras_similar_triangles_simplified.svg.png?utm_source=ko.wikipedia.org\&utm_campaign=parser\&utm_content=thumbnail)https://ko.wikipedia.org/wiki/파일:Pythagoras_similar_triangles_simplified.svg](https://ko.wikipedia.org/wiki/파일:Pythagoras_similar_triangles_simplified.svg)
+
+[삼각형의 닮음](https://ko.wikipedia.org/wiki/삼각형의_닮음 "삼각형의 닮음")을 사용한 증명
+
+피타고라스 정리는 [삼각형의 닮음](https://ko.wikipedia.org/wiki/삼각형의_닮음 "삼각형의 닮음")을 사용하여 다음과 같이 증명할 수 있다.
+
+그림에서, `CH`는 `C`를 지나는 빗변 `AB`의 수선이다.
+
+삼각형 `ACH`와 `ABC`는 각 `A`를 공유하는 직각 삼각형이므로, [AA](https://ko.wikipedia.org/wiki/삼각형의_닮음 "삼각형의 닮음")에 따라 서로 [닮음](https://ko.wikipedia.org/wiki/삼각형의_닮음 "삼각형의 닮음")이다. 마찬가지로, 삼각형 `CBH`와 `ABC`는 서로 닮음이다. 따라서, 대응변에 대한 비례식이 다음과 같이 성립한다.
+
+- `ACAH=ABAC`
+
+  `BCBH=ABBC`
+
+즉, 다음이 성립한다.
+
+- `AC2=AB⋅AH`
+
+  `BC2=AB⋅BH`
+
+이 두 식을 합하면 피타고라스 정리를 얻는다.
+
+- `AC2+BC2=AB⋅AH+AB⋅BH=AB⋅(AH+BH)=AB2`
+
+#### 유클리드의 증명
+
+[![](//thumb.wikimedia.org/wikipedia/commons/thumb/4/41/Pythagoras_Euclid.svg/250px-Pythagoras_Euclid.svg.png?utm_source=ko.wikipedia.org\&utm_campaign=parser\&utm_content=thumbnail)https://ko.wikipedia.org/wiki/파일:Pythagoras_Euclid.svg](https://ko.wikipedia.org/wiki/파일:Pythagoras_Euclid.svg)
+
+[유클리드의 원론](https://ko.wikipedia.org/wiki/유클리드의_원론 "유클리드의 원론")에 실린 증명
+
+[유클리드](https://ko.wikipedia.org/wiki/유클리드 "유클리드")는 [원론](https://ko.wikipedia.org/wiki/유클리드의_원론 "유클리드의 원론")에서 피타고라스 정리를 다음과 같이 증명하였다.
+
+그림에서, `ABDE`와 `ACFG`, `BCHJ`는 모두 [정사각형](https://ko.wikipedia.org/wiki/정사각형 "정사각형")이다. `C`를 지나는 `AB`의 [수선](https://ko.wikipedia.org/wiki/수선 "수선")은 정사각형 `ABDE`를 직사각형 `AELM`과 `BDLM`으로 나눈다.
+
+삼각형의 넓이는 '1/2 × 밑변 × 높이'이므로, 삼각형 `ABG`의 넓이는 정사각형 `ACFG`의 넓이의 절반이다. 마찬가지로, 삼각형 `AEC`의 넓이는 직사각형 `AELM`의 빨간색 부분의 넓이의 절반이다.
+
+삼각형 `ABG`를 `A`를 중심으로 시계 방향으로 90도 회전하면 삼각형 `AEC`를 얻으므로, [SAS](https://ko.wikipedia.org/wiki/삼각형의_합동 "삼각형의 합동")에 따라 삼각형 `ABG`와 `AEC`는 [합동](https://ko.wikipedia.org/wiki/삼각형의_합동 "삼각형의 합동")이다. 서로 합동인 삼각형의 넓이는 같으므로, 삼각형 `ABG`와 `AEC`의 넓이는 같다.
+
+따라서, 정사각형 `ACFG`의 넓이는 직사각형 `AELM`의 넓이와 같다. 마찬가지로, 정사각형 `BCHJ`의 넓이는 직사각형 `BDLM`의 넓이와 같다. 따라서, 정사각형 `ACFG`와 `BCHJ`의 넓이의 합은 정사각형 `ABDE`의 넓이와 같다.
+
+#### 가필드의 증명
+
+미국의 20대 대통령 [제임스 가필드](https://ko.wikipedia.org/wiki/제임스_A._가필드 "제임스 A. 가필드")는 다음과 같은 방법으로 피타고라스 정리를 증명했다.^([\[2\]](#각주))
+
+두 평행한 변의 길이가 각각 `a,b`이고 이 두 변과 수직인 변의 길이가 `a+b`인 사다리꼴의 넓이는 다음 공식을 따른다.
+
+[![](//thumb.wikimedia.org/wikipedia/commons/thumb/e/e2/Garfield_Pythagoras.svg/250px-Garfield_Pythagoras.svg.png?utm_source=ko.wikipedia.org\&utm_campaign=parser\&utm_content=thumbnail)https://ko.wikipedia.org/wiki/파일:Garfield_Pythagoras.svg](https://ko.wikipedia.org/wiki/파일:Garfield_Pythagoras.svg)
+
+[제임스 가필드](https://ko.wikipedia.org/wiki/제임스_가필드 "제임스 가필드")의 증명
+
+`A=12(a+b)2=12(a2+2ab+b2)`
+
+그림에서 삼각형 1, 2의 면적은 각각 `12ab`이고, 두 삼각형의 면적의 합은 `ab`이다.
+
+삼각형 3의 면적은 `A−ab=12(a2+b2)=12c2`이므로
+
+이를 정리하면 피타고라스 정리를 얻는다.
+
+`a2+b2=c2`
+
+### 역
+
+피타고라스 정리의 [역](https://ko.wikipedia.org/wiki/역_%28논리학%29 "역 (논리학)") 또한 성립한다. 즉, 만약 삼각형의 세 변 `a,b,c`가 `a2+b2=c2`를 만족시킨다면, 이 삼각형은 반드시 `c`를 빗변으로 하는 직각 삼각형이다.
+
+#### 역의 증명
+
+피타고라스 정리의 [역](https://ko.wikipedia.org/wiki/역_%28논리학%29 "역 (논리학)")은 다음과 같이 증명할 수 있다.
+
+삼각형 `ABC`에서, `A,B,C`의 대변 `a,b,c`가 `a2+b2=c2`를 만족시킨다고 하자.
+
+임의의 점 `C′`을 취하자. `C′`를 꼭짓점으로 하는 직각을 그리자. 직각의 두 변에서 각각 적절한 `A′,B′`를 취하여, `A′C′=AC=b`이며, `B′C′=BC=a`이도록 만들자.
+
+그렇다면, `A′B′C′`는 `a,b`를 직각변으로 하는 직각 삼각형이다. 피타고라스 정리에 따라 그 빗변은 `c`이다. [SSS](https://ko.wikipedia.org/wiki/삼각형의_합동 "삼각형의 합동")에 따라 삼각형 `ABC`와 `A′B′C′`는 서로 [합동](https://ko.wikipedia.org/wiki/삼각형의_합동 "삼각형의 합동")이다. 따라서 각 `C`는 각 `C′`와 같이 직각이다. 즉, `ABC`는 `c`를 빗변으로 하는 직각 삼각형이다.
+
+### 일반화
+
+#### 코사인 법칙
+
+![](//thumb.wikimedia.org/wikipedia/commons/thumb/5/52/Icons8_flat_search.svg/20px-Icons8_flat_search.svg.png?utm_source=ko.wikipedia.org\&utm_campaign=parser\&utm_content=thumbnail) 이 부분의 본문은 [코사인 법칙](https://ko.wikipedia.org/wiki/코사인_법칙 "코사인 법칙")입니다.
+
+임의의 삼각형의 세 변 `a,b,c` 사이에 다음과 같은 관계가 성립하며, 이를 [코사인 법칙](https://ko.wikipedia.org/wiki/코사인_법칙 "코사인 법칙")이라고 한다.
+
+- `c2=a2+b2−2abcos⁡C`
+
+여기서
+
+- `C`는 `c`의 대각이다.
+- `cos`는 [코사인](https://ko.wikipedia.org/wiki/코사인 "코사인")이다.
+
+코사인 법칙에 `C=π2=90∘`를 취하면 피타고라스 정리를 얻는다.
+
+#### 유클리드 거리
+
+직교 좌표계의 두 점 `(x1,y1),(x2,y2)∈ℝ2` 사이의 거리는 다음과 같다.
+
+- `(x1−x2)2+(y1−y2)2`
+
+보다 일반적으로, `n`차원 [유클리드 공간](https://ko.wikipedia.org/wiki/유클리드_공간 "유클리드 공간") `ℝn`의 두 점 `(a1,…,an),(b1,…,bn)∈ℝn` 사이의 거리는 다음과 같다.
+
+- `(a1−b1)2+⋯+(an−bn)2`
+
+#### 노름 공간
+
+[내적 공간](https://ko.wikipedia.org/wiki/내적_공간 "내적 공간") `(V,⟨⋅,⋅⟩)`의 두 벡터 `v,w∈V`가 직교한다고 하자. (즉, `⟨v,w⟩=0`이라고 하자.) 그렇다면, 이 두 원소의 노름과 둘의 합의 노름 사이에 다음과 같은 관계가 성립하며, 이를 노름 공간 위의 피타고라스 정리라고 한다.
+
+- `‖v+w‖2=‖v‖2+‖w‖2`
+
+보다 일반적으로, `n`개의 벡터 `v1,…,vn∈V`가 쌍마다 직교한다고 하자. (즉, `⟨vi,vj⟩`가 [대각 행렬](https://ko.wikipedia.org/wiki/대각_행렬 "대각 행렬")을 이룬다고 하자.) 그렇다면, 이들의 노름과 합의 노름 사이에 다음과 같은 관계가 성립한다.
+
+- `‖v1+⋯+vn‖2=‖v1‖2+⋯+‖vn‖2`
+
+### 역사
+
+정리에 이름이 붙은 [피타고라스](https://ko.wikipedia.org/wiki/피타고라스 "피타고라스")는 기원전 570년경에 태어난 [그리스](https://ko.wikipedia.org/wiki/고대_그리스 "고대 그리스") 철학자이다. 그러나 정리는 피타고라스가 태어나기 훨씬 전부터 여러 문명에서 독립적으로 발견되고 사용되었다.
+
+피타고라스 정리가 한 번 발견되었는지, 아니면 여러 장소에서 여러 번 발견되었는지에 대해서는 논쟁이 있으며, 최초의 발견 시기와 첫 증명 시기 또한 불확실하다. 이 정리의 역사는 [피타고라스 삼조](https://ko.wikipedia.org/wiki/피타고라스_삼조 "피타고라스 삼조")에 대한 지식, 직각삼각형의 변 사이의 관계에 대한 지식, 인접한 각 사이의 관계에 대한 지식, 그리고 어떤 연역 체계 내에서의 정리에 대한 증명 등 네 부분으로 나눌 수 있다.
+
+기원전 1800년경에 작성된 [이집트](https://ko.wikipedia.org/wiki/이집트 "이집트") [중왕국](https://ko.wikipedia.org/wiki/이집트_중왕국 "이집트 중왕국") 시대의 *베를린 파피루스 6619*에는 두 정사각형의 넓이의 합이 세 번째 정사각형의 넓이가 되는 문제와 그 해인 피타고라스 세 쌍인 6:8:10가 써있다. 다만 문제에서 삼각형을 언급하지는 않는다.^([\[3\]](#각주)) [플루타르코스](https://ko.wikipedia.org/wiki/플루타르코스 "플루타르코스")에 따르면, 고대 이집트인들은 3:4:5 직각삼각형을 알고 있었으며, 세 변을 각각 [오시리스](https://ko.wikipedia.org/wiki/오시리스 "오시리스"), [이시스](https://ko.wikipedia.org/wiki/이시스 "이시스"), [호루스](https://ko.wikipedia.org/wiki/호루스 "호루스")와 동일시했다.^([\[4\]](#각주))
+
+[![](//thumb.wikimedia.org/wikipedia/commons/thumb/c/c2/Plimpton_322.jpg/250px-Plimpton_322.jpg?utm_source=ko.wikipedia.org\&utm_campaign=parser\&utm_content=thumbnail)https://ko.wikipedia.org/wiki/파일:Plimpton_322.jpg](https://ko.wikipedia.org/wiki/파일:Plimpton_322.jpg)
+
+[피타고라스 삼조](https://ko.wikipedia.org/wiki/피타고라스_삼조 "피타고라스 삼조")가 기록된 [바빌로니아](https://ko.wikipedia.org/wiki/바빌로니아 "바빌로니아") 시대의 [플림톤 322](https://ko.wikipedia.org/wiki/플림톤_322 "플림톤 322") 점토판.^([\[5\]](#각주))
+
+[메소포타미아](https://ko.wikipedia.org/wiki/메소포타미아 "메소포타미아") 수학 역사학자들은 피타고라스의 규칙이 [피타고라스](https://ko.wikipedia.org/wiki/피타고라스 "피타고라스")가 태어나기 천 년 전인 [구바빌로니아 시대](https://ko.wikipedia.org/wiki/구바빌로니아_제국 "구바빌로니아 제국")(기원전 20세기\~16세기)에 이미 널리 사용되었다고 결론지었다.^([\[6\]](#각주))^([\[7\]](#각주))^([\[8\]](#각주))^([\[9\]](#각주))
+
+기원전 1800년경 [라르사](https://ko.wikipedia.org/wiki/라르사 "라르사") 근처에서 작성된 메소포타미아 점토판 [*플림톤 322*](https://ko.wikipedia.org/wiki/플림톤_322 "플림톤 322")에는 15개의 서로 다른 피타고라스 삼조가 적혀있다.^([\[10\]](#각주)) 비슷한 시기의 또 다른 점토판인 [*YBC 7289*](https://ko.wikipedia.org/wiki/YBC_7289 "YBC 7289")에는 정사각형의 대각선, 즉 [직각이등변삼각형](https://ko.wikipedia.org/wiki/직각이등변삼각형 "직각이등변삼각형")의 빗변의 계산이 적혀있다.^([\[11\]](#각주))
+
+[인도](https://ko.wikipedia.org/wiki/인도 "인도")에서는 기원전 8세기에서 5세기 사이로 추정되는^([\[12\]](#각주)) *Baudhayana Shulba Sutra*에는 피타고라스 삼조의 목록과 피타고라스 정리에 대한 서술이 있다. 이는 [직각이등변삼각형](https://ko.wikipedia.org/wiki/직각이등변삼각형 "직각이등변삼각형")의 특수한 경우와 일반적인 경우 모두를 다루며, *Apastamba Shulba Sutra*(기원전 600년경)에서도 마찬가지로 나타난다.^([\[13\]](#각주))
+
+[피타고라스 학파](https://ko.wikipedia.org/wiki/피타고라스_학파 "피타고라스 학파")는 피타고라스 삼조를 구하는 방법을 고안하였다. 즉, 홀수 `m`에 대하여, `(m,m2−12,m2+12)`는 피타고라스 삼조이다. 또한, 피타고라스 학파의 [히파소스](https://ko.wikipedia.org/wiki/히파소스 "히파소스")는 이 과정에서 통약 불가능 비율을 발견하였다고 여겨진다.
+
+[에우클레이데스](https://ko.wikipedia.org/wiki/에우클레이데스 "에우클레이데스")는 [원론](https://ko.wikipedia.org/wiki/원론 "원론")에서 피타고라스 정리를 서술 및 증명하였으며, 이는 발견된 최초의 증명이다.
+
+인도인 역시 피타고라스 정리를 "직사각형의 대각선의 제곱은 두 이웃변의 제곱합과 같다"는 내용으로서 알고 있었다.^([\[14\]](#각주)) 이는 적절한 모양의 제단을 만드는 데 응용되었다.^([\[15\]](#각주))
+
+[유휘](https://ko.wikipedia.org/wiki/유휘 "유휘")는 《[구장산술주](https://ko.wikipedia.org/wiki/구장산술 "구장산술")》에서 [원주율](https://ko.wikipedia.org/wiki/원주율 "원주율")을 계산하는 데 피타고라스 정리를 사용하였다.
+
+피타고라스 학파가 피타고라스 정리를 발견 및 증명하였는지는 확실하지 않다. 프로클로는 [원론](https://ko.wikipedia.org/wiki/원론 "원론")의 주해를 쓸 때, 정리의 발견과 최초 증명에 대한 공로를 피타고라스에게 돌렸다. 이에 대하여, 모리스 클라인은 다음과 같이 적었다.
+
+|  |  |  |
+| --- | --- | --- |
+| “ | \[...\] 그들\[피타고라스 학파\]이 피타고라스 정리를 증명하였었는지에 대해서는 널리 탐구되어 왔으며, 그에 대한 답은 그렇지 않을 수도 있다는 것이다. 닮음 삼각형을 사용한 증명은 상대적으로 쉬운 방법이나, 피타고라스 학파는 닮음 도형에 대한 완전한 이론을 갖지 못했다. 유클리드의 원론 제1권 명제 47에서의 증명은 닮음 [도형](https://ko.wikipedia.org/wiki/도형 "도형") 이론을 사용하지 않으므로, 어려운 증명이다. 또한, 프로클로는 이 증명의 공로를 유클리드에게 돌렸다.<br>\[...\] The question of whether they \[the Pythagoreans\] proved the Pythagorean theorem has been extensively pursued, and the answer is that they probably did not. It is relatively easy to prove it by using facts about similar triangles, but the Pythagoreans did not have a complete theory of similar figures. The proof given in Proposition 47 of Book I of Euclid's Elements (Chap. 4, sec. 4) is a difficult one because it does not use the theory of similar figures, and this proof was credited by Proclus to Euclid himself. | ” |
+|  | *—* *^(*[*\[14\]*](#각주)*)^(: 34, §3.5 )* |  |
+
+### 같이 보기
+
+![](//thumb.wikimedia.org/wikipedia/commons/thumb/4/4a/Commons-logo.svg/40px-Commons-logo.svg.png?utm_source=ko.wikipedia.org\&utm_campaign=parser\&utm_content=thumbnail)
+
+[위키미디어 공용](https://ko.wikipedia.org/wiki/위키미디어_공용 "위키미디어 공용")에 [피타고라스 정리](https://commons.wikimedia.org/wiki/Category:Pythagorean_theorem?uselang=ko) 주제와 관련된 미디어 분류가 있습니다.
+
+- [페르마의 마지막 정리](https://ko.wikipedia.org/wiki/페르마의_마지막_정리 "페르마의 마지막 정리")
+- [피타고라스](https://ko.wikipedia.org/wiki/피타고라스 "피타고라스")
+- [법칙](https://ko.wikipedia.org/wiki/법칙 "법칙")
+- [수학](https://ko.wikipedia.org/wiki/수학 "수학")
+- [도형](https://ko.wikipedia.org/wiki/도형 "도형")
+
+### 각주
+
+1. [↑](#피타고라스-정리) *Judith D. Sally (2007).* [*〈Chapter 3: Pythagorean triples〉*](https://books.google.com/books?id=nHxBw-WlECUC\&pg=PA63)*. 《Roots to research: a vertical development of mathematical problems》. American Mathematical Society Bookstore. 63쪽.* [*ISBN*](https://ko.wikipedia.org/wiki/국제_표준_도서_번호 "국제 표준 도서 번호") [*978-0-8218-4403-8*](https://ko.wikipedia.org/wiki/특수:책찾기/978-0-8218-4403-8 "특수:책찾기/978-0-8218-4403-8")*.*
+2. [↑](#가필드의-증명)[ *“Pythagorean Theorem and its many proofs”*](https://web.archive.org/web/20141113081012/http://www.faculty.umb.edu/gary_zabel/Courses/Phil%20281b/Philosophy%20of%20Magic/Arcana/Neoplatonism/Pythagoras/index.shtml.html)*. 2014년 11월 13일에* [*원본 문서*](http://www.faculty.umb.edu/gary_zabel/Courses/Phil%20281b/Philosophy%20of%20Magic/Arcana/Neoplatonism/Pythagoras/index.shtml.html)*에서 보존된 문서. 2019년 1월 30일에 확인함.*
+3. [↑](#역사) *Gillings, Richard J. (1982). 《Mathematics in the Time of the Pharaohs》. New York: Dover. 161쪽.*
+4. [↑](#역사) [*Plutarch*](https://ko.wikipedia.org/wiki/Plutarch "Plutarch") *(1936).* [*《Moralia V: Isis and Osiris》*](https://archive.org/details/plutarch-isis-osiris-loeb/page/135)*. 번역 Babbitt, Frank Cole. Loeb Classical Library* ***306****. Harvard University Press. 135쪽.*
+5. [↑](#역사) Neugebauer 1969, 36쪽.
+6. [↑](#역사) Neugebauer 1969: p. 36 "In other words it was known during the whole duration of Babylonian mathematics that the sum of the squares on the lengths of the sides of a right triangle equals the square of the length of the hypotenuse."
+7. [↑](#역사) *Friberg, Jöran (1981).* [*“Methods and traditions of Babylonian mathematics: Plimpton 322, Pythagorean triples, and the Babylonian triangle parameter equations”*](https://www.researchgate.net/publication/222892801)*. 《Historia Mathematica》* ***8****: 277–318.* [*doi*](https://ko.wikipedia.org/wiki/디지털_객체_식별자 "디지털 객체 식별자")*:*[*10.1016/0315-0860(81)90069-0*](https://dx.doi.org/10.1016%2F0315-0860%2881%2990069-0)*.*: p. 306 "Although Plimpton 322 is a unique text of its kind, there are several other known texts testifying that the Pythagorean theorem was well known to the mathematicians of the Old Babylonian period."
+8. [↑](#역사) *Høyrup, Jens (1999). 〈Pythagorean 'Rule' and 'Theorem' – Mirror of the Relation Between Babylonian and Greek Mathematics〉. Renger, Johannes (편집).* [*《Babylon: Focus mesopotamischer Geschichte, Wiege früher Gelehrsamkeit, Mythos in der Moderne. 2. Internationales Colloquium der Deutschen Orient-Gesellschaft 24.–26. März 1998 in Berlin》*](http://akira.ruc.dk/~jensh/Publications/Pythrule.pdf) *(PDF). Berlin: Deutsche Orient-Gesellschaft / Saarbrücken: SDV Saarbrücker Druckerei und Verlag. 393–407쪽.*, p. 406, "*To judge from this evidence alone* it is therefore likely that the Pythagorean rule was discovered within the lay surveyors' environment, possibly as a spin-off from the problem treated in Db₂-146, somewhere between 2300 and 1825 BC." (Db₂-146 is an Old Babylonian clay tablet from Eshnunna concerning the computation of the sides of a rectangle given its area and diagonal.)
+9. [↑](#역사) Robson 2008, 109쪽: "Many Old Babylonian mathematical practitioners ... knew that the square on the diagonal of a right triangle had the same area as the sum of the squares on the length and width: that relationship is used in the worked solutions to word problems on cut-and-paste 'algebra' on seven different tablets, from Ešnuna, Sippar, Susa, and an unknown location in southern Babylonia."
+10. [↑](#역사) Robson 2001.
+11. [↑](#역사) *Mackinnon, Nick (March 1992).* [*“Homage to Babylonia”*](https://archive.org/details/sim_mathematical-gazette_1992-03_76_475/page/158)*. 《The Mathematical Gazette》* ***76*** *(475): 158–178.* [*doi*](https://ko.wikipedia.org/wiki/디지털_객체_식별자 "디지털 객체 식별자")*:*[*10.2307/3620389*](https://dx.doi.org/10.2307%2F3620389)*.* [*JSTOR*](https://ko.wikipedia.org/wiki/JSTOR "JSTOR") [*3620389*](//www.jstor.org/stable/3620389)*.*
+12. [↑](#역사) *Kim Plofker (2009). 《Mathematics in India》. Princeton University Press.* [*17–18*](https://books.google.com/books?id=DHvThPNp9yMC\&pg=PA17)*쪽.* [*ISBN*](https://ko.wikipedia.org/wiki/국제_표준_도서_번호 "국제 표준 도서 번호") [*978-0-691-12067-6*](https://ko.wikipedia.org/wiki/특수:책찾기/978-0-691-12067-6 "특수:책찾기/978-0-691-12067-6")*.*
+13. [↑](#역사) Boyer \& Merzbach (2011), 187쪽: "\[In Sulba-sutras,\] we find rules for the construction of right angles by means of triples of cords the lengths of which form Pythagorean triages, such as 3, 4, and 5, or 5, 12, and 13, or 8, 15, and 17, or 12, 35, and 37. Although Mesopotamian influence in the *Sulvasũtras* is not unlikely, we know of no conclusive evidence for or against this. Aspastamba knew that the square on the diagonal of a rectangle is equal to the sum of the squares on the two adjacent sides. Less easily explained is another rule given by Apastamba – one that strongly resembles some of the geometric algebra in Book II of Euclid's *Elements*. (...)"
+14. [1](#역사)[ 2](#역사) *Kline, Morris (1972). 《Mathematical Thoughts from Ancient to Modern Times. Volume 1》 (영어). New York, New York: Oxford University Press.* [*ISBN*](https://ko.wikipedia.org/wiki/국제_표준_도서_번호 "국제 표준 도서 번호") [*0-19-506135-7*](https://ko.wikipedia.org/wiki/특수:책찾기/0-19-506135-7 "특수:책찾기/0-19-506135-7")*.*
+15. [↑](#역사) Carl Benjamin Boyer; Uta C. Merzbach (2011). "China and India". A history of mathematics, 3rd Edition. Wiley. p. 229. [ISBN](https://ko.wikipedia.org/wiki/ISBN_%28식별자%29 "ISBN (식별자)") [978-0470525487](https://ko.wikipedia.org/wiki/특수:책찾기/978-0470525487 "특수:책찾기/978-0470525487"). Quote: \[In Sulba-sutras,\] we find rules for the construction of right angles by means of triples of cords the lengths of which form Pythagorean triages, such as 3, 4, and 5, or 5, 12, and 13, or 8, 15, and 17, or 12, 35, and 37. Although Mesopotamian influence in the Sulvasũtras is not unlikely, we know of no conclusive evidence for or against this. Aspastamba knew that the square on the diagonal of a rectangle is equal to the sum of the squares on the two adjacent sides. Less easily explained is another rule given by Apastamba – one that strongly resembles some of the geometric algebra in Book II of Euclid's Elements. (...)
+
+### 외부 링크
+
+- *Bogomolny, Alexander.* [*“Pythagorean Theorem”*](http://www.cut-the-knot.org/pythagoras/index.shtml) *(영어). 《Interactive Mathematics Miscellany and Puzzles》. 2018년 11월 10일에 확인함.* (피타고라스 정리의 118여가지 증명법)
+- *이철희.* [*“피타고라스 정리”*](http://wiki.mathnt.net/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC)*. 《수학노트》.*
+- [*“Pythagorean theorem”*](https://encyclopediaofmath.org/wiki/Pythagorean_theorem) *(영어). 《Encyclopedia of Mathematics》. Springer-Verlag. 2001.* [*ISBN*](https://ko.wikipedia.org/wiki/국제_표준_도서_번호 "국제 표준 도서 번호") [*978-1-55608-010-4*](https://ko.wikipedia.org/wiki/특수:책찾기/978-1-55608-010-4 "특수:책찾기/978-1-55608-010-4")*.*
+- *Weisstein, Eric Wolfgang.* [*“Pythagorean theorem”*](https://mathworld.wolfram.com/PythagoreanTheorem.html) *(영어). 《*[*Wolfram MathWorld*](https://ko.wikipedia.org/wiki/매스월드 "매스월드")*》. Wolfram Research.*
+- [*“Pythagorean theorem”*](https://ncatlab.org/nlab/show/Pythagorean+theorem) *(영어). 《nLab》.*
+- [*“Pythagorean theorem”*](https://planetmath.org/PythagoreanTheorem) *(영어). 《PlanetMath》.*
+- [*“Proof of Pythagorean theorem”*](https://planetmath.org/ProofOfPythagoreanTheorem) *(영어). 《PlanetMath》.*
+- [*“Pythagoras's theorem”*](https://proofwiki.org/wiki/Pythagoras%27s_Theorem) *(영어). 《ProofWiki》.*
+- [*“Pythagorean theorem (Hilbert space)”*](https://proofwiki.org/wiki/Pythagorean_Theorem_%28Hilbert_Space%29) *(영어). 《ProofWiki》.*
+
+| [전거 통제](https://ko.wikipedia.org/wiki/위키백과:전거_통제 "위키백과:전거 통제") [![위키데이터에서 편집하기](//thumb.wikimedia.org/wikipedia/commons/thumb/8/8a/OOjs_UI_icon_edit-ltr-progressive.svg/20px-OOjs_UI_icon_edit-ltr-progressive.svg.png?utm_source=ko.wikipedia.org\&utm_campaign=parser\&utm_content=thumbnail)](https://www.wikidata.org/wiki/Q11518#identifiers "위키데이터에서 편집하기") |  |
+| --- | --- |
+| 국제 | [GND](https://d-nb.info/gnd/4176546-1) |
+| 국가 | [미국](https://id.loc.gov/authorities/sh85109374)<br>[프랑스](https://catalogue.bnf.fr/ark:/12148/cb11946942j)<br>[BnF 데이터](https://data.bnf.fr/ark:/12148/cb11946942j)<br>[일본](https://id.ndl.go.jp/auth/ndlna/00934581)<br>[스페인](http://catalogo.bne.es/uhtbin/authoritybrowse.cgi?action=display\&authority_id=XX4809534)<br>[이스라엘](https://www.nli.org.il/en/authorities/987007551078005171) |
+| 기타 | [예일 LUX](https://lux.collections.yale.edu/view/concept/0c3ceba3-110e-49a7-a9f4-689a5938fa6c) |
+
+Merged cells: `전거 통제 위키데이터에서 편집하기` (row 1 column 1) over 2 columns. Each has its text in its first cell, the cells it covers are empty.
+
+원본 주소 "[https://ko.wikipedia.org/w/index.php?title=피타고라스_정리\&oldid=41768717](https://ko.wikipedia.org/w/index.php?title=피타고라스_정리\&oldid=41768717)"
+
+[분류](/wiki/%ED%8A%B9%EC%88%98:%EB%B6%84%EB%A5%98 "특수:분류"):
+
+- [피타고라스 정리](/wiki/%EB%B6%84%EB%A5%98:%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC "분류:피타고라스 정리")
+- [직각삼각형에 대한 정리](/wiki/%EB%B6%84%EB%A5%98:%EC%A7%81%EA%B0%81%EC%82%BC%EA%B0%81%ED%98%95%EC%97%90_%EB%8C%80%ED%95%9C_%EC%A0%95%EB%A6%AC "분류:직각삼각형에 대한 정리")
+- [넓이](/wiki/%EB%B6%84%EB%A5%98:%EB%84%93%EC%9D%B4 "분류:넓이")
+- [각](/wiki/%EB%B6%84%EB%A5%98:%EA%B0%81 "분류:각")
+- [방정식](/wiki/%EB%B6%84%EB%A5%98:%EB%B0%A9%EC%A0%95%EC%8B%9D "분류:방정식")
+- [피타고라스](/wiki/%EB%B6%84%EB%A5%98:%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4 "분류:피타고라스")
+- [유클리드 평면기하학](/wiki/%EB%B6%84%EB%A5%98:%EC%9C%A0%ED%81%B4%EB%A6%AC%EB%93%9C_%ED%8F%89%EB%A9%B4%EA%B8%B0%ED%95%98%ED%95%99 "분류:유클리드 평면기하학")
+- [기하학사](/wiki/%EB%B6%84%EB%A5%98:%EA%B8%B0%ED%95%98%ED%95%99%EC%82%AC "분류:기하학사")
+- [그리스의 발명품](/wiki/%EB%B6%84%EB%A5%98:%EA%B7%B8%EB%A6%AC%EC%8A%A4%EC%9D%98_%EB%B0%9C%EB%AA%85%ED%92%88 "분류:그리스의 발명품")
+- [사람 이름을 딴 낱말](/wiki/%EB%B6%84%EB%A5%98:%EC%82%AC%EB%9E%8C_%EC%9D%B4%EB%A6%84%EC%9D%84_%EB%94%B4_%EB%82%B1%EB%A7%90 "분류:사람 이름을 딴 낱말")
+
+숨은 분류:
+
+- [문화어 표기를 포함한 문서](/wiki/%EB%B6%84%EB%A5%98:%EB%AC%B8%ED%99%94%EC%96%B4_%ED%91%9C%EA%B8%B0%EB%A5%BC_%ED%8F%AC%ED%95%A8%ED%95%9C_%EB%AC%B8%EC%84%9C "분류:문화어 표기를 포함한 문서")
+- [영어 표기를 포함한 문서](/wiki/%EB%B6%84%EB%A5%98:%EC%98%81%EC%96%B4_%ED%91%9C%EA%B8%B0%EB%A5%BC_%ED%8F%AC%ED%95%A8%ED%95%9C_%EB%AC%B8%EC%84%9C "분류:영어 표기를 포함한 문서")
+- [인용 오류 - 지원되지 않는 변수 무시됨](/wiki/%EB%B6%84%EB%A5%98:%EC%9D%B8%EC%9A%A9_%EC%98%A4%EB%A5%98_-_%EC%A7%80%EC%9B%90%EB%90%98%EC%A7%80_%EC%95%8A%EB%8A%94_%EB%B3%80%EC%88%98_%EB%AC%B4%EC%8B%9C%EB%90%A8 "분류:인용 오류 - 지원되지 않는 변수 무시됨")
+- [Harv 및 Sfn에 대상이 없는 오류가 있는 문서](/wiki/%EB%B6%84%EB%A5%98:Harv_%EB%B0%8F_Sfn%EC%97%90_%EB%8C%80%EC%83%81%EC%9D%B4_%EC%97%86%EB%8A%94_%EC%98%A4%EB%A5%98%EA%B0%80_%EC%9E%88%EB%8A%94_%EB%AC%B8%EC%84%9C "분류:Harv 및 Sfn에 대상이 없는 오류가 있는 문서")
+- [CS1 - 영어 인용 (en)](/wiki/%EB%B6%84%EB%A5%98:CS1_-_%EC%98%81%EC%96%B4_%EC%9D%B8%EC%9A%A9_%28en%29 "분류:CS1 - 영어 인용 (en)")
+- [해결되지 않은 속성이 있는 문서](/wiki/%EB%B6%84%EB%A5%98:%ED%95%B4%EA%B2%B0%EB%90%98%EC%A7%80_%EC%95%8A%EC%9D%80_%EC%86%8D%EC%84%B1%EC%9D%B4_%EC%9E%88%EB%8A%94_%EB%AC%B8%EC%84%9C "분류:해결되지 않은 속성이 있는 문서")
+- [위키데이터 속성 P18을 사용하는 문서](/wiki/%EB%B6%84%EB%A5%98:%EC%9C%84%ED%82%A4%EB%8D%B0%EC%9D%B4%ED%84%B0_%EC%86%8D%EC%84%B1_P18%EC%9D%84_%EC%82%AC%EC%9A%A9%ED%95%98%EB%8A%94_%EB%AC%B8%EC%84%9C "분류:위키데이터 속성 P18을 사용하는 문서")
+- [위키데이터 속성 P227을 사용하는 문서](/wiki/%EB%B6%84%EB%A5%98:%EC%9C%84%ED%82%A4%EB%8D%B0%EC%9D%B4%ED%84%B0_%EC%86%8D%EC%84%B1_P227%EC%9D%84_%EC%82%AC%EC%9A%A9%ED%95%98%EB%8A%94_%EB%AC%B8%EC%84%9C "분류:위키데이터 속성 P227을 사용하는 문서")
+- [위키데이터 속성 P244를 사용하는 문서](/wiki/%EB%B6%84%EB%A5%98:%EC%9C%84%ED%82%A4%EB%8D%B0%EC%9D%B4%ED%84%B0_%EC%86%8D%EC%84%B1_P244%EB%A5%BC_%EC%82%AC%EC%9A%A9%ED%95%98%EB%8A%94_%EB%AC%B8%EC%84%9C "분류:위키데이터 속성 P244를 사용하는 문서")
+- [위키데이터 속성 P268을 사용하는 문서](/wiki/%EB%B6%84%EB%A5%98:%EC%9C%84%ED%82%A4%EB%8D%B0%EC%9D%B4%ED%84%B0_%EC%86%8D%EC%84%B1_P268%EC%9D%84_%EC%82%AC%EC%9A%A9%ED%95%98%EB%8A%94_%EB%AC%B8%EC%84%9C "분류:위키데이터 속성 P268을 사용하는 문서")
+- [위키데이터 속성 P349를 사용하는 문서](/wiki/%EB%B6%84%EB%A5%98:%EC%9C%84%ED%82%A4%EB%8D%B0%EC%9D%B4%ED%84%B0_%EC%86%8D%EC%84%B1_P349%EB%A5%BC_%EC%82%AC%EC%9A%A9%ED%95%98%EB%8A%94_%EB%AC%B8%EC%84%9C "분류:위키데이터 속성 P349를 사용하는 문서")
+- [위키데이터 속성 P373을 사용하는 문서](/wiki/%EB%B6%84%EB%A5%98:%EC%9C%84%ED%82%A4%EB%8D%B0%EC%9D%B4%ED%84%B0_%EC%86%8D%EC%84%B1_P373%EC%9D%84_%EC%82%AC%EC%9A%A9%ED%95%98%EB%8A%94_%EB%AC%B8%EC%84%9C "분류:위키데이터 속성 P373을 사용하는 문서")
+- [위키데이터 속성 P950을 사용하는 문서](/wiki/%EB%B6%84%EB%A5%98:%EC%9C%84%ED%82%A4%EB%8D%B0%EC%9D%B4%ED%84%B0_%EC%86%8D%EC%84%B1_P950%EC%9D%84_%EC%82%AC%EC%9A%A9%ED%95%98%EB%8A%94_%EB%AC%B8%EC%84%9C "분류:위키데이터 속성 P950을 사용하는 문서")
+- [위키데이터 속성 P1273을 사용하는 문서](/wiki/%EB%B6%84%EB%A5%98:%EC%9C%84%ED%82%A4%EB%8D%B0%EC%9D%B4%ED%84%B0_%EC%86%8D%EC%84%B1_P1273%EC%9D%84_%EC%82%AC%EC%9A%A9%ED%95%98%EB%8A%94_%EB%AC%B8%EC%84%9C "분류:위키데이터 속성 P1273을 사용하는 문서")
+- [위키데이터 속성 P8189를 사용하는 문서](/wiki/%EB%B6%84%EB%A5%98:%EC%9C%84%ED%82%A4%EB%8D%B0%EC%9D%B4%ED%84%B0_%EC%86%8D%EC%84%B1_P8189%EB%A5%BC_%EC%82%AC%EC%9A%A9%ED%95%98%EB%8A%94_%EB%AC%B8%EC%84%9C "분류:위키데이터 속성 P8189를 사용하는 문서")
+- [위키데이터 속성 P13591을 사용하는 문서](/wiki/%EB%B6%84%EB%A5%98:%EC%9C%84%ED%82%A4%EB%8D%B0%EC%9D%B4%ED%84%B0_%EC%86%8D%EC%84%B1_P13591%EC%9D%84_%EC%82%AC%EC%9A%A9%ED%95%98%EB%8A%94_%EB%AC%B8%EC%84%9C "분류:위키데이터 속성 P13591을 사용하는 문서")
+
+## Outside the main content
+
+### Other content outside the main region
+
+Before the main content
+
+[본문으로 이동](#피타고라스-정리)
+
+### Banner
+
+Before the main content
+
+주 메뉴
+
+주 메뉴
+
+사이드바로 이동 숨기기
+
+둘러보기
+
+- [대문](/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EB%8C%80%EB%AC%B8 "대문으로 가기 \[z\]")
+- [최근 바뀜](/wiki/%ED%8A%B9%EC%88%98:%EC%B5%9C%EA%B7%BC%EB%B0%94%EB%80%9C "위키의 최근 바뀐 목록 \[r\]")
+- [요즘 화제](/wiki/%ED%8F%AC%ED%84%B8:%EC%9A%94%EC%A6%98_%ED%99%94%EC%A0%9C "최근의 소식 알아 보기")
+- [임의 문서로](/wiki/%ED%8A%B9%EC%88%98:%EC%9E%84%EC%9D%98%EB%AC%B8%EC%84%9C "무작위로 선택된 문서 불러오기 \[x\]")
+
+사용자 모임
+
+- [사랑방](/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%82%AC%EB%9E%91%EB%B0%A9)
+- [사용자 모임](/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%82%AC%EC%9A%A9%EC%9E%90_%EB%AA%A8%EC%9E%84 "위키백과 참여자를 위한 토론/대화 공간입니다.")
+- [관리 요청](/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%9A%94%EC%B2%AD)
+
+편집 안내
+
+- [소개](/wiki/%EB%8F%84%EC%9B%80%EB%A7%90:%EC%86%8C%EA%B0%9C)
+- [도움말](/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EB%8F%84%EC%9B%80%EB%A7%90 "도움말")
+- [정책과 지침](/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%A0%95%EC%B1%85%EA%B3%BC_%EC%A7%80%EC%B9%A8)
+- [질문방](/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%A7%88%EB%AC%B8%EB%B0%A9)
+
+[![](/static/images/icons/wikipedia.png) ![위키백과](/static/images/mobile/copyright/wikipedia-wordmark-ko.svg) ![](/static/images/mobile/copyright/wikipedia-tagline-ko.svg)](/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EB%8C%80%EB%AC%B8)
+
+[검색](/wiki/%ED%8A%B9%EC%88%98:%EA%B2%80%EC%83%89 "위키백과 검색 \[f\]")
+
+검색
+
+외관
+
+- [기부](https://donate.wikimedia.org/?wmf_source=donate\&wmf_medium=sidebar\&wmf_campaign=ko.wikipedia.org\&uselang=ko)
+- [계정 만들기](/w/index.php?title=%ED%8A%B9%EC%88%98:%EA%B3%84%EC%A0%95%EB%A7%8C%EB%93%A4%EA%B8%B0\&returnto=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4+%EC%A0%95%EB%A6%AC\&returntoquery=oldid%3D41768717 "계정을 만들고 로그인하는 것이 좋습니다. 하지만 필수는 아닙니다")
+- [로그인](/w/index.php?title=%ED%8A%B9%EC%88%98:%EB%A1%9C%EA%B7%B8%EC%9D%B8\&returnto=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4+%EC%A0%95%EB%A6%AC\&returntoquery=oldid%3D41768717 "위키백과에 로그인하면 여러가지 편리한 기능을 사용할 수 있습니다. \[o\]")
+
+개인 도구
+
+- [기부](https://donate.wikimedia.org/?wmf_source=donate\&wmf_medium=sidebar\&wmf_campaign=ko.wikipedia.org\&uselang=ko)
+- [계정 만들기](/w/index.php?title=%ED%8A%B9%EC%88%98:%EA%B3%84%EC%A0%95%EB%A7%8C%EB%93%A4%EA%B8%B0\&returnto=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4+%EC%A0%95%EB%A6%AC\&returntoquery=oldid%3D41768717 "계정을 만들고 로그인하는 것이 좋습니다. 하지만 필수는 아닙니다")
+- [로그인](/w/index.php?title=%ED%8A%B9%EC%88%98:%EB%A1%9C%EA%B7%B8%EC%9D%B8\&returnto=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4+%EC%A0%95%EB%A6%AC\&returntoquery=oldid%3D41768717 "위키백과에 로그인하면 여러가지 편리한 기능을 사용할 수 있습니다. \[o\]")
+
+### Navigation: 사이트
+
+Before the main content
+
+### Navigation: 목차
+
+Before the main content
+
+#### 목차
+
+사이드바로 이동 숨기기
+
+- [처음 위치](#피타고라스-정리)
+
+- [1 정리](#정리)
+
+  정리 하위 문단 토글하기
+
+  - [1.1 변의 길이 계산과 끼인각의 판별](#변의-길이-계산과-끼인각의-판별)
+  - [1.2 피타고라스 삼조](#피타고라스-삼조)
+
+- [2 증명](#증명)
+
+  증명 하위 문단 토글하기
+
+  - [2.1 대수적 증명](#대수적-증명)
+  - [2.2 삼각형의 닮음을 통한 증명](#삼각형의-닮음을-통한-증명)
+  - [2.3 유클리드의 증명](#유클리드의-증명)
+  - [2.4 가필드의 증명](#가필드의-증명)
+
+- [3 역](#역)
+
+  역 하위 문단 토글하기
+
+  - [3.1 역의 증명](#역의-증명)
+
+- [4 일반화](#일반화)
+
+  일반화 하위 문단 토글하기
+
+  - [4.1 코사인 법칙](#코사인-법칙)
+  - [4.2 유클리드 거리](#유클리드-거리)
+  - [4.3 노름 공간](#노름-공간)
+
+- [5 역사](#역사)
+
+- [6 같이 보기](#같이-보기)
+
+- [7 각주](#각주)
+
+- [8 외부 링크](#외부-링크)
+
+### Footer
+
+After the main content
+
+- 이 문서는 2026년 5월 11일 (월) 05:33에 마지막으로 편집되었습니다.
+- 이 문서는 [Parsoid](https://www.mediawiki.org/wiki/Special:MyLanguage/Parsoid "mw:Special:MyLanguage/Parsoid")로 렌더링되었습니다.
+- 모든 문서는 [크리에이티브 커먼즈 저작자표시-동일조건변경허락 4.0](//creativecommons.org/licenses/by-sa/4.0/deed.ko)에 따라 사용할 수 있으며, 추가적인 조건이 적용될 수 있습니다. 자세한 내용은 [이용 약관](https://foundation.wikimedia.org/wiki/Special:MyLanguage/Policy:Terms_of_Use/ko)을 참고하십시오.\
+  Wikipedia®는 미국 및 다른 국가에 등록되어 있는 [Wikimedia Foundation, Inc.](https://www.wikimediafoundation.org) 소유의 등록 상표입니다.
+
+* [개인정보처리방침](https://foundation.wikimedia.org/wiki/Special:MyLanguage/Policy:Privacy_policy)
+* [위키백과 소개](/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%86%8C%EA%B0%9C)
+* [면책 조항](/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EB%A9%B4%EC%B1%85_%EC%A1%B0%ED%95%AD)
+* [법률 및 안전 관련 문의](https://foundation.wikimedia.org/wiki/Special:MyLanguage/Legal:Wikimedia_Foundation_Legal_and_Safety_Contact_Information)
+* [행동 강령](https://foundation.wikimedia.org/wiki/Special:MyLanguage/Policy:Universal_Code_of_Conduct)
+* [개발자](https://developer.wikimedia.org)
+* [통계](https://stats.wikimedia.org/#/ko.wikipedia.org)
+* [쿠키 정책](https://foundation.wikimedia.org/wiki/Special:MyLanguage/Policy:Cookie_statement)
+* [모바일 보기](//ko.wikipedia.org/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC\&oldid=41768717\&mobileaction=toggle_view_mobile)
+
+- [![Wikimedia Foundation](/static/images/footer/wikimedia.svg)](https://www.wikimedia.org/)
+- [![Powered by MediaWiki](/w/resources/assets/mediawiki_compact.svg)](https://www.mediawiki.org/)
+
+### Other content outside the main region
+
+After the main content
+
+검색
+
+### Search
+
+After the main content
+
+검색
+
+### Navigation: 목차
+
+After the main content
+
+목차 토글
+
+### Other content outside the main region
+
+After the main content
+
+피타고라스 정리
+
+[#](#피타고라스-정리) [#](#피타고라스-정리) [#](#피타고라스-정리) [#](#피타고라스-정리) [#](#피타고라스-정리) [#](#피타고라스-정리) [#](#피타고라스-정리)
+
+140개 언어 [새 주제](#피타고라스-정리)
+
+## Logic
+
+### Form
+
+| Field | Type | Role | Value | Format | Rule | Reads | Flags |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| vector-main-menu-dropdown-checkbox (주 메뉴) | checkbox |  |  |  |  |  |  |
+| field2 (주 메뉴을(를) 사이드바로 이동) | button |  | 사이드바로 이동 |  |  |  |  |
+| field3 (주 메뉴을(를) 숨기기) | button |  | 숨기기 |  |  |  |  |
+| form1/search (위키백과 검색) | text |  |  | search, autocomplete off |  |  |  |
+| form1/title | text |  |  | hidden field, value withheld |  |  |  |
+| field6 | button |  | 검색 |  |  |  |  |
+| vector-appearance-dropdown-checkbox (외관) | checkbox |  |  |  |  |  |  |
+| vector-user-links-dropdown-checkbox (개인 도구) | checkbox |  |  |  |  |  |  |
+| field9 (목차을(를) 사이드바로 이동) | button |  | 사이드바로 이동 |  |  |  |  |
+| field10 (목차을(를) 숨기기) | button |  | 숨기기 |  |  |  |  |
+| field11 | button |  | 정리 하위 문단 토글하기 |  |  |  |  |
+| field12 | button |  | 증명 하위 문단 토글하기 |  |  |  |  |
+| field13 | button |  | 역 하위 문단 토글하기 |  |  |  |  |
+| field14 | button |  | 일반화 하위 문단 토글하기 |  |  |  |  |
+| vector-page-titlebar-toc-checkbox (목차 토글) | checkbox |  |  |  |  |  |  |
+| p-lang-btn-checkbox (140개 언어) | checkbox |  |  |  |  |  |  |
+| vector-variants-dropdown-checkbox (한국어) | checkbox |  |  |  |  |  |  |
+| vector-page-tools-dropdown-checkbox (도구) | checkbox |  |  |  |  |  |  |
+| field19 (도구을(를) 사이드바로 이동) | button |  | 사이드바로 이동 |  |  |  |  |
+| field20 (도구을(를) 숨기기) | button |  | 숨기기 |  |  |  |  |
+| field21 (외관을(를) 사이드바로 이동) | button |  | 사이드바로 이동 |  |  |  |  |
+| field22 (외관을(를) 숨기기) | button |  | 숨기기 |  |  |  |  |
+| field23 | button |  | 검색 |  |  |  |  |
+| form2/search (위키백과 검색) | text |  |  | search, autocomplete off |  |  | placeholder-label |
+| form2/title | text |  |  | hidden field, value withheld |  |  |  |
+| field26 | button |  | 검색 |  |  |  |  |
+| vector-sticky-header-toc-checkbox (목차 토글) | checkbox |  |  |  |  |  |  |
+| p-lang-btn-sticky-header | button |  | 140개 언어 |  |  |  |  |
+
+### Entities
+
+| Type | Name | Source | Properties |
+| --- | --- | --- | --- |
+| Article | 피타고라스 정리 | json-ld | url=https://ko.wikipedia.org/wiki/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4\_%EC%A0%95%EB%A6%AC<br>sameAs=http://www.wikidata.org/entity/Q11518<br>mainEntity=http://www.wikidata.org/entity/Q11518<br>author=→ Organization: 위키미디어 프로젝트 기여자<br>publisher=→ Organization: 위키미디어 재단<br>datePublished=2005-11-23T13:17:32Z<br>and 3 more |
+| Organization | 위키미디어 프로젝트 기여자 | json-ld |  |
+| Organization | 위키미디어 재단 | json-ld | logo=→ ImageObject |
+| ImageObject |  | json-ld | url=https://www.wikimedia.org/static/images/wmf-hor-googpub.png |
+
+### Graph: entities
+
+Kind entity, 4 nodes, 3 edges.
+```mermaid
+flowchart LR
+    n_e1["Article: 피타고라스 정리"]
+    n_e2["Organization: 위키미디어 프로젝트 기여자"]
+    n_e3["Organization: 위키미디어 재단"]
+    n_e4["ImageObject"]
+    n_e1 -->|"author"| n_e2
+    n_e1 -->|"publisher"| n_e3
+    n_e3 -->|"logo"| n_e4
+```
+
+## Embedded
+
+| Kind | Name | Detail | Target |
+| --- | --- | --- | --- |
+| local-resource | local picture 1 | /static/images/icons/wikipedia.png | `/static/images/icons/wikipedia.png` |
+| local-resource | local picture 2 | /static/images/mobile/copyright/wikipedia-wordmark-ko.svg | `/static/images/mobile/copyright/wikipedia-wordmark-ko.svg` |
+| local-resource | local picture 3 | /static/images/mobile/copyright/wikipedia-tagline-ko.svg | `/static/images/mobile/copyright/wikipedia-tagline-ko.svg` |
+| remote-resource | remote picture 1 |  | `//thumb.wikimedia.org/wikipedia/commons/thumb/d/d2/Pythagorean.svg/250px-Pythagorean.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail` |
+| remote-resource | remote picture 2 |  | `//thumb.wikimedia.org/wikipedia/commons/thumb/5/52/Icons8_flat_search.svg/20px-Icons8_flat_search.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail` |
+| remote-resource | remote picture 3 |  | `//thumb.wikimedia.org/wikipedia/commons/thumb/8/84/Pythagoras_proof.svg/250px-Pythagoras_proof.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail` |
+| remote-resource | remote picture 4 |  | `//thumb.wikimedia.org/wikipedia/commons/thumb/f/fb/Pythagoras_similar_triangles_simplified.svg/250px-Pythagoras_similar_triangles_simplified.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail` |
+| remote-resource | remote picture 5 |  | `//thumb.wikimedia.org/wikipedia/commons/thumb/4/41/Pythagoras_Euclid.svg/250px-Pythagoras_Euclid.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail` |
+| remote-resource | remote picture 6 |  | `//thumb.wikimedia.org/wikipedia/commons/thumb/e/e2/Garfield_Pythagoras.svg/250px-Garfield_Pythagoras.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail` |
+| remote-resource | remote picture 7 |  | `//thumb.wikimedia.org/wikipedia/commons/thumb/c/c2/Plimpton_322.jpg/250px-Plimpton_322.jpg?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail` |
+| remote-resource | remote picture 8 |  | `//thumb.wikimedia.org/wikipedia/commons/thumb/4/4a/Commons-logo.svg/40px-Commons-logo.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail` |
+| remote-resource | remote picture 9 |  | `//thumb.wikimedia.org/wikipedia/commons/thumb/8/8a/OOjs_UI_icon_edit-ltr-progressive.svg/20px-OOjs_UI_icon_edit-ltr-progressive.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail` |
+| local-resource | local picture 4 | /static/images/footer/wikimedia.svg | `/static/images/footer/wikimedia.svg` |
+| local-resource | local picture 5 | /w/resources/assets/mediawiki_compact.svg | `/w/resources/assets/mediawiki_compact.svg` |
+| local-resource | local style sheet 1 | /w/load.php?lang=ko\&modules=ext.cite.parsoid.styles\|ext.cite.styles\|ext.math.styles\|ext.readingLists.bookmark.icons,styles\|ext.uls.interlanguage\|ext.visualEditor.desktopArticleTarget.noscript\|ext.wikimediaBadges\|ext.wikimediaBadges.ulsV2\|ext.wikimediamessages.styles\|jquery.makeCollapsible.styles\|mediawiki.action.styles\|mediawiki.codex.messagebox.styles\|mediawiki.interface.helpers.linker.styles\|mediawiki.interface.helpers.styles\|skins.vector.icons,styles\|skins.vector.search.codex.styles\|wikibase.client.init\&only=styles\&skin=vector-2022 | `/w/load.php?lang=ko&modules=ext.cite.parsoid.styles%7Cext.cite.styles%7Cext.math.styles%7Cext.readingLists.bookmark.icons%2Cstyles%7Cext.uls.interlanguage%7Cext.visualEditor.desktopArticleTarget.noscript%7Cext.wikimediaBadges%7Cext.wikimediaBadges.ulsV2%7Cext.wikimediamessages.styles%7Cjquery.makeCollapsible.styles%7Cmediawiki.action.styles%7Cmediawiki.codex.messagebox.styles%7Cmediawiki.interface.helpers.linker.styles%7Cmediawiki.interface.helpers.styles%7Cskins.vector.icons%2Cstyles%7Cskins.vector.search.codex.styles%7Cwikibase.client.init&only=styles&skin=vector-2022` |
+| local-resource | local style sheet 2 | /w/load.php?lang=ko\&modules=ext.gadget.SectionFont\&only=styles\&skin=vector-2022 | `/w/load.php?lang=ko&modules=ext.gadget.SectionFont&only=styles&skin=vector-2022` |
+| local-resource | local style sheet 3 | /w/load.php?lang=ko\&modules=site.styles\&only=styles\&skin=vector-2022 | `/w/load.php?lang=ko&modules=site.styles&only=styles&skin=vector-2022` |
+| script | script 1 | 6000 bytes inline |  |
+| script | script 2 | 214 bytes inline |  |
+| script | /w/load.php?lang=ko\&modules=startup\&only=scripts\&raw=1\&skin=vector-2022 | local | `/w/load.php?lang=ko&modules=startup&only=scripts&raw=1&skin=vector-2022` |
+| script | script 4 | 2717 bytes inline |  |
+| data-block | data block 1 | type application/ld+json, 1049 bytes |  |
+| form | searchform | 3 fields | `/w/index.php` |
+| form | vector-sticky-search-form | 3 fields | `/w/index.php` |
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| style sheets | 5 hiding rules of the page's style sheets were not applied (selectors or conditions Rezzer does not read, or rules that would hide the whole page); content they may hide is kept | uncertain | info |
+| page | 2 form values were withheld: password, hidden and other secret form fields are listed without their values | unsupported | info |
+| links | 13 links have no text and no name (no aria-labelledby, aria-label or title), 6 of them only a picture with no alt text; their address is shown as their text | damaged | info |
+| body | 24 hidden parts of the page were left out; the first with text: "지원되지 않는 변수 무시됨: \| = ( 도움말 )" | unsupported | info |
+| style sheets | 3 style sheets at addresses from the root of the site or disk the page came from (starting with "/") were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
+| body | the page has 4 scripts; content they build when the page is shown is not here; 1 link points at a script address (javascript:, vbscript:, livescript:); its text is kept, the script is not run | not implemented | info |
+| pictures | 1 tracking picture (remote, 1 by 1 pixel) was left out: it is counted, not extracted or listed; a non-empty alt text is kept | unsupported | info |
+| picture 4 | 10 pictures at remote addresses were not fetched; 9 addresses are listed | not implemented | info |
+| picture 1 | 5 pictures at addresses from the root of the site or disk the page came from (starting with "/") are not read; 5 addresses are listed as written | not implemented | info |
+| body | 121 formulas give no TeX and their MathML structure is not converted; their characters are kept as code | not implemented | info |
+| links | 5 in-page links point at anchors that do not exist, first: #CITEREFNeugebauer1969, #CITEREFRobson2008, #CITEREFRobson2001, #CITEREFBoyerMerzbach2011 | damaged | info |

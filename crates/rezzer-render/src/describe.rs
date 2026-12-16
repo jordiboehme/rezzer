@@ -103,7 +103,7 @@ pub(crate) fn fold_tag(raw: &str) -> Option<String> {
 pub(crate) fn kind_words(doc: &Document) -> Vec<&'static str> {
     let facts = &doc.properties.facts;
     let mut out = Vec::new();
-    if !doc.facets.fields.is_empty() || facts.form_fields.is_some_and(|n| n > 0) {
+    if rezzer_model::main_content_fields(doc) > 0 || facts.form_fields.is_some_and(|n| n > 0) {
         out.push("form");
     }
     let signed = match facts.signed {
@@ -141,6 +141,8 @@ pub(crate) struct Counts {
     /// The revisions the file says it has.
     pub(crate) revisions: usize,
     pub(crate) annotations: usize,
+    /// The headings of a web page's main content (HTML and MHTML only, else 0).
+    pub(crate) headings: usize,
     /// Pictures of the file (assets) that need a look by the calling agent.
     pub(crate) vision: usize,
     /// Pictures of regions of text kept as laid out ([`rezzer_model::Asset::shows`]): the
@@ -157,7 +159,7 @@ pub(crate) fn counts(doc: &Document) -> Counts {
         sheets: sheet_count(doc),
         revisions: facts.revisions.map_or(0, |n| n as usize),
         formulas: doc.facets.formulas.iter().filter(|f| !f.is_name()).count(),
-        form_fields: doc.facets.fields.len(),
+        form_fields: rezzer_model::main_content_fields(doc),
         signatures: doc.facets.signatures.len(),
         annotations: doc.facets.annotations.len(),
         outlines: usize::from(!doc.facets.outline.is_empty()),
@@ -175,6 +177,9 @@ pub(crate) fn counts(doc: &Document) -> Counts {
         ..Counts::default()
     };
     each_table(&doc.body, &mut |_, _, _| counts.tables += 1);
+    if matches!(doc.source.format, FormatId::Html | FormatId::Mhtml) {
+        counts.headings = rezzer_model::main_content(doc).heading_count();
+    }
     counts
 }
 
@@ -289,6 +294,7 @@ pub(crate) fn description(doc: &Document) -> String {
     let mut out = format!("{}.", head.join(", "));
     let c = counts(doc);
     let named: Vec<String> = [
+        (c.headings, "heading", "headings"),
         (c.tables, "table", "tables"),
         (c.outlines, "outline", "outlines"),
         (c.formulas, "formula", "formulas"),
@@ -338,8 +344,13 @@ fn size(doc: &Document) -> String {
     {
         // The one part of a web page can be its moved chrome (the "Outside the main content"
         // section): the main content, the rest of the body, is what the page is about.
-        if moved_chrome(doc).is_some_and(|s| s == one.id) {
-            return main_size(doc, &one.id);
+        let chrome = doc
+            .facets
+            .page
+            .as_ref()
+            .and_then(rezzer_model::Page::moved_chrome_section);
+        if chrome.is_some_and(|s| s == one.id) {
+            return main_size(doc);
         }
         return one.size.trim().to_string();
     }
@@ -347,38 +358,11 @@ fn size(doc: &Document) -> String {
     counted(bytes, "byte", "bytes")
 }
 
-/// The anchor of the section that holds a web page's moved chrome (the page facet's
-/// `outside` landmark), if any.
-fn moved_chrome(doc: &Document) -> Option<&str> {
-    doc.facets
-        .page
-        .as_ref()?
-        .landmarks
-        .iter()
-        .find(|l| l.kind == "outside" && l.moved)
-        .and_then(|l| l.section.as_ref())
-        .map(|a| a.0.as_str())
-}
-
-/// The paragraphs of the body outside the moved chrome section `chrome` (lists, quotes and
-/// boxes looked into, with a stack). With none it says so rather than count the chrome.
-fn main_size(doc: &Document, chrome: &str) -> String {
-    let mut stack: Vec<&Block> = doc
-        .body
-        .iter()
-        .filter(|b| !matches!(b, Block::Section { anchor: Some(a), .. } if a.0 == chrome))
-        .collect();
-    let mut paragraphs = 0usize;
-    while let Some(b) = stack.pop() {
-        match b {
-            Block::Paragraph { .. } => paragraphs += 1,
-            Block::Section { blocks, .. }
-            | Block::Quote { blocks, .. }
-            | Block::Callout { blocks, .. } => stack.extend(blocks),
-            Block::List { items, .. } => stack.extend(items.iter().flatten()),
-            _ => {}
-        }
-    }
+/// The paragraphs of the main content ([`rezzer_model::main_content`]: the body outside the
+/// moved chrome, paragraphs of only field marks not counted). With none it says so rather than
+/// count the chrome.
+fn main_size(doc: &Document) -> String {
+    let paragraphs = rezzer_model::main_content(doc).paragraphs;
     if paragraphs == 0 {
         return "no paragraphs in the main content".into();
     }

@@ -631,6 +631,7 @@ source: crates/rezzer/tests/corpus.rs
     "page": {
       "canonical": "https://peps.python.org/pep-0758/",
       "counts": {
+        "browser_links": 1,
         "custom_elements": [
           [
             "pagefind-searchbox",
@@ -854,19 +855,19 @@ source: crates/rezzer/tests/corpus.rs
     {
       "location": "body",
       "severity": "info",
-      "what": "1 hidden parts of the page were left out; the first with text: \"Following system colour scheme Selected dark colour scheme Selected light colour...\"",
+      "what": "1 hidden part of the page was left out; its text: \"Following system colour scheme Selected dark colour scheme Selected light colour...\"",
       "why": "unsupported"
     },
     {
       "location": "style sheets",
       "severity": "info",
-      "what": "5 style sheets in the folder next to the page were not read; their hiding rules are not applied; their addresses are listed",
+      "what": "5 style sheets (4 at addresses relative to the page, 1 at an address from the root of the site or disk the page came from, starting with \"/\") were not read; their hiding rules are not applied; their addresses are listed",
       "why": "not_implemented"
     },
     {
       "location": "body",
       "severity": "info",
-      "what": "the page has 6 scripts; content they build when the page is shown is not here; 1 event handler attributes (onclick, onload and the like) are not run",
+      "what": "the page has 6 scripts; content they build when the page is shown is not here; 1 event handler attribute (onclick, onload and the like) is not run",
       "why": "not_implemented"
     },
     {
@@ -898,21 +899,54 @@ source: crates/rezzer/tests/corpus.rs
   "overview": {
     "facts": [
       [
-        "Form fields",
-        "1"
+        "Main content",
+        "the main region (6,843 characters, 63 paragraphs)"
       ],
       [
-        "Scripts",
-        "6"
+        "Moved after it",
+        "2 runs of other content, 1 navigation region (396 characters)"
       ],
       [
-        "Embedded",
-        "5"
+        "Headings",
+        "13 (h1 1, h2 12)"
       ],
       [
-        "Not read",
-        "7"
-      ]
+        "Lists",
+        "5 (2 unordered, 3 numbered)"
+      ],
+      [
+        "Code blocks",
+        "9 (no language 9)"
+      ],
+      [
+        "Encoding",
+        "UTF-8 (meta)"
+      ],
+      [
+        "Parser",
+        "html, doctype html"
+      ],
+      [
+        "Site name",
+        "Python Enhancement Proposals (PEPs)"
+      ],
+      [
+        "Canonical address",
+        "https://peps.python.org/pep-0758/"
+      ],
+      [
+        "Links",
+        "40 internal, 9 external"
+      ],
+      [
+        "Top hosts",
+        "github.com 4, discuss.python.org 3, docs.python.org 1, www.python.org 1"
+      ],
+      [
+        "Feeds",
+        "https://peps.python.org/peps.rss (application/rss+xml, \"Latest PEPs\")"
+      ],
+      "<5 more items>"
     ],
     "parts": [
       {

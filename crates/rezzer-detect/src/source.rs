@@ -380,29 +380,67 @@ fn build(
 
 /// The declared type as kept on the source: trimmed, type and subtype lowercased, the
 /// parameters (`charset=Shift_JIS`) as written. Consumers compare charset labels ASCII
-/// case-insensitively. None for a value that is longer than [`rezzer_limits::MAX_MIME_BYTES`], has a
-/// control or bidi character, or is not shaped `type/subtype` with the token characters of
-/// RFC 6838: detection then goes by content alone.
+/// case-insensitively. None for a value [`check_declared_mime`] refuses: detection then goes
+/// by content alone.
 pub fn declared_mime(mime: &str) -> Option<String> {
+    check_declared_mime(mime).ok()
+}
+
+/// Why a declared type is not used. Each reason is named in a note; the value itself is never
+/// repeated (it is the sender's text, and it can be long).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MimeRefused {
+    /// Longer than [`rezzer_limits::MAX_MIME_BYTES`].
+    TooLong,
+    /// It holds a control or bidi character.
+    Unsafe,
+    /// It is not shaped `type/subtype` with the token characters of RFC 6838.
+    Shape,
+    /// A quoted parameter value is never closed (seen by a caller that splits the parameters,
+    /// such as the parser of a `data:` URI).
+    UnclosedQuote,
+}
+
+impl MimeRefused {
+    /// The reason in words, for a note.
+    pub fn says(self) -> String {
+        match self {
+            MimeRefused::TooLong => {
+                format!("it is longer than {} bytes", rezzer_limits::MAX_MIME_BYTES)
+            }
+            MimeRefused::Unsafe => "it holds a control or bidi character".into(),
+            MimeRefused::Shape => "it is not shaped type/subtype".into(),
+            MimeRefused::UnclosedQuote => "a quoted parameter is not closed".into(),
+        }
+    }
+}
+
+/// The declared type in the form [`declared_mime`] keeps, or why it is not used: a value that
+/// is longer than [`rezzer_limits::MAX_MIME_BYTES`], has a control or bidi character, or is not
+/// shaped `type/subtype` with the token characters of RFC 6838.
+pub fn check_declared_mime(mime: &str) -> Result<String, MimeRefused> {
     let mime = mime.trim();
-    if mime.len() > rezzer_limits::MAX_MIME_BYTES || mime.chars().any(is_unsafe_char) {
-        return None;
+    if mime.len() > rezzer_limits::MAX_MIME_BYTES {
+        return Err(MimeRefused::TooLong);
+    }
+    if mime.chars().any(is_unsafe_char) {
+        return Err(MimeRefused::Unsafe);
     }
     let (essence, params) = match mime.split_once(';') {
         Some((essence, params)) => (essence.trim(), Some(params.trim_start())),
         None => (mime, None),
     };
-    let (kind, subtype) = essence.split_once('/')?;
+    let (kind, subtype) = essence.split_once('/').ok_or(MimeRefused::Shape)?;
     let name_ok = |n: &str| {
         !n.is_empty()
             && n.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
     };
     if !name_ok(kind) || !name_ok(subtype) {
-        return None;
+        return Err(MimeRefused::Shape);
     }
     let essence = essence.to_ascii_lowercase();
-    Some(match params {
+    Ok(match params {
         Some(p) => format!("{essence};{p}"),
         None => essence,
     })

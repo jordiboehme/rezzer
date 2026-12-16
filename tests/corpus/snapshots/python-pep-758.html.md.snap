@@ -6,7 +6,7 @@ type: source
 title: "PEP 758 – Allow except and except* expressions without parentheses | peps.python.org"
 description: "This PEP 1 proposes to allow unparenthesized except and except* blocks in Python’s exception handling syntax only when not using the as clause. Currently, when catching multiple exceptions, parentheses are required around the exception types. This was a..."
 resource: "<corpus>/html/python-pep-758.html"
-tags: ["rezzer", "html", "form"]
+tags: ["rezzer", "html"]
 generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: inferred
@@ -14,6 +14,7 @@ status: stable
 source_sha256: "79b2ce31c5db90ab13bf84c3461cba0e6a0d439f1ade0536705208b2802c06e0"
 source_size: 24798
 file_modified: <modified>
+canonical_url: "https://peps.python.org/pep-0758/"
 format: html
 detected_by: "html doctype"
 encoding: "UTF-8"
@@ -31,8 +32,21 @@ language: "en"
 | --- | --- | --- | --- | --- |
 | Outside the main content | other | 22 paragraphs |  |  |
 
-- Form fields: 1
-- Scripts: 6
+- Main content: the main region (6,843 characters, 63 paragraphs)
+- Moved after it: 2 runs of other content, 1 navigation region (396 characters)
+- Headings: 13 (h1 1, h2 12)
+- Lists: 5 (2 unordered, 3 numbered)
+- Code blocks: 9 (no language 9)
+- Encoding: UTF-8 (meta)
+- Parser: html, doctype html
+- Site name: Python Enhancement Proposals (PEPs)
+- Canonical address: https://peps.python.org/pep-0758/
+- Links: 40 internal, 9 external
+- Top hosts: github.com 4, discuss.python.org 3, docs.python.org 1, www.python.org 1
+- Feeds: https://peps.python.org/peps.rss (application/rss+xml, "Latest PEPs")
+- Scripts: 6, not run; 1 event handler attribute
+- Custom elements: 2 hold no content in the file (pagefind-searchbox); scripts would build it
+- Form fields: 1 (0 in the main content)
 - Embedded: 5
 - Not read: 7
 
@@ -293,9 +307,9 @@ Last modified: [2025-11-07 04:32:09 UTC](https://github.com/python/peps/commits/
 
 | Where | What | Why | Severity |
 | --- | --- | --- | --- |
-| body | 1 hidden parts of the page were left out; the first with text: "Following system colour scheme Selected dark colour scheme Selected light colour..." | unsupported | info |
-| style sheets | 5 style sheets in the folder next to the page were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
-| body | the page has 6 scripts; content they build when the page is shown is not here; 1 event handler attributes (onclick, onload and the like) are not run | not implemented | info |
+| body | 1 hidden part of the page was left out; its text: "Following system colour scheme Selected dark colour scheme Selected light colour..." | unsupported | info |
+| style sheets | 5 style sheets (4 at addresses relative to the page, 1 at an address from the root of the site or disk the page came from, starting with "/") were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
+| body | the page has 6 scripts; content they build when the page is shown is not here; 1 event handler attribute (onclick, onload and the like) is not run | not implemented | info |
 | body | 2 custom elements hold no content in the file (pagefind-searchbox); scripts would build it | not implemented | info |
 | pictures | 3 references to shapes outside the picture, to pictures at other addresses or to data: addresses were left out of the SVG pictures; what they show is missing there | not implemented | info |
 | pictures | 6 parts of the SVG pictures that Rezzer does not write into a picture file (style sheets, style and class attributes, url() values naming other files, unknown elements and attributes) were left out; the drawing may look different | not implemented | info |

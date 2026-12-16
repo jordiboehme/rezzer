@@ -82,7 +82,14 @@ impl<'b> Builder<'b> {
         if level == 1 && self.first_h1.is_none() && !text.trim().is_empty() {
             self.first_h1 = Some(text.trim().to_string());
         }
-        let anchor = Anchor(format!("h:{}", self.heading_slugs.unique(&text)));
+        let slug = self.heading_slugs.unique(&text);
+        // A link in a later HTML block to an element before that block's first heading lands
+        // here.
+        #[cfg(feature = "html")]
+        if let Some(h) = self.html.as_mut() {
+            h.heading_before(&slug);
+        }
+        let anchor = Anchor(format!("h:{slug}"));
         self.push_block(Block::Heading {
             level,
             inlines,
@@ -156,6 +163,11 @@ impl<'b> Builder<'b> {
         if !self.charge() {
             return;
         }
+        self.place_block(block);
+    }
+
+    /// Puts a block that is already charged in the open container.
+    pub(super) fn place_block(&mut self, block: Block) {
         match self.stack.last_mut() {
             Some(
                 Frame::Root { blocks }
@@ -217,6 +229,7 @@ impl<'b> Builder<'b> {
                             Block::Quote {
                                 blocks,
                                 cite: None,
+                                kind: None,
                                 anchor: None,
                             }
                         }
