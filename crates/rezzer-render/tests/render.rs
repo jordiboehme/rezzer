@@ -9329,3 +9329,23 @@ fn no_entities_no_section() {
     assert!(logic.contains("```text\n{broken\n```"), "{logic}");
     assert!(!logic.contains("| Type |"), "{logic}");
 }
+
+/// Whole-branch review M-7: an attachment without any file name writes no `attachment_names`
+/// key; one with a name writes it.
+#[test]
+fn attachment_names_are_left_out_when_there_are_none() {
+    for (names, written) in [(Vec::new(), false), (vec!["a.txt".to_string()], true)] {
+        let mut d = mail_doc(full_mail());
+        d.facets.mail = None;
+        d.facets.attachment = Some(rezzer_model::AttachmentFacts {
+            sha256: String::new(),
+            names,
+        });
+        let md = render(&d, Completeness::Complete, &opts());
+        assert_eq!(
+            frontmatter_of(&md).contains("attachment_names:"),
+            written,
+            "{md}"
+        );
+    }
+}

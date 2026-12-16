@@ -367,6 +367,8 @@ pub(crate) struct BodyRead {
     pub graphs: Vec<Graph>,
     /// The page facts of the first HTML part read.
     pub page: Option<Page>,
+    /// The language the first HTML part read gives ([`page_language`]).
+    pub language: Option<String>,
 }
 
 /// Whether `part` is a picture shown in the body: an image part of the mail itself that
@@ -506,6 +508,21 @@ pub(crate) fn read_html(
             caps: &caps,
         };
         let mut body = rezzer_html::read_body(&input, &mut state, budget);
+        if web_base.is_none() && !page_has_base(&body.page) {
+            let unlinked = unlink_relative(&mut body.blocks);
+            if unlinked > 0 {
+                body.losses.push(loss(
+                    &loss_prefix,
+                    format!(
+                        "{unlinked} links in HTML part {} are relative, and the mail gives no web \
+                         address they are relative to: their text is kept, without the link",
+                        part.id
+                    ),
+                    LossReason::Unsupported,
+                    Severity::Info,
+                ));
+            }
+        }
         // A US-ASCII label is not applied, but it is what the transport declared.
         if body.page.declared_encoding.is_none() && input.transport_charset.is_none() {
             body.page.declared_encoding = part
@@ -519,6 +536,78 @@ pub(crate) fn read_html(
         out.bodies.insert(part.id.clone(), body);
     }
     out
+}
+
+/// Whether the HTML reader found a base for the page (its own `base href`): relative links
+/// are resolved against it.
+fn page_has_base(page: &Page) -> bool {
+    page.base.as_deref().is_some_and(|b| !b.is_empty())
+}
+
+/// Turns every link of `blocks` whose target is relative (no scheme, not `#...` and not an
+/// in-page link) into its text, and returns how many it turned (whole-branch review M-8).
+/// Without a web address to resolve it, such a target names nothing: under `mail/<key>.md` it
+/// would point to a file that is not there. A scheme-relative `//host/...` target names its
+/// host and stays. The nesting is bounded by the HTML reader's own nesting cap.
+fn unlink_relative(blocks: &mut [Block]) -> u64 {
+    let mut n = 0;
+    for block in blocks {
+        n += match block {
+            Block::Section { blocks, .. }
+            | Block::Quote { blocks, .. }
+            | Block::Callout { blocks, .. } => unlink_relative(blocks),
+            Block::Heading { inlines, .. }
+            | Block::Paragraph { inlines, .. }
+            | Block::Task { inlines, .. } => unlink_inlines(inlines),
+            Block::List { items, .. } => items.iter_mut().map(|i| unlink_relative(i)).sum(),
+            Block::Table { rows, .. } => rows
+                .iter_mut()
+                .flatten()
+                .map(|c| unlink_inlines(&mut c.inlines))
+                .sum(),
+            _ => 0,
+        };
+    }
+    n
+}
+
+/// [`unlink_relative`] on a list of inlines.
+fn unlink_inlines(list: &mut Vec<Inline>) -> u64 {
+    if !list.iter().any(|i| matches!(i, Inline::Link { .. })) {
+        return 0;
+    }
+    let mut n = 0;
+    for inline in std::mem::take(list) {
+        match inline {
+            Inline::Link {
+                target,
+                title,
+                internal,
+                wiki,
+                mut inlines,
+            } => {
+                n += unlink_inlines(&mut inlines);
+                let relative = !internal
+                    && !target.starts_with('#')
+                    && !target.starts_with("//")
+                    && htmlparts::scheme(&target).is_none();
+                if relative {
+                    n += 1;
+                    list.extend(inlines);
+                } else {
+                    list.push(Inline::Link {
+                        target,
+                        title,
+                        internal,
+                        wiki,
+                        inlines,
+                    });
+                }
+            }
+            other => list.push(other),
+        }
+    }
+    n
 }
 
 /// Whether `address` is an absolute `http` or `https` address (the rule of
@@ -711,6 +800,7 @@ pub(crate) fn read(
             fields: Vec::new(),
             graphs: Vec::new(),
             page: None,
+            language: None,
         },
         losses,
     };
@@ -916,6 +1006,7 @@ impl<'a, 'b> Writer<'a, 'b> {
         self.out.fields.extend(body.fields);
         self.out.cut |= body.cut;
         let Some(first) = self.out.page.as_mut() else {
+            self.out.language = page_language(&body.props, &body.page.parser);
             self.out.page = Some(body.page);
             self.out.graphs.extend(body.graphs);
             return true;
@@ -1092,6 +1183,18 @@ impl<'a, 'b> Writer<'a, 'b> {
         }
         true
     }
+}
+
+/// The language an HTML part gives, by the HTML reader's rule for a page: `xml:lang` when the
+/// page was parsed as XML, else `lang` on the root element, else the first tag of
+/// `meta http-equiv=Content-Language` (whole-branch review M-6).
+fn page_language(props: &rezzer_html::PageProps, parser: &str) -> Option<String> {
+    props
+        .xml_lang
+        .clone()
+        .filter(|_| parser == "xml")
+        .or_else(|| props.lang.clone())
+        .or_else(|| props.content_language.clone())
 }
 
 /// The most characters of a paragraph line [`outlook_header`] looks at. A label and its colon

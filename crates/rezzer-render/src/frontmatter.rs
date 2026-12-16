@@ -479,9 +479,12 @@ fn address_text(a: &MailAddress) -> Option<String> {
     }
 }
 
-/// The keys of a file that came as a mail attachment: `attachment_names`.
+/// The keys of a file that came as a mail attachment: `attachment_names`, left out when no
+/// mail gave the file a name (an empty list says nothing).
 fn attachment_keys(a: &AttachmentFacts, out: &mut String) {
-    out.push_str(&format!("attachment_names: {}\n", quoted_list(&a.names)));
+    if !a.names.is_empty() {
+        out.push_str(&format!("attachment_names: {}\n", quoted_list(&a.names)));
+    }
 }
 
 /// The facts about the file that are set, in the order of [`FileFacts`], as plain YAML

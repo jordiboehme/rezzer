@@ -967,8 +967,9 @@ fn markdown(read: &MailRead) -> String {
 }
 
 /// A `file:` Content-Location names a path on the sender's machine: it is no base, so it
-/// reaches neither the page facts nor a link (review probe 1). A relative link stays as
-/// written, and a relative picture still finds its part by that location.
+/// reaches neither the page facts nor a link (review probe 1). A relative link keeps its text
+/// without the link (whole-branch review M-8: it names nothing), and a relative picture still
+/// finds its part by that location.
 #[test]
 fn a_file_content_location_reaches_no_output() {
     let mail = crlf(&format!(
@@ -1002,7 +1003,8 @@ Content-Transfer-Encoding: base64
         !doc.contains("file:") && !doc.contains("/Users/secret"),
         "{doc}"
     );
-    assert!(md.contains("notes.html"), "the link stays as written: {md}");
+    assert!(md.contains("Hi notes"), "the link text stays: {md}");
+    assert!(!md.contains("](notes.html)"), "no dead link: {md}");
     let ids: Vec<&str> = r
         .outcome
         .document
@@ -1569,5 +1571,93 @@ fn an_outlook_header_under_a_forward_marker_names_no_parent() {
     assert!(
         outline.contains(&"  P Forwarded text.".to_string()),
         "{outline:?}"
+    );
+}
+
+/// An HTML-only mail with the body `html`.
+fn html_only(html: &str) -> Vec<u8> {
+    crlf(&format!(
+        "From: a@example.com
+To: b@example.com
+Subject: Page
+Message-ID: <page@example.com>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+{html}"
+    ))
+}
+
+/// Whole-branch review M-6: the `lang` of the HTML body is the mail's language; without one
+/// there is none.
+#[test]
+fn the_html_lang_is_the_mail_language() {
+    let r = read(&html_only(
+        "<html lang=\"de\"><body><p>Guten Tag.</p></body></html>",
+    ));
+    assert_eq!(
+        r.outcome.document.properties.language.as_deref(),
+        Some("de")
+    );
+    let r = read(&html_only("<html><body><p>Hello.</p></body></html>"));
+    assert_eq!(r.outcome.document.properties.language, None);
+}
+
+/// Whole-branch review M-8: with no web address, a relative link names nothing; its text is
+/// kept without the link, with one Info loss that counts it. In-page, web, `mailto:` and
+/// scheme-relative links stay links.
+#[test]
+fn a_relative_link_without_a_web_base_is_kept_as_text() {
+    let r = read(&html_only(
+        "<html><body><p><a href=\"other.html\">Other page</a> and \
+         <a href=\"#sec\">jump</a> and <a href=\"https://example.com/x\">web</a> and \
+         <a href=\"mailto:a@example.com\">mail</a> and <a href=\"//example.org/y\">host</a>.\
+         </p><h2 id=\"sec\">Section</h2><p>Text.</p></body></html>",
+    ));
+    let json = body_json(&r);
+    assert!(!json.contains("other.html"), "{json}");
+    assert!(json.contains("Other page"), "{json}");
+    assert!(json.contains("https://example.com/x"), "{json}");
+    assert!(json.contains("mailto:a@example.com"), "{json}");
+    assert!(json.contains("//example.org/y"), "{json}");
+    let jump = json.find("\"jump\"").expect("the in-page link text");
+    assert!(json[..jump].rfind("\"type\":\"link\"").is_some(), "{json}");
+    let notes: Vec<&Loss> = losses(&r)
+        .iter()
+        .filter(|l| {
+            l.what
+                .contains("relative, and the mail gives no web address")
+        })
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", losses(&r));
+    assert!(notes[0].what.starts_with("1 links"), "{:?}", notes[0]);
+    assert_eq!(notes[0].severity, Severity::Info);
+    assert_eq!(r.outcome.completeness, Completeness::Complete);
+}
+
+/// M-8, the other way: a web Content-Location resolves the relative link, which stays a link.
+#[test]
+fn a_relative_link_under_a_web_base_stays_a_link() {
+    let mail = crlf(
+        "From: a@example.com
+To: b@example.com
+Subject: Page
+Message-ID: <page2@example.com>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Location: https://example.com/news/
+
+<html><body><p><a href=\"other.html\">Other page</a></p></body></html>",
+    );
+    let r = read(&mail);
+    let json = body_json(&r);
+    assert!(
+        json.contains("https://example.com/news/other.html"),
+        "{json}"
+    );
+    assert!(
+        !losses(&r).iter().any(|l| l.what.contains("no web address")),
+        "{:?}",
+        losses(&r)
     );
 }

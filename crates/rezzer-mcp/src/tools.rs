@@ -766,7 +766,10 @@ pub struct RezOutput {
     pub assets: usize,
     /// Ids of the pictures Rezzer cannot interpret, for the calling agent to look at, and of
     /// the pictures of text it kept as laid out (`page-N-region-K`). With `output_dir` they
-    /// are files in the bundle.
+    /// are files in the bundle. A mail read with `path` and `output_dir` gives the path of each
+    /// written picture relative to output_dir (`mail/<key>.assets/mail-2.gif`) instead of its
+    /// id: the mails of one mbox file reuse the same picture ids, so an id alone would not say
+    /// which mail's picture it is.
     pub needs_vision: Vec<String>,
     /// Why the call failed or what went wrong, in one line.
     #[serde(skip_serializing_if = "Option::is_none")]

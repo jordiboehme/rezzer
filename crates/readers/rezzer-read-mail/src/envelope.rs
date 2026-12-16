@@ -156,6 +156,8 @@ pub(crate) fn read(
         .filter(|s| !s.trim().is_empty())
         .or(body.title);
     doc.properties.description = Some(description(&mail));
+    // The mail itself names no language: the first HTML part's, when it gives one.
+    doc.properties.language = body.language;
     doc.facets.mail = Some(mail);
     doc.losses = losses;
     doc.losses.extend(ctx.notes.iter().cloned());
