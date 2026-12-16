@@ -1602,6 +1602,10 @@ fn an_inline_picture_of_text_is_none_unless_its_type_is_text() {
         .map(|a| (a.id.as_str(), a.mime.as_str(), a.needs_vision))
         .collect();
     assert_eq!(assets, vec![("mail-2", "image/svg+xml", true)]);
-    let note = doc.losses.iter().find(|l| l.location == "part/2").unwrap();
-    assert_eq!(note.why, LossReason::Uncertain, "{}", note.what);
+    // Its bytes carry the SVG root element: the type is confirmed, no note.
+    assert!(
+        doc.losses.iter().all(|l| l.location != "part/2"),
+        "{:#?}",
+        doc.losses
+    );
 }

@@ -1127,9 +1127,9 @@ impl<'a, 'b> Writer<'a, 'b> {
         // A part id holds digits and dots only; with the dots as dashes the id is a safe file
         // name stem (`[a-z0-9-]`), one to one: part 2.2 is `mail-2-2`.
         let id = format!("mail-{}", part.id.replace('.', "-"));
-        // The picture type of the bytes, found once. Bytes of another picture type than the
-        // declared one take their own type, with a note. Bytes Rezzer cannot confirm keep the
-        // declared type, with a note (the write names a type Crystalline can't take `.bin`).
+        // The picture type of the bytes, found once, by the pipeline's rule. Bytes of another
+        // picture type than the declared one take their own type, with a note. Bytes Rezzer
+        // cannot confirm keep the declared type, with a note (the write names them `.bin`).
         let found = picture_type(part);
         let note = match found {
             Some(found) if !declared_as(&part.media_type, found) => Some((

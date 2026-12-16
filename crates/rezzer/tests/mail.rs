@@ -676,3 +676,46 @@ fn an_attached_heic_is_written_and_listed_for_vision() {
     assert!(row.is_some(), "{md}");
     assert!(md.contains("cannot confirm the type"), "{md}");
 }
+
+/// An SVG picture sent as an attachment: its bytes carry the SVG signature, so the pipeline
+/// confirms the type and writes it as `.svg`. The mail reader uses the same rule: no note
+/// that the type cannot be confirmed. No Crystalline import takes an SVG file, so it is named
+/// in code, not linked. A HEIC attachment keeps its note (see above).
+#[test]
+fn an_attached_svg_is_confirmed_and_named_not_linked() {
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"><rect width=\"4\" height=\"4\"/></svg>";
+    let mail = String::from_utf8(mail_with_attached_gif())
+        .unwrap()
+        .replace(
+            "image/gif; name=\"fish.gif\"",
+            "image/svg+xml; name=\"fish.svg\"",
+        )
+        .replace("filename=\"fish.gif\"", "filename=\"fish.svg\"")
+        .replace(&base64_of(GIF), &base64_of(svg));
+    let env = Env::new();
+    let src = env.path("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("fish.eml"), mail).unwrap();
+    let out = env.path("out");
+    env.cmd()
+        .arg("convert")
+        .arg(&src)
+        .arg("-o")
+        .arg(&out)
+        .arg("--quiet")
+        .assert()
+        .success();
+    let mails = md_files(&out.join("mail"));
+    assert_eq!(mails.len(), 1, "{mails:?}");
+    let md = std::fs::read_to_string(&mails[0]).unwrap();
+    let stem = mails[0].file_stem().unwrap().to_string_lossy().into_owned();
+    let path = format!("{stem}.assets/mail-2.svg");
+    assert_eq!(
+        std::fs::read(out.join("mail").join(&path)).unwrap(),
+        svg,
+        "{md}"
+    );
+    assert!(!md.contains("cannot confirm the type"), "{md}");
+    assert!(md.contains(&format!("`{path}`")), "{md}");
+    assert!(!md.contains(&format!("]({path}")), "{md}");
+}

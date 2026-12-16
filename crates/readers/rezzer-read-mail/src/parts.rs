@@ -171,17 +171,23 @@ fn is_text_picture_type(declared: &str) -> bool {
 /// phones send pictures so.
 const UNTYPED: &str = "application/octet-stream";
 
-/// The picture type of `part`, which has its bytes, from its bytes
-/// (`rezzer_detect::confirmed_picture_type`, the rule that also names the written file). Only
-/// for a part declared `image/*` or [`UNTYPED`]: other parts say what they are. `None` for
-/// bytes without a picture signature Rezzer knows ([`is_picture`] decides whether such a
-/// declared picture is still one). Signatures only: cheap for any part.
+/// The picture type of `part`, which has its bytes, from its bytes, by the rules that also
+/// name the written file: a picture signature (`rezzer_detect::confirmed_picture_type`), else
+/// a declared picture type whose signature the bytes carry, such as SVG, BMP or AVIF
+/// (`rezzer_detect::confirmed_declared_type`). Only for a part declared `image/*` or
+/// [`UNTYPED`]: other parts say what they are. `None` for bytes without a picture signature
+/// Rezzer knows ([`is_picture`] decides whether such a declared picture is still one).
+/// Signatures first: cheap for any part; the full detection runs only for a declared type
+/// with a signature of its own.
 pub(crate) fn picture_type(part: &Part) -> Option<&'static str> {
     let bytes = part.bytes()?;
     if !part.media_type.starts_with("image/") && part.media_type != UNTYPED {
         return None;
     }
-    rezzer_detect::confirmed_picture_type(bytes)
+    rezzer_detect::confirmed_picture_type(bytes).or_else(|| {
+        rezzer_detect::confirmed_declared_type(&part.media_type, bytes)
+            .filter(|t| t.starts_with("image/"))
+    })
 }
 
 /// The names writers give JPEG besides `image/jpeg`: `image/jpg` (no registered type, but

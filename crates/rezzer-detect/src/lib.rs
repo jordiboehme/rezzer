@@ -382,6 +382,19 @@ pub fn confirms_media_type(mime: &str, bytes: &[u8]) -> bool {
     }
 }
 
+/// The type `declared` names when the bytes confirm it as one of [`SIGNED_MEDIA_TYPES`]: the
+/// bytes carry its signature ([`confirms_media_type`]) and [`confirmed_media_type`] finds no
+/// other type in them (none, or plain text, as SVG and WebVTT are). The one rule by which a
+/// reader and the pipeline take such a declared type; `None` for any other type.
+pub fn confirmed_declared_type(declared: &str, bytes: &[u8]) -> Option<&'static str> {
+    let own = SIGNED_MEDIA_TYPES
+        .iter()
+        .copied()
+        .find(|m| *m == declared)
+        .filter(|m| confirms_media_type(m, bytes))?;
+    matches!(confirmed_media_type(bytes), None | Some("text/plain")).then_some(own)
+}
+
 /// The major brand of an ISO box-format file: the first box is `ftyp` with a sane size (at
 /// least 16 bytes, a whole number of 4-byte brands, at most [`MAX_FTYP_BYTES`]).
 fn ftyp_brand(b: &[u8]) -> Option<&[u8]> {

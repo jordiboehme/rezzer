@@ -415,23 +415,13 @@ fn asset_extension(bytes: &[u8], mime: &str) -> &'static str {
 /// tell: a type of [`ASSET_TYPES`] the bytes show, else `mime` with its extension of
 /// [`SIGNED_TYPES`] when the bytes carry its signature and confirm no other type.
 fn confirmed_asset_type(bytes: &[u8], mime: &str) -> Option<(&'static str, &'static str)> {
-    let confirmed = rezzer_detect::confirmed_media_type(bytes);
-    let own = || {
-        SIGNED_TYPES
-            .iter()
-            .find(|(m, _)| *m == mime)
-            .filter(|_| rezzer_detect::confirms_media_type(mime, bytes))
-            .copied()
-    };
-    match confirmed {
-        None | Some("text/plain") => own(),
-        _ => None,
+    // The rule the mail reader uses too (`rezzer_detect::confirmed_declared_type`).
+    if let Some(own) = rezzer_detect::confirmed_declared_type(mime, bytes) {
+        return SIGNED_TYPES.iter().find(|(m, _)| *m == own).copied();
     }
-    .or_else(|| {
-        confirmed
-            .and_then(|c| ASSET_TYPES.iter().find(|(m, _)| *m == c))
-            .copied()
-    })
+    rezzer_detect::confirmed_media_type(bytes)
+        .and_then(|c| ASSET_TYPES.iter().find(|(m, _)| *m == c))
+        .copied()
 }
 
 /// The names writers give JPEG besides `image/jpeg`: `image/jpg` (no registered type, but

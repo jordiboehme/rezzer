@@ -1677,9 +1677,11 @@ Content-Disposition: attachment; filename=\"alias.jpg\"
     assert!(at("part/3").contains("cannot confirm"), "{}", at("part/3"));
 }
 
-/// A picture Rezzer can't confirm by its bytes (BMP, TIFF, HEIC, as phones send) is still a
-/// picture for vision, extracted, with its declared type and a note. Bytes that contradict
-/// the declared type (plain text, a PDF) make it an attachment of its own, with a note.
+/// A picture Rezzer can't confirm by its bytes (TIFF, HEIC, as phones send) is still a
+/// picture for vision, extracted, with its declared type and a note. A BMP whose bytes carry
+/// the BMP signature is confirmed, as the pipeline confirms it when it names the file: no
+/// note. Bytes that contradict the declared type (plain text, a PDF) make it an attachment of
+/// its own, with a note.
 #[test]
 fn a_picture_rezzer_cannot_confirm_stays_for_vision_unless_its_bytes_contradict() {
     let bmp = {
@@ -1756,7 +1758,6 @@ fn a_picture_rezzer_cannot_confirm_stays_for_vision_unless_its_bytes_contradict(
     assert_eq!(
         notes,
         vec![
-            ("part/2", LossReason::Uncertain),
             ("part/3", LossReason::Uncertain),
             ("part/4", LossReason::Uncertain),
             ("part/5", LossReason::Damaged),
@@ -1783,8 +1784,8 @@ fn a_picture_rezzer_cannot_confirm_stays_for_vision_unless_its_bytes_contradict(
 }
 
 /// Picture types that are text by design (SVG, XBM, XPM, EPS) are not contradicted by text:
-/// an attached SVG is a picture for vision with the note that its type is not confirmed. JSON
-/// declared as SVG is no picture.
+/// an attached SVG is a picture for vision, confirmed by its root element (no note); an XBM
+/// keeps the note that its type is not confirmed. JSON declared as SVG is no picture.
 #[test]
 fn a_text_picture_type_is_not_contradicted_by_text() {
     let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>\n".to_vec();
@@ -1831,7 +1832,6 @@ fn a_text_picture_type_is_not_contradicted_by_text() {
     assert_eq!(
         notes,
         vec![
-            ("part/2", LossReason::Uncertain),
             ("part/3", LossReason::Uncertain),
             ("part/4", LossReason::Damaged),
         ],

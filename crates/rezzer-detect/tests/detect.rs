@@ -2991,3 +2991,23 @@ fn the_lines_inside_style_script_and_pre_do_not_judge_the_file() {
     let loose = format!("<meta charset=\"utf-8\">\n<title>Report</title>\n{css}</div>\n");
     assert_ne!(html_of(loose.as_bytes()).0, FormatId::Html);
 }
+
+/// A declared signed type counts only with its signature and when the bytes confirm no other
+/// type: SVG bytes declared SVG are SVG; PNG bytes declared SVG are not; SVG bytes declared
+/// as another type, or a type off the list, give nothing.
+#[test]
+fn a_declared_signed_type_needs_its_signature_and_no_other_type() {
+    use rezzer_detect::confirmed_declared_type;
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+    assert_eq!(
+        confirmed_declared_type("image/svg+xml", svg),
+        Some("image/svg+xml")
+    );
+    assert_eq!(confirmed_declared_type("image/bmp", svg), None);
+    assert_eq!(confirmed_declared_type("image/heic", svg), None);
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    assert_eq!(confirmed_declared_type("image/svg+xml", png), None);
+    // A BMP header declared BMP is a BMP.
+    let bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0";
+    assert_eq!(confirmed_declared_type("image/bmp", bmp), Some("image/bmp"));
+}
