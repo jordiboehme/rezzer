@@ -1344,10 +1344,22 @@ fn line_pair<R: LineRun>(
             if !(value_shape(value) || no_sentence(value)) {
                 return None;
             }
+            let cut = colon_cut(runs, one.start..one.end)?;
+            // A raised marker right after the label's colon is the label's (a footnote
+            // number), never its value: the line stays a line.
+            let after = runs[cut.run].text()[cut.byte..].trim().is_empty();
+            if after
+                && runs
+                    .get(cut.run + 1)
+                    .filter(|_| cut.run + 1 < one.end)
+                    .is_some_and(|r| crate::extract::pairs::raised(r, &runs[cut.run]))
+            {
+                return None;
+            }
             Some(LinePair {
                 value: value.to_string(),
                 colon: true,
-                cut: colon_cut(runs, one.start..one.end)?,
+                cut,
             })
         }
         [a, b] => {
@@ -1362,6 +1374,13 @@ fn line_pair<R: LineRun>(
                 run: b.start,
                 byte: 0,
             };
+            // A value that opens with a raised marker of the label's last run is the label's
+            // footnote number, never a value: the line stays a line.
+            if b.start > a.start
+                && crate::extract::pairs::raised(&runs[b.start], &runs[b.start - 1])
+            {
+                return None;
+            }
             let mut chance = false;
             if !label.ends_with(':')
                 && let Some(rest) = value.strip_prefix(':')
@@ -3054,6 +3073,33 @@ mod tests {
         assert_eq!(
             line_pair_cut(&title, true),
             Some(PairCut { run: 0, byte: 21 })
+        );
+    }
+
+    /// A raised marker right after a label's colon is no value of the label: the line parts
+    /// nowhere, in one piece (the marker touches the colon) and in two (it stands a gap
+    /// after it). The same number on the label's baseline in the label's size is a value.
+    #[test]
+    fn a_raised_marker_after_a_colon_is_no_value() {
+        let raised = |text: &str, x: f32| TextRun {
+            size: 6.0,
+            y: 703.5,
+            w: 3.0,
+            ..on_line(text, x)
+        };
+        let label = on_line("Tally:", 40.0);
+        for line in [
+            [label.clone(), raised("1", 70.0)],
+            [label.clone(), raised("12", 75.0)],
+            [label.clone(), raised("1", 110.0)],
+        ] {
+            for lone in [true, false] {
+                assert_eq!(line_pair_cut(&line, lone), None, "{line:?}");
+            }
+        }
+        assert_eq!(
+            line_pair_cut(&[label.clone(), on_line(" 1", 70.0)], true),
+            Some(PairCut { run: 1, byte: 0 })
         );
     }
 

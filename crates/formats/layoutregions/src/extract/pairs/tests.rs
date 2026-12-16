@@ -1986,3 +1986,29 @@ fn raised_cents_in_a_cell_are_not_set_apart() {
     assert_eq!(cell("12,", "5"), [1]);
     assert_eq!(cell("12", "50"), [1]);
 }
+
+/// [`MARK_SIZE`] and [`MARK_RISE`] both ways: a run set smaller by the share and higher by the
+/// share stands raised; as large, or on the baseline, it does not.
+#[test]
+fn the_raised_place_moves_both_ways() {
+    assert!(raised_place(
+        MARK_SIZE * 10.0,
+        700.0 + MARK_RISE * 10.0,
+        10.0,
+        700.0
+    ));
+    assert!(!raised_place(
+        (MARK_SIZE + 0.05) * 10.0,
+        702.0 + MARK_RISE * 10.0,
+        10.0,
+        700.0
+    ));
+    assert!(!raised_place(
+        6.0,
+        700.0 + (MARK_RISE - 0.05) * 10.0,
+        10.0,
+        700.0
+    ));
+    assert!(marker_text("1") && marker_text("12") && marker_text("*") && marker_text("st"));
+    assert!(!marker_text("123") && !marker_text("") && !marker_text("1."));
+}

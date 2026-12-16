@@ -5007,6 +5007,12 @@ impl Built {
 
     fn heading(&mut self, level: u8, runs: Vec<&Run>, cx: &Context<'_>) {
         self.pending = Pending::Block;
+        // A raised marker at the end of a heading or after a word in it is written apart from
+        // that word, as in a cell: a footnote number of the heading, never a part of its last
+        // word or number.
+        let mut owned: Vec<Run> = runs.into_iter().cloned().collect();
+        markers_apart(&mut owned);
+        let runs: Vec<&Run> = owned.iter().collect();
         if let Some(mut inlines) = self.inlines(&runs, cx) {
             // Heading fonts are mostly bold; the heading says that already.
             for i in &mut inlines {

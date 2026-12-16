@@ -185,13 +185,31 @@ pub fn inked<R: LineRun>(r: &R) -> bool {
 /// reference of one or two characters, set smaller and higher): it goes with that run and
 /// counts for no style of its own.
 pub(crate) fn raised<R: LineRun>(r: &R, left: &R) -> bool {
-    let t = r.text().trim();
-    r.note()
-        || (!t.is_empty()
-            && t.chars().count() <= 2
-            && t.chars().all(|c| c.is_alphanumeric() || c == '*')
-            && r.size() <= 0.8 * left.size()
-            && r.y() - left.y() >= 0.2 * left.size())
+    r.note() || (marker_text(r.text()) && raised_place(r.size(), r.y(), left.size(), left.y()))
+}
+
+/// The most a raised marker's size is of the size of the word it follows: a footnote number or
+/// an ordinal is set smaller than its word, by a fifth or more.
+pub const MARK_SIZE: f32 = 0.8;
+
+/// The least a raised marker's baseline stands over the baseline of the word it follows, as a
+/// share of that word's size: higher than the jitter of one baseline, which stays well under a
+/// tenth.
+pub const MARK_RISE: f32 = 0.2;
+
+/// Whether `t` reads as a raised marker: one or two letters, digits or stars (a footnote
+/// number, a star, an ordinal suffix, a power).
+pub fn marker_text(t: &str) -> bool {
+    let t = t.trim();
+    !t.is_empty() && t.chars().count() <= 2 && t.chars().all(|c| c.is_alphanumeric() || c == '*')
+}
+
+/// Whether text of `size` on the baseline `y` stands raised after text of `left_size` on the
+/// baseline `left_y`: smaller by [`MARK_SIZE`] and higher by [`MARK_RISE`] of the size of
+/// the text before it. The one test of a raised place that the engine and the readers share
+/// (a reader that builds the rows of a page asks it before the engine sees the runs).
+pub fn raised_place(size: f32, y: f32, left_size: f32, left_y: f32) -> bool {
+    size <= MARK_SIZE * left_size && y - left_y >= MARK_RISE * left_size
 }
 
 /// The length units after which a raised `2` or `3` is a power (an area or a volume: `m2`,

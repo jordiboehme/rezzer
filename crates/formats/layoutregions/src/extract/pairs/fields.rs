@@ -136,8 +136,47 @@ fn phrase(pieces: &[Piece], t: usize) -> Vec<usize> {
         x0 = x0.min(pieces[o].b.x0);
         out.insert(0, o);
     }
+    // A raised marker right after a piece of the phrase is the phrase's (a footnote number
+    // after a label): set high, it may share too little of the line's height for `on_line`.
+    let top = pieces.partition_point(|p| p.b.y0 <= first.y1 + h);
+    let mut marks: Vec<usize> = Vec::new();
+    for m in lo..top {
+        if !out.contains(&m) && out.iter().any(|&w| mark_after(&pieces[m], &pieces[w])) {
+            marks.push(m);
+        }
+    }
+    work::add((top - lo) as u64);
+    out.extend(marks);
     out.sort_unstable();
     out
+}
+
+/// Whether the piece `m` is a raised marker right after the piece `w`: one word of one or two
+/// characters, raised against `w` by the engine's test (see [`super::raised_place`]; the lower
+/// edges of the two stand for their baselines, which a piece does not carry: a smaller piece's
+/// lower edge rises with its baseline at least as much), and it starts where `w` ends, closer
+/// than a space (see [`crate::line::TOUCH`]).
+fn mark_after(m: &Piece, w: &Piece) -> bool {
+    m.words == 1
+        && (1..=2).contains(&m.chars)
+        && super::raised_place(m.size, m.b.y0, w.size, w.b.y0)
+        && m.b.x0 > w.b.x0
+        && (m.b.x0 - w.b.x1).abs() <= crate::line::TOUCH * w.size
+}
+
+/// The piece whose colon says the phrase `ids` (of `pieces`) ends with one: its last piece left
+/// to right that is no raised marker of the piece before it (a label's colon stands before its
+/// footnote number).
+fn colon_end(pieces: &[Piece], ids: &[usize]) -> Option<usize> {
+    let mut order = ids.to_vec();
+    order.sort_by(|&a, &b| pieces[a].b.x0.total_cmp(&pieces[b].b.x0).then(a.cmp(&b)));
+    let mut end = order.first().copied();
+    for w in order.windows(2) {
+        if !mark_after(&pieces[w[1]], &pieces[w[0]]) {
+            end = Some(w[1]);
+        }
+    }
+    end
 }
 
 fn span(pieces: &[Piece], ids: &[usize]) -> Bounds {
@@ -255,7 +294,7 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
         if !(1..=LABEL_WORDS).contains(&words) || chars > LABEL_CHARS || heading || numeric {
             continue;
         }
-        let last = ids.last().copied().unwrap_or(t);
+        let last = colon_end(&sorted, &ids).unwrap_or(t);
         phrases.push(Phrase {
             b: span(&sorted, &ids),
             colon: sorted[last].colon,
@@ -569,6 +608,49 @@ mod tests {
             b: b(x0, y0, x1, y1),
             mark: false,
         }
+    }
+
+    /// A label `Tally:` of 7 points left of its box at 100, ending at 80, with a marker of
+    /// `size` raised `rise` (shares of 7 points) right after its colon.
+    fn marked_label(size: f32, rise: f32) -> Vec<Piece> {
+        let mut l = label(40.0, 80.0, 693.0, 7.0);
+        l.colon = true;
+        let s = size * 7.0;
+        let mut m = label(80.0, 80.0 + 0.55 * s, 693.0 + rise * 7.0, s);
+        (m.chars, m.numeric) = (1, true);
+        vec![l, m]
+    }
+
+    /// A raised marker after a label's colon is a part of the label: the colon still says it
+    /// is a label (it may stand far from its box), and the box names both pieces, at a rise
+    /// that keeps the marker on the label's line and at one that does not.
+    #[test]
+    fn a_raised_marker_after_a_colon_stays_with_its_label() {
+        let fields = [field(100.0, 690.0, 300.0, 704.0)];
+        for (size, rise) in [(0.6, 0.35), (0.6, 0.7), (0.5, 0.68)] {
+            let found = field_labels(&fields, &marked_label(size, rise));
+            assert_eq!(found, vec![Some((Side::Left, vec![0, 1]))], "{size} {rise}");
+        }
+    }
+
+    /// The marker's shares both ways ([`super::super::MARK_SIZE`] and
+    /// [`super::super::MARK_RISE`], by the lower edges): a number as large as the label is no
+    /// marker of it, and neither is a small number on the label's baseline.
+    #[test]
+    fn a_number_as_large_as_the_label_is_no_marker() {
+        let p = marked_label(0.6, 0.35);
+        assert!(mark_after(&p[1], &p[0]));
+        let p = marked_label(super::super::MARK_SIZE + 0.05, 0.35);
+        assert!(!mark_after(&p[1], &p[0]));
+        // Raised just over the share by its lower edge, then just under it.
+        let edge = |rise: f32| {
+            let mut p = marked_label(0.6, 0.0);
+            let shift = p[0].b.y0 + rise * 7.0 - p[1].b.y0;
+            (p[1].b.y0, p[1].b.y1) = (p[1].b.y0 + shift, p[1].b.y1 + shift);
+            mark_after(&p[1], &p[0])
+        };
+        assert!(edge(super::super::MARK_RISE + 0.02));
+        assert!(!edge(super::super::MARK_RISE - 0.02));
     }
 
     /// Three boxes one under the other, each label under its box: the label under a box also

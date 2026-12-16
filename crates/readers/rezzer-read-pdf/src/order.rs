@@ -511,20 +511,28 @@ fn pieces(frags: &[Frag]) -> Vec<Piece> {
 fn pieces_in(frags: &[Frag], ids: &[usize], head: &[usize], base: usize) -> (Vec<Piece>, usize) {
     let mut order: Vec<usize> = ids.to_vec();
     // The fragments with no place come last, in the order they were given (a stable sort).
-    order.sort_by(|&a, &b| {
-        placeless(&frags[a])
-            .cmp(&placeless(&frags[b]))
-            .then_with(|| {
-                if placeless(&frags[a]) {
-                    std::cmp::Ordering::Equal
-                } else {
-                    frags[b]
-                        .y
-                        .total_cmp(&frags[a].y)
-                        .then(frags[a].x.total_cmp(&frags[b].x))
-                }
-            })
-    });
+    let by_place = |order: &mut Vec<usize>, y: &dyn Fn(usize) -> f32| {
+        order.sort_by(|&a, &b| {
+            placeless(&frags[a])
+                .cmp(&placeless(&frags[b]))
+                .then_with(|| {
+                    if placeless(&frags[a]) {
+                        std::cmp::Ordering::Equal
+                    } else {
+                        y(b).total_cmp(&y(a))
+                            .then(frags[a].x.total_cmp(&frags[b].x))
+                    }
+                })
+        });
+    };
+    by_place(&mut order, &|i| frags[i].y);
+    // A raised marker stands in the row of the word it is raised after: it is sorted at that
+    // word's baseline and weighed by that word's height.
+    let host = raised_hosts(frags, &order);
+    let stand = |i: usize| host.get(&i).copied().unwrap_or(i);
+    if !host.is_empty() {
+        by_place(&mut order, &|i| frags[stand(i)].y);
+    }
     let mut rows: Vec<Vec<usize>> = Vec::new();
     let mut core = (0.0f32, 0.0f32);
     for i in order {
@@ -536,7 +544,7 @@ fn pieces_in(frags: &[Frag], ids: &[usize], head: &[usize], base: usize) -> (Vec
             }
             continue;
         }
-        let (lo, hi) = extent(&frags[i]);
+        let (lo, hi) = extent(&frags[stand(i)]);
         if let Some(row) = rows.last_mut() {
             let overlap = hi.min(core.1) - lo.max(core.0);
             let smaller = (hi - lo).min(core.1 - core.0).max(0.01);
@@ -655,6 +663,67 @@ fn pieces_in(frags: &[Frag], ids: &[usize], head: &[usize], base: usize) -> (Vec
         out.extend(piece);
     }
     (out, count)
+}
+
+/// The most a raised marker's baseline stands over the baseline of the word it follows, as a
+/// share of that word's size: the top of the word's height in [`extent`] (three quarters of
+/// the size over the baseline). A small number whose baseline stands higher than the top of
+/// the word under it is set over that word, a line of its own, not raised after it.
+const RAISED_TOP: f32 = 0.75;
+
+/// The word each raised marker among the fragments `ids` is raised after (see
+/// [`raised_after`]), by fragment. A footnote number set high enough that its height overlaps
+/// its word's by less than half (a number of 0.6 of the size raised more than 0.6 of it) would
+/// else be a row of its own, read before its word, or join the row of a larger text beside its
+/// word (a value in a box right of a label) and stand apart from its word.
+///
+/// The word is the fragment the file draws right before the marker, a blank one between them
+/// passed over: a marker is drawn after its word, with its rise and its smaller size set
+/// between the two (a marker the file draws elsewhere, all of a page's markers at its end, is
+/// not found and keeps the row its height gives it). So each fragment is looked at once.
+fn raised_hosts(frags: &[Frag], ids: &[usize]) -> std::collections::HashMap<usize, usize> {
+    use layoutregions::extract::pairs::marker_text;
+    let mut host = std::collections::HashMap::new();
+    for &m in ids {
+        let f = &frags[m];
+        if placeless(f) || !f.inked || !marker_text(&f.text) {
+            continue;
+        }
+        crate::work::add(1);
+        let mut w = m.checked_sub(1);
+        if let Some(k) = w
+            && !frags[k].inked
+        {
+            w = k.checked_sub(1);
+        }
+        // `ids` hold the fragments of one box, or those of none (see [`boxed_order`]):
+        // `raised_after` asks for the box of the marker, so the word is among them.
+        if let Some(w) = w
+            && raised_after(f, &frags[w])
+        {
+            host.insert(m, w);
+        }
+    }
+    host
+}
+
+/// Whether the fragment `m` is a raised marker of the word that `w` ends with: its text reads
+/// as a marker and its place is raised against `w` (the engine's test,
+/// [`layoutregions::extract::pairs::raised_place`]), its baseline under the top of `w` (see
+/// [`RAISED_TOP`]), and it starts where the ink of `w` ends, closer than a space
+/// ([`layoutregions::line::TOUCH`] of the size of `w`, either way).
+fn raised_after(m: &Frag, w: &Frag) -> bool {
+    use layoutregions::extract::pairs::{marker_text, raised_place};
+    !placeless(m)
+        && !placeless(w)
+        && m.inked
+        && w.inked
+        && m.region == w.region
+        && marker_text(&m.text)
+        && raised_place(m.size, m.y, w.size, w.y)
+        && m.y - w.y <= RAISED_TOP * w.size
+        && m.x > w.x
+        && (m.x - w.end).abs() <= layoutregions::line::TOUCH * w.size
 }
 
 /// Pieces in reading order, and where the second side of a column gutter starts.
@@ -1598,6 +1667,66 @@ mod tests {
             units: vec![0],
             gaps: Vec::new(),
         }
+    }
+
+    /// A word of 10 points and a marker of `size` raised `rise` (both shares of 10 points)
+    /// starting `gap` points after the word's ink, and a larger value 40 points right of the
+    /// word on its baseline: the rows of their texts, top to bottom.
+    fn rows_of(size: f32, rise: f32, gap: f32) -> Vec<Vec<String>> {
+        let word = frag("Tally", 40.0, 700.0);
+        let mut mark = frag("1", word.end + gap, 700.0 + rise * 10.0);
+        mark.size = size * 10.0;
+        let mut value = frag("Quill", word.end + 40.0, 699.0);
+        value.size = 14.0;
+        let frags = [word, mark, value];
+        let ps = pieces(&frags);
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        let mut last = None;
+        for p in &ps {
+            let texts = p.frags.iter().map(|&i| frags[i].text.clone());
+            if last == Some(p.row) {
+                rows.last_mut().expect("a row").extend(texts);
+            } else {
+                rows.push(texts.collect());
+            }
+            last = Some(p.row);
+        }
+        rows
+    }
+
+    /// A raised marker stands in the row of the word it is raised after, also raised so high
+    /// that its height shares less than half of the word's, and beside a larger value whose
+    /// height it shares more of.
+    #[test]
+    fn a_raised_marker_stands_in_the_row_of_its_word() {
+        for (size, rise) in [(0.6, 0.35), (0.6, 0.7), (0.5, 0.7), (0.7, 0.62)] {
+            assert_eq!(
+                rows_of(size, rise, 0.0),
+                [["Tally", "1", "Quill"]],
+                "{size} {rise}"
+            );
+        }
+    }
+
+    /// [`RAISED_TOP`] both ways: a marker whose baseline stands at the top of its word's
+    /// height joins its row; one that stands higher than that top is set over the word, a row
+    /// of its own.
+    #[test]
+    fn a_marker_over_the_top_of_its_word_is_a_row_of_its_own() {
+        let top = RAISED_TOP;
+        assert_eq!(rows_of(0.6, top - 0.02, 0.0).len(), 1);
+        assert_eq!(rows_of(0.6, top + 0.05, 0.0).len(), 2);
+    }
+
+    /// The touch both ways ([`layoutregions::line::TOUCH`] of the word's size): a marker
+    /// that starts where its word's ink ends joins the word's row; one a space or more right
+    /// of it is no marker of that word.
+    #[test]
+    fn a_marker_apart_from_its_word_is_no_marker_of_it() {
+        let touch = layoutregions::line::TOUCH * 10.0;
+        assert_eq!(rows_of(0.6, 0.7, touch - 0.5).len(), 1);
+        assert_eq!(rows_of(0.6, 0.7, -(touch - 0.5)).len(), 1);
+        assert_eq!(rows_of(0.6, 0.7, touch + 0.5).len(), 2);
     }
 
     /// The reader's pieces read as the engine's do

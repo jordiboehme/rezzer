@@ -724,4 +724,5 @@ fn other_widgets_write_their_value_at_their_box() {
     assert!(md.contains("[x] Send the plan by post"), "{md}");
 }
 
+mod raised;
 mod review;
