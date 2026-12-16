@@ -26,7 +26,17 @@ fn read_caps(html: &str, caps: &Caps) -> Microdata {
 }
 
 fn text(v: &str) -> HValue {
-    HValue::Text(v.to_owned())
+    HValue::Text {
+        text: v.to_owned(),
+        cut: false,
+    }
+}
+
+fn cut_text(v: &str) -> HValue {
+    HValue::Text {
+        text: v.to_owned(),
+        cut: true,
+    }
 }
 
 fn prop<'a>(e: &'a HEntity, key: &str) -> Vec<&'a HValue> {
@@ -160,7 +170,14 @@ fn a_page_without_items_asks_the_clock_nothing() {
             true
         },
     );
-    assert_eq!(md, Microdata::default());
+    // The stray itemprop element is counted, without asking the clock.
+    assert_eq!(
+        md,
+        Microdata {
+            outside_props: Some(1),
+            ..Microdata::default()
+        }
+    );
     assert_eq!(asked, 0);
 }
 
@@ -285,13 +302,102 @@ fn values_are_cut_at_500_characters_both_ways() {
             "<div itemscope><p itemprop=body>{}</p></div>",
             "\u{e9}".repeat(n)
         ));
-        let HValue::Text(t) = prop(&md.entities[0], "body")[0].clone() else {
+        let HValue::Text { text: t, cut } = prop(&md.entities[0], "body")[0].clone() else {
             panic!("a text")
         };
-        (t.chars().count(), has_cap(&md, "value_chars"))
+        (t.chars().count(), cut, has_cap(&md, "value_chars"))
     };
-    assert_eq!(at(500), (500, false));
-    assert_eq!(at(501), (500, true));
+    // A value cut at its cap says so; a whole one does not.
+    assert_eq!(at(500), (500, false, false));
+    assert_eq!(at(501), (500, true, true));
+}
+
+#[test]
+fn every_cut_value_is_flagged_and_whole_values_are_not() {
+    let long = "x".repeat(MICRODATA_VALUE_CHARS + 1);
+    let start = "x".repeat(MICRODATA_VALUE_CHARS);
+    // An attribute value (meta, data, time) and a name, cut at the value cap.
+    let md = read(&format!(
+        r#"<div itemscope><meta itemprop=m content="{long}"><data itemprop=d value="{long}">x</data>
+        <time itemprop=t datetime="{long}">x</time><b itemprop=name>{long}</b>
+        <meta itemprop=short content="ok"></div>"#
+    ));
+    let e = &md.entities[0];
+    for key in ["m", "d", "t"] {
+        assert_eq!(prop(e, key), [&cut_text(&start)], "{key}");
+    }
+    assert_eq!(prop(e, "short"), [&text("ok")]);
+    assert_eq!(e.name.as_deref(), Some(start.as_str()));
+    assert!(e.name_cut);
+    // A whole name is not marked.
+    let md = read("<div itemscope><b itemprop=name>Ann</b></div>");
+    assert!(!md.entities[0].name_cut);
+    // A text cut by its node budget keeps its flag, also where a second item shares it
+    // through itemref (the text is read once per page).
+    let md = read(&format!(
+        r#"<div itemscope itemref=v></div><div itemscope itemref=v></div>
+        <div id=v itemprop=body>early{}late</div>"#,
+        "<i></i>".repeat(MICRODATA_VALUE_NODES)
+    ));
+    assert_eq!(md.entities.len(), 2);
+    for e in &md.entities {
+        assert_eq!(prop(e, "body"), [&cut_text("early")]);
+    }
+}
+
+#[test]
+fn a_text_cut_by_the_item_budget_is_flagged() {
+    let caps = Caps {
+        max_item_text_nodes: 5,
+        ..Caps::default()
+    };
+    // The first value reads 3 nodes (b, its text, i), the second has two nodes left (p and
+    // its first text): it keeps the start of its text and says it is cut.
+    let md = read_caps(
+        "<div itemscope><b itemprop=a>one<i></i></b><p itemprop=b>two<i></i>three</p></div>",
+        &caps,
+    );
+    let e = &md.entities[0];
+    assert_eq!(prop(e, "a"), [&text("one")]);
+    assert_eq!(prop(e, "b"), [&cut_text("two")]);
+    assert!(has_cap(&md, "item_text_nodes"));
+}
+
+#[test]
+fn itemprop_elements_outside_every_item_are_counted() {
+    // Two stray itemprop elements (one with itemscope too: no item holds it), one property
+    // of an item, and one outside the item that the item names through itemref.
+    let md = read(
+        r#"<p itemprop=stray>a</p><div itemprop=lone itemscope><b itemprop=in>b</b></div>
+        <div itemscope itemref=r><b itemprop=own>c</b></div><span id=r itemprop=via>d</span>"#,
+    );
+    assert_eq!(md.outside_props, Some(2));
+    // A page with no item at all: every itemprop element is outside.
+    let md = read("<p itemprop=a>1</p><p itemprop=b>2</p><p>3</p>");
+    assert!(md.entities.is_empty());
+    assert_eq!(md.outside_props, Some(2));
+    // A page without itemprop counts nothing.
+    assert_eq!(read("<div itemscope></div>").outside_props, Some(0));
+    // When not every item was read, an unread item's itemref target cannot be told apart
+    // from a stray element: no count is given.
+    let caps = Caps {
+        max_items: 1,
+        ..Caps::default()
+    };
+    let md = read_caps(
+        r#"<div itemscope></div><div itemscope itemref=r></div><b id=r itemprop=x>1</b>"#,
+        &caps,
+    );
+    assert!(has_cap(&md, "items"));
+    assert_eq!(md.outside_props, None);
+    let md = microdata(
+        &tree(r#"<div itemscope><b itemprop=a>1</b></div><b itemprop=x>1</b>"#),
+        &Caps::default(),
+        0,
+        &mut || false,
+    );
+    assert!(md.stopped);
+    assert_eq!(md.outside_props, None);
 }
 
 #[test]
@@ -319,7 +425,7 @@ fn a_value_reads_at_most_its_node_budget_both_ways() {
         "<div itemscope><div itemprop=body>early{}late</div></div>",
         "<i></i>".repeat(MICRODATA_VALUE_NODES)
     ));
-    assert_eq!(prop(&md.entities[0], "body"), [&text("early")]);
+    assert_eq!(prop(&md.entities[0], "body"), [&cut_text("early")]);
     assert!(has_cap(&md, "value_nodes"));
 }
 

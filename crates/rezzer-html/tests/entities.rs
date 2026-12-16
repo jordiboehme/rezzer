@@ -62,6 +62,7 @@ fn prop(key: &str, value: &str, entity: Option<u32>) -> EntityProperty {
         key: key.into(),
         value: value.into(),
         entity,
+        cut: false,
     }
 }
 
@@ -80,6 +81,7 @@ fn entities_map_into_the_page_facet_and_the_graph() {
                 type_addresses: Vec::new(),
                 id: None,
                 name: Some("Title".into()),
+                name_cut: false,
                 source: "json-ld".into(),
                 properties: vec![
                     prop("datePublished", "2026-10-01", None),
@@ -92,6 +94,7 @@ fn entities_map_into_the_page_facet_and_the_graph() {
                 type_addresses: Vec::new(),
                 id: None,
                 name: Some("Jo".into()),
+                name_cut: false,
                 source: "json-ld".into(),
                 properties: Vec::new(),
                 more_properties: 0,
@@ -210,8 +213,22 @@ fn a_raw_block_stays_data_in_the_markdown() {
     ]));
     assert_eq!(body.page.json_ld_raw.len(), 1);
     let md = markdown(body);
-    assert!(!md.contains("<img"), "{md}");
-    assert!(!md.contains("<b>LIVE"), "{md}");
+    // The block is shown as written, but only inside a fence: as data, never as markup.
+    assert!(
+        md.contains("```text\n{\"x\": \"<img src=x onerror=alert(1)><b>LIVE</b>\", \n```"),
+        "{md}"
+    );
+    let mut fence = false;
+    for line in md.lines() {
+        if line.starts_with("```") {
+            fence = !fence;
+        } else if !fence {
+            assert!(
+                !line.contains("<img") && !line.contains("<b>LIVE"),
+                "{line}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -459,4 +476,74 @@ fn a_json_ld_stop_skips_microdata_with_one_loss() {
         stopped.page.entities.iter().all(|e| e.source == "json-ld"),
         "microdata read after the stop"
     );
+}
+
+#[test]
+fn a_cut_value_and_a_cut_name_carry_their_flag_from_both_sources() {
+    let caps = Caps {
+        max_value_chars: 4,
+        ..Caps::default()
+    };
+    let long = "y".repeat(htmlparts::MICRODATA_VALUE_CHARS + 1);
+    let body = read_caps(
+        &page_with(
+            &[r#"{"@type": "T", "name": "abcdef", "a": "abcdef", "b": "ab"}"#],
+            &format!(
+                r#"<div itemscope><b itemprop=name>{long}</b><b itemprop=c>{long}</b>
+                <b itemprop=d>ok</b></div>"#
+            ),
+        ),
+        &caps,
+    );
+    let e = &body.page.entities;
+    assert_eq!(e.len(), 2);
+    assert_eq!(e[0].source, "json-ld");
+    assert!(e[0].name_cut);
+    let start = "y".repeat(htmlparts::MICRODATA_VALUE_CHARS);
+    let cut = |key: &str, value: &str| EntityProperty {
+        cut: true,
+        ..prop(key, value, None)
+    };
+    assert_eq!(e[0].properties, [cut("a", "abcd"), prop("b", "ab", None)]);
+    assert_eq!(e[1].source, "microdata");
+    assert!(e[1].name_cut);
+    assert_eq!(e[1].properties, [cut("c", &start), prop("d", "ok", None)]);
+}
+
+#[test]
+fn itemprop_outside_every_item_is_one_info_loss_with_a_count() {
+    let body = read(&page_with(
+        &[],
+        r#"<p itemprop="price">SECRET1</p><span itemprop="sku">SECRET2</span>
+           <div itemscope><b itemprop="n">in</b></div>"#,
+    ));
+    let losses = ld_losses(&body);
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    let l = losses[0];
+    assert_eq!((l.severity, l.why), (Severity::Info, LossReason::Damaged));
+    assert!(
+        l.what
+            .starts_with("2 elements with itemprop stand outside every microdata item"),
+        "{}",
+        l.what
+    );
+    assert!(!l.what.contains("SECRET"), "{}", l.what);
+    // Their text stays in the body.
+    let md = markdown(body);
+    assert!(md.contains("SECRET1") && md.contains("SECRET2"), "{md}");
+    // One element is said in the singular; a page whose itemprop elements all belong to items
+    // has no such loss.
+    let one = read(&page_with(&[], r#"<p itemprop="x">1</p>"#));
+    assert!(
+        ld_losses(&one)[0]
+            .what
+            .starts_with("1 element with itemprop stands outside every microdata item"),
+        "{:?}",
+        one.losses
+    );
+    let none = read(&page_with(
+        &[],
+        r#"<div itemscope><b itemprop="n">in</b></div>"#,
+    ));
+    assert!(ld_losses(&none).is_empty(), "{:?}", none.losses);
 }

@@ -1704,11 +1704,21 @@ fn full_page() -> Page {
                 id: Some("#a".into()),
                 name: Some("A page".into()),
                 source: "json-ld".into(),
-                properties: vec![EntityProperty {
-                    key: "author".into(),
-                    value: String::new(),
-                    entity: Some(1),
-                }],
+                name_cut: true,
+                properties: vec![
+                    EntityProperty {
+                        key: "author".into(),
+                        value: String::new(),
+                        entity: Some(1),
+                        cut: false,
+                    },
+                    EntityProperty {
+                        key: "description".into(),
+                        value: "The start".into(),
+                        entity: None,
+                        cut: true,
+                    },
+                ],
                 more_properties: 3,
             },
             Entity {

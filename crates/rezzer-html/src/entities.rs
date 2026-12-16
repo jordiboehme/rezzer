@@ -99,20 +99,23 @@ pub(crate) fn map(
             type_addresses: e.type_addresses,
             id: e.id,
             name: e.name,
+            name_cut: e.name_cut,
             source: e.source.into(),
             properties: e
                 .properties
                 .into_iter()
                 .map(|(key, v)| match v {
-                    HValue::Text(value) => EntityProperty {
+                    HValue::Text { text, cut } => EntityProperty {
                         key,
-                        value,
+                        value: text,
                         entity: None,
+                        cut,
                     },
                     HValue::Ref(j) => EntityProperty {
                         key,
                         value: String::new(),
                         entity: Some(j),
+                        cut: false,
                     },
                 })
                 .collect(),
@@ -121,9 +124,27 @@ pub(crate) fn map(
         .collect();
 }
 
-/// The losses of the microdata read: one Damaged loss for a cut `itemref` loop, one Limit loss
-/// per cap reached. None holds a value of the page.
+/// The losses of the microdata read: one Damaged loss for a cut `itemref` loop, one Damaged
+/// loss with the count of `itemprop` elements outside every item, one Limit loss per cap
+/// reached. None holds a value of the page.
 fn microdata_losses(md: &Microdata, l: &mut Losses) {
+    if let Some(n) = md.outside_props.filter(|n| *n > 0) {
+        l.info(
+            STRUCTURED,
+            format!(
+                "{} outside every microdata item; {} no property of an item and {} text \
+                 stays in the body",
+                count(
+                    n,
+                    "element with itemprop stands",
+                    "elements with itemprop stand"
+                ),
+                if n == 1 { "it is" } else { "they are" },
+                if n == 1 { "its" } else { "their" },
+            ),
+            LossReason::Damaged,
+        );
+    }
     if md.cycle_cut {
         l.info(
             STRUCTURED,

@@ -46,6 +46,7 @@
 mod blocks;
 mod bullets;
 mod describe;
+mod entities;
 mod facets;
 mod form;
 mod frontmatter;

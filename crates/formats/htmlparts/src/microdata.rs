@@ -101,6 +101,13 @@ pub struct Microdata {
     pub cut: Vec<CapHit>,
     /// The clock stopped the reading.
     pub stopped: bool,
+    /// How many elements with `itemprop` are a property of no item: outside every item's
+    /// element and reached by no item through `itemref` (an element with `itemprop` and
+    /// `itemscope` that no item holds counts too). By the standard they are not items and
+    /// their text stays in the body. `None` when not every item was read (the clock stopped
+    /// the read, or the item or `itemref` cap was reached): an element an unread item would
+    /// reach cannot be told apart from one outside every item.
+    pub outside_props: Option<u64>,
     /// The bytes of the page's total of entity bytes in use after the read: those passed in
     /// and those of the items, by the cost JSON-LD counts.
     pub entity_bytes: usize,
@@ -114,10 +121,11 @@ pub fn microdata(
     used_entity_bytes: usize,
     tick: &mut dyn FnMut() -> bool,
 ) -> Microdata {
-    let tops = find_items(tree);
+    let (tops, loose) = find_items(tree);
     if tops.is_empty() {
         return Microdata {
             entity_bytes: used_entity_bytes,
+            outside_props: Some(loose.len() as u64),
             ..Microdata::default()
         };
     }
@@ -140,6 +148,7 @@ pub fn microdata(
         memory: BTreeSet::new(),
         item_left: 0,
         texts: BTreeMap::new(),
+        loose: loose.into_iter().collect(),
     };
     let mut built: Vec<HEntity> = Vec::new();
     'tops: for top in tops {
@@ -164,7 +173,12 @@ pub fn microdata(
                 .retain(|(_, v)| !matches!(v, HValue::Ref(i) if *i as usize >= n));
         }
     }
+    let unread = r.stopped
+        || r.cut
+            .iter()
+            .any(|h| h.cap == "items" || h.cap == "itemref_steps");
     Microdata {
+        outside_props: (!unread).then_some(r.loose.len() as u64),
         entities: built,
         cycle_cut: r.cycle_cut,
         cut: r.cut,
@@ -173,22 +187,31 @@ pub fn microdata(
     }
 }
 
-/// The top-level items in tree order. One step per node of the document; nothing is kept for
-/// a page without items.
-fn find_items(tree: &Tree) -> Vec<NodeId> {
+/// The top-level items in tree order, and the elements with `itemprop` that stand outside
+/// every element with `itemscope` (their own `itemscope` does not count). One step per node
+/// of the document; nothing is kept for a page without items or `itemprop`.
+fn find_items(tree: &Tree) -> (Vec<NodeId>, Vec<NodeId>) {
     let mut tops = Vec::new();
-    let mut stack = vec![tree.document()];
-    while let Some(n) = stack.pop() {
+    let mut loose = Vec::new();
+    // Each node with whether an element above it has `itemscope`.
+    let mut stack = vec![(tree.document(), false)];
+    while let Some((n, inside)) = stack.pop() {
         work::add(1);
-        if tree.element(n).is_some()
-            && tree.attr(n, "itemscope").is_some()
-            && tree.attr(n, "itemprop").is_none()
-        {
-            tops.push(n);
+        let mut scope = false;
+        if tree.element(n).is_some() {
+            scope = tree.attr(n, "itemscope").is_some();
+            let prop = tree.attr(n, "itemprop").is_some();
+            if scope && !prop {
+                tops.push(n);
+            }
+            if prop && !inside {
+                loose.push(n);
+            }
         }
-        stack.extend(tree.children(n).iter().rev());
+        let below = inside || scope;
+        stack.extend(tree.children(n).iter().rev().map(|&c| (c, below)));
     }
-    tops
+    (tops, loose)
 }
 
 /// For each node of the document: its tree-order position (`u32::MAX` for a node outside it:
@@ -219,10 +242,14 @@ fn order_and_values(tree: &Tree) -> (Vec<u32>, Vec<bool>) {
 /// The clock stopped the reading.
 struct Stop;
 
+/// A text value as read, shared, with whether it was cut at its cap.
+type ItemText = (Rc<str>, bool);
+
 /// A property value while an item is read.
 enum Val {
-    /// Shared, so a text read once per page costs no copy until an entity keeps it.
-    Text(Rc<str>),
+    /// Shared, so a text read once per page costs no copy until an entity keeps it; with
+    /// whether it was cut at its cap.
+    Text(Rc<str>, bool),
     Ref(u32),
 }
 
@@ -254,7 +281,10 @@ struct Reader<'a> {
     item_left: usize,
     /// The text values read in full (or cut by their own limits, the same for every reader),
     /// once per page: an element several items reach through `itemref` is read once.
-    texts: BTreeMap<NodeId, Option<Rc<str>>>,
+    texts: BTreeMap<NodeId, Option<ItemText>>,
+    /// The `itemprop` elements outside every item's element that no item has reached yet
+    /// (through `itemref`).
+    loose: BTreeSet<NodeId>,
 }
 
 impl Reader<'_> {
@@ -424,6 +454,10 @@ impl Reader<'_> {
                 pending.push(Frame::Kids(tree.children(n), 0, via_ref));
             }
             if tree.attr(n, "itemprop").is_some() {
+                if !self.loose.is_empty() {
+                    // A loose element reached through `itemref` is a property after all.
+                    self.loose.remove(&n);
+                }
                 found.push(n);
             }
         }
@@ -467,7 +501,7 @@ impl Reader<'_> {
                 return Ok(());
             };
             let v = match v {
-                Val::Text(t) => Val::Text(Rc::clone(t)),
+                Val::Text(t, cut) => Val::Text(Rc::clone(t), *cut),
                 Val::Ref(i) => Val::Ref(*i),
             };
             let key = self.cut_key(name);
@@ -483,7 +517,7 @@ impl Reader<'_> {
             return Ok(self.item(p).map(Val::Ref));
         }
         if self.in_values.get(p.0 as usize).copied().unwrap_or(false) {
-            return Ok(Some(Val::Text(WITHHELD.into())));
+            return Ok(Some(Val::Text(WITHHELD.into(), false)));
         }
         let Some(el) = tree.element(p) else {
             return Ok(None);
@@ -502,10 +536,11 @@ impl Reader<'_> {
         let addr = match local {
             "meta" => {
                 if secret_meta(tree, p) {
-                    return Ok(Some(Val::Text(WITHHELD.into())));
+                    return Ok(Some(Val::Text(WITHHELD.into(), false)));
                 }
                 let content = tree.attr(p, "content").unwrap_or("");
-                return Ok(Some(Val::Text(self.cut_text(content).into())));
+                let (t, cut) = self.cut_text(content);
+                return Ok(Some(Val::Text(t.into(), cut)));
             }
             "audio" | "embed" | "iframe" | "img" | "source" | "track" | "video" => {
                 address_of("src")
@@ -514,20 +549,26 @@ impl Reader<'_> {
             "object" => address_of("data"),
             "data" | "meter" => {
                 let v = tree.attr(p, "value").unwrap_or("");
-                return Ok(Some(Val::Text(self.cut_text(v).into())));
+                let (t, cut) = self.cut_text(v);
+                return Ok(Some(Val::Text(t.into(), cut)));
             }
             "time" => match tree.attr(p, "datetime") {
-                Some(v) => return Ok(Some(Val::Text(self.cut_text(v).into()))),
+                Some(v) => {
+                    let (t, cut) = self.cut_text(v);
+                    return Ok(Some(Val::Text(t.into(), cut)));
+                }
                 None => None,
             },
             _ => None,
         };
         if let Some(a) = addr {
-            return Ok(a.and_then(|a| self.address(a)).map(|a| Val::Text(a.into())));
+            return Ok(a
+                .and_then(|a| self.address(a))
+                .map(|a| Val::Text(a.into(), false)));
         }
         if let Some(t) = self.texts.get(&p) {
             work::add(1);
-            return Ok(t.clone().map(Val::Text));
+            return Ok(t.clone().map(|(t, cut)| Val::Text(t, cut)));
         }
         if self.item_left == 0 {
             record(
@@ -560,7 +601,7 @@ impl Reader<'_> {
             }
             self.texts.insert(p, text.clone());
         }
-        Ok(text.map(Val::Text))
+        Ok(text.map(|(t, cut)| Val::Text(t, cut)))
     }
 
     /// The text of an element (see the module documentation), within `limit` nodes and
@@ -568,7 +609,7 @@ impl Reader<'_> {
     /// nothing was read before the limit), the nodes read, and whether the limit cut it. A
     /// `title` gives its text: it is plain text, never a form value, and the guard skips it
     /// only because a browser does not show it in the page.
-    fn text(&mut self, p: NodeId, limit: usize) -> Result<(Option<Rc<str>>, usize, bool), Stop> {
+    fn text(&mut self, p: NodeId, limit: usize) -> Result<(Option<ItemText>, usize, bool), Stop> {
         let tree = self.tree;
         let mut guard = TextGuard::for_names();
         let title = tree
@@ -660,7 +701,8 @@ impl Reader<'_> {
             );
         }
         // Nothing read before the limit: no value, never an empty one.
-        let text = (!(over_nodes && out.is_empty())).then(|| Rc::from(out));
+        let cut = over_chars || over_nodes;
+        let text = (!(over_nodes && out.is_empty())).then(|| (Rc::from(out), cut));
         Ok((text, nodes, over_nodes))
     }
 
@@ -671,11 +713,12 @@ impl Reader<'_> {
             let at = e
                 .properties
                 .iter()
-                .position(|(k, v)| matches!(v, HValue::Text(_)) && schema_term(k) == key);
+                .position(|(k, v)| matches!(v, HValue::Text { .. }) && schema_term(k) == key);
             if let Some(at) = at {
                 let (_, v) = e.properties.remove(at);
-                if let HValue::Text(t) = v {
-                    e.name = Some(t);
+                if let HValue::Text { text, cut } = v {
+                    e.name = Some(text);
+                    e.name_cut = cut;
                 }
                 return;
             }
@@ -687,7 +730,7 @@ impl Reader<'_> {
         let cost = key.len()
             + STORED_COST
             + match &v {
-                Val::Text(t) => t.len() + STORED_COST,
+                Val::Text(t, _) => t.len() + STORED_COST,
                 Val::Ref(_) => 0,
             };
         if !self.keep(cost) {
@@ -696,9 +739,12 @@ impl Reader<'_> {
         }
         work::add(key.len() as u64);
         let v = match v {
-            Val::Text(t) => {
+            Val::Text(t, cut) => {
                 work::add(t.len() as u64);
-                HValue::Text(t.to_string())
+                HValue::Text {
+                    text: t.to_string(),
+                    cut,
+                }
             }
             Val::Ref(i) => HValue::Ref(i),
         };
@@ -756,11 +802,11 @@ impl Reader<'_> {
         }
     }
 
-    /// An attribute value cut at [`MICRODATA_VALUE_CHARS`].
-    fn cut_text(&mut self, s: &str) -> String {
+    /// An attribute value cut at [`MICRODATA_VALUE_CHARS`], with whether it was cut.
+    fn cut_text(&mut self, s: &str) -> (String, bool) {
         work::add(1);
         match s.char_indices().nth(MICRODATA_VALUE_CHARS) {
-            None => s.to_owned(),
+            None => (s.to_owned(), false),
             Some((end, _)) => {
                 work::add(end as u64);
                 record(
@@ -769,7 +815,7 @@ impl Reader<'_> {
                     (MICRODATA_VALUE_CHARS + 1) as u64,
                     MICRODATA_VALUE_CHARS as u64,
                 );
-                s[..end].to_owned()
+                (s[..end].to_owned(), true)
             }
         }
     }

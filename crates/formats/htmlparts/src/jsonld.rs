@@ -56,6 +56,8 @@ pub struct HEntity {
     pub id: Option<String>,
     /// The first text of `name`, else `headline`, else `alternateName`.
     pub name: Option<String>,
+    /// True when [`HEntity::name`] was cut at its cap.
+    pub name_cut: bool,
     /// `json-ld` (or `microdata`).
     pub source: &'static str,
     /// The properties in the order the block writes them, at most [`Caps::max_properties`].
@@ -67,8 +69,9 @@ pub struct HEntity {
 /// The value of one property.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HValue {
-    /// A text, a number or a boolean as text, or an address in its stored form.
-    Text(String),
+    /// A text, a number or a boolean as text, or an address in its stored form. `cut` is true
+    /// when the text was cut at its cap: it holds only the start of what the page wrote.
+    Text { text: String, cut: bool },
     /// Another entity: an index into [`JsonLd::entities`].
     Ref(u32),
 }
@@ -198,6 +201,7 @@ pub fn json_ld(blocks: &[String], caps: &Caps, tick: &mut dyn FnMut() -> bool) -
             type_addresses: Vec::new(),
             id: b.id,
             name: b.name,
+            name_cut: b.name_cut,
             source: "json-ld",
             properties: b
                 .properties
@@ -205,11 +209,14 @@ pub fn json_ld(blocks: &[String], caps: &Caps, tick: &mut dyn FnMut() -> bool) -
                 .map(|(k, v)| {
                     work::add(1);
                     let v = match v {
-                        Pend::Text(t) => HValue::Text(t),
+                        Pend::Text(text, cut) => HValue::Text { text, cut },
                         Pend::Ref(i) => HValue::Ref(i),
                         Pend::Id(id) => match ids.get(id.as_str()) {
                             Some(&i) => HValue::Ref(i),
-                            None => HValue::Text(id),
+                            None => HValue::Text {
+                                text: id,
+                                cut: false,
+                            },
                         },
                     };
                     (k, v)
@@ -373,10 +380,15 @@ impl<'de> Visitor<'de> for JVisitor {
 /// A property value while the blocks are read: an `@id` reference is resolved at the end,
 /// when every entity of the page is known.
 enum Pend {
-    Text(String),
+    /// A text and whether it was cut at its cap.
+    Text(String, bool),
     Ref(u32),
     Id(String),
 }
+
+/// A name key's first text: its place among the properties, the value count then, the key as
+/// written, the text and whether it was cut.
+type NameText = (usize, u64, String, String, bool);
 
 /// An entity while it is read.
 #[derive(Default)]
@@ -384,12 +396,13 @@ struct Built {
     types: Vec<String>,
     id: Option<String>,
     name: Option<String>,
+    name_cut: bool,
     properties: Vec<(String, Pend)>,
     more_properties: u32,
     /// The first text of `name`, `headline` and `alternateName`, with the place among the
-    /// properties where it was written, the value count then (the order of writing) and the
-    /// key as written.
-    names: [Option<(usize, u64, String, String)>; 3],
+    /// properties where it was written, the value count then (the order of writing), the key
+    /// as written and whether the text was cut.
+    names: [Option<NameText>; 3],
 }
 
 /// The keys that may name an entity, in the order they count.
@@ -501,7 +514,7 @@ impl Reader<'_> {
             self.stored += cost;
             let b = &mut self.built[top];
             b.properties
-                .insert(put, ("@context".to_owned(), Pend::Text(c.clone())));
+                .insert(put, ("@context".to_owned(), Pend::Text(c.clone(), false)));
             if b.properties.len() > max {
                 b.properties.pop();
                 b.more_properties = b.more_properties.saturating_add(1);
@@ -543,20 +556,20 @@ impl Reader<'_> {
         if let Some(n) = name_at
             && self.built[e].names[n].is_none()
         {
-            if let Some(t) = self.text(text)
+            if let Some((t, cut)) = self.text_cut(text)
                 && self.keep(key.len() + t.len() + 2 * STORED_COST)
             {
                 work::add(key.len() as u64);
                 let at = self.built[e].properties.len();
-                self.built[e].names[n] = Some((at, self.values, key.to_owned(), t));
+                self.built[e].names[n] = Some((at, self.values, key.to_owned(), t, cut));
             }
             return;
         }
         if self.full(e) {
             return;
         }
-        if let Some(t) = self.text(text) {
-            self.push(e, key, Pend::Text(t));
+        if let Some((t, cut)) = self.text_cut(text) {
+            self.push(e, key, Pend::Text(t, cut));
         }
     }
 
@@ -566,7 +579,7 @@ impl Reader<'_> {
         let cost = key.len()
             + STORED_COST
             + match &v {
-                Pend::Text(t) | Pend::Id(t) => t.len() + STORED_COST,
+                Pend::Text(t, _) | Pend::Id(t) => t.len() + STORED_COST,
                 Pend::Ref(_) => 0,
             };
         if !self.keep(cost) {
@@ -636,9 +649,15 @@ impl Reader<'_> {
         true
     }
 
-    /// A text value in its stored form: an address as an address is stored (left out over
-    /// the byte cap), any other text cut at the character cap.
+    /// [`Reader::text_cut`] without the cut flag.
     fn text(&mut self, s: &str) -> Option<String> {
+        self.text_cut(s).map(|(t, _)| t)
+    }
+
+    /// A text value in its stored form: an address as an address is stored (left out over
+    /// the byte cap, never cut), any other text cut at the character cap; with whether it was
+    /// cut.
+    fn text_cut(&mut self, s: &str) -> Option<(String, bool)> {
         if address_form(s) {
             let stored = stored_href(s);
             if stored.len() > self.caps.max_link_bytes {
@@ -650,7 +669,7 @@ impl Reader<'_> {
                 );
                 return None;
             }
-            return Some(stored);
+            return Some((stored, false));
         }
         Some(self.cut_chars(s))
     }
@@ -674,10 +693,11 @@ impl Reader<'_> {
         Some(s.to_owned())
     }
 
-    fn cut_chars(&mut self, s: &str) -> String {
+    /// `s` cut at the character cap, with whether it was cut.
+    fn cut_chars(&mut self, s: &str) -> (String, bool) {
         let max = self.caps.max_value_chars;
         match s.char_indices().nth(max) {
-            None => s.to_owned(),
+            None => (s.to_owned(), false),
             Some((end, _)) => {
                 record(
                     &mut self.cut,
@@ -685,7 +705,7 @@ impl Reader<'_> {
                     s.chars().count() as u64,
                     max as u64,
                 );
-                s[..end].to_owned()
+                (s[..end].to_owned(), true)
             }
         }
     }
@@ -908,25 +928,26 @@ impl Reader<'_> {
     /// block wrote them.
     fn finish(&mut self, idx: usize) {
         let names = std::mem::take(&mut self.built[idx].names);
-        let mut back: Vec<(usize, u64, String, String)> = Vec::new();
+        let mut back: Vec<NameText> = Vec::new();
         let mut chosen = false;
-        for (at, order, key, text) in names.into_iter().flatten() {
+        for (at, order, key, text, cut) in names.into_iter().flatten() {
             if chosen {
-                back.push((at, order, key, text));
+                back.push((at, order, key, text, cut));
             } else {
                 self.built[idx].name = Some(text);
+                self.built[idx].name_cut = cut;
                 chosen = true;
             }
         }
-        back.sort_by_key(|(at, order, _, _)| (*at, *order));
-        for (shift, (at, _, key, text)) in back.into_iter().enumerate() {
+        back.sort_by_key(|(at, order, _, _, _)| (*at, *order));
+        for (shift, (at, _, key, text, cut)) in back.into_iter().enumerate() {
             work::add(1);
             if self.full(idx) {
                 continue;
             }
             let props = &mut self.built[idx].properties;
             let at = (at + shift).min(props.len());
-            props.insert(at, (key, Pend::Text(text)));
+            props.insert(at, (key, Pend::Text(text, cut)));
         }
     }
 }

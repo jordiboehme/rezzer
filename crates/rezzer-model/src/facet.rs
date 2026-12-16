@@ -570,6 +570,9 @@ pub struct Entity {
     /// The name, when the entity has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// True when the name was cut at its cap: it holds only the start of what the page wrote.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub name_cut: bool,
     /// `json-ld` or `microdata`.
     #[serde(default)]
     pub source: String,
@@ -594,6 +597,9 @@ pub struct EntityProperty {
     /// The index into `Page::entities` when the value is another entity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entity: Option<u32>,
+    /// True when the value was cut at its cap: it holds only the start of what the page wrote.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cut: bool,
 }
 
 /// A region of the page (navigation, header, footer, a sidebar) and what was done with it.

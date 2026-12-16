@@ -18,7 +18,17 @@ fn read_caps(blocks: &[&str], caps: &Caps) -> JsonLd {
 }
 
 fn text(v: &str) -> HValue {
-    HValue::Text(v.to_owned())
+    HValue::Text {
+        text: v.to_owned(),
+        cut: false,
+    }
+}
+
+fn cut_text(v: &str) -> HValue {
+    HValue::Text {
+        text: v.to_owned(),
+        cut: true,
+    }
 }
 
 fn prop<'a>(e: &'a HEntity, key: &str) -> Vec<&'a HValue> {
@@ -270,11 +280,33 @@ fn value_chars_cut_both_ways() {
     let block = r##"{"@type": "Thing", "name": "abcdé", "desc": "abcdé"}"##;
     let fits = read_caps(&[block], &caps(5));
     assert_eq!(fits.entities[0].name.as_deref(), Some("abcdé"));
+    assert!(!fits.entities[0].name_cut);
+    assert_eq!(prop(&fits.entities[0], "desc"), [&text("abcdé")]);
     assert!(!has_cap(&fits, "value_chars"));
     let cut = read_caps(&[block], &caps(4));
     assert_eq!(cut.entities[0].name.as_deref(), Some("abcd"));
-    assert_eq!(prop(&cut.entities[0], "desc"), [&text("abcd")]);
+    assert!(cut.entities[0].name_cut);
+    // The value says it is only the start of what the page wrote.
+    assert_eq!(prop(&cut.entities[0], "desc"), [&cut_text("abcd")]);
     assert!(has_cap(&cut, "value_chars"), "{:?}", cut.cut);
+}
+
+#[test]
+fn a_cut_name_key_put_back_keeps_its_cut_flag() {
+    // The cap leaves the key `headline` whole.
+    let caps = Caps {
+        max_value_chars: 8,
+        ..Caps::default()
+    };
+    // `name` is chosen; `headline` goes back among the properties, cut.
+    let ld = read_caps(
+        &[r##"{"@type": "T", "headline": "abcdefghij", "name": "xy"}"##],
+        &caps,
+    );
+    let e = &ld.entities[0];
+    assert_eq!(e.name.as_deref(), Some("xy"));
+    assert!(!e.name_cut);
+    assert_eq!(prop(e, "headline"), [&cut_text("abcdefgh")]);
 }
 
 #[test]
@@ -538,7 +570,7 @@ fn numbers_keep_their_digits_short() {
     let e = &ld.entities[0];
     // No zeros made up past the float's digits: the short exponent form (serde_json's float
     // parse may round the last digit).
-    let [HValue::Text(big)] = prop(e, "big")[..] else {
+    let [HValue::Text { text: big, .. }] = prop(e, "big")[..] else {
         panic!("{e:?}");
     };
     assert!(
