@@ -1682,3 +1682,36 @@ Content-Location: https://example.com/news/
         losses(&r)
     );
 }
+
+/// I-4 on Outlook for the desktop's own HTML (Word HTML): `WordSection1`, `MsoNormal`
+/// paragraphs, `o:p` marks and `&nbsp;` spacer paragraphs around the bordered header. The
+/// header is found and the history after it is one quote.
+#[test]
+fn an_outlook_desktop_html_reply_marks_its_history_as_a_quote() {
+    let r = read(&outlook_reply(
+        "<html xmlns:o=\"urn:schemas-microsoft-com:office:office\"><body lang=DE>\
+         <div class=WordSection1><p class=MsoNormal>My answer.<o:p></o:p></p>\
+         <p class=MsoNormal><o:p>&nbsp;</o:p></p>\
+         <div style=\"border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0cm 0cm 0cm\">\
+         <p class=MsoNormal><b>From:</b> Somebody &lt;s@example.com&gt; <br><b>Sent:</b> \
+         Monday, November 20, 2023 9:00 AM<br><b>To:</b> Olaf &lt;olaf@example.com&gt;<br>\
+         <b>Subject:</b> question<o:p></o:p></p></div>\
+         <p class=MsoNormal><o:p>&nbsp;</o:p></p><p class=MsoNormal>Earlier text.<o:p></o:p>\
+         </p></div></body></html>",
+    ));
+    let outline = outline(&r);
+    let header = outline
+        .iter()
+        .position(|l| l.starts_with("P From: Somebody"))
+        .unwrap_or_else(|| panic!("{outline:?}"));
+    assert_eq!(
+        outline[header + 1],
+        format!("Q {}", q1_cite()),
+        "{outline:?}"
+    );
+    assert!(
+        outline[header + 2..].contains(&"  P Earlier text.".to_string()),
+        "{outline:?}"
+    );
+    assert_eq!(outline[1], "P My answer.", "{outline:?}");
+}
