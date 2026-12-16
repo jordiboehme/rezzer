@@ -6054,3 +6054,238 @@ fn a_spill_grown_past_the_limit_is_a_run_fault() {
     }
     assert_no_failures(fails);
 }
+
+// Final wave C: counts of the summary and the overviews against the journal and the disk.
+
+/// The value of the frontmatter key `key` in the run's root overview.
+fn root_overview_count(r: &RunReport, key: &str) -> Option<u64> {
+    let md = std::fs::read_to_string(r.run_dir.join("_overview.md")).unwrap();
+    let head = md.split("\n---\n").next().unwrap_or_default();
+    head.lines()
+        .find_map(|l| l.strip_prefix(&format!("{key}: ")))
+        .map(|v| v.parse().unwrap())
+}
+
+/// The read mail lines (mail facts, no `same_as`) of the run's journal, by their key.
+fn read_line_keys(r: &RunReport) -> Vec<String> {
+    mail_lines(&r.run_dir)
+        .into_iter()
+        .filter_map(|(_, e)| e.mail.filter(|m| m.same_as.is_none()))
+        .map(|m| m.key)
+        .collect()
+}
+
+/// Final wave C (Task 21a re-review): a mail key has one read line per run, so the overview's
+/// distinct keys and the summary's read lines agree. Copies across Maildir mailboxes, two copies
+/// folded in one mbox, a Takeout duplicate next to a Gmail mailbox, a loose copy and a copy in
+/// a ZIP archive; fresh, unchanged and changed runs, at 1 and 4 workers. Pins present behaviour.
+#[test]
+fn a_mail_key_has_one_read_line_per_run() {
+    let (inbox, sent, list) = review_copies("one-line@example.org");
+    let other = msg(
+        "other@example.org",
+        "bert@example.org",
+        "Tue, 2 Jan 2024 10:00:00 +0000",
+        "X-Gmail-Labels: Inbox\r\n",
+        "Other.",
+    );
+    let third = msg(
+        "third@example.org",
+        "carl@example.org",
+        "Tue, 2 Jan 2024 11:00:00 +0000",
+        "",
+        "Third.",
+    );
+    let build = |src: &Path, more: bool| {
+        maildir(src, "Mail");
+        maildir(src, "Mail/.Sent");
+        put(src, "Mail/cur/1.host:2,S", inbox.as_bytes());
+        put(src, "Mail/.Sent/cur/2.host:2,S", sent.as_bytes());
+        put(
+            src,
+            "Folded.mbox",
+            mbox_of(&[&list, &inbox, &third]).as_bytes(),
+        );
+        put(src, TAKEOUT, mbox_of(&[&other, &other]).as_bytes());
+        put(
+            src,
+            "Takeout/Mail/Inbox.mbox",
+            mbox_of(&[&other]).as_bytes(),
+        );
+        put(src, "loose/copy.eml", list.as_bytes());
+        put(
+            src,
+            "Arch.zip",
+            &zip_stored(&[("in.eml", third.as_bytes())]),
+        );
+        if more {
+            put(src, "Mail/cur/3.host:2,S", third.as_bytes());
+        }
+    };
+    let check = |r: &RunReport, tag: &str| {
+        let keys = read_line_keys(r);
+        let distinct: BTreeSet<&String> = keys.iter().collect();
+        assert_eq!(distinct.len(), keys.len(), "{tag}: {keys:?}");
+        assert_eq!(keys.len(), 3, "{tag}: {keys:?}");
+        assert_eq!(r.summary.mails, keys.len() as u64, "{tag}: {:?}", r.summary);
+        assert_eq!(
+            root_overview_count(r, "mails"),
+            Some(r.summary.mails),
+            "{tag}"
+        );
+    };
+    for workers in [1, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        build(&src, false);
+        check(
+            &convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap(),
+            "fresh",
+        );
+        let again = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        assert_eq!(again.summary.read, 0, "{workers}: {again:?}");
+        check(&again, "unchanged");
+        build(&src, true);
+        check(
+            &convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap(),
+            "changed",
+        );
+    }
+}
+
+/// A 1x1 GIF, a picture sent as an attachment: shown in its mail, never an attachment
+/// document.
+const DOT_GIF_BASE64: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==";
+
+/// Final wave C (ledger 388): the attachment documents on disk, the summary's attachments and
+/// the root overview's attachments agree in every store: Maildir, mbox, loose `.emlx`, Apple
+/// Mail, loose `.eml` and a ZIP archive, at 1 and 4 workers. The mails hold one attachment
+/// under two names, a picture (no attachment document) and a forward with an attachment of its
+/// own: two attachment documents.
+#[test]
+fn attachment_counts_agree_in_every_store() {
+    let first = parts_mail(
+        "att-1@example.org",
+        "See the notes.",
+        &[("notes.txt", "Shared notes.")],
+        &[],
+    )
+    .replace(
+        "--b1--\r\n",
+        &format!(
+            "--b1\r\nContent-Type: image/gif; name=\"dot.gif\"\r\n\
+                 Content-Disposition: attachment; filename=\"dot.gif\"\r\n\
+                 Content-Transfer-Encoding: base64\r\n\r\n{DOT_GIF_BASE64}\r\n--b1--\r\n"
+        ),
+    );
+    let second = parts_mail(
+        "att-2@example.org",
+        "Again.",
+        &[("other.txt", "Shared notes.")],
+        &[],
+    );
+    let inner = parts_mail(
+        "att-in@example.org",
+        "Inner.",
+        &[("inner.txt", "Inner notes.")],
+        &[],
+    );
+    let third = parts_mail("att-3@example.org", "Forward.", &[], &[&inner]);
+    let mails = [first.as_str(), second.as_str(), third.as_str()];
+    type Build<'a> = Box<dyn Fn(&Path) + 'a>;
+    let stores: Vec<(&str, Build<'_>)> = vec![
+        (
+            "maildir",
+            Box::new(move |src: &Path| {
+                maildir(src, "Mail");
+                for (i, m) in mails.iter().enumerate() {
+                    put(src, &format!("Mail/cur/{i}.host:2,S"), m.as_bytes());
+                }
+            }),
+        ),
+        (
+            "mbox",
+            Box::new(move |src: &Path| put(src, "Box.mbox", mbox_of(&mails).as_bytes())),
+        ),
+        (
+            "emlx",
+            Box::new(move |src: &Path| {
+                for (i, m) in mails.iter().enumerate() {
+                    put(src, &format!("loose/{i}.emlx"), &emlx(m));
+                }
+            }),
+        ),
+        (
+            "apple",
+            Box::new(move |src: &Path| {
+                let base = "V10/0A1B2C3D-0000-4000-8000-00000000000F/INBOX.mbox";
+                put(src, &format!("{base}/Info.plist"), plist());
+                for (i, m) in mails.iter().enumerate() {
+                    put(src, &format!("{base}/Messages/{i}.emlx"), &emlx(m));
+                }
+            }),
+        ),
+        (
+            "eml",
+            Box::new(move |src: &Path| {
+                for (i, m) in mails.iter().enumerate() {
+                    put(src, &format!("loose/{i}.eml"), m.as_bytes());
+                }
+            }),
+        ),
+        (
+            "zip",
+            Box::new(move |src: &Path| {
+                let members: Vec<(String, &[u8])> = mails
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| (format!("{i}.eml"), m.as_bytes()))
+                    .collect();
+                let refs: Vec<(&str, &[u8])> =
+                    members.iter().map(|(n, b)| (n.as_str(), *b)).collect();
+                put(src, "Mail.zip", &zip_stored(&refs));
+            }),
+        ),
+    ];
+    let mut fails = Vec::new();
+    for (name, build) in &stores {
+        for workers in [1, 4] {
+            let tag = format!("{name} w{workers}");
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            build(&src);
+            let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            let on_disk = std::fs::read_dir(out.join("attachment"))
+                .map(|d| {
+                    d.filter(|e| {
+                        e.as_ref()
+                            .unwrap()
+                            .path()
+                            .extension()
+                            .is_some_and(|x| x == "md")
+                    })
+                    .count() as u64
+                })
+                .unwrap_or(0);
+            let got = (
+                on_disk,
+                r.summary.attachments,
+                root_overview_count(&r, "attachments"),
+                r.summary.mails,
+            );
+            // The picture is a file of its mail, not an attachment document.
+            let gifs = files_under(&out.join("mail"))
+                .iter()
+                .filter(|p| p.extension().is_some_and(|x| x == "gif"))
+                .count();
+            if gifs != 1 {
+                fails.push(format!("{tag}: {gifs} pictures under mail/"));
+            }
+            // Three mails: a forwarded mail is part of its mail, not counted on its own.
+            if got != (2, 2, Some(2), 3) {
+                fails.push(format!("{tag}: (disk, summary, overview, mails) {got:?}"));
+            }
+        }
+    }
+    assert_no_failures(fails);
+}
