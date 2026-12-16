@@ -1082,7 +1082,12 @@ impl Pipeline {
         if writes {
             let before = document.losses.len();
             planned = files::plan_assets(&mut document, blobs, stem);
-            if document.losses.len() > before {
+            // A picture that is not written makes the read partial; an Info loss about the
+            // type of a file that is written does not (every byte is in a file).
+            if document.losses[before..]
+                .iter()
+                .any(|l| l.severity > Severity::Info)
+            {
                 completeness = at_most_partial(completeness);
             }
         }

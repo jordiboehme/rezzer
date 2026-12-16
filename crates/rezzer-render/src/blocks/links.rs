@@ -214,8 +214,17 @@ pub(crate) fn asset_target(path: &str) -> String {
 }
 
 /// A link to an extracted file, its path as the text; `base` goes before the path in the
-/// target (see [`Ctx::link_base`]).
+/// target (see [`Ctx::link_base`]). A file of no type Rezzer can tell is named in code and not
+/// linked: no import takes it ([`rezzer_model::UNTYPED_ASSET_EXTENSION`]).
 pub(crate) fn asset_link(path: &str, base: &str, mode: Mode) -> String {
+    if rezzer_model::is_untyped_asset_path(path) {
+        return inlines(
+            &[Inline::Code {
+                text: path.to_string(),
+            }],
+            mode,
+        );
+    }
     inlines(
         &[Inline::Link {
             target: format!("{base}{}", asset_target(path)),

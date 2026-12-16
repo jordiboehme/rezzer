@@ -201,6 +201,18 @@ pub struct Asset {
     pub shows: Option<Anchor>,
 }
 
+/// The extension of a written picture or file whose bytes show no type Rezzer can tell (the
+/// pipeline names a file after the type its bytes confirm, never after its name or declared
+/// type). Crystalline takes no file with this extension on import, so a link to it would lead
+/// to no file there: the renderer names such a file in code and never links it.
+pub const UNTYPED_ASSET_EXTENSION: &str = "bin";
+
+/// Whether the asset path `path` names a file of [`UNTYPED_ASSET_EXTENSION`].
+pub fn is_untyped_asset_path(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(stem, ext)| !stem.ends_with('/') && ext == UNTYPED_ASSET_EXTENSION)
+}
+
 /// A barcode or QR code read from a picture. Its payload is data from the file: it is never
 /// followed or run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

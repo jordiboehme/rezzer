@@ -88,7 +88,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::Path;
 
-use rezzer_model::{Blob, Document, Loss, LossReason, Severity};
+use rezzer_model::{Asset, Blob, Document, Loss, LossReason, Severity};
 use rezzer_render::MAIN_NAME_MAX;
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
@@ -333,8 +333,9 @@ const ASSET_TYPES: [(&str, &str); 13] = [
     ("text/plain", "txt"),
 ];
 
-/// The extension of a picture or attachment whose type its bytes do not confirm.
-const OTHER_EXTENSION: &str = "bin";
+/// The extension of a picture or attachment whose type its bytes do not confirm. The renderer
+/// names such a file in code and never links it (no Crystalline import takes it).
+const OTHER_EXTENSION: &str = rezzer_model::UNTYPED_ASSET_EXTENSION;
 
 /// Whether `name` is a name Rezzer gives a picture or attachment: an id of a
 /// shape the readers make, `page-<n>`, `page-<n>-pic-<m>`, `page-<n>-code-<m>` or
@@ -366,11 +367,84 @@ fn is_asset_name(name: &str) -> bool {
 
 /// The extension of a picture or attachment, from what its bytes confirm:
 /// a PNG attachment named `image.png` gets `png`, a file named `x.png` with other bytes
-/// gets `bin`. Neither the name nor the declared type counts.
+/// gets `bin`. Neither the name nor the declared type counts. [`plan_assets`] names files by
+/// [`confirmed_asset_type`]; this is its extension alone, for the tests.
+#[cfg(test)]
 fn asset_extension(bytes: &[u8]) -> &'static str {
+    confirmed_asset_type(bytes).map_or(OTHER_EXTENSION, |(_, ext)| ext)
+}
+
+/// The media type and extension of [`ASSET_TYPES`] the bytes confirm, `None` for bytes of no
+/// type Rezzer can tell.
+fn confirmed_asset_type(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     rezzer_detect::confirmed_media_type(bytes)
         .and_then(|mime| ASSET_TYPES.iter().find(|(m, _)| *m == mime))
-        .map_or(OTHER_EXTENSION, |(_, ext)| ext)
+        .copied()
+}
+
+/// The names writers give JPEG besides `image/jpeg`: `image/jpg` (no registered type, but
+/// common in mail) and `image/pjpeg` (progressive JPEG, from old Internet Explorer). A picture
+/// declared so whose bytes are a JPEG is what it says.
+const JPEG_ALIASES: [&str; 2] = ["image/jpg", "image/pjpeg"];
+
+/// The declared type `declared` (lowercase, as a reader gives it) said in the canonical name
+/// [`ASSET_TYPES`] uses.
+fn canonical_type(declared: &str) -> &str {
+    if JPEG_ALIASES.contains(&declared) {
+        "image/jpeg"
+    } else {
+        declared
+    }
+}
+
+/// What the written file of `asset` says against its declared type, after
+/// [`plan_assets`] named the file after the type its bytes confirm (`confirmed`): an Info loss
+/// when the bytes show no type Rezzer can tell (the file is `.bin`, named and not linked), or
+/// when a picture's bytes are another type than declared (the asset takes the type of its
+/// bytes, so the renderer shows it as a picture only when it is one). A file of a document
+/// (`attachment-<n>`) brings the type its document declares, which is often a loose one
+/// (`application/octet-stream`, a PDF's `text/csv`): only a picture's type is checked.
+fn type_loss(
+    asset: &mut Asset,
+    confirmed: Option<(&'static str, &'static str)>,
+    file: &str,
+) -> Option<Loss> {
+    let what = if asset.id.starts_with("attachment-") {
+        "the file"
+    } else {
+        "the picture"
+    };
+    let declared = one_line(&asset.mime);
+    let loss = |what: String, why| Loss {
+        location: format!("asset {}", one_line(&asset.id)),
+        what,
+        why,
+        severity: Severity::Info,
+    };
+    match confirmed {
+        None => Some(loss(
+            format!(
+                "{what} is declared {declared}, but its bytes show no type Rezzer can tell: it \
+                 is written as {file} and not linked, since an import into Crystalline takes \
+                 no file of an unknown type"
+            ),
+            LossReason::Unsupported,
+        )),
+        Some((mime, _))
+            if asset.mime.starts_with("image/") && canonical_type(&asset.mime) != mime =>
+        {
+            let loss = loss(
+                format!(
+                    "{what} is declared {declared}, but its bytes are {mime}: it is written and \
+                     typed as {mime}"
+                ),
+                LossReason::Damaged,
+            );
+            asset.mime = mime.to_string();
+            Some(loss)
+        }
+        Some(_) => None,
+    }
 }
 
 /// A picture to write: its file name in `<stem>.assets/` and its bytes.
@@ -402,8 +476,18 @@ pub(crate) fn plan_assets(document: &mut Document, blobs: Vec<Blob>, stem: &str)
             });
             continue;
         }
-        let file = format!("{}.{}", asset.id, asset_extension(&blob.bytes));
-        asset.path = Some(format!("{folder}/{file}"));
+        let confirmed = confirmed_asset_type(&blob.bytes);
+        let file = format!(
+            "{}.{}",
+            asset.id,
+            confirmed.map_or(OTHER_EXTENSION, |(_, ext)| ext)
+        );
+        let path = format!("{folder}/{file}");
+        if let Some(loss) = type_loss(asset, confirmed, &path) {
+            document.losses.push(loss);
+        }
+        let asset = &mut document.assets[index];
+        asset.path = Some(path);
         planned.push(Planned {
             asset: index,
             file,

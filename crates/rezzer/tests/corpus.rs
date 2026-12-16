@@ -2376,20 +2376,26 @@ mod mail_files {
 
     /// A mail written with an output folder names every picture it extracted, and each
     /// named file is there; read inline it extracts none and says so. The text and the files
-    /// agree in both (RFC 2046's example JPEG part, a picture that needs vision).
+    /// agree in both (RFC 2049's example JPEG part, a picture that needs vision). That part
+    /// holds placeholder text, so its decoded bytes are no JPEG: the file is `.bin`, named in
+    /// code and not linked (no import takes it), with a loss that says so.
     #[test]
     fn pictures_named_in_the_text_are_the_files_written() {
         let file = mail_file("eml-rfc2046-multipart-example.eml");
         let out = tempfile::tempdir().unwrap();
         let (own, _) = convert(&file, out.path());
         assert!(!own.contains("is not extracted"), "{own}");
+        assert!(!own.contains(".bin)"), "a .bin file is linked: {own}");
+        assert!(
+            own.contains("is declared image/jpeg, but its bytes show no type Rezzer can tell"),
+            "{own}"
+        );
         let mail_dir = out.path().join("mail");
         let mut named = 0;
-        for piece in own.split("](").skip(1) {
-            let target = &piece[..piece.find(')').unwrap()];
-            if target.contains(".assets/") {
+        for piece in own.split('`').skip(1).step_by(2) {
+            if piece.contains(".assets/") {
                 named += 1;
-                assert!(mail_dir.join(target).is_file(), "{target} is not written");
+                assert!(mail_dir.join(piece).is_file(), "{piece} is not written");
             }
         }
         assert!(named > 0, "the picture is named: {own}");
@@ -2401,7 +2407,7 @@ mod mail_files {
                     let name = asset.unwrap().file_name().to_string_lossy().into_owned();
                     let dir = path.file_name().unwrap().to_string_lossy().into_owned();
                     assert!(
-                        own.contains(&format!("({dir}/{name})")),
+                        own.contains(&format!("`{dir}/{name}`")),
                         "{name} is not named"
                     );
                     assets += 1;

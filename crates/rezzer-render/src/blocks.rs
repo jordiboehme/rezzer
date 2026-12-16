@@ -1296,6 +1296,27 @@ fn media_inlines(id: &str, place: Option<&str>, ctx: &Ctx) -> Vec<Inline> {
         Some(asset) => {
             let alt = place.or(asset.alt.as_deref());
             match &asset.path {
+                // A file of no type Rezzer can tell: no import takes it, so it is named, not
+                // linked (`rezzer_model::UNTYPED_ASSET_EXTENSION`).
+                Some(path) if rezzer_model::is_untyped_asset_path(path) => {
+                    parts.push(text(format!(
+                        "Picture {} ({}) is written as ",
+                        asset.id, asset.mime
+                    )));
+                    parts.push(Inline::Code { text: path.clone() });
+                    parts.push(text(
+                        ", not linked: its bytes show no type Rezzer can tell.".into(),
+                    ));
+                }
+                // The written file is of a type that is no picture (the pipeline names a file
+                // after the type its bytes confirm): a link to the file, never a picture.
+                Some(path) if !asset.mime.starts_with("image/") => parts.push(Inline::Link {
+                    target: format!("{}{}", ctx.link_base, asset_target(path)),
+                    title: None,
+                    internal: false,
+                    wiki: false,
+                    inlines: vec![text(asset.id.clone())],
+                }),
                 Some(path) => parts.push(Inline::Image {
                     target: format!("{}{}", ctx.link_base, asset_target(path)),
                     alt: alt

@@ -1238,6 +1238,18 @@ fn crystalline_imports_without_errors() {
         import["files_linked"],
         import["not_taken"]
     );
+    // Every file Rezzer links is one the import takes: a file of a type it does not allow
+    // (`.bin`) is named in code, never linked, so it never leaves a broken link.
+    let refused: Vec<&Value> = import["not_taken"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| n["reason"] != "outside")
+        .collect();
+    assert!(
+        refused.is_empty(),
+        "linked files the import did not take: {refused:?}"
+    );
 
     // Every Markdown file Rezzer wrote got a non-empty permalink, taken from the import's
     // report: the slug may drop letters, so it is never guessed.

@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime};
 
 use rezzer_limits::Budget;
 use rezzer_model::{
-    Asset, Blob, Block, Completeness, Document, FormatId, Inline, LossReason, ReadOptions,
-    ReadOutcome, Reader, Registry, Source, source_info,
+    Asset, Blob, Block, Completeness, Document, FormatId, Inline, Loss, LossReason, ReadOptions,
+    ReadOutcome, Reader, Registry, Severity, Source, source_info,
 };
 use rezzer_pipeline::{
     CacheOs, Config, Folder, NoteLevel, OutputKind, OutputSection, Pipeline, Place, Request,
@@ -1464,6 +1464,79 @@ fn attachments_get_the_extension_their_bytes_confirm() {
         names_in(&assets),
         ["attachment-1.png", "notes.json", "notes.txt"]
     );
+}
+
+/// The losses at `asset <id>` of `doc`.
+fn asset_losses<'a>(doc: &'a Document, id: &str) -> Vec<&'a Loss> {
+    let at = format!("asset {id}");
+    doc.losses.iter().filter(|l| l.location == at).collect()
+}
+
+/// A picture whose bytes show no type Rezzer can tell is written as `.bin` (no import takes
+/// it), named in code without a link and with an Info loss that says what was declared; one
+/// whose bytes are another type gets that type (its file name, its mime) and an Info loss,
+/// and is shown as a picture only when that type is a picture. The read stays complete: every
+/// byte is in a file.
+#[test]
+fn pictures_whose_bytes_are_not_their_declared_type_say_so() {
+    let out = tempfile::tempdir().unwrap();
+    let req = Request {
+        output_dir: Some(out.path().to_path_buf()),
+        ..request()
+    };
+    let run = |bytes: &[u8]| {
+        let (registry, _) = pictures_of(&["page-1"], bytes);
+        let res =
+            Pipeline::new(config(None), registry).run_bytes("scan.txt", b"x".to_vec(), None, &req);
+        assert_eq!(res.completeness, Completeness::Complete);
+        assert!(assert_links_resolve(out.path()) <= 2);
+        (res.document.unwrap(), res.markdown_pages.concat())
+    };
+    // Unknown bytes.
+    let (doc, md) = run(b"\0\x01 placeholder, no picture");
+    assert_eq!(
+        doc.assets[0].path.as_deref(),
+        Some("scan.txt.assets/page-1.bin")
+    );
+    assert_eq!(doc.assets[0].mime, "image/png");
+    assert!(!md.contains("](scan.txt.assets/page-1.bin)"), "{md}");
+    assert!(md.contains("`scan.txt.assets/page-1.bin`"), "{md}");
+    let losses = asset_losses(&doc, "page-1");
+    assert_eq!(losses.len(), 1, "{:#?}", doc.losses);
+    assert_eq!(losses[0].severity, Severity::Info);
+    assert_eq!(losses[0].why, LossReason::Unsupported);
+    assert!(
+        losses[0].what.contains("declared image/png")
+            && losses[0].what.contains("no type Rezzer can tell")
+            && losses[0].what.contains("not linked"),
+        "{}",
+        losses[0].what
+    );
+    // A PDF declared as a PNG: a file of its own type, linked, no picture.
+    let (doc, md) = run(b"%PDF-1.7\n");
+    assert_eq!(
+        doc.assets[0].path.as_deref(),
+        Some("scan.txt.assets/page-1.pdf")
+    );
+    assert_eq!(doc.assets[0].mime, "application/pdf");
+    assert!(!md.contains("!["), "{md}");
+    assert!(md.contains("](scan.txt.assets/page-1.pdf)"), "{md}");
+    let losses = asset_losses(&doc, "page-1");
+    assert_eq!(losses.len(), 1, "{:#?}", doc.losses);
+    assert_eq!(losses[0].severity, Severity::Info);
+    assert!(
+        losses[0].what.contains("declared image/png") && losses[0].what.contains("application/pdf"),
+        "{}",
+        losses[0].what
+    );
+    // A GIF declared as a PNG is still a picture.
+    let (doc, md) = run(b"GIF89a\x01\0\x01\0");
+    assert_eq!(doc.assets[0].mime, "image/gif");
+    assert!(md.contains("](scan.txt.assets/page-1.gif)"), "{md}");
+    assert_eq!(asset_losses(&doc, "page-1").len(), 1, "{:#?}", doc.losses);
+    // The declared type, confirmed: no loss.
+    let (doc, _) = run(PNG);
+    assert!(asset_losses(&doc, "page-1").is_empty(), "{:#?}", doc.losses);
 }
 
 #[test]

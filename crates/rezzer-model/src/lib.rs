@@ -29,7 +29,8 @@ pub use block::{
 };
 pub use document::{
     Asset, Barcode, Confidence, Detection, Document, FoundDate, MODEL_VERSION, Overview,
-    OverviewPart, Properties, ReaderInfo, SourceInfo,
+    OverviewPart, Properties, ReaderInfo, SourceInfo, UNTYPED_ASSET_EXTENSION,
+    is_untyped_asset_path,
 };
 pub use facet::{
     Annotation, AttachmentFacts, DocLink, Edge, Embedded, Entity, EntityProperty, Event, Facets,

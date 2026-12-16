@@ -3064,7 +3064,7 @@ fn pictures_and_attachments_link_to_their_files() {
     }];
     let mut file = asset(
         "attachment-1",
-        Some("50% #2.assets/attachment-1.bin"),
+        Some("50% #2.assets/attachment-1.txt"),
         "text/plain",
         false,
     );
@@ -3093,12 +3093,83 @@ fn pictures_and_attachments_link_to_their_files() {
         destinations(&md),
         [
             "50%25%20%232.assets/page-1.png",
-            "50%25%20%232.assets/attachment-1.bin",
+            "50%25%20%232.assets/attachment-1.txt",
             "50%25%20%232.assets/page-1.png",
         ],
         "{md}"
     );
     assert!(!md.contains('`'), "{md}");
+}
+
+/// A file of no type Rezzer can tell (`.bin`) is taken by no Crystalline import, so a link to
+/// it would lead to no file there: its path is named in code, in the body, the vision table and
+/// the attachment row, and nothing links it.
+#[test]
+fn an_untyped_file_is_named_in_code_and_never_linked() {
+    let mut d = doc();
+    d.body = vec![Block::Media {
+        asset: "mail-3-2".into(),
+        alt: None,
+        anchor: None,
+    }];
+    let mut file = asset(
+        "attachment-1",
+        Some("a.assets/attachment-1.bin"),
+        "x/y",
+        false,
+    );
+    file.caption = Some("data.dat".into());
+    d.assets = vec![
+        asset(
+            "mail-3-2",
+            Some("a.assets/mail-3-2.bin"),
+            "image/jpeg",
+            true,
+        ),
+        file,
+    ];
+    d.facets.embedded = vec![Embedded {
+        kind: "attachment".into(),
+        name: "data.dat".into(),
+        detail: None,
+        target: None,
+        text: None,
+    }];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert_eq!(destinations(&md), Vec::<String>::new(), "{md}");
+    assert!(
+        md.contains(
+            "Picture mail-3-2 (image/jpeg) is written as `a.assets/mail-3-2.bin`, not linked: \
+             its bytes show no type Rezzer can tell."
+        ),
+        "{md}"
+    );
+    assert!(
+        md.contains("| mail-3-2 | `a.assets/mail-3-2.bin` |"),
+        "{md}"
+    );
+    assert!(md.contains("| `a.assets/attachment-1.bin` |"), "{md}");
+}
+
+/// A picture whose written file is no picture (the pipeline gave it the type its bytes
+/// confirm, here text) is linked as a file, never shown as a picture.
+#[test]
+fn a_picture_whose_file_is_no_picture_is_a_link() {
+    let mut d = doc();
+    d.body = vec![Block::Media {
+        asset: "mail-2".into(),
+        alt: None,
+        anchor: None,
+    }];
+    d.assets = vec![asset(
+        "mail-2",
+        Some("a.assets/mail-2.txt"),
+        "text/plain",
+        true,
+    )];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(!md.contains("!["), "{md}");
+    assert!(md.contains("[mail-2](a.assets/mail-2.txt)"), "{md}");
 }
 
 #[test]
