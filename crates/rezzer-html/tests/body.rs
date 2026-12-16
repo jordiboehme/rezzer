@@ -1122,3 +1122,46 @@ fn the_form_reader_reads_the_clock_per_option() {
         body.blocks
     );
 }
+
+/// The page of [`timed_forms`] read with a token that cancels after `questions`.
+fn cancelled_forms(k: usize, questions: u64) -> (Body, CancelToken) {
+    let options = "<option>o</option>".repeat(200);
+    let page = format!(
+        "<form>{}</form><p>after</p>",
+        format!("<select name=s>{options}</select>").repeat(k)
+    );
+    let caps = Caps::default();
+    let token = CancelToken::after(questions);
+    let budget = Budget::with_cancel(Limits::default(), token.clone());
+    let body = read_body(
+        &input(page.as_bytes(), &caps),
+        &mut BodyState::default(),
+        &budget,
+    );
+    (body, token)
+}
+
+#[test]
+fn a_cancel_while_reading_forms_says_the_content_is_lost() {
+    // The questions a whole read asks: what is left of a large count after it.
+    let big = 10_000_000u64;
+    let (whole, token) = cancelled_forms(20, big);
+    assert!(!whole.cut);
+    let mut left = 0u64;
+    while !token.is_cancelled() {
+        left += 1;
+    }
+    let asked = big - left;
+    // A cancel inside the form work (most of the questions of this page) also stops the walk:
+    // the old wording, never "the page's text is still read".
+    let (body, _) = cancelled_forms(20, asked - 1000);
+    assert!(body.cut);
+    let l = find(&body, LossReason::Limit, "while reading the form controls")
+        .unwrap_or_else(|| panic!("{:?}", body.losses));
+    assert!(l.what.starts_with("the read was cancelled"), "{l:?}");
+    assert!(
+        l.what.contains("the content after that point was not read"),
+        "{l:?}"
+    );
+    assert!(!l.what.contains("still read"), "{l:?}");
+}

@@ -62,8 +62,20 @@ fn markdown(b: &Body) -> String {
 }
 
 /// Everything the body gives an agent: its debug form, the JSON of each part, the Markdown
-/// and the bytes of every asset.
-fn all_of(b: &Body) -> String {
+/// and the bytes of every asset. With `textarea_values` false the value of each `textarea`
+/// field is left out: a textarea's own text is shown in its box and is its value (spec 10.1),
+/// so in HTML its raw text is that value. The text of the elements an XHTML textarea holds is
+/// never its value: XHTML pages are scanned with the values kept.
+fn all_of(b: &Body, textarea_values: bool) -> String {
+    let mut b = b.clone();
+    if !textarea_values {
+        for f in &mut b.fields {
+            if f.flags.iter().any(|x| x == "multiline") {
+                f.value = None;
+            }
+        }
+    }
+    let b = &b;
     let mut s = format!(
         "{b:?}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         serde_json::to_string(&b.blocks).unwrap(),
@@ -211,7 +223,7 @@ fn script_text_and_raw_text_reach_no_output() {
     for (label, page, xhtml) in &cases {
         for chrome in [Chrome::Off, Chrome::Move] {
             for (name, caps) in &settings {
-                let s = all_of(&read(page, caps, *xhtml, chrome));
+                let s = all_of(&read(page, caps, *xhtml, chrome), *xhtml);
                 for token in ["TOKS", "RAWTAG", "&lt;b", "<b>RAW"] {
                     if s.contains(token) {
                         leaks.push(format!("{label} at {name}, {chrome:?}: {token}"));
@@ -329,8 +341,17 @@ fn lifted_alt_and_tex_take_no_raw_text() {
     for (page, xhtml) in &cases {
         for chrome in [Chrome::Off, Chrome::Move] {
             for (name, caps) in &settings {
-                let s = all_of(&read(page, caps, *xhtml, chrome));
+                let body = read(page, caps, *xhtml, chrome);
+                // `TOKS` stands as a textarea's own text in some cases: there it is the
+                // field's value, which only that token may reach.
+                let all = all_of(&body, true);
+                let without_values = all_of(&body, false);
                 for token in ["TOKS", "RAWTAG"] {
+                    let s = if token == "TOKS" {
+                        &without_values
+                    } else {
+                        &all
+                    };
                     if s.contains(token) {
                         leaks.push(format!("{page} at {name}, {chrome:?}: {token}"));
                     }

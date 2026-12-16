@@ -6,7 +6,7 @@ type: source
 title: "PEP 758 – Allow except and except* expressions without parentheses | peps.python.org"
 description: "This PEP 1 proposes to allow unparenthesized except and except* blocks in Python’s exception handling syntax only when not using the as clause. Currently, when catching multiple exceptions, parentheses are required around the exception types. This was a..."
 resource: "<corpus>/html/python-pep-758.html"
-tags: ["rezzer", "html"]
+tags: ["rezzer", "html", "form"]
 generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: inferred
@@ -19,7 +19,7 @@ detected_by: "html doctype"
 encoding: "UTF-8"
 reader: "html/0.1.1"
 completeness: complete
-losses: 8
+losses: 7
 language: "en"
 ---
 
@@ -31,9 +31,10 @@ language: "en"
 | --- | --- | --- | --- | --- |
 | Outside the main content | other | 22 paragraphs |  |  |
 
+- Form fields: 1
 - Scripts: 6
 - Embedded: 5
-- Not read: 8
+- Not read: 7
 
 PEP 758 – Allow except and except\* expressions without parentheses
 
@@ -264,6 +265,14 @@ Source: [https://github.com/python/peps/blob/main/peps/pep-0758.rst](https://git
 
 Last modified: [2025-11-07 04:32:09 UTC](https://github.com/python/peps/commits/main/peps/pep-0758.rst)
 
+## Logic
+
+### Form
+
+| Field | Type | Role | Value | Format | Rule | Reads | Flags |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| colour-scheme-cycler | button |  | Toggle light / dark / auto colour theme |  |  |  |  |
+
 ## Embedded
 
 | Kind | Name | Detail | Target |
@@ -284,7 +293,6 @@ Last modified: [2025-11-07 04:32:09 UTC](https://github.com/python/peps/commits/
 
 | Where | What | Why | Severity |
 | --- | --- | --- | --- |
-| forms | 1 form controls in 0 forms were read but are not written as form fields yet | not implemented | info |
 | body | 1 hidden parts of the page were left out; the first with text: "Following system colour scheme Selected dark colour scheme Selected light colour..." | unsupported | info |
 | style sheets | 5 style sheets in the folder next to the page were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
 | body | the page has 6 scripts; content they build when the page is shown is not here; 1 event handler attributes (onclick, onload and the like) are not run | not implemented | info |

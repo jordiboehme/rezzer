@@ -33,8 +33,9 @@ fn field_name(anchor: &str) -> &str {
     anchor.strip_prefix("field:").unwrap_or(anchor)
 }
 
-/// `### Form`: one row per field, then the graph `form` and `### Calculations`. `None` for a
-/// document without fields.
+/// `### Form`: one row per field, then the graph `form` and `### Calculations`. A Group column
+/// follows the field's name when any field has a group (an HTML `fieldset` legend). `None`
+/// for a document without fields.
 pub(crate) fn section(doc: &Document) -> Option<String> {
     let fields = &doc.facets.fields;
     if fields.is_empty() {
@@ -44,6 +45,7 @@ pub(crate) fn section(doc: &Document) -> Option<String> {
     for f in doc.facets.formulas.iter().filter(|f| f.dialect == PDF_JS) {
         calcs.entry(f.anchor.0.as_str()).or_insert(f);
     }
+    let grouped = fields.iter().any(|f| f.group.is_some());
     let rows: Vec<Vec<String>> = fields
         .iter()
         .map(|f| {
@@ -72,8 +74,11 @@ pub(crate) fn section(doc: &Document) -> Option<String> {
                 .get(f.anchor.0.as_str())
                 .map(|c| reads_cell(c))
                 .unwrap_or_default();
-            vec![
-                name,
+            let mut row = vec![name];
+            if grouped {
+                row.push(f.group.as_deref().map(cell_text).unwrap_or_default());
+            }
+            row.extend([
                 cell_text(&f.kind),
                 role,
                 f.value
@@ -84,18 +89,18 @@ pub(crate) fn section(doc: &Document) -> Option<String> {
                 rule,
                 reads,
                 cell_text(&f.flags.join(", ")),
-            ]
+            ]);
+            row
         })
         .collect();
+    let mut cols = vec!["Field"];
+    if grouped {
+        cols.push("Group");
+    }
+    cols.extend(["Type", "Role", "Value", "Format", "Rule", "Reads", "Flags"]);
     let mut parts = vec![
         heading_line(3, "Form"),
-        pipe_table(
-            &header(&[
-                "Field", "Type", "Role", "Value", "Format", "Rule", "Reads", "Flags",
-            ]),
-            &[],
-            &rows,
-        ),
+        pipe_table(&header(&cols), &[], &rows),
     ];
     if let Some(g) = doc.facets.graphs.iter().find(|g| g.id == FORM_GRAPH) {
         parts.push(mermaid::render(g));

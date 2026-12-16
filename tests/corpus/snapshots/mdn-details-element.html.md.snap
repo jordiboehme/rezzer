@@ -6,7 +6,7 @@ type: source
 title: "<details> HTML details disclosure element - HTML | MDN"
 description: "The <details> HTML element creates a disclosure widget in which information is visible only when the widget is toggled into an open state. A summary or label must be provided using the <summary> element."
 resource: "<corpus>/html/mdn-details-element.html"
-tags: ["rezzer", "html"]
+tags: ["rezzer", "html", "form"]
 generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: inferred
@@ -19,7 +19,7 @@ detected_by: "html doctype"
 encoding: "UTF-8"
 reader: "html/0.1.1"
 completeness: complete
-losses: 11
+losses: 10
 language: "en-US"
 ---
 
@@ -29,12 +29,13 @@ language: "en-US"
 
 | Part | Kind | Size | Role | Reads from |
 | --- | --- | --- | --- | --- |
-| Outside the main content | other | 430 paragraphs |  |  |
+| Outside the main content | other | 434 paragraphs |  |  |
 
 - Images: 11 (10 distinct)
+- Form fields: 22
 - Scripts: 7
 - Embedded: 22
-- Not read: 9
+- Not read: 8
 
 ## `<details>` HTML details disclosure element
 
@@ -850,6 +851,35 @@ Picture pic10 (image/svg+xml, Mozilla) is not extracted. :status[Needs vision]{y
 
 Portions of this content are ©1998–2026 by individual mozilla.org contributors. Content available under [a Creative Commons license](/docs/MDN/Writing_guidelines/Attrib_copyright_license).
 
+## Logic
+
+### Form
+
+| Field | Type | Role | Value | Format | Rule | Reads | Flags |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| field1 (Search the site) | button |  |  |  |  |  |  |
+| field2 (Toggle navigation) | button |  |  |  |  |  |  |
+| field3 | button |  | HTML |  |  |  |  |
+| field4 | button |  | CSS |  |  |  |  |
+| field5 | button |  | JavaScriptJS |  |  |  |  |
+| field6 | button |  | Web APIs |  |  |  |  |
+| field7 | button |  | All |  |  |  |  |
+| field8 | button |  | Learn |  |  |  |  |
+| field9 | button |  | Tools |  |  |  |  |
+| field10 | button |  | About |  |  |  |  |
+| field11 (Search the site) | button |  |  |  |  |  |  |
+| field12 (Toggle sidebar) | button |  | Toggle sidebar |  |  |  |  |
+| field13 (Switch color theme) | button |  | Theme |  |  |  |  |
+| field14 | button |  | OS default |  |  |  |  |
+| field15 | button |  | Light |  |  |  |  |
+| field16 | button |  | Dark |  |  |  |  |
+| field17 (English (US)) | button |  | English (US) |  |  |  |  |
+| field18 (Remember language) | checkbox |  |  |  |  |  |  |
+| field19 (Yes) | button |  | Yes |  |  |  |  |
+| field20 (No) | button |  | No |  |  |  |  |
+| input (Filter sidebar) | text |  |  | autocomplete off |  |  |  |
+| field22 (Clear filter input) | button |  | Clear filter input |  |  |  |  |
+
 ## Embedded
 
 | Kind | Name | Detail | Target |
@@ -906,7 +936,6 @@ Portions of this content are ©1998–2026 by individual mozilla.org contributor
 | markup | the page is marked up with RDFa (vocab or prefix on 1 element); RDFa is not read, only the Open Graph meta tags | not implemented | info |
 | style sheets | 13 hiding rules of the page's style sheets were not applied (selectors or conditions Rezzer does not read, or rules that would hide the whole page); content they may hide is kept | uncertain | info |
 | style sheets | 3 rules of the page's style sheets position elements (absolute or fixed); they are read in document order | uncertain | info |
-| forms | 22 form controls in 0 forms were read but are not written as form fields yet | not implemented | info |
 | body | 6 hidden parts of the page were left out; the first with text: "Toggle sidebar" | unsupported | info |
 | style sheets | 18 style sheets in the folder next to the page were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
 | body | the page has 7 scripts; content they build when the page is shown is not here | not implemented | info |

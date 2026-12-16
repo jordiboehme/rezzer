@@ -16,6 +16,7 @@ mod chrome;
 #[doc(hidden)]
 pub mod codes;
 mod finish;
+mod forms;
 mod links;
 mod losses;
 mod map;
@@ -366,18 +367,33 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         htmlparts::forms(tree, caps, if late { &mut cancel_only } else { &mut tick });
     if forms.stopped {
         if budget.is_cancelled() {
+            // A cancel stops the walk too: the content after this point is lost.
             l.note_stop("cancelled");
-        } else if let Some(s) = stop.get() {
-            l.note_stop(s);
+            l.stopped("reading the form controls");
+        } else {
+            if let Some(s) = stop.get() {
+                l.note_stop(s);
+            }
+            // The walk still reads the page's text after this point; only the controls are
+            // lost.
+            l.stopped_losing(
+                "reading the form controls",
+                "the form controls after that point were not read as form controls (the \
+                 page's text is still read)",
+            );
         }
-        // The walk still reads the page's text after this point; only the controls are lost.
-        l.stopped_losing(
-            "reading the form controls",
-            "the form controls after that point were not read as form controls (the page's \
-             text is still read)",
-        );
     }
     losses::forms(&forms, &mut l);
+    let form_out = forms::fields(
+        &forms,
+        input.anchor_prefix,
+        &forms::Bases {
+            base: scan.base.as_ref(),
+            unknown: scan.unknown_base.as_deref(),
+        },
+    );
+    losses::withheld(form_out.withheld, &mut l);
+    out.page.counts.withheld = out.page.counts.withheld.saturating_add(form_out.withheld);
     // Time ran out while the forms were read: the walk runs as after a late stop, over the
     // tree already built, stopped only by a cancel.
     let late = late || forms.stopped;
@@ -408,6 +424,11 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     let book = links::LinkBook::new(caps, scan.base.as_ref());
     let mut mapper = map::Mapper::new(budget, scan.base.as_ref(), &mut targets, book);
     mapper.anchor_prefix = input.anchor_prefix.to_string();
+    mapper.field_marks = form_out
+        .field_of
+        .iter()
+        .map(|&at| (at, form_out.fields[at].anchor.clone()))
+        .collect();
     mapper.max_addresses = caps.max_address_bytes;
     mapper.unknown_base = scan.unknown_base.take();
     mapper.pics = Some(assets::Pictures::new(
@@ -713,6 +734,9 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             text: None,
         });
     }
+    // The forms with fields, after the other entries.
+    out.embedded.extend(form_out.embedded);
+    out.fields = form_out.fields;
 
     // The chrome move, before the final pass: the anchors and the in-page links follow the
     // order the reader sees.

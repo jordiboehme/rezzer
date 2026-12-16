@@ -367,7 +367,93 @@ source: crates/rezzer/tests/corpus.rs
         "name": "local style sheet 12",
         "target": "theme/listing-cab26221.css"
       },
-      "<15 more items>"
+      "<16 more items>"
+    ],
+    "fields": [
+      {
+        "anchor": "field:mdbook-sidebar-toggle-anchor",
+        "kind": "checkbox",
+        "name": "mdbook-sidebar-toggle-anchor",
+        "options": [
+          "on"
+        ]
+      },
+      {
+        "anchor": "field:mdbook-theme-toggle",
+        "kind": "button",
+        "label": "Change theme",
+        "name": "mdbook-theme-toggle"
+      },
+      {
+        "anchor": "field:mdbook-theme-default_theme",
+        "kind": "button",
+        "name": "mdbook-theme-default_theme",
+        "value": {
+          "type": "text",
+          "value": "Auto"
+        }
+      },
+      {
+        "anchor": "field:mdbook-theme-light",
+        "kind": "button",
+        "name": "mdbook-theme-light",
+        "value": {
+          "type": "text",
+          "value": "Light"
+        }
+      },
+      {
+        "anchor": "field:mdbook-theme-rust",
+        "kind": "button",
+        "name": "mdbook-theme-rust",
+        "value": {
+          "type": "text",
+          "value": "Rust"
+        }
+      },
+      {
+        "anchor": "field:mdbook-theme-coal",
+        "kind": "button",
+        "name": "mdbook-theme-coal",
+        "value": {
+          "type": "text",
+          "value": "Coal"
+        }
+      },
+      {
+        "anchor": "field:mdbook-theme-navy",
+        "kind": "button",
+        "name": "mdbook-theme-navy",
+        "value": {
+          "type": "text",
+          "value": "Navy"
+        }
+      },
+      {
+        "anchor": "field:mdbook-theme-ayu",
+        "kind": "button",
+        "name": "mdbook-theme-ayu",
+        "value": {
+          "type": "text",
+          "value": "Ayu"
+        }
+      },
+      {
+        "anchor": "field:mdbook-search-toggle",
+        "kind": "button",
+        "label": "Toggle Searchbar",
+        "name": "mdbook-search-toggle"
+      },
+      {
+        "anchor": "field:form1/searchbar",
+        "flags": [
+          "placeholder-label"
+        ],
+        "format": "search",
+        "kind": "text",
+        "label": "Search this book ...",
+        "name": "searchbar"
+      }
     ],
     "page": {
       "counts": {
@@ -587,12 +673,6 @@ source: crates/rezzer/tests/corpus.rs
   },
   "losses": [
     {
-      "location": "forms",
-      "severity": "info",
-      "what": "10 form controls in 1 forms were read but are not written as form fields yet",
-      "why": "not_implemented"
-    },
-    {
       "location": "style sheets",
       "severity": "info",
       "what": "12 style sheets in the folder next to the page were not read; their hiding rules are not applied; their addresses are listed",
@@ -631,16 +711,20 @@ source: crates/rezzer/tests/corpus.rs
         "10 (8 distinct)"
       ],
       [
+        "Form fields",
+        "10"
+      ],
+      [
         "Scripts",
         "14"
       ],
       [
         "Embedded",
-        "13"
+        "14"
       ],
       [
         "Not read",
-        "6"
+        "5"
       ]
     ],
     "parts": [
@@ -648,7 +732,7 @@ source: crates/rezzer/tests/corpus.rs
         "id": "h:outside-the-main-content",
         "kind": "other",
         "name": "Outside the main content",
-        "size": "18 paragraphs"
+        "size": "22 paragraphs"
       }
     ]
   },

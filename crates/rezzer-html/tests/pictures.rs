@@ -693,9 +693,11 @@ fn an_input_of_type_image_is_a_picture() {
     );
     assert_eq!(body.page.pictures.len(), 1);
     assert_eq!(body.page.pictures[0].kind, "remote");
+    // The mark of its form field, then the picture.
     assert!(
         matches!(body.blocks.first(), Some(Block::Paragraph { inlines, .. })
-            if matches!(&inlines[..], [Inline::Image { alt, .. }] if alt == "Go")),
+            if matches!(&inlines[..], [Inline::AnchorMark { anchor }, Inline::Image { alt, .. }]
+                if alt == "Go" && anchor.0 == "field:form1/field1")),
         "{:?}",
         body.blocks
     );

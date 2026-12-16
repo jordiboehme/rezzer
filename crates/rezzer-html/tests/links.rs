@@ -942,9 +942,10 @@ fn a_link_holding_only_a_space_keeps_the_space_outside() {
 
 #[test]
 fn a_block_holding_only_a_form_control_gives_no_empty_block() {
-    // Until the controls are written as form fields, a control's place gives nothing: a
-    // paragraph or a cell holding only a control must not become an empty block, and a table
-    // with a column of checkboxes reads as without them.
+    // A control's place is the mark of its form field, which shows nothing: a paragraph or a
+    // cell holding only a control holds only that mark (as a paragraph holding only an id
+    // does) and writes no empty block, and a table with a column of checkboxes reads as
+    // without them.
     let body = read(
         "<p>Before</p><p><input name=q></p><p><textarea name=t>x</textarea></p>\
          <table><tr><th></th><th>Name</th></tr><tr><td><input type=checkbox name=a></td>\
@@ -955,7 +956,14 @@ fn a_block_holding_only_a_form_control_gives_no_empty_block() {
     assert!(!md.contains("\n\n\n"), "{md}");
     for b in &body.blocks {
         if let Block::Paragraph { inlines, .. } = b {
-            assert!(!plain_text(inlines).trim().is_empty(), "{b:?}");
+            assert!(
+                !plain_text(inlines).trim().is_empty()
+                    || inlines.iter().all(|i| matches!(
+                        i,
+                        Inline::AnchorMark { anchor } if anchor.0.starts_with("field:")
+                    )),
+                "{b:?}"
+            );
         }
     }
     assert!(md.contains("Before\n\n"), "{md}");

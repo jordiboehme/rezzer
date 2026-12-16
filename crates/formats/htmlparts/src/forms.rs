@@ -241,6 +241,9 @@ struct Reader<'t, 'c, 'k> {
     options: usize,
     /// Options the controls would hold.
     options_seen: u64,
+    /// For a `textarea` at the depth cap: its own text nodes, which the cap lifted out next to
+    /// it, in document order.
+    lifted_text: BTreeMap<NodeId, Vec<NodeId>>,
 }
 
 impl Reader<'_, '_, '_> {
@@ -330,6 +333,31 @@ impl Reader<'_, '_, '_> {
                     }
                 }
                 _ => stack.extend(tree.children(n).iter().rev().copied()),
+            }
+        }
+        out
+    }
+
+    /// The child text content of an element (a `textarea`'s value): its own text nodes only.
+    /// In XHTML a `textarea` can hold elements; their text is not its value, also where the
+    /// depth cap lifted it up into the textarea. Its own text that the cap lifted out next to
+    /// it is still its own.
+    fn child_text(&self, id: NodeId) -> String {
+        let tree = self.tree;
+        let mut out = String::new();
+        let own = tree
+            .children(id)
+            .iter()
+            .filter(|&&c| tree.lifted_from(c).is_none());
+        let lifted = self.lifted_text.get(&id).into_iter().flatten();
+        for &c in own.chain(lifted) {
+            work::add(1);
+            if let NodeKind::Text(t) = tree.kind(c) {
+                work::add(t.len() as u64 / 64);
+                // Stop growing far past what is kept: the value is cut anyway.
+                if out.len() <= self.caps.max_value_chars.saturating_mul(4) {
+                    out.push_str(t);
+                }
             }
         }
         out
@@ -513,6 +541,7 @@ pub fn forms(tree: &Tree, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> (Forms
         cut: Vec::new(),
         options: 0,
         options_seen: 0,
+        lifted_text: BTreeMap::new(),
     };
 
     let mut stack: Vec<(NodeId, Ctx)> = tree
@@ -533,6 +562,15 @@ pub fn forms(tree: &Tree, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> (Forms
             Some(c) => c.clone(),
             None => ctx,
         };
+        // A textarea's own text that the depth cap lifted out next to it: still its value.
+        if let Some(p) = page_parent
+            && matches!(tree.kind(id), NodeKind::Text(_))
+            && tree
+                .element(p)
+                .is_some_and(|t| t.ns == Ns::Html && t.local == "textarea")
+        {
+            r.lifted_text.entry(p).or_default().push(id);
+        }
         let Some(e) = tree.element(id) else {
             continue;
         };
@@ -851,7 +889,7 @@ fn control(
         ("textarea", _) => {
             c.kind = "text".to_owned();
             if !value_secret {
-                let raw = r.raw_text(id).replace("\r\n", "\n").replace('\r', "\n");
+                let raw = r.child_text(id).replace("\r\n", "\n").replace('\r', "\n");
                 c.value = r.value(&raw);
             }
         }

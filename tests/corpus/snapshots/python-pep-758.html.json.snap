@@ -617,6 +617,17 @@ source: crates/rezzer/tests/corpus.rs
         "target": "/pagefind/pagefind-component-ui.js"
       }
     ],
+    "fields": [
+      {
+        "anchor": "field:colour-scheme-cycler",
+        "kind": "button",
+        "name": "colour-scheme-cycler",
+        "value": {
+          "type": "text",
+          "value": "Toggle light / dark / auto colour theme"
+        }
+      }
+    ],
     "page": {
       "canonical": "https://peps.python.org/pep-0758/",
       "counts": {
@@ -841,12 +852,6 @@ source: crates/rezzer/tests/corpus.rs
   },
   "losses": [
     {
-      "location": "forms",
-      "severity": "info",
-      "what": "1 form controls in 0 forms were read but are not written as form fields yet",
-      "why": "not_implemented"
-    },
-    {
       "location": "body",
       "severity": "info",
       "what": "1 hidden parts of the page were left out; the first with text: \"Following system colour scheme Selected dark colour scheme Selected light colour...\"",
@@ -893,6 +898,10 @@ source: crates/rezzer/tests/corpus.rs
   "overview": {
     "facts": [
       [
+        "Form fields",
+        "1"
+      ],
+      [
         "Scripts",
         "6"
       ],
@@ -902,7 +911,7 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Not read",
-        "8"
+        "7"
       ]
     ],
     "parts": [

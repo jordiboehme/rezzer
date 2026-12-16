@@ -215,6 +215,11 @@ pub(crate) struct Mapper<'a> {
     noted_no: u32,
     /// The anchor prefix of the page, as for ids.
     pub(crate) anchor_prefix: String,
+    /// For each form control (by its `ControlRef`): its field and the field's anchor.
+    pub(crate) field_marks: Vec<(usize, Anchor)>,
+    /// The fields marked so far: a radio group is marked at its first button shown, so each
+    /// anchor stands once in the text.
+    marked_fields: std::collections::BTreeSet<usize>,
     /// Links met so far, for [`LINK_TIME_EVERY`].
     links_met: u64,
     /// The limit (`time` or `cancelled`) that stopped the link pass.
@@ -353,6 +358,8 @@ impl<'a> Mapper<'a> {
             table_no: 0,
             noted_no: 0,
             anchor_prefix: String::new(),
+            field_marks: Vec::new(),
+            marked_fields: std::collections::BTreeSet::new(),
             links_met: 0,
             link_stop: None,
             links_unread: 0,
@@ -1187,9 +1194,21 @@ impl<'a> Mapper<'a> {
                         inlines,
                     });
                 }
-                // A form control's place: written as a mark of its form field (C2b); until
-                // then the forms loss counts the controls.
-                HInline::Control(_) => {}
+                // A form control's place: the mark of its form field (spec 10.3). It shows
+                // nothing in the line, so the white space around it joins, as around a picture
+                // that left the line (`Show <select> entries` reads `Show entries`).
+                HInline::Control(r) => {
+                    if let Some((at, anchor)) = self.field_marks.get(r.0 as usize).cloned()
+                        && !self.marked_fields.contains(&at)
+                        && self.charge()
+                    {
+                        self.marked_fields.insert(at);
+                        out.push(Inline::AnchorMark { anchor });
+                    }
+                    if self.gap == Gap::Space {
+                        self.gap = Gap::Join;
+                    }
+                }
                 HInline::Id(v) => {
                     if let Some(anchor) = self.targets.claim(&v)
                         && self.charge()

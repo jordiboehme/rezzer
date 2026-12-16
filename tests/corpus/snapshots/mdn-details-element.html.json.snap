@@ -749,6 +749,109 @@ source: crates/rezzer/tests/corpus.rs
       },
       "<17 more items>"
     ],
+    "fields": [
+      {
+        "anchor": "field:field1",
+        "kind": "button",
+        "label": "Search the site",
+        "name": "field1"
+      },
+      {
+        "anchor": "field:field2",
+        "kind": "button",
+        "label": "Toggle navigation",
+        "name": "field2"
+      },
+      {
+        "anchor": "field:field3",
+        "kind": "button",
+        "name": "field3",
+        "value": {
+          "type": "text",
+          "value": "HTML"
+        }
+      },
+      {
+        "anchor": "field:field4",
+        "kind": "button",
+        "name": "field4",
+        "value": {
+          "type": "text",
+          "value": "CSS"
+        }
+      },
+      {
+        "anchor": "field:field5",
+        "kind": "button",
+        "name": "field5",
+        "value": {
+          "type": "text",
+          "value": "JavaScriptJS"
+        }
+      },
+      {
+        "anchor": "field:field6",
+        "kind": "button",
+        "name": "field6",
+        "value": {
+          "type": "text",
+          "value": "Web APIs"
+        }
+      },
+      {
+        "anchor": "field:field7",
+        "kind": "button",
+        "name": "field7",
+        "value": {
+          "type": "text",
+          "value": "All"
+        }
+      },
+      {
+        "anchor": "field:field8",
+        "kind": "button",
+        "name": "field8",
+        "value": {
+          "type": "text",
+          "value": "Learn"
+        }
+      },
+      {
+        "anchor": "field:field9",
+        "kind": "button",
+        "name": "field9",
+        "value": {
+          "type": "text",
+          "value": "Tools"
+        }
+      },
+      {
+        "anchor": "field:field10",
+        "kind": "button",
+        "name": "field10",
+        "value": {
+          "type": "text",
+          "value": "About"
+        }
+      },
+      {
+        "anchor": "field:field11",
+        "kind": "button",
+        "label": "Search the site",
+        "name": "field11"
+      },
+      {
+        "anchor": "field:field12",
+        "kind": "button",
+        "label": "Toggle sidebar",
+        "name": "field12",
+        "value": {
+          "type": "text",
+          "value": "Toggle sidebar"
+        }
+      },
+      "<10 more items>"
+    ],
     "page": {
       "canonical": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details",
       "counts": {
@@ -1136,12 +1239,6 @@ source: crates/rezzer/tests/corpus.rs
       "why": "uncertain"
     },
     {
-      "location": "forms",
-      "severity": "info",
-      "what": "22 form controls in 0 forms were read but are not written as form fields yet",
-      "why": "not_implemented"
-    },
-    {
       "location": "body",
       "severity": "info",
       "what": "6 hidden parts of the page were left out; the first with text: \"Toggle sidebar\"",
@@ -1192,6 +1289,10 @@ source: crates/rezzer/tests/corpus.rs
         "11 (10 distinct)"
       ],
       [
+        "Form fields",
+        "22"
+      ],
+      [
         "Scripts",
         "7"
       ],
@@ -1201,7 +1302,7 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Not read",
-        "9"
+        "8"
       ]
     ],
     "parts": [
@@ -1209,7 +1310,7 @@ source: crates/rezzer/tests/corpus.rs
         "id": "h:outside-the-main-content",
         "kind": "other",
         "name": "Outside the main content",
-        "size": "430 paragraphs"
+        "size": "434 paragraphs"
       }
     ]
   },

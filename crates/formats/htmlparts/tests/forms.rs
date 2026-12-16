@@ -234,6 +234,61 @@ fn a_textarea_is_multiline_text() {
 }
 
 #[test]
+fn an_xhtml_textarea_value_is_its_own_text_only() {
+    // HTML: a textarea's value is its child text content. XHTML can give it element
+    // children: their text is not the value (a browser does not show it in the box).
+    let page = "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><body>\
+                <form><textarea name=\"t\">Own <b>CHILD</b>text</textarea></form></body></html>";
+    let tree = parse_page(page, true, &Caps::default(), &mut || true)
+        .0
+        .tree;
+    let f = forms(&tree, &Caps::default(), &mut || true).0;
+    assert_eq!(f.controls.len(), 1, "{:#?}", f.controls);
+    assert_eq!(f.controls[0].value, s("Own text"));
+}
+
+#[test]
+fn a_textarea_value_under_the_depth_cap_is_its_own_text() {
+    // XHTML: the cap lifts the text of an element in the textarea up into the textarea. It is
+    // still not the textarea's own text.
+    let page = "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><body>\
+                <form><textarea name=\"t\">Own<b>CHILD</b></textarea></form></body></html>";
+    for depth in [5, 6, 64] {
+        let caps = Caps {
+            max_depth: depth,
+            ..Caps::default()
+        };
+        let tree = parse_page(page, true, &caps, &mut || true).0.tree;
+        let f = forms(&tree, &caps, &mut || true).0;
+        assert_eq!(f.controls[0].value, s("Own"), "depth {depth}");
+    }
+    // A textarea at the cap: its own text was lifted out next to it, and is still its value.
+    let page = "<form><textarea name=t>Kept text</textarea></form><p>after</p>";
+    for depth in [4, 5, 64] {
+        let caps = Caps {
+            max_depth: depth,
+            ..Caps::default()
+        };
+        let tree = parse_page(page, false, &caps, &mut || true).0.tree;
+        // At depth 4 the cap lifted the textarea's text out of it.
+        let mut stack = vec![tree.document()];
+        let mut lifted = false;
+        while let Some(n) = stack.pop() {
+            lifted |= tree.lifted_from(n).is_some();
+            stack.extend(tree.children(n));
+        }
+        assert_eq!(lifted, depth == 4, "depth {depth}");
+        let f = read_caps_tree(page, &caps);
+        assert_eq!(f.controls[0].value, s("Kept text"), "depth {depth}");
+    }
+}
+
+fn read_caps_tree(html: &str, caps: &Caps) -> Forms {
+    let tree = parse_page(html, false, caps, &mut || true).0.tree;
+    forms(&tree, caps, &mut || true).0
+}
+
+#[test]
 fn an_output_is_a_result_naming_its_inputs() {
     let c = one("<form><output name=sum for=\"a  b\">42</output></form>");
     assert_eq!(c.kind, "text");

@@ -136,8 +136,8 @@ fn a_cc_exp_year_value_appears_nowhere() {
 }
 
 #[test]
-fn form_controls_are_named_by_a_loss_until_they_are_fields() {
-    // Until the controls are written as form fields, one loss counts them: never silent.
+fn form_controls_are_form_fields() {
+    // The controls are written as form fields: the interim loss that counted them is gone.
     let page = "<!DOCTYPE html><html><body><form><input name=a><select name=s><option>x\
                 </select><textarea name=t>y</textarea></form></body></html>";
     let out = pipeline().run_bytes(
@@ -147,16 +147,89 @@ fn form_controls_are_named_by_a_loss_until_they_are_fields() {
         &Request::default(),
     );
     let doc = out.document.expect("a document");
+    let names: Vec<&str> = doc.facets.fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["a", "s", "t"]);
     let losses: Vec<String> = doc.losses.iter().map(|l| l.what.clone()).collect();
     assert!(
-        losses
-            .iter()
-            .any(|l| l.contains("3 form controls in 1 forms")),
+        !losses.iter().any(|l| l.contains("form controls in")),
         "{losses:?}"
     );
-    assert!(
-        !losses.iter().any(|l| l.contains("select and textarea")),
-        "{losses:?}"
+    let markdown = out.markdown_pages.concat();
+    assert!(markdown.contains("\n### Form\n"), "{markdown}");
+}
+
+/// [`assert_nowhere`], and the secret field says "value withheld" in the Markdown and in the
+/// JSON, where the page facet counts it.
+fn assert_withheld(body: &str, secret: &str) {
+    assert_nowhere(body, secret);
+    let page = format!(
+        "<!DOCTYPE html><html><body><form action=/send method=post>{body}</form></body></html>"
+    );
+    let md = pipeline()
+        .run_bytes(
+            "page.html",
+            page.clone().into_bytes(),
+            None,
+            &Request::default(),
+        )
+        .markdown_pages
+        .concat();
+    assert!(md.contains("value withheld"), "{body}: {md}");
+    let json = pipeline()
+        .run_bytes(
+            "page.html",
+            page.into_bytes(),
+            None,
+            &Request {
+                output: OutputKind::Json,
+                ..Request::default()
+            },
+        )
+        .json
+        .expect("json");
+    assert!(json.contains("value withheld"), "{body}: {json}");
+    assert!(json.contains("\"withheld\":"), "{body}: {json}");
+}
+
+#[test]
+fn secret_values_appear_nowhere() {
+    assert_withheld(
+        "<label>Password <input type=password name=pw value=PipePwSecret1></label>",
+        "PipePwSecret1",
+    );
+    assert_withheld(
+        "<input type=hidden name=authenticity_token value=PipeHiddenSecret2>",
+        "PipeHiddenSecret2",
+    );
+    for token in [
+        "current-password",
+        "new-password",
+        "one-time-code",
+        "cc-number",
+        "cc-csc",
+        "cc-exp",
+        "cc-exp-month",
+        "cc-exp-year",
+    ] {
+        let secret = format!("PipeToken{}", token.replace('-', ""));
+        assert_withheld(
+            &format!("<input name=a autocomplete=\"{token}\" value=\"{secret}\">"),
+            &secret,
+        );
+    }
+    assert_withheld(
+        "<select name=s autocomplete=cc-exp-year><option selected>PipeSelect2031</option>\
+         </select>",
+        "PipeSelect2031",
+    );
+    assert_withheld(
+        "<textarea name=t autocomplete=one-time-code>PipeTextarea77</textarea>",
+        "PipeTextarea77",
+    );
+    assert_withheld(
+        "<input name=c autocomplete=cc-number list=d><input name=p list=d>\
+         <datalist id=d><option value=PipeDatalist4111></datalist>",
+        "PipeDatalist4111",
     );
 }
 

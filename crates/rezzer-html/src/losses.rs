@@ -549,20 +549,8 @@ pub(crate) fn listing(f: &Listing, l: &mut Losses) {
     }
 }
 
-/// The losses of the forms read before the walk: until the controls are written as form
-/// fields (C2b), one loss counts them, so they are never silent; and one loss per cap reached.
+/// The losses of the forms read before the walk: one per cap reached.
 pub(crate) fn forms(f: &htmlparts::Forms, l: &mut Losses) {
-    if !f.controls.is_empty() {
-        l.info(
-            FORMS,
-            format!(
-                "{} form controls in {} forms were read but are not written as form fields yet",
-                f.controls.len(),
-                f.forms.len()
-            ),
-            LossReason::NotImplemented,
-        );
-    }
     for hit in &f.cut {
         let what = match hit.cap {
             "forms" => format!(
@@ -607,6 +595,27 @@ pub(crate) fn forms(f: &htmlparts::Forms, l: &mut Losses) {
             l.info(FORMS, what, LossReason::Limit);
         }
     }
+}
+
+/// The one loss that counts the form values withheld (spec 10.4): never a value, never a
+/// length.
+pub(crate) fn withheld(n: u64, l: &mut Losses) {
+    if n == 0 {
+        return;
+    }
+    l.info(
+        FORMS,
+        format!(
+            "{} withheld: password, hidden and other secret form fields are listed without \
+             their values",
+            if n == 1 {
+                "1 form value was".to_owned()
+            } else {
+                format!("{n} form values were")
+            }
+        ),
+        LossReason::Unsupported,
+    );
 }
 
 /// The losses of the walk's counts. Every field is named (no `..`), so a field added to

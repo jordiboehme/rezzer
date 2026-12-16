@@ -8270,3 +8270,37 @@ fn a_kept_grid_prints_aligned() {
     assert_eq!(col(fence[0], "Total"), col(fence[3], "3,00"));
     assert_eq!(col(fence[3], "Aye"), col(fence[0], "(5) Mark") + 2);
 }
+
+#[test]
+fn group_column_only_when_a_field_has_a_group() {
+    // No field has a group (a PDF form): the columns stay as they were.
+    let md = render(&form_document(), Completeness::Complete, &opts());
+    assert!(
+        md.contains("| Field | Type | Role | Value | Format | Rule | Reads | Flags |\n"),
+        "{md}"
+    );
+    assert!(!md.contains("| Group |"), "{md}");
+    // One field has a group (the legend of an HTML fieldset): a Group column after the name,
+    // empty for a field without one.
+    let mut d = doc();
+    let mut mail = form_field("mail", Role::Input, None, &["required"]);
+    mail.pages = Vec::new();
+    mail.group = Some("Account > Contact".into());
+    mail.label = Some("Mail".into());
+    let mut q = form_field("q", Role::Input, None, &[]);
+    q.role = None;
+    q.pages = Vec::new();
+    d.facets.fields = vec![mail, q];
+    let md = render(&d, Completeness::Complete, &opts());
+    let logic = md.split("\n## Logic\n").nth(1).expect("a logic section");
+    assert!(
+        logic.starts_with(
+            "\n### Form\n\n\
+             | Field | Group | Type | Role | Value | Format | Rule | Reads | Flags |\n\
+             | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n\
+             | mail (Mail) | Account > Contact | text | input |  |  |  |  | required |\n\
+             | q |  | text |  |  |  |  |  |  |\n"
+        ),
+        "{logic}"
+    );
+}
