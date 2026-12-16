@@ -110,7 +110,7 @@ source: crates/rezzer/tests/corpus.rs
     {
       "inlines": [
         {
-          "text": "Some removed test.",
+          "text": "Some removed text.",
           "type": "text"
         }
       ],
@@ -181,7 +181,7 @@ source: crates/rezzer/tests/corpus.rs
             "col_span": 1,
             "inlines": [
               {
-                "text": "1.2",
+                "text": "1.1",
                 "type": "text"
               }
             ],
@@ -191,7 +191,7 @@ source: crates/rezzer/tests/corpus.rs
             "col_span": 1,
             "inlines": [
               {
-                "text": "text/html",
+                "text": "text/plain",
                 "type": "text"
               }
             ],
@@ -211,7 +211,7 @@ source: crates/rezzer/tests/corpus.rs
             "col_span": 1,
             "inlines": [
               {
-                "text": "98",
+                "text": "19",
                 "type": "text"
               }
             ],
@@ -221,7 +221,7 @@ source: crates/rezzer/tests/corpus.rs
             "col_span": 1,
             "inlines": [
               {
-                "text": "html body",
+                "text": "text version",
                 "type": "text"
               }
             ],
@@ -311,6 +311,12 @@ source: crates/rezzer/tests/corpus.rs
           "name": "XX"
         }
       ]
+    },
+    "page": {
+      "declared_encoding": "ISO-8859-1",
+      "encoding_from": "transport",
+      "parser": "html",
+      "title": "Some removed HTML"
     }
   },
   "losses": [
@@ -337,12 +343,6 @@ source: crates/rezzer/tests/corpus.rs
       "severity": "info",
       "what": "part 2 is declared image/gif, but Rezzer cannot confirm the type from its bytes: it is listed for vision as declared",
       "why": "uncertain"
-    },
-    {
-      "location": "body/html",
-      "severity": "info",
-      "what": "HTML version not read: the HTML reader is not in this build",
-      "why": "not_implemented"
     }
   ],
   "model_version": 1,
@@ -354,7 +354,7 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Not read",
-        "4"
+        "3"
       ]
     ]
   },

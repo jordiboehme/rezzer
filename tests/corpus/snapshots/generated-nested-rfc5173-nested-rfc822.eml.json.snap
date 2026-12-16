@@ -190,7 +190,7 @@ source: crates/rezzer/tests/corpus.rs
             "col_span": 1,
             "inlines": [
               {
-                "text": "1.2",
+                "text": "1.1",
                 "type": "text"
               }
             ],
@@ -200,7 +200,7 @@ source: crates/rezzer/tests/corpus.rs
             "col_span": 1,
             "inlines": [
               {
-                "text": "text/html",
+                "text": "text/plain",
                 "type": "text"
               }
             ],
@@ -220,7 +220,7 @@ source: crates/rezzer/tests/corpus.rs
             "col_span": 1,
             "inlines": [
               {
-                "text": "32",
+                "text": "6",
                 "type": "text"
               }
             ],
@@ -230,7 +230,7 @@ source: crates/rezzer/tests/corpus.rs
             "col_span": 1,
             "inlines": [
               {
-                "text": "html body",
+                "text": "text version",
                 "type": "text"
               }
             ],
@@ -323,6 +323,10 @@ source: crates/rezzer/tests/corpus.rs
           "name": "Someone"
         }
       ]
+    },
+    "page": {
+      "encoding_from": "utf-8",
+      "parser": "html"
     }
   },
   "losses": [
@@ -373,12 +377,6 @@ source: crates/rezzer/tests/corpus.rs
       "severity": "info",
       "what": "To: 1 items are not read as addresses, kept as written",
       "why": "damaged"
-    },
-    {
-      "location": "body/html",
-      "severity": "info",
-      "what": "HTML version not read: the HTML reader is not in this build",
-      "why": "not_implemented"
     }
   ],
   "model_version": 1,
@@ -386,7 +384,7 @@ source: crates/rezzer/tests/corpus.rs
     "facts": [
       [
         "Not read",
-        "9"
+        "8"
       ]
     ]
   },

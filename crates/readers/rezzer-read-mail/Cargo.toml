@@ -14,6 +14,9 @@ rezzer-detect = { path = "../../rezzer-detect" }
 rezzer-limits = { path = "../../rezzer-limits" }
 mimeparts = { path = "../../formats/mimeparts" }
 mailstore = { path = "../../formats/mailstore" }
+# HTML body parts are read by the HTML reader in place (spec section 5).
+rezzer-html = { path = "../../rezzer-html" }
+htmlparts = { path = "../../formats/htmlparts" }
 percent-encoding.workspace = true
 sha2.workspace = true
 unicode-segmentation.workspace = true

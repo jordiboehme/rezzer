@@ -15,7 +15,7 @@ format: eml
 detected_by: "mail header block with From, Date, Subject"
 reader: "mail/0.1.1"
 completeness: complete
-losses: 11
+losses: 10
 mail_key: "ab0c7eb8f6960e49a089266c"
 mail_thread: "ab0c7eb8f6960e49a089266c"
 mail_id_from: "content"
@@ -32,7 +32,7 @@ mail_to: ["Someone"]
 | --- | --- | --- | --- | --- |
 | Forwarded mail: hello request | part | 1 paragraph |  |  |
 
-- Not read: 11
+- Not read: 10
 
 | Field | Value |
 | --- | --- |
@@ -45,7 +45,7 @@ Hello
 
 | Part | Type | Name | Size | Role |
 | --- | --- | --- | --- | --- |
-| 1.2 | text/html |  | 32 | html body |
+| 1.1 | text/plain |  | 6 | text version |
 | 2 | message/rfc822 |  | 60 | forward |
 
 ## Forwarded mail: hello request
@@ -69,7 +69,6 @@ Please say Hello
 | header/Date | the Date field is not read as a date (a zone or form whose instant is not known): it is kept as written | unsupported | info |
 | header/From | From: 1 items are not read as addresses, kept as written | damaged | info |
 | header/To | To: 1 items are not read as addresses, kept as written | damaged | info |
-| body/html | HTML version not read: the HTML reader is not in this build | not implemented | info |
 | forwarded mail hello request: header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |
 | forwarded mail hello request: header/From | From: 1 items are not read as addresses, kept as written | damaged | info |
 

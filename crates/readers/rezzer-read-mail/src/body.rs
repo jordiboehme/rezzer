@@ -3,48 +3,58 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The body of a mail: the header table, the copies note, the choice of the body parts, their
-//! charsets and `format=flowed` (RFC 3676), the quoted history, the inline pictures, the title
-//! of a mail without a subject, and the losses of header fields with bytes that are not text.
+//! charsets and `format=flowed` (RFC 3676), the HTML parts read by the HTML reader, the quoted
+//! history, the inline pictures, the title of a mail without a subject, and the losses of
+//! header fields with bytes that are not text.
 //!
 //! The body is chosen among the parts of the mail itself (`in_message == None`): the parts
-//! [`is_body_text`] says are shown, in part order. Which parts those are is decided there
-//! only. Until the HTML reader is in this build an HTML body part is never shown: beside a
-//! text version of a `multipart/alternative` it is one Info loss, as the only body (or beside
-//! text it is no version of) a Warning, and the parts table lists it.
+//! [`Shown`] says are shown, in part order. Which parts those are is decided there only. A
+//! `multipart/alternative` shows its HTML part (spec section 5: it keeps tables and lists) and
+//! the parts table lists its text version; an HTML-only mail shows its HTML.
 //!
-//! The text of each shown part is split by [`mailstore::segments`] and mapped in place: text
-//! to paragraphs, a run of quoted lines to one [`Block::Quote`] (nested by depth), a reply
+//! Each shown HTML part is read by [`rezzer_html::read_body`] under the mail's budget, before
+//! the parts table and the text, with one [`BodyState`] for the mail (so heading slugs and
+//! picture numbers stay unique), the chrome left in place, anchors and asset ids prefixed
+//! `p<part id with dots as dashes>-` and losses located at `body/<part id>`. Its `cid:` and
+//! `Content-Location` references find only the mail's own parts ([`OwnParts`]): never a part of
+//! a forward. The pictures it places are assets in place; the parts it used are not listed
+//! again and are no attachments.
+//!
+//! The text of each shown text part is split by [`mailstore::segments`] and mapped in place:
+//! text to paragraphs, a run of quoted lines to one [`Block::Quote`] (nested by depth), a reply
 //! header to a paragraph before its quote. A line `segments` does not mark as quoted stays
 //! text: a block that only might be a quote is never made one. Every outermost quote names the
 //! mail In-Reply-To gives (`cite: mail/<key>`), unless a forward marker line stands before it
-//! (the text under it is the forwarded mail, not the parent).
+//! (the text under it is the forwarded mail, not the parent). An HTML quote keeps the `cite`
+//! the HTML gives: the HTML reader's quotes do not say whether a `blockquote` is a mail quote
+//! (`type="cite"`) or a quotation, so none is named as the parent.
 //!
-//! A picture shown in the body (`MediaBody`, an image part of the mail itself) is an asset
-//! that needs vision, with a [`Block::Media`] at its place in the part order; the parts table
-//! lists it too, as `inline`. A picture of an HTML version that is not shown (an alternative
-//! whose text version is read) is placed by part order, after the text; when the HTML reader
-//! reads that version in place (Task 25), the picture goes there.
+//! A picture shown in the body that the HTML did not place (`MediaBody`, an image part of the
+//! mail itself, or a picture sent as an attachment) is an asset that needs vision, with a
+//! [`Block::Media`] at its place in the part order; the parts table lists it too. A picture of
+//! an HTML version that is not shown (its HTML part has no bytes) is placed by part order,
+//! after the text.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mailstore::Segment;
 use mimeparts::{Mailbox, Message, Part, PartRole, Problem};
+use rezzer_html::{
+    BodyInput, BodyState, Chrome, MimeResolver, PartCut, PartMiss, PartRef, PartResolver,
+};
 use rezzer_limits::{Budget, DepthGuard};
 use rezzer_model::{
-    Asset, Blob, Block, Cell, Inline, Loss, LossReason, MailAddress, MailFacts, Severity,
+    Asset, Blob, Block, Cell, Embedded, FormField, Graph, Inline, Loss, LossReason, MailAddress,
+    MailFacts, Page, Severity,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::MessageContext;
 use crate::envelope::loss;
 use crate::parts::{
-    contradicted_by, declared_as, holder, is_attached_picture, is_body_part, is_body_text, is_html,
-    picture_type, sha256_hex,
+    Shown, contradicted_by, declared_as, is_attached_picture, is_body_part, is_html, picture_type,
+    sha256_hex,
 };
-
-/// The loss of an HTML version next to the text that is read (plan, "Branch base").
-pub(crate) const HTML_VERSION: &str = "HTML version not read: the HTML reader is not in this build";
-
-/// The loss of an HTML body that is the only body, or that is no version of the text read.
-pub(crate) const HTML_BODY: &str = "HTML body not read: the HTML reader is not in this build";
 
 /// The fields of the header table, in table order. Sender (RFC 5322 section 3.6.2: the
 /// mailbox that sent the mail for the author) has a row only when it names a mailbox From
@@ -335,12 +345,22 @@ pub(crate) fn header_losses(message: &Message, losses: &mut Vec<Loss>) {
 pub(crate) struct BodyRead {
     /// The body blocks, after the header table and the copies note.
     pub blocks: Vec<Block>,
-    /// The inline pictures, in body order.
+    /// The pictures, in body order.
     pub assets: Vec<Asset>,
     /// Their bytes, when the read extracts assets.
     pub blobs: Vec<Blob>,
     /// The title from the body start ([`title`]); the subject wins over it.
     pub title: Option<String>,
+    /// An HTML part was cut by a cap or a stop: the read is partial.
+    pub cut: bool,
+    /// What the HTML parts list as embedded (scripts, frames, plug-ins), in body order.
+    pub embedded: Vec<Embedded>,
+    /// The form fields of the HTML parts.
+    pub fields: Vec<FormField>,
+    /// The graphs of the HTML parts (structured data, forms).
+    pub graphs: Vec<Graph>,
+    /// The page facts of the first HTML part read.
+    pub page: Option<Page>,
 }
 
 /// Whether `part` is a picture shown in the body: an image part of the mail itself that
@@ -356,32 +376,204 @@ fn is_inline_picture(part: &Part) -> bool {
         && contradicted_by(part).is_none()
 }
 
-/// The body of the mail: the text parts, the inline pictures and the pictures sent as
-/// attachments ([`is_attached_picture`]) in part order, with the losses
-/// of the body choice, the charsets and the limits. `cite` is the target every outermost quote
-/// names (`mail/<key>` of In-Reply-To), `extract` whether picture bytes go to the blobs.
+/// The shown HTML parts, read before the parts table (which leaves out the parts they used)
+/// and kept until the body reaches them in part order.
+pub(crate) struct HtmlRead {
+    /// The read of each shown HTML part, by part id.
+    bodies: BTreeMap<String, rezzer_html::Body>,
+    /// The parts the HTML parts used, each once.
+    pub used: BTreeSet<String>,
+}
+
+/// Reads every HTML part [`Shown`] shows through the HTML reader, under the mail's budget.
+pub(crate) fn read_html(
+    message: &Message,
+    shown: &Shown,
+    extract: bool,
+    budget: &Budget,
+) -> HtmlRead {
+    let mut out = HtmlRead {
+        bodies: BTreeMap::new(),
+        used: BTreeSet::new(),
+    };
+    let html: Vec<&Part> = message
+        .parts
+        .iter()
+        .filter(|p| is_html(p) && shown.shows(p))
+        .collect();
+    if html.is_empty() {
+        return out;
+    }
+    let resolver = OwnParts::new(message);
+    let caps = htmlparts::Caps::default();
+    let mut state = BodyState::default();
+    for part in html {
+        let Some(bytes) = part.bytes() else {
+            continue;
+        };
+        // A part id holds digits and dots only; with the dots as dashes the prefix is
+        // `[a-z0-9-]+` ending in `-`, one to one: part 2.1 is `p2-1-`.
+        let prefix = format!("p{}-", part.id.replace('.', "-"));
+        let loss_prefix = format!("body/{}", part.id);
+        let input = BodyInput {
+            bytes,
+            // The name only breaks a tie towards XHTML by a `.xhtml` file name: a part's file
+            // name is the sender's, so none is given.
+            name: "",
+            transport_charset: transport_charset(part),
+            declared_mime: Some(&part.media_type),
+            base: part.content_location.as_deref(),
+            resolver: Some(&resolver),
+            anchor_prefix: &prefix,
+            asset_prefix: &prefix,
+            loss_prefix: &loss_prefix,
+            chrome: Chrome::Off,
+            extract_assets: extract,
+            caps: &caps,
+        };
+        let body = rezzer_html::read_body(&input, &mut state, budget);
+        out.used.extend(body.used_parts.iter().cloned());
+        out.bodies.insert(part.id.clone(), body);
+    }
+    out
+}
+
+/// The `charset` of an HTML part as its transport charset. A US-ASCII label is read as no
+/// label, as for a text part ([`ASCII_LABELS`]): senders write it as a default over 8-bit
+/// text, so the page's own declaration and the HTML reader's rules decide.
+fn transport_charset(part: &Part) -> Option<&str> {
+    part.charset
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !ASCII_LABELS.iter().any(|a| a.eq_ignore_ascii_case(l)))
+}
+
+/// The parts of the mail itself, for the `cid:` and `Content-Location` references of its HTML:
+/// [`MimeResolver`] over the message, limited to the parts with `in_message == None`, so a
+/// reference never resolves into a forward's parts. A lookup that finds a forward's part
+/// first (the forward comes earlier and holds the same Content-ID or Content-Location) finds
+/// the mail's own part with that name when there is one, else nothing.
+struct OwnParts<'a> {
+    inner: MimeResolver<'a>,
+    message: &'a Message,
+    /// The forward's part a Content-ID lookup finds first, by its id, to the mail's own part
+    /// with that Content-ID.
+    by_cid: HashMap<&'a str, &'a Part>,
+    /// The same for a Content-Location lookup.
+    by_location: HashMap<&'a str, &'a Part>,
+}
+
+impl<'a> OwnParts<'a> {
+    /// One lookup per Content-ID and Content-Location of the mail's own parts, only when the
+    /// mail has a forward: bounded by the parts.
+    fn new(message: &'a Message) -> OwnParts<'a> {
+        let mut by_cid = HashMap::new();
+        let mut by_location = HashMap::new();
+        if message.parts.iter().any(|p| p.in_message.is_some()) {
+            for part in message.parts.iter().filter(|p| p.in_message.is_none()) {
+                let first = part
+                    .content_id
+                    .as_deref()
+                    .and_then(|c| message.by_content_id(c));
+                if let Some(found) = first.filter(|f| f.in_message.is_some()) {
+                    by_cid.entry(found.id.as_str()).or_insert(part);
+                }
+                let first = part
+                    .content_location
+                    .as_deref()
+                    .and_then(|l| message.by_location(l));
+                if let Some(found) = first.filter(|f| f.in_message.is_some()) {
+                    by_location.entry(found.id.as_str()).or_insert(part);
+                }
+            }
+        }
+        OwnParts {
+            inner: MimeResolver { message },
+            message,
+            by_cid,
+            by_location,
+        }
+    }
+}
+
+impl PartResolver for OwnParts<'_> {
+    fn resolve(&self, written: &str, resolved: &str) -> Result<PartRef<'_>, PartMiss> {
+        let found = self
+            .message
+            .lookup(written, resolved)
+            .ok_or(PartMiss::NotFound)?;
+        if found.in_message.is_none() {
+            return self.inner.resolve(written, resolved);
+        }
+        // The same test `Message::lookup` makes.
+        let cid = written
+            .trim()
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case("cid:"));
+        let shadows = if cid { &self.by_cid } else { &self.by_location };
+        match shadows.get(found.id.as_str()) {
+            Some(own) => part_ref(own),
+            None => Err(PartMiss::NotFound),
+        }
+    }
+}
+
+/// A part of the mail itself as [`MimeResolver`] gives it: its bytes, or why it has none.
+fn part_ref(part: &Part) -> Result<PartRef<'_>, PartMiss> {
+    let Some(bytes) = part.bytes() else {
+        let why = match part.cut {
+            Some(mimeparts::Cut::Undecodable) => PartCut::Undecodable,
+            Some(mimeparts::Cut::NotOpened) => PartCut::NotOpened,
+            Some(mimeparts::Cut::HeaderOver) => PartCut::HeaderOver,
+            Some(mimeparts::Cut::TooDeep) => PartCut::TooDeep { levels: part.depth },
+            Some(mimeparts::Cut::TooLarge) | None => {
+                return Err(PartMiss::Cut {
+                    size: part.decoded_len,
+                });
+            }
+        };
+        return Err(PartMiss::Unread {
+            why,
+            part: part.id.clone(),
+        });
+    };
+    Ok(PartRef {
+        id: part.id.clone(),
+        media_type: part.media_type.clone(),
+        charset: part.charset.clone(),
+        bytes,
+        location: part.content_location.as_deref(),
+    })
+}
+
+/// The body of the mail: the shown text parts, the HTML parts read by [`read_html`], the
+/// inline pictures and the pictures sent as attachments ([`is_attached_picture`]) that the HTML
+/// did not place, in part order, with the losses of the body choice, the charsets and the
+/// limits. `cite` is the target every outermost quote of a text part names (`mail/<key>` of
+/// In-Reply-To), `extract` whether picture bytes go to the blobs. A limit that stops the read
+/// stops it for the rest of the body: an HTML part after the stop is not shown, nor are its
+/// pictures and losses.
 pub(crate) fn read(
     message: &Message,
+    shown: &Shown,
+    mut html: HtmlRead,
     cite: Option<&str>,
     extract: bool,
     budget: &Budget,
     losses: &mut Vec<Loss>,
 ) -> BodyRead {
-    let mut shown: Vec<&Part> = Vec::new();
     let mut placed: Vec<&Part> = Vec::new();
-    let mut html: Vec<&Part> = Vec::new();
     let mut missing: Vec<&Part> = Vec::new();
     for part in &message.parts {
-        if is_body_part(part) {
-            if is_body_text(part) {
-                shown.push(part);
-                placed.push(part);
-            } else if is_html(part) && part.bytes().is_some() {
-                html.push(part);
-            } else {
+        if shown.shows(part) {
+            placed.push(part);
+        } else if is_body_part(part) {
+            if part.bytes().is_none() {
                 missing.push(part);
             }
-        } else if is_inline_picture(part) || is_attached_picture(part) {
+        } else if (is_inline_picture(part) || is_attached_picture(part))
+            && !html.used.contains(&part.id)
+        {
             placed.push(part);
         }
     }
@@ -397,6 +589,11 @@ pub(crate) fn read(
             assets: Vec::new(),
             blobs: Vec::new(),
             title: None,
+            cut: false,
+            embedded: Vec::new(),
+            fields: Vec::new(),
+            graphs: Vec::new(),
+            page: None,
         },
         losses,
     };
@@ -404,7 +601,12 @@ pub(crate) fn read(
         let Some(bytes) = part.bytes() else {
             continue;
         };
-        let read_on = if is_body_text(part) {
+        let read_on = if is_html(part) {
+            match html.bodies.remove(&part.id) {
+                Some(body) => w.html(&part.id, body),
+                None => true,
+            }
+        } else if shown.shows(part) {
             w.text(part, bytes)
         } else {
             w.picture(part, bytes)
@@ -413,31 +615,8 @@ pub(crate) fn read(
             break;
         }
     }
-    let losses = w.losses;
-    if shown.is_empty() {
-        if !html.is_empty() {
-            losses.push(html_loss(HTML_BODY, Severity::Warning));
-        } else if !missing.is_empty() {
-            losses.push(no_readable_body(&missing));
-        }
-    } else {
-        let alternatives: Vec<Option<&str>> = shown
-            .iter()
-            .filter(|p| p.multipart.as_deref() == Some("multipart/alternative"))
-            .map(|p| holder(&p.id))
-            .collect();
-        let version = |p: &Part| {
-            alternatives.iter().any(|alt| match alt {
-                None => true,
-                Some(a) => p.id.strip_prefix(a).is_some_and(|r| r.starts_with('.')),
-            })
-        };
-        if html.iter().any(|p| version(p)) {
-            losses.push(html_loss(HTML_VERSION, Severity::Info));
-        }
-        if html.iter().any(|p| !version(p)) {
-            losses.push(html_loss(HTML_BODY, Severity::Warning));
-        }
+    if shown.is_empty() && !missing.is_empty() {
+        w.losses.push(no_readable_body(&missing));
     }
     w.out
 }
@@ -592,6 +771,60 @@ impl<'a, 'b> Writer<'a, 'b> {
                 anchor: None,
             });
         }
+    }
+
+    /// One HTML part, read by [`read_html`], in place: its blocks, pictures, losses and
+    /// facts. Its elements were charged when it was read. The page facts of the first HTML
+    /// part are the document's; a later part's page facts are not kept, said by a loss when
+    /// they hold content (structured data, picture notes, links).
+    fn html(&mut self, part: &str, body: rezzer_html::Body) -> bool {
+        if self.out.title.is_none() {
+            self.out.title = body.blocks.iter().find_map(title);
+        }
+        self.out.blocks.extend(body.blocks);
+        self.out.assets.extend(body.assets);
+        self.out.blobs.extend(body.blobs);
+        self.losses.extend(body.losses);
+        self.out.embedded.extend(body.embedded);
+        self.out.fields.extend(body.fields);
+        self.out.cut |= body.cut;
+        let mut dropped: Vec<&str> = Vec::new();
+        for graph in body.graphs {
+            if self.out.graphs.iter().any(|g| g.id == graph.id) {
+                dropped.push("graphs");
+            } else {
+                self.out.graphs.push(graph);
+            }
+        }
+        match &self.out.page {
+            None => self.out.page = Some(body.page),
+            Some(_) => {
+                let page = &body.page;
+                if !page.entities.is_empty() || !page.json_ld_raw.is_empty() {
+                    dropped.push("structured data");
+                }
+                if !page.pictures.is_empty() {
+                    dropped.push("picture notes");
+                }
+                if !page.link_list.is_empty() {
+                    dropped.push("link list");
+                }
+            }
+        }
+        dropped.dedup();
+        if !dropped.is_empty() {
+            self.losses.push(loss(
+                &format!("body/{part}"),
+                format!(
+                    "the page facts of HTML part {part} ({}) are not kept: the document keeps \
+                     those of the first HTML part",
+                    dropped.join(", ")
+                ),
+                LossReason::Unsupported,
+                Severity::Info,
+            ));
+        }
+        true
     }
 
     /// One inline picture in place: an asset that needs vision and its media block. Returns
@@ -774,15 +1007,6 @@ fn cut_loss(limit: &str, part: &str) -> Loss {
         ),
         LossReason::Limit,
         Severity::Warning,
-    )
-}
-
-fn html_loss(what: &str, severity: Severity) -> Loss {
-    loss(
-        "body/html",
-        what.to_string(),
-        LossReason::NotImplemented,
-        severity,
     )
 }
 

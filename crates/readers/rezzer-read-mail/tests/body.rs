@@ -134,11 +134,8 @@ fn listed(read: &MailRead) -> Vec<(String, String)> {
         .collect()
 }
 
-const HTML_VERSION: &str = "HTML version not read: the HTML reader is not in this build";
-const HTML_BODY: &str = "HTML body not read: the HTML reader is not in this build";
-
-/// The shape of CPython's `msg_15.txt`: a `multipart/alternative` whose text part is
-/// Latin-1 in quoted-printable, with an HTML version.
+/// The text part of CPython's `msg_15.txt`: Latin-1 in quoted-printable, here alone (its HTML
+/// version is read by the HTML reader, `tests/html.rs`).
 fn msg_15() -> Vec<u8> {
     crlf(
         "MIME-Version: 1.0
@@ -147,9 +144,6 @@ To: Bo Example <bo@example.net>
 Subject: Gruss aus Koeln
 Date: Mon, 2 Jul 2001 10:00:00 +0200
 Message-ID: <msg15@example.com>
-Content-Type: multipart/alternative; boundary=\"ALT\"
-
---ALT
 Content-Type: text/plain; charset=\"iso-8859-1\"
 Content-Transfer-Encoding: quoted-printable
 
@@ -157,12 +151,6 @@ Gr=FC=DFe aus K=F6ln,
 die Stra=DFe ist sch=F6n.
 
 Bis bald
---ALT
-Content-Type: text/html; charset=\"iso-8859-1\"
-Content-Transfer-Encoding: quoted-printable
-
-<p>Gr=FC=DFe aus K=F6ln</p>
---ALT--
 ",
     )
 }
@@ -180,79 +168,23 @@ fn latin1_quoted_printable_text_decodes() {
             vec!["Bis bald".to_string()],
         ]
     );
-    let html = losses_at(&r, "body/html");
-    assert_eq!(html.len(), 1, "{:?}", r.outcome.document.losses);
-    assert_eq!(html[0].what, HTML_VERSION);
-    assert_eq!(
-        (html[0].why, html[0].severity),
-        (LossReason::NotImplemented, Severity::Info)
+    assert!(
+        r.outcome
+            .document
+            .losses
+            .iter()
+            .all(|l| l.severity < Severity::Warning && l.why != LossReason::Limit),
+        "{:?}",
+        r.outcome.document.losses
     );
     assert_eq!(r.outcome.completeness, Completeness::Complete);
-    // The HTML version is not shown, so it is listed; never read as an attachment.
-    assert_eq!(listed(&r), vec![("2".to_string(), "html body".to_string())]);
+    assert!(listed(&r).is_empty());
     assert!(r.derived.is_empty());
 }
 
 #[test]
-fn html_only_mail_is_a_named_loss() {
-    let mail = crlf(
-        "From: a@example.com
-Subject: Only HTML
-Content-Type: text/html; charset=utf-8
-
-<p>Hello</p>
-",
-    );
-    let r = read(&mail);
-    assert!(paragraphs(&r).is_empty(), "{:?}", body(&r));
-    let html = losses_at(&r, "body/html");
-    assert_eq!(html.len(), 1, "{:?}", r.outcome.document.losses);
-    assert_eq!(html[0].what, HTML_BODY);
-    assert_eq!(
-        (html[0].why, html[0].severity),
-        (LossReason::NotImplemented, Severity::Warning)
-    );
-    assert_eq!(r.outcome.completeness, Completeness::Partial);
-    assert_eq!(listed(&r), vec![("1".to_string(), "html body".to_string())]);
-    // Even with a reader for every part, the HTML body is not derived.
-    let ctx = MessageContext {
-        reads: &|_: &[u8], _: &str| true,
-        ..MessageContext::alone(SourceFormat::Eml)
-    };
-    assert!(read_with(&mail, &ctx).derived.is_empty());
-}
-
-#[test]
-fn html_beside_text_outside_an_alternative_is_a_warning() {
-    // A mixed with a text part and an HTML part: the HTML is content of its own, not a
-    // version of the text.
-    let mail = crlf(
-        "From: a@example.com
-Subject: Two parts
-Content-Type: multipart/mixed; boundary=\"M\"
-
---M
-Content-Type: text/plain
-
-See the table below.
---M
-Content-Type: text/html
-
-<table><tr><td>1</td></tr></table>
---M--
-",
-    );
-    let r = read(&mail);
-    assert_eq!(text(&r), "See the table below.");
-    let html = losses_at(&r, "body/html");
-    assert_eq!(html.len(), 1, "{:?}", r.outcome.document.losses);
-    assert_eq!(html[0].severity, Severity::Warning);
-    assert_eq!(r.outcome.completeness, Completeness::Partial);
-}
-
-#[test]
 fn alternative_with_related_html_is_a_version() {
-    // alternative(text, related(html, picture)): the HTML is still a version of the text.
+    // alternative(text, related(html, picture)): the HTML is shown, the text is its version.
     let mail = crlf(
         "From: a@example.com
 Subject: Related
@@ -268,7 +200,7 @@ Content-Type: multipart/related; boundary=\"R\"
 --R
 Content-Type: text/html
 
-<p>Plain words.</p><img src=\"cid:pic@example.com\">
+<p>Html words.</p><img src=\"cid:pic@example.com\">
 --R
 Content-Type: image/png
 Content-ID: <pic@example.com>
@@ -279,11 +211,14 @@ PNG
 ",
     );
     let r = read(&mail);
-    assert_eq!(text(&r), "Plain words.");
-    let html = losses_at(&r, "body/html");
-    assert_eq!(html.len(), 1, "{:?}", r.outcome.document.losses);
-    assert_eq!(html[0].what, HTML_VERSION);
-    assert_eq!(html[0].severity, Severity::Info);
+    assert_eq!(paragraphs(&r)[0], vec!["Html words.".to_string()]);
+    assert!(!text(&r).contains("Plain words."), "{}", text(&r));
+    assert!(
+        listed(&r).contains(&("1".to_string(), "text version".to_string())),
+        "{:?}",
+        listed(&r)
+    );
+    assert!(losses_at(&r, "body/html").is_empty());
 }
 
 #[test]

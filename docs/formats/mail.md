@@ -2,7 +2,7 @@
 
 Rezzer reads single mails and whole mailboxes: senders, recipients, dates, the reply graph of a thread and the attachments, which it reads as documents of their own.
 
-Status: works in the development version and comes with 0.2.0, for EML, Apple Mail (EMLX and mailboxes), mbox and Maildir. HTML bodies are not read yet (see the limits below). Outlook MSG, PST and OST come in a later release.
+Status: works in the development version and comes with 0.2.0, for EML, Apple Mail (EMLX and mailboxes), mbox and Maildir. Outlook MSG, PST and OST come in a later release.
 
 File types: `.eml`, `.emlx` and `.partial.emlx` (Apple Mail), mbox files (with or without the `.mbox` extension) and these mail stores:
 
@@ -19,12 +19,15 @@ Built on (versions as checked on 2026-12-16):
 
 - [mail-parser](https://crates.io/crates/mail-parser) 1.0.1 for the MIME parts of one message. Rezzer uses a copy with a few changes: limits on the work and on the size of the header block, so that a hostile mail cannot make Rezzer slow. Within these limits the parts are the same as with the published crate
 - Rezzer's own readers for the mailbox layouts, the keys, the threads and the attachments
+- Rezzer's HTML reader for HTML bodies (see [HTML](html.md))
 
 ## What Rezzer reads
 
 ### Structure
 
-- The text body of each message, with quoted lines kept as quotes
+- The body of each message. A mail with a text and an HTML version shows the HTML version, because it keeps tables and lists. The text version is listed with the parts as `text version`. A mail with only an HTML body shows its HTML. A text part and an HTML part side by side (not versions of each other) are both shown, in their order
+- Quoted lines of a text body are kept as quotes. An HTML `blockquote` is kept as a quote too, but it does not name the mail it quotes yet (see the limits below)
+- Pictures an HTML body shows by `cid:` are shown where they stand, written as files and listed as pictures that need vision. They are not listed again with the parts and are no attachments. An HTML body finds only the parts of its own mail, never a part of a forwarded mail
 - The tree of parts, also forwarded mails. A forwarded mail becomes a mail document of its own
 - Attachments. Each one goes back through Rezzer's own readers and becomes its own document
 - Pictures sent as attachments. A picture is shown in the mail where it stands, written as a file and listed as a picture that needs vision, so the calling agent can look at it. It is not a document of its own. A picture sent as `application/octet-stream` is found by its bytes
@@ -185,7 +188,8 @@ Give pipeline output its own output folder. A store run into the same folder can
 
 - Outlook MSG, PST and OST files are not read yet
 - Encrypted mail (S/MIME and PGP) is not decrypted. The output says that the body is encrypted. A signature part is listed with the parts, but Rezzer does not check it
-- HTML bodies are not read yet. A mail with a text and an HTML version shows the text version, and the output says that the HTML version was not read. A mail with only an HTML body is marked as partial and says so too
+- An HTML `blockquote` does not name the mail it quotes (`[[mail/<key>]]`), even when the mail client marked it as a quote (`type="cite"`). The HTML reader does not tell such a quote apart from any other quotation yet, and a wrong link is worse than none. Quotes in a text body do name it
+- When a mail has more than one HTML part, the page facts (structured data, picture notes, the link list) of the first one are kept. The output says when a later part had such facts
 - Threads come only from Message-ID, In-Reply-To and References. Mails are never joined into a thread by subject: a wrong link is worse than a missing one
 - `attachment_names` lists the names an attachment has in the mails of one run. Two runs into their own output folders each list only their own names
 - Rezzer shows only the parts that are really in the mail. It never makes up a text or HTML body

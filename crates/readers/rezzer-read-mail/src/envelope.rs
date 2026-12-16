@@ -118,7 +118,11 @@ pub(crate) fn read(
     body::header_losses(&message, &mut losses);
     let sender = addresses("Sender", &message.envelope.sender, &mut losses);
     doc.body = body::head(&mail, &sender, ctx, budget, &mut losses);
-    let parts = parts::read_parts(&message, ctx, budget, &mut losses);
+    // The body choice, then the HTML parts (the parts table leaves out the parts they used),
+    // then the table, then the body in part order.
+    let shown = parts::Shown::of(&message);
+    let html = body::read_html(&message, &shown, opts.extract_assets, budget);
+    let parts = parts::read_parts(&message, ctx, &shown, &html.used, budget, &mut losses);
     // The quotes name the mail the `replies_to` link names: the first In-Reply-To id.
     let cite = mail
         .in_reply_to
@@ -127,6 +131,8 @@ pub(crate) fn read(
         .map(|r| format!("mail/{}", r.key));
     let body = body::read(
         &message,
+        &shown,
+        html,
         cite.as_deref(),
         opts.extract_assets,
         budget,
@@ -134,6 +140,10 @@ pub(crate) fn read(
     );
     doc.body.extend(body.blocks);
     doc.assets = body.assets;
+    doc.facets.embedded = body.embedded;
+    doc.facets.fields = body.fields;
+    doc.facets.graphs = body.graphs;
+    doc.facets.page = body.page;
     mail.attachments = parts.attachments;
     mail.forwards = parts.forwards;
     doc.facets.links = links(&mail);
@@ -148,10 +158,11 @@ pub(crate) fn read(
     doc.facets.mail = Some(mail);
     doc.losses = losses;
     doc.losses.extend(ctx.notes.iter().cloned());
-    let cut = doc
-        .losses
-        .iter()
-        .any(|l| l.why == LossReason::Limit || l.severity >= Severity::Warning);
+    let cut = body.cut
+        || doc
+            .losses
+            .iter()
+            .any(|l| l.why == LossReason::Limit || l.severity >= Severity::Warning);
     let completeness = if cut {
         Completeness::Partial
     } else {

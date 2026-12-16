@@ -2312,6 +2312,36 @@ mod mail {
         c.assert_steps(STEPS_PER_BYTE);
     }
 
+    /// An HTML body of a million nested `div`s: the HTML reader's parser work cap stops it
+    /// under the mail's budget, with the HTML reader's loss at the part, and the mail is
+    /// partial. The text version is listed, not shown.
+    #[test]
+    fn an_html_body_of_a_million_nested_divs_is_cut_with_a_loss() {
+        let html = format!(
+            "<p>Before the hostile part.</p>{}<p>After the hostile part.</p>",
+            "<div>".repeat(1_000_000)
+        );
+        let mail = head(&format!(
+            "MIME-Version: 1.0\r\n\
+             Content-Type: multipart/alternative; boundary=\"A\"\r\n\r\n\
+             --A\r\nContent-Type: text/plain\r\n\r\nThe text version.\r\n\
+             --A\r\nContent-Type: text/html\r\n\r\n{html}\r\n--A--\r\n"
+        ));
+        let c = convert(mail.as_bytes());
+        assert_eq!(c.mails.len(), 1);
+        assert_eq!(c.report.completeness, Completeness::Partial);
+        assert!(
+            c.mails[0].contains("Before the hostile part."),
+            "{:.2000}",
+            c.mails[0]
+        );
+        assert!(!c.mails[0].contains("After the hostile part."));
+        assert!(!c.mails[0].contains("The text version."));
+        c.assert_loss("the parser's work reached its cap");
+        assert!(c.mails[0].contains("| body/2"), "{:.4000}", c.mails[0]);
+        c.assert_steps(STEPS_PER_BYTE);
+    }
+
     fn forwarding(n: usize, inner: Option<&str>) -> String {
         let head = format!(
             "From: anne@example.org\r\n\
