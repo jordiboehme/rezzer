@@ -29,6 +29,8 @@ pub(crate) struct Index {
     /// multipart that was not opened, to that multipart and the header block inside it.
     inner_cid: HashMap<Vec<u8>, (usize, u32)>,
     inner_location: HashMap<String, (usize, u32)>,
+    /// The root block of each multipart that was not opened ([`root_block`]), by its place.
+    root_block: HashMap<usize, u32>,
     root: Option<usize>,
 }
 
@@ -60,6 +62,9 @@ impl Index {
                     .by_location_key
                     .entry(location_key(location))
                     .or_insert(at);
+            }
+            if part.cut.is_some() && part.media_type.starts_with("multipart/") {
+                index.root_block.insert(at, root_block(part));
             }
             for inner in part.inner() {
                 match inner {
@@ -108,25 +113,26 @@ pub struct Found<'a> {
     pub inner: Option<u32>,
 }
 
-/// A part found by its own Content-ID or Content-Location (see [`Found::inner`]).
-fn own(part: &Part) -> Found<'_> {
-    let inner = (part.cut.is_some() && part.media_type.starts_with("multipart/")).then(|| {
-        crate::work::add(part.inner().len() as u64 + 1);
-        let start = part
-            .params
-            .iter()
-            .find(|(n, _)| n == "start")
-            .and_then(|(_, v)| cid::id_key(v));
-        start
-            .and_then(|key| {
-                part.inner().iter().find_map(|i| match i {
-                    Inner::Id(id, block) if cid::id_key(id).as_ref() == Some(&key) => Some(*block),
-                    _ => None,
-                })
-            })
-            .unwrap_or(1)
-    });
-    Found { part, inner }
+/// The root block of a multipart that was not opened (RFC 2387): the header block whose
+/// Content-ID its `start` parameter names, else the first block. One pass over the names
+/// inside it, done once when the index is built.
+fn root_block(part: &Part) -> u32 {
+    crate::work::add(part.inner().len() as u64 + 1);
+    let Some(key) = part
+        .params
+        .iter()
+        .find(|(n, _)| n == "start")
+        .and_then(|(_, v)| cid::id_key(v))
+    else {
+        return 1;
+    };
+    part.inner()
+        .iter()
+        .find_map(|i| match i {
+            Inner::Id(id, block) if cid::id_key(id).as_ref() == Some(&key) => Some(*block),
+            _ => None,
+        })
+        .unwrap_or(1)
 }
 
 impl Message {
@@ -155,19 +161,28 @@ impl Message {
         self.find_location(location).map(|f| f.part)
     }
 
+    /// A part found by its own Content-ID or Content-Location (see [`Found::inner`]): a
+    /// multipart that was not opened stands for its root block, looked up in the index.
+    fn own<'m>(&'m self, part: &'m Part, at: usize) -> Found<'m> {
+        let inner = (part.cut.is_some() && part.media_type.starts_with("multipart/"))
+            .then(|| self.index.root_block.get(&at).copied().unwrap_or(1));
+        Found { part, inner }
+    }
+
     fn find_location(&self, location: &str) -> Option<Found<'_>> {
         crate::work::add(location.len() as u64 + 1);
         if let Some(&at) = self.index.by_location.get(location) {
             let part = self.parts.get(at)?;
             // A stale index (the public parts changed since parse) finds nothing rather
             // than the wrong part.
-            return (part.content_location.as_deref() == Some(location)).then(|| own(part));
+            return (part.content_location.as_deref() == Some(location))
+                .then(|| self.own(part, at));
         }
         let key = location_key(location);
         if let Some(&at) = self.index.by_location_key.get(&key) {
             let part = self.parts.get(at)?;
             let current = part.content_location.as_deref().map(location_key);
-            return (current.as_deref() == Some(key.as_str())).then(|| own(part));
+            return (current.as_deref() == Some(key.as_str())).then(|| self.own(part, at));
         }
         let &(at, block) = self.index.inner_location.get(&key)?;
         let part = self.parts.get(at)?;
@@ -183,7 +198,7 @@ impl Message {
         if let Some(&at) = self.index.by_cid.get(key) {
             let part = self.parts.get(at)?;
             let current = part.content_id.as_deref().and_then(cid::id_key)?;
-            return (current == key).then(|| own(part));
+            return (current == key).then(|| self.own(part, at));
         }
         let &(at, block) = self.index.inner_cid.get(key)?;
         let part = self.parts.get(at)?;

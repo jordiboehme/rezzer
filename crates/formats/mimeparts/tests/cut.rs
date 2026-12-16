@@ -358,6 +358,11 @@ fn each_header_block_inside_an_unopened_multipart_is_its_own_part() {
 /// A multipart nested too deep, with its own Content-Location and Content-ID, and `start`
 /// when given; its body holds two image parts.
 fn deep_box(start: Option<&str>) -> Vec<u8> {
+    deep_box_of(start, 2)
+}
+
+/// [`deep_box`] with `blocks` image parts, `<i1@x>` to `<i<blocks>@x>` after the first two.
+fn deep_box_of(start: Option<&str>, blocks: usize) -> Vec<u8> {
     let mut rest = String::from("--B\r\n");
     for l in 1..=4 {
         let own = if l == 4 {
@@ -377,6 +382,11 @@ fn deep_box(start: Option<&str>) -> Vec<u8> {
         "Content-Type: image/png\r\nContent-ID: <a@x>\r\n\r\nPNG\r\n--b4\r\n\
          Content-Type: image/png\r\nContent-ID: <b@x>\r\n\r\nPNG\r\n",
     );
+    for k in 3..=blocks {
+        rest.push_str(&format!(
+            "--b4\r\nContent-Type: image/png\r\nContent-ID: <i{k}@x>\r\n\r\nPNG\r\n"
+        ));
+    }
     for l in (1..=4).rev() {
         rest.push_str(&format!("--b{l}--\r\n"));
     }
@@ -408,4 +418,26 @@ fn an_unopened_multipart_found_by_its_own_name_is_its_root_part() {
     let read = parse(&deep_box(Some("<none@x>")), &Caps::default()).unwrap();
     let by_location = read.find("box", "https://example.org/box").unwrap();
     assert_eq!(by_location.inner, Some(1));
+}
+
+#[test]
+fn finding_an_unopened_multipart_by_its_own_name_costs_the_same_at_two_sizes() {
+    // The root block is found once, when the index is built: a lookup by the multipart's own
+    // name costs the same whatever the number of names inside it.
+    let cap = Caps::default().max_parts;
+    let lookups = |blocks: usize| {
+        let start = format!("<i{blocks}@x>");
+        let read = parse(&deep_box_of(Some(&start), blocks), &Caps::default()).unwrap();
+        let before = mimeparts::work_steps().unwrap_or(0);
+        for _ in 0..100 {
+            let found = read.find("box", "https://example.org/box").unwrap();
+            assert_eq!(found.inner, Some(blocks as u32));
+        }
+        mimeparts::work_steps().unwrap_or(0) - before
+    };
+    let small = lookups(cap / 4);
+    let large = lookups(cap);
+    if mimeparts::work_steps().is_some() {
+        assert_eq!(small, large, "{small} -> {large}");
+    }
 }
