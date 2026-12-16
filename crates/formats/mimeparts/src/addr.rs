@@ -22,6 +22,8 @@ use mail_parser::HeaderForm;
 /// - `group` is the name of the group the mailbox is in (decoded as a name); `None` outside
 ///   a group and in a group without a name. An empty group (`Undisclosed recipients:;`) is
 ///   one entry with only `group` set; an empty group without a name gives no entry.
+/// - A field with no entry and no group that holds more than white space and commas (only a
+///   comment) is one entry with the field's text in `name`, as an item that is not an address.
 /// - Text after an angle-addr (`<a@b.example> "x"`), a second `<` inside a bracket and two
 ///   words without a `.` between them in an address make the item unread: `address: None`,
 ///   the item's text in `name`.
@@ -120,6 +122,7 @@ pub fn parse_mailboxes(raw: &str, max: usize) -> (Vec<Mailbox>, u64) {
         group: None,
         in_group: false,
         members: 0,
+        grouped: false,
     };
     let bytes = raw.as_bytes();
     let mut start = 0;
@@ -139,6 +142,7 @@ pub fn parse_mailboxes(raw: &str, max: usize) -> (Vec<Mailbox>, u64) {
                 let name = phrase(raw.get(start..at).unwrap_or_default());
                 list.group = (!name.is_empty()).then(|| decode(&name));
                 list.in_group = true;
+                list.grouped = true;
                 list.members = 0;
                 start = at + 1;
                 Some(at + 1)
@@ -156,12 +160,12 @@ pub fn parse_mailboxes(raw: &str, max: usize) -> (Vec<Mailbox>, u64) {
             None => {
                 // An unclosed quote, comment or bracket: the rest is one item, as written.
                 list.item(raw.get(start..).unwrap_or_default(), true);
-                return (list.out, list.cut);
+                return list.finish(raw);
             }
         }
     }
     list.item(raw.get(start..).unwrap_or_default(), false);
-    (list.out, list.cut)
+    list.finish(raw)
 }
 
 struct List {
@@ -175,6 +179,8 @@ struct List {
     in_group: bool,
     /// The items met in the open group, cut ones included.
     members: usize,
+    /// Whether a group was opened: an empty group is a list that says "no one", not text.
+    grouped: bool,
 }
 
 impl List {
@@ -208,6 +214,22 @@ impl List {
                 group,
             },
         });
+    }
+
+    /// The list and its cut count. A field that gave no entry and no group but holds more
+    /// than white space and commas (only a comment, as `(mailbox in US-ASCII)` in RFC 2049
+    /// Appendix A) is one unread item with the field's text, so the field is never lost.
+    fn finish(mut self, raw: &str) -> (Vec<Mailbox>, u64) {
+        let text = raw.trim();
+        let holds_text = text.bytes().any(|b| b != b',' && !b.is_ascii_whitespace());
+        if self.out.is_empty() && self.cut == 0 && !self.grouped && holds_text {
+            self.push(|group| Mailbox {
+                name: Some(text.to_string()),
+                address: None,
+                group,
+            });
+        }
+        (self.out, self.cut)
     }
 
     fn end_group(&mut self) {

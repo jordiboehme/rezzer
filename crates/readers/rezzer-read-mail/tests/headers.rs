@@ -687,6 +687,35 @@ fn unread_address_items_are_kept_as_text_with_one_loss_per_field() {
     assert!(losses_at(&r, "header/From").is_empty());
 }
 
+/// RFC 2049 Appendix A: `From: (mailbox in US-ASCII)` holds only a comment. The field is
+/// kept as written with the loss of an unread item, never dropped.
+#[test]
+fn comment_only_address_fields_are_kept_as_written() {
+    let mail = A2
+        .replace(
+            "From: Mary Smith <mary@example.net>",
+            "From: (mailbox in US-ASCII)",
+        )
+        .replace(
+            "To: John Doe <jdoe@machine.example>",
+            "To: (address in US-ASCII)",
+        );
+    let r = read(&crlf(&mail));
+    let m = facts(&r);
+    let unread = |text: &str| MailAddress {
+        name: Some(text.into()),
+        address: None,
+        group: None,
+    };
+    assert_eq!(m.from, vec![unread("(mailbox in US-ASCII)")]);
+    assert_eq!(m.to, vec![unread("(address in US-ASCII)")]);
+    for field in ["header/From", "header/To"] {
+        let losses = losses_at(&r, field);
+        assert_eq!(losses.len(), 1, "{field}: {losses:?}");
+        assert!(losses[0].what.contains("kept as written"), "{losses:?}");
+    }
+}
+
 #[test]
 fn reference_that_gives_no_key_is_kept_without_a_link() {
     let mail = A2_THIRD.replace(

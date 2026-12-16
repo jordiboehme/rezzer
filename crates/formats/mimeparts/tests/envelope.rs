@@ -627,6 +627,26 @@ fn text_after_an_angle_addr_is_kept_as_unread() {
     }
 }
 
+/// A field that gives no entry (only a comment, as in RFC 2049 Appendix A, or only words that
+/// are no address) keeps its text as one unread item, so the field is never lost. Empty items
+/// and an empty group stay nothing.
+#[test]
+fn field_with_no_entry_keeps_its_text() {
+    assert_eq!(
+        parse_mailboxes("(mailbox in US-ASCII)", usize::MAX),
+        (vec![mailbox(Some("(mailbox in US-ASCII)"), None, None)], 0)
+    );
+    assert_eq!(
+        parse_mailboxes("  (a) (b)  ", usize::MAX),
+        (vec![mailbox(Some("(a) (b)"), None, None)], 0)
+    );
+    // The cap still holds.
+    assert_eq!(parse_mailboxes("(only a comment)", 0), (vec![], 1));
+    // Empty items and white space hold nothing.
+    assert_eq!(parse_mailboxes(" , ,", usize::MAX), (vec![], 0));
+    assert_eq!(parse_mailboxes("  ", usize::MAX), (vec![], 0));
+}
+
 #[test]
 fn group_without_a_name_has_no_group() {
     assert_eq!(

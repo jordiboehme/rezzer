@@ -2311,3 +2311,77 @@ fn pdf_note_level_none_keeps_the_pictures() {
     let none = run_with(&pipeline, &invoice, NoteLevel::None).markdown;
     assert!(!none.contains("Merged cells: "), "{none}");
 }
+
+/// Corpus mails through `rezzer_mail`, as `rezzer read -o` and MCP `rez` with a path write
+/// them: the forwards and attachments are documents of their own there, which `run_path`
+/// does not render.
+#[cfg(feature = "fmt-mail")]
+mod mail_files {
+    use std::path::{Path, PathBuf};
+
+    use super::{GENERATED_AT, corpus_dir, pipeline};
+    use rezzer_pipeline::{OutputKind, Request};
+
+    fn mail_file(name: &str) -> PathBuf {
+        corpus_dir().join("mail").join(name)
+    }
+
+    fn request(out: &Path) -> Request {
+        Request {
+            output: OutputKind::Markdown,
+            output_dir: Some(out.to_path_buf()),
+            generated_at: Some(GENERATED_AT.to_string()),
+            ..Request::default()
+        }
+    }
+
+    /// The `mail/<key>.md` documents `convert_file` writes for `file`, the file's own mail
+    /// first, then its forwards in path order.
+    fn convert(file: &Path, out: &Path) -> (String, Vec<String>) {
+        let report = rezzer_mail::convert_file(&pipeline(), file, &request(out), out)
+            .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        let own = format!("mail/{}.md", report.mail);
+        let read = |rel: &str| std::fs::read_to_string(out.join(rel)).unwrap();
+        let mut forwards: Vec<&str> = report
+            .written
+            .iter()
+            .map(|w| w.path.as_str())
+            .filter(|p| p.starts_with("mail/") && p.ends_with(".md") && *p != own)
+            .filter(|p| !p.trim_start_matches("mail/").contains('/'))
+            .collect();
+        forwards.sort_unstable();
+        (read(&own), forwards.into_iter().map(read).collect())
+    }
+
+    /// RFC 2049 Appendix A: the forward's `From: (mailbox in US-ASCII)` and `To: (address in
+    /// US-ASCII)` hold only a comment. They are kept as written with a loss each, never
+    /// dropped; RFC 5173's `From: Someone Else` keeps its text as before.
+    #[test]
+    fn comment_only_address_fields_of_a_forward_are_kept() {
+        let out = tempfile::tempdir().unwrap();
+        let (_, forwards) = convert(&mail_file("eml-rfc2046-multipart-example.eml"), out.path());
+        assert_eq!(forwards.len(), 1);
+        let forward = &forwards[0];
+        for row in [
+            "| From | (mailbox in US-ASCII) |",
+            "| To | (address in US-ASCII) |",
+            "From: 1 items are not read as addresses, kept as written",
+            "To: 1 items are not read as addresses, kept as written",
+        ] {
+            assert!(forward.contains(row), "{row}:\n{forward}");
+        }
+        let out = tempfile::tempdir().unwrap();
+        let (_, forwards) = convert(
+            &mail_file("generated/nested/rfc5173-nested-rfc822.eml"),
+            out.path(),
+        );
+        assert_eq!(forwards.len(), 1);
+        let forward = &forwards[0];
+        for row in [
+            "| From | Someone Else |",
+            "From: 1 items are not read as addresses, kept as written",
+        ] {
+            assert!(forward.contains(row), "{row}:\n{forward}");
+        }
+    }
+}
