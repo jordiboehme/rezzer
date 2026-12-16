@@ -1446,3 +1446,128 @@ Content-Type: text/html; charset=utf-8
         listed(&r)
     );
 }
+
+/// An HTML reply with In-Reply-To `<q1@example.com>` and the HTML body `html`.
+fn outlook_reply(html: &str) -> Vec<u8> {
+    crlf(&format!(
+        "From: Olaf <olaf@example.com>
+To: me@example.org
+Subject: RE: question
+Message-ID: <ol1@example.com>
+In-Reply-To: <q1@example.com>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+{html}"
+    ))
+}
+
+/// The cite of a quote of `read`: `mail/<key of q1@example.com>`.
+fn q1_cite() -> String {
+    let key = rezzer_read_mail::message_key(
+        b"Message-ID: <q1@example.com>\r\nFrom: a@example.com\r\n\r\nx\r\n",
+        "m",
+        SourceFormat::Eml,
+    )
+    .unwrap()
+    .key;
+    format!("mail/{key}")
+}
+
+/// Whole-branch review I-4: Outlook's HTML reply. The header block (From, Sent, To, Subject in
+/// one paragraph, as Outlook writes it in a bordered `div`) starts a paragraph; everything
+/// after it is the quoted history, one quote that names the mail replied to.
+#[test]
+fn an_outlook_html_reply_marks_its_history_as_a_quote() {
+    let r = read(&outlook_reply(
+        "<html><body><p>My answer.</p>\
+         <div style=\"border:none;border-top:solid #E1E1E1 1.0pt\"><p class=\"MsoNormal\">\
+         <b>From:</b> Somebody &lt;s@example.com&gt;<br><b>Sent:</b> Monday, November 20, \
+         2023 9:00 AM<br><b>To:</b> Olaf &lt;olaf@example.com&gt;<br><b>Subject:</b> \
+         question</p></div><p>Earlier text.</p><p>More earlier text.</p></body></html>",
+    ));
+    let cite = q1_cite();
+    assert_eq!(
+        outline(&r),
+        [
+            "T headers".to_string(),
+            "P My answer.".to_string(),
+            "P From: Somebody <s@example.com> / Sent: Monday, November 20, 2023 9:00 AM / \
+             To: Olaf <olaf@example.com> / Subject: question"
+                .to_string(),
+            format!("Q {cite}"),
+            "  P Earlier text.".to_string(),
+            "  P More earlier text.".to_string(),
+        ],
+    );
+    assert_eq!(r.outcome.completeness, Completeness::Complete);
+    // The mail's own words give the title, never the header block.
+    assert_eq!(
+        r.outcome.document.properties.title.as_deref(),
+        Some("RE: question")
+    );
+}
+
+/// I-4, a German Outlook: Von, Gesendet, An and Betreff, each label in a paragraph of its own.
+#[test]
+fn a_german_outlook_html_reply_marks_its_history_as_a_quote() {
+    let r = read(&outlook_reply(
+        "<p>Meine Antwort.</p>\
+         <p><b>Von:</b> Jemand &lt;s@example.com&gt;</p><p><b>Gesendet:</b> Montag, 20. \
+         November 2023 09:00</p><p><b>An:</b> Olaf</p><p><b>Betreff:</b> Frage</p>\
+         <p>Fr\u{fc}herer Text.</p>",
+    ));
+    let cite = q1_cite();
+    assert_eq!(
+        outline(&r),
+        [
+            "T headers".to_string(),
+            "P Meine Antwort.".to_string(),
+            "P Von: Jemand <s@example.com>".to_string(),
+            "P Gesendet: Montag, 20. November 2023 09:00".to_string(),
+            "P An: Olaf".to_string(),
+            "P Betreff: Frage".to_string(),
+            format!("Q {cite}"),
+            "  P Fr\u{fc}herer Text.".to_string(),
+        ],
+    );
+}
+
+/// I-4, never a guess: "From:" in a sentence, a From line with only one more label, and a
+/// header block that runs on into the text of its own paragraph (the evidence ends inside a
+/// paragraph) all stay plain text.
+#[test]
+fn weak_outlook_evidence_in_html_stays_plain() {
+    for html in [
+        "<p>Hello,</p><p>From: what I heard, the plan holds.</p><p>To: be sure, ask Anne.</p>\
+         <p>Best, Olaf</p>",
+        "<p>Hello,</p><p><b>From:</b> Somebody<br><b>To:</b> Olaf</p><p>Text.</p>",
+        "<p>See below. From: Somebody<br>Sent: Monday<br>Subject: q</p><p>Text.</p>",
+        "<p>Answer.</p><p><b>From:</b> Somebody<br><b>Sent:</b> Monday<br><b>Subject:</b> \
+         q<br>Earlier text in the same paragraph.</p><p>More.</p>",
+    ] {
+        let r = read(&outlook_reply(html));
+        assert!(
+            outline(&r).iter().all(|l| !l.starts_with('Q')),
+            "{html}: {:?}",
+            outline(&r)
+        );
+    }
+}
+
+/// I-4: an Outlook header under a forward marker line is the forwarded mail's: its history is
+/// a quote, which names no parent, as in a text body.
+#[test]
+fn an_outlook_header_under_a_forward_marker_names_no_parent() {
+    let r = read(&outlook_reply(
+        "<p>See below.</p><p>---------- Forwarded message ---------</p>\
+         <p><b>From:</b> Somebody<br><b>Sent:</b> Monday<br><b>Subject:</b> q</p>\
+         <p>Forwarded text.</p>",
+    ));
+    let outline = outline(&r);
+    assert!(outline.contains(&"Q".to_string()), "{outline:?}");
+    assert!(
+        outline.contains(&"  P Forwarded text.".to_string()),
+        "{outline:?}"
+    );
+}

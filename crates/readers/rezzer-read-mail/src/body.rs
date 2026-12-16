@@ -29,6 +29,12 @@
 //! the HTML gives: the HTML reader's quotes do not say whether a `blockquote` is a mail quote
 //! (`type="cite"`) or a quotation, so none is named as the parent.
 //!
+//! An HTML part gets the Outlook rule of the text ([`mailstore::outlook_block`]) on the
+//! paragraphs at its top level ([`outlook_header`]): an Outlook header block whose `From:`
+//! line starts a paragraph and whose last line ends one makes every later block of the part
+//! one quote, which names the parent as a text quote does. Weaker evidence (the header inside
+//! a table or a quote, or text after it in its own paragraph) leaves the part as read.
+//!
 //! A picture shown in the body that the HTML did not place (`MediaBody`, an image part of the
 //! mail itself, or a picture sent as an attachment) is an asset that needs vision, with a
 //! [`Block::Media`] at its place in the part order; the parts table lists it too. A picture of
@@ -892,9 +898,15 @@ impl<'a, 'b> Writer<'a, 'b> {
     /// part are the document's, with the counts of every HTML part added. A later part's other
     /// page facts are not kept; one Info loss names what it had. Its structured data goes
     /// with its entities graph: a graph is never kept without the entities it indexes.
-    fn html(&mut self, part: &str, body: rezzer_html::Body) -> bool {
+    fn html(&mut self, part: &str, mut body: rezzer_html::Body) -> bool {
+        let header = outlook_header(&body.blocks);
+        // The header block and the history after it are not the writer's words.
+        let own = header.map_or(body.blocks.len(), |(start, _)| start);
         if self.out.title.is_none() {
-            self.out.title = body.blocks.iter().find_map(title);
+            self.out.title = body.blocks[..own].iter().find_map(title);
+        }
+        if let Some((_, end)) = header {
+            self.quote_history(part, &mut body.blocks, own, end);
         }
         self.out.blocks.extend(body.blocks);
         self.out.assets.extend(body.assets);
@@ -937,6 +949,53 @@ impl<'a, 'b> Writer<'a, 'b> {
             ));
         }
         true
+    }
+
+    /// The blocks after the Outlook header block `blocks[start..=end]` of HTML part `part`
+    /// become one quote, as the text rule quotes the lines after the block. The quote names
+    /// the parent unless a forward marker line stood before it, in the text so far or in the
+    /// paragraphs before the header. A quote the limits do not allow leaves the blocks as they
+    /// are, with an Info loss.
+    fn quote_history(&mut self, part: &str, blocks: &mut Vec<Block>, start: usize, end: usize) {
+        if end + 1 >= blocks.len() {
+            return;
+        }
+        let marker = blocks[..start].iter().any(|b| match b {
+            Block::Paragraph { inlines, .. } => {
+                paragraph_lines(inlines, usize::MAX, FORWARD_LINE_CHARS)
+                    .iter()
+                    .any(|(line, _)| is_forward_marker(line))
+            }
+            _ => false,
+        });
+        if marker {
+            self.forwarded = true;
+        }
+        let allowed = match self.budget.enter() {
+            Ok(guard) => self
+                .budget
+                .add_elements(QUOTE_ELEMENTS)
+                .is_ok()
+                .then_some(guard),
+            Err(_) => None,
+        };
+        let Some(_guard) = allowed else {
+            self.losses.push(loss(
+                &format!("body/{part}"),
+                format!(
+                    "the quoted history after the Outlook header in part {part} is not marked                      as a quote: the limits allow no more quote levels or elements"
+                ),
+                LossReason::Limit,
+                Severity::Info,
+            ));
+            return;
+        };
+        let history: Vec<Block> = blocks.drain(end + 1..).collect();
+        blocks.push(Block::Quote {
+            blocks: history,
+            cite: self.cite.filter(|_| !self.forwarded).map(str::to_string),
+            anchor: None,
+        });
     }
 
     /// One inline picture in place: an asset that needs vision and its media block. Returns
@@ -1033,6 +1092,120 @@ impl<'a, 'b> Writer<'a, 'b> {
         }
         true
     }
+}
+
+/// The most characters of a paragraph line [`outlook_header`] looks at. A label and its colon
+/// are at most 12 characters (`Enviado el :`), and the label rule looks only at the start of
+/// a line; a line is also blank or not by its first characters in any real header. 256 keeps
+/// the work on a long paragraph small while every label fits many times over.
+const OUTLOOK_LINE_CHARS: usize = 256;
+
+/// The most characters of a line a forward marker is looked for in. The longest marker with
+/// its fences is under 100 characters; a longer line is prose, never a marker.
+const FORWARD_LINE_CHARS: usize = 256;
+
+/// The lines of a paragraph: its text split at its line breaks, at most `max_lines` lines of
+/// at most `max_chars` characters each, each with whether it ends the paragraph (only blank
+/// lines after it, as a trailing `<br>` gives). Text, code and link texts count; pictures and
+/// marks do not.
+fn paragraph_lines(inlines: &[Inline], max_lines: usize, max_chars: usize) -> Vec<(String, bool)> {
+    let mut lines: Vec<(String, usize)> = vec![(String::new(), 0)];
+    let mut stack: Vec<std::slice::Iter<'_, Inline>> = vec![inlines.iter()];
+    // A line break past the last line looked at: what follows is not known, so no line
+    // looked at ends the paragraph.
+    let mut cut = false;
+    while let Some(top) = stack.last_mut() {
+        let Some(inline) = top.next() else {
+            stack.pop();
+            continue;
+        };
+        let text = match inline {
+            Inline::LineBreak => {
+                if lines.len() >= max_lines {
+                    cut = true;
+                    break;
+                }
+                lines.push((String::new(), 0));
+                continue;
+            }
+            Inline::Link { inlines, .. } => {
+                stack.push(inlines.iter());
+                continue;
+            }
+            Inline::Text { text, .. } | Inline::Code { text } => text.as_str(),
+            _ => continue,
+        };
+        let (line, chars) = lines.last_mut().expect("a line");
+        for c in text.chars() {
+            if *chars >= max_chars {
+                break;
+            }
+            line.push(c);
+            *chars += 1;
+        }
+    }
+    let last = lines
+        .iter()
+        .rposition(|(line, _)| !line.trim().is_empty())
+        .unwrap_or(0);
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(i, (line, _))| (line, !cut && i >= last))
+        .collect()
+}
+
+/// The Outlook header block among the top-level paragraphs of an HTML body, as block indexes
+/// `(first, last)`: a paragraph whose first line starts with a `From:` label, and the lines of
+/// it and of the paragraphs right after it make an Outlook block by the text rule
+/// ([`mailstore::outlook_block`]) that ends at the end of a paragraph. A paragraph boundary
+/// counts as a line break, not as a blank line (Outlook writes each label in a paragraph of
+/// its own, or all in one with line breaks). The first block found is the one; none when the
+/// evidence ends inside a paragraph or no paragraph qualifies. Each paragraph's first line is
+/// looked at once, and at most [`mailstore::OUTLOOK_LABEL_WINDOW`] more lines after a `From:`
+/// line, each cut at [`OUTLOOK_LINE_CHARS`]: the work is linear in the blocks.
+fn outlook_header(blocks: &[Block]) -> Option<(usize, usize)> {
+    let window = mailstore::OUTLOOK_LABEL_WINDOW + 1;
+    fn paragraph(b: &Block) -> Option<&[Inline]> {
+        match b {
+            Block::Paragraph { inlines, .. } => Some(inlines.as_slice()),
+            _ => None,
+        }
+    }
+    for (start, block) in blocks.iter().enumerate() {
+        let Some(inlines) = paragraph(block) else {
+            continue;
+        };
+        let first = paragraph_lines(inlines, 1, OUTLOOK_LINE_CHARS);
+        if !first
+            .first()
+            .is_some_and(|(line, _)| mailstore::opens_outlook_block(line))
+        {
+            continue;
+        }
+        // The lines of this paragraph and the ones right after it, each with its block and
+        // whether it ends that block.
+        let mut lines: Vec<(String, usize, bool)> = Vec::new();
+        for (at, b) in blocks.iter().enumerate().skip(start) {
+            let Some(inlines) = paragraph(b) else {
+                break;
+            };
+            let room = window - lines.len();
+            for (line, last) in paragraph_lines(inlines, room, OUTLOOK_LINE_CHARS) {
+                lines.push((line, at, last));
+            }
+            if lines.len() >= window {
+                break;
+            }
+        }
+        let texts: Vec<&str> = lines.iter().map(|(l, _, _)| l.as_str()).collect();
+        let Some(end) = mailstore::outlook_block(&texts) else {
+            continue;
+        };
+        let (_, block_end, ends_block) = &lines[end];
+        return ends_block.then_some((start, *block_end));
+    }
+    None
 }
 
 /// Closes the innermost level of `quote` into a quote block of the level around it. The

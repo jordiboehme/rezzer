@@ -309,6 +309,26 @@ fn outlook_block_end(lines: &[&str], from: usize, work: &mut usize) -> Option<us
     if kinds.len() >= 2 { last } else { None }
 }
 
+/// `line` starts with a `From:` label (localized as in [`segments`]): the line an Outlook
+/// block opens with. Only the start of the line is looked at.
+pub fn opens_outlook_block(line: &str) -> bool {
+    FROM_LABELS.iter().any(|l| has_label(line, l))
+}
+
+/// The index of the last line of the Outlook block that opens at `lines[0]`: the first line
+/// starts with a `From:` label (localized as in [`segments`]) and the label lines after it make
+/// an Outlook block by the same rule as in a text body (see the module doc). `None` when they
+/// do not. At most [`OUTLOOK_LABEL_WINDOW`] lines after the first are looked at, so a caller
+/// with lines from another source (the paragraphs of an HTML body) needs to give no more than
+/// `OUTLOOK_LABEL_WINDOW + 1`.
+pub fn outlook_block(lines: &[&str]) -> Option<usize> {
+    if !opens_outlook_block(lines.first()?) {
+        return None;
+    }
+    let mut work = 0;
+    outlook_block_end(lines, 0, &mut work)
+}
+
 /// Collects lines into segments, joining neighbours of one role.
 #[derive(Default)]
 struct Builder {
@@ -421,6 +441,31 @@ fn split(text: &str, work: &mut usize) -> Vec<Segment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`outlook_block`] follows the text rule: a From line with two counted label kinds is a
+    /// block, a From line alone or with one kind is none, a localized block is one.
+    #[test]
+    fn outlook_block_follows_the_text_rule() {
+        let block = [
+            "From: Somebody <s@example.com>",
+            "Sent: Monday, November 20, 2023 9:00 AM",
+            "To: Olaf <olaf@example.com>",
+            "Subject: question",
+        ];
+        assert_eq!(outlook_block(&block), Some(3));
+        assert_eq!(outlook_block(&block[..2]), None);
+        assert_eq!(outlook_block(&block[1..]), None);
+        let german = [
+            "Von: Somebody",
+            "Gesendet: Montag",
+            "An: Olaf",
+            "Betreff: Frage",
+        ];
+        assert_eq!(outlook_block(&german), Some(3));
+        let prose = ["From: the start we said so.", "Then we went on."];
+        assert_eq!(outlook_block(&prose), None);
+        assert_eq!(outlook_block(&[]), None);
+    }
 
     /// Lines that start a costly check on every line still give work linear in the lines.
     #[test]

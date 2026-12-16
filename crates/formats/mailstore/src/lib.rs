@@ -46,7 +46,9 @@ pub use maildir::{
 pub use mbox::{
     LINE_PIECE_BYTES, MboxCaps, MboxEntry, MboxEvent, Separator, Splitter, parse_separator, unquote,
 };
-pub use quotes::{OUTLOOK_LABEL_WINDOW, Segment, is_reply_header, segments};
+pub use quotes::{
+    OUTLOOK_LABEL_WINDOW, Segment, is_reply_header, opens_outlook_block, outlook_block, segments,
+};
 pub use roles::{
     GmailLabel, LABELS_UNKNOWN, MailboxRole, SENT_NAMES, TAKEOUT_MIN_MESSAGES, fold_tag,
     folder_tag, gmail_label, is_sent_mailbox, is_takeout, labels_unknown, mailbox_role,
