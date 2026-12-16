@@ -1530,7 +1530,7 @@ fn pictures_whose_bytes_are_not_their_declared_type_say_so() {
         losses[0].what
     );
     // A GIF declared as a PNG is still a picture.
-    let (doc, md) = run(b"GIF89a\x01\0\x01\0");
+    let (doc, md) = run(b"GIF89a\x01\0\x01\0\x80\0\0");
     assert_eq!(doc.assets[0].mime, "image/gif");
     assert!(md.contains("](scan.txt.assets/page-1.gif)"), "{md}");
     assert_eq!(asset_losses(&doc, "page-1").len(), 1, "{:#?}", doc.losses);

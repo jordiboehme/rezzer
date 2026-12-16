@@ -39,9 +39,12 @@ fn every_confirmed_type_has_its_extension() {
     }
     assert!(!is_asset_name("page-1.csv"));
     assert!(!is_asset_name("page-1.md"));
-    assert_eq!(asset_extension(b"\x89PNG\r\n\x1a\n"), "png");
+    assert_eq!(asset_extension(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"), "png");
     assert_eq!(asset_extension(&[0xFF, 0xD8, 0xFF, 0xE0]), "jpg");
-    assert_eq!(asset_extension(b"GIF87a"), "gif");
+    assert_eq!(asset_extension(b"GIF87a\x01\0\x01\0\x80\0\0"), "gif");
+    // A signature without its whole header is no picture.
+    assert_eq!(asset_extension(b"\x89PNG\r\n\x1a\n"), OTHER_EXTENSION);
+    assert_eq!(asset_extension(b"GIF87a"), "txt");
     assert_eq!(asset_extension(b"%PDF-1.4\n"), "pdf");
     // A name in the bytes counts for nothing: this is text.
     assert_eq!(asset_extension(b"x.png"), "txt");
@@ -221,7 +224,7 @@ fn a_swap_between_pictures_and_cleaning_is_caught() {
     });
     let blobs = vec![Blob {
         asset: "page-1".into(),
-        bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
+        bytes: b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec(),
     }];
     let planned = super::plan_assets(&mut document, blobs, "x.txt");
     let (written, lost, handle, os) =
@@ -545,7 +548,7 @@ fn an_assets_folder_the_system_refuses_to_make_is_an_os_error() {
     });
     let blobs = vec![Blob {
         asset: "page-1".into(),
-        bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
+        bytes: b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec(),
     }];
     let planned = super::plan_assets(&mut document, blobs, "x.txt");
     let (_, lost, handle, os) =

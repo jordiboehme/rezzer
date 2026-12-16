@@ -36,7 +36,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::MessageContext;
 use crate::envelope::loss;
 use crate::parts::{
-    holder, is_attached_picture, is_body_part, is_body_text, is_html, picture_type, sha256_hex,
+    declared_as, holder, is_attached_picture, is_body_part, is_body_text, is_html, picture_type,
+    sha256_hex,
 };
 
 /// The loss of an HTML version next to the text that is read (plan, "Branch base").
@@ -610,12 +611,28 @@ impl<'a, 'b> Writer<'a, 'b> {
         // A part id holds digits and dots only; with the dots as dashes the id is a safe file
         // name stem (`[a-z0-9-]`), one to one: part 2.2 is `mail-2-2`.
         let id = format!("mail-{}", part.id.replace('.', "-"));
+        // The picture type of the bytes, found once. Bytes of another picture type than the
+        // declared one take their own type, with a note; an inline picture whose bytes are
+        // none Rezzer can tell keeps its declared type (the write names it as `.bin`).
+        let found = picture_type(part);
+        if let Some(found) = found
+            && !declared_as(&part.media_type, found)
+        {
+            self.losses.push(loss(
+                &format!("part/{}", part.id),
+                format!(
+                    "part {} is declared {}, but its bytes are {found}: it is shown as {found}",
+                    part.id, part.media_type
+                ),
+                LossReason::Damaged,
+                Severity::Info,
+            ));
+        }
         self.out.assets.push(Asset {
             id: id.clone(),
             path: None,
             sha256: sha256_hex(bytes),
-            // The picture type, from the bytes when the part declares none.
-            mime: picture_type(part).unwrap_or(&part.media_type).to_string(),
+            mime: found.unwrap_or(&part.media_type).to_string(),
             caption: part.filename.clone(),
             alt: None,
             needs_vision: true,

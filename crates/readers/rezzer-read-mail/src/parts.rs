@@ -105,18 +105,29 @@ pub(crate) fn is_attached_picture(part: &Part) -> bool {
 /// phones send pictures so.
 const UNTYPED: &str = "application/octet-stream";
 
-/// The picture type of `part`, which has its bytes: its declared `image/*` type, or for a part
-/// declared [`UNTYPED`] the picture type its bytes confirm (the rule that also names the
-/// written file, `rezzer_detect::confirmed_media_type`). `None` for anything else.
-pub(crate) fn picture_type(part: &Part) -> Option<&str> {
+/// The picture type of `part`, which has its bytes, from its bytes
+/// (`rezzer_detect::confirmed_picture_type`, the rule that also names the written file). Only
+/// for a part declared `image/*` or [`UNTYPED`]: other parts say what they are. A declared
+/// picture whose bytes are no picture Rezzer can tell has none, so it is never shown for vision
+/// as a picture; `None` too for anything else. Signatures only: cheap for any part.
+pub(crate) fn picture_type(part: &Part) -> Option<&'static str> {
     let bytes = part.bytes()?;
-    if part.media_type.starts_with("image/") {
-        return Some(&part.media_type);
-    }
-    if part.media_type != UNTYPED {
+    if !part.media_type.starts_with("image/") && part.media_type != UNTYPED {
         return None;
     }
-    rezzer_detect::confirmed_media_type(bytes).filter(|t| t.starts_with("image/"))
+    rezzer_detect::confirmed_picture_type(bytes)
+}
+
+/// The names writers give JPEG besides `image/jpeg`: `image/jpg` (no registered type, but
+/// common in mail) and `image/pjpeg` (progressive JPEG, from old Internet Explorer).
+const JPEG_ALIASES: [&str; 2] = ["image/jpg", "image/pjpeg"];
+
+/// Whether a part declared `declared` whose bytes are the picture type `found` says the truth.
+/// [`UNTYPED`] says nothing, so it never disagrees.
+pub(crate) fn declared_as(declared: &str, found: &str) -> bool {
+    declared == UNTYPED
+        || declared == found
+        || (found == "image/jpeg" && JPEG_ALIASES.contains(&declared))
 }
 
 /// Whether `part` is HTML.
@@ -742,7 +753,23 @@ pub(crate) fn read_parts(
                     inline: false,
                 });
             }
-            Kind::Attachment => attachment(part, bytes, &mut out),
+            Kind::Attachment => {
+                // A declared picture whose bytes are none Rezzer can tell is kept as an
+                // attachment, with a note: never shown for vision without one.
+                if part.media_type.starts_with("image/") {
+                    losses.push(loss(
+                        &format!("part/{}", part.id),
+                        format!(
+                            "part {} is declared {}, but its bytes show no picture type Rezzer \
+                             can tell: it is kept as an attachment, not shown as a picture",
+                            part.id, part.media_type
+                        ),
+                        LossReason::Unsupported,
+                        Severity::Info,
+                    ));
+                }
+                attachment(part, bytes, &mut out)
+            }
             Kind::Inline | Kind::NotShown | Kind::Other => {
                 if (ctx.reads)(bytes, &part.media_type) {
                     attachment(part, bytes, &mut out);

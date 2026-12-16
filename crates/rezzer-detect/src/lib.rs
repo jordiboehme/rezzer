@@ -213,16 +213,16 @@ pub const CONFIRMED_MEDIA_TYPES: [&str; 13] = [
 ];
 
 /// The media type of an embedded file or picture when its bytes confirm it: a PNG, JPEG, GIF
-/// or WebP signature, or a PDF, DOCX, XLSX, PPTX, ODT, ODS or ODP that [`detect`] finds with
+/// or WebP header ([`confirmed_picture_type`]), or a PDF, DOCX, XLSX, PPTX, ODT, ODS or ODP that [`detect`] finds with
 /// certainty. Then text: a JSON object or array is JSON, any other valid UTF-8 without a NUL
 /// byte is plain text. The name and a declared type never count. `None` for anything else.
 /// Always one of [`CONFIRMED_MEDIA_TYPES`].
 pub fn confirmed_media_type(bytes: &[u8]) -> Option<&'static str> {
     let [
-        png,
-        jpeg,
-        gif,
-        webp,
+        _png,
+        _jpeg,
+        _gif,
+        _webp,
         pdf,
         docx,
         xlsx,
@@ -233,17 +233,8 @@ pub fn confirmed_media_type(bytes: &[u8]) -> Option<&'static str> {
         json,
         plain,
     ] = CONFIRMED_MEDIA_TYPES;
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some(png);
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Some(jpeg);
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return Some(gif);
-    }
-    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        return Some(webp);
+    if let Some(picture) = confirmed_picture_type(bytes) {
+        return Some(picture);
     }
     let (format, detection) = detect("", bytes);
     if detection.confidence != Confidence::Certain {
@@ -259,6 +250,55 @@ pub fn confirmed_media_type(bytes: &[u8]) -> Option<&'static str> {
         FormatId::Odp => Some(odp),
         _ => text_media_type(bytes, json, plain),
     }
+}
+
+/// Bytes a PNG starts with: the 8-byte signature, the length of the first chunk (4 bytes) and
+/// its type, which PNG requires to be `IHDR` (ISO/IEC 15948, 5.6).
+const PNG_HEAD: usize = 16;
+/// Bytes a JPEG starts with: the SOI marker `FF D8` and the next marker, `FF` and a marker code
+/// from `C0` (ITU T.81, B.1.1.3).
+const JPEG_HEAD: usize = 4;
+/// Bytes a GIF starts with: the 6-byte header and the 7-byte logical screen descriptor, which
+/// every GIF has (GIF89a specification, sections 17 and 18).
+const GIF_HEAD: usize = 13;
+/// Bytes a WebP starts with: `RIFF`, the size (4 bytes), `WEBP` and the 4-byte type of the
+/// first chunk, `VP8 `, `VP8L` or `VP8X` (RFC 9649, section 2).
+const WEBP_HEAD: usize = 16;
+
+/// The picture type of `bytes` when they hold the whole header of a PNG, JPEG, GIF or WebP
+/// ([`PNG_HEAD`] and the others) and are not plain text: valid UTF-8 without a NUL byte is
+/// text, also when it starts with `GIF89a`. Only signatures are checked, no format is
+/// parsed, so it is cheap for any bytes. One of [`CONFIRMED_MEDIA_TYPES`] or `None`.
+pub fn confirmed_picture_type(bytes: &[u8]) -> Option<&'static str> {
+    let [png, jpeg, gif, webp, ..] = CONFIRMED_MEDIA_TYPES;
+    let found = if bytes.len() >= PNG_HEAD
+        && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        && &bytes[12..16] == b"IHDR"
+    {
+        png
+    } else if bytes.len() >= JPEG_HEAD && bytes.starts_with(&[0xFF, 0xD8, 0xFF]) && bytes[3] >= 0xC0
+    {
+        jpeg
+    } else if bytes.len() >= GIF_HEAD
+        && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"))
+    {
+        gif
+    } else if bytes.len() >= WEBP_HEAD
+        && bytes.starts_with(b"RIFF")
+        && &bytes[8..12] == b"WEBP"
+        && matches!(&bytes[12..16], b"VP8 " | b"VP8L" | b"VP8X")
+    {
+        webp
+    } else {
+        return None;
+    };
+    // Checked last: only bytes with a signature are scanned.
+    (!is_plain_text(bytes)).then_some(found)
+}
+
+/// Valid UTF-8 without a NUL byte: what [`confirmed_media_type`] calls plain text.
+fn is_plain_text(bytes: &[u8]) -> bool {
+    !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
 }
 
 /// `json` for a JSON object or array, `plain` for other valid UTF-8 without a NUL byte.

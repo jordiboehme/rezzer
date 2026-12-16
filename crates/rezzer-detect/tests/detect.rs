@@ -87,7 +87,11 @@ fn confirmed_media_types_come_from_the_bytes_only() {
             vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10],
             Some("image/jpeg"),
         ),
-        ("gif", b"GIF89a\x01\0\x01\0".to_vec(), Some("image/gif")),
+        (
+            "gif",
+            b"GIF89a\x01\0\x01\0\x80\0\0".to_vec(),
+            Some("image/gif"),
+        ),
         (
             "webp",
             b"RIFF\x10\0\0\0WEBPVP8 ".to_vec(),
@@ -2763,4 +2767,55 @@ fn the_mail_head_byte_bound_moves_both_ways() {
     let past = mail(300 * 1024);
     let (f, d) = detect("x", past.as_bytes());
     assert_ne!(f, FormatId::Eml, "{}", d.evidence);
+}
+
+/// A picture signature counts only with its whole header, and never for bytes that are plain
+/// text (valid UTF-8 without a NUL): a text that starts with `GIF89a` is text. Each signature
+/// moves both ways: the full header is a picture, one byte less is not.
+#[test]
+fn picture_signatures_need_their_whole_header_and_no_plain_text() {
+    use rezzer_detect::{confirmed_media_type, confirmed_picture_type};
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    let jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+    let gif = b"GIF89a\x01\0\x01\0\x80\0\0".to_vec();
+    let gif87 = b"GIF87a\x01\0\x01\0\x80\0\0".to_vec();
+    let webp = b"RIFF\x10\0\0\0WEBPVP8 ".to_vec();
+    for (what, bytes, want) in [
+        ("png", &png, "image/png"),
+        ("jpeg", &jpeg, "image/jpeg"),
+        ("gif", &gif, "image/gif"),
+        ("gif87", &gif87, "image/gif"),
+        ("webp", &webp, "image/webp"),
+    ] {
+        assert_eq!(confirmed_picture_type(bytes), Some(want), "{what}");
+        assert_eq!(confirmed_media_type(bytes), Some(want), "{what}");
+        let short = &bytes[..bytes.len() - 1];
+        assert_eq!(confirmed_picture_type(short), None, "{what} one byte short");
+        assert_ne!(
+            confirmed_media_type(short),
+            Some(want),
+            "{what} one byte short"
+        );
+    }
+    // A JPEG start without a marker after it is no JPEG.
+    assert_eq!(confirmed_picture_type(&[0xFF, 0xD8, 0xFF, 0x00]), None);
+    // A PNG signature with another first chunk is no PNG.
+    assert_eq!(
+        confirmed_picture_type(b"\x89PNG\r\n\x1a\n\0\0\0\rIDAT"),
+        None
+    );
+    // Text with a picture signature is text, also with a whole header's length.
+    for text in [
+        &b"GIF89a is a picture format from 1989.\n"[..],
+        b"GIF87a and GIF89a are two versions.",
+        b"RIFF1234WEBPVP8 is the WebP codec.",
+    ] {
+        assert_eq!(confirmed_picture_type(text), None);
+        assert_eq!(confirmed_media_type(text), Some("text/plain"));
+    }
+    // The same bytes with a NUL (a real header) are a picture again.
+    assert_eq!(
+        confirmed_picture_type(b"GIF89a is\0a picture"),
+        Some("image/gif")
+    );
 }
