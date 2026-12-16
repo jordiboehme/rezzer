@@ -126,9 +126,6 @@ markup5ever = "=0.40.0"
 # MIME parts of mail and web archives. No `full_encoding`: it turns on encoding_rs but does not
 # remove the encodify dependency on 1.0.1, so it would only add a crate.
 mail-parser = { version = "=1.0.1", default-features = false }
-# Dev-dependency only, never in the binary: the comparison reader of the HTML tests. Removed in
-# C8b if the comparison is dropped.
-html-to-markdown-rs = "=3.22.2"
 # The versions hayro already brings; they follow hayro.
 png = "=0.18.1"
 zune-jpeg = "=0.5.15"
