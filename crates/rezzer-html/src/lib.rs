@@ -370,7 +370,12 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         } else if let Some(s) = stop.get() {
             l.note_stop(s);
         }
-        l.stopped("reading the form controls");
+        // The walk still reads the page's text after this point; only the controls are lost.
+        l.stopped_losing(
+            "reading the form controls",
+            "the form controls after that point were not read as form controls (the page's \
+             text is still read)",
+        );
     }
     losses::forms(&forms, &mut l);
     // Time ran out while the forms were read: the walk runs as after a late stop, over the

@@ -1109,4 +1109,16 @@ fn the_form_reader_reads_the_clock_per_option() {
     let l = find(&body, LossReason::Limit, "while reading the form controls")
         .unwrap_or_else(|| panic!("{:?}", body.losses));
     assert_eq!(l.severity, Severity::Warning);
+    // Only the form controls after that point are lost: the page's text is still read.
+    assert!(
+        l.what
+            .contains("the form controls after that point were not read as form controls"),
+        "{l:?}"
+    );
+    assert!(!l.what.contains("the content after that point"), "{l:?}");
+    assert!(
+        body.blocks.iter().any(|b| text(b) == "after"),
+        "{:?}",
+        body.blocks
+    );
 }

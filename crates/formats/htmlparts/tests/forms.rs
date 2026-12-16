@@ -1044,3 +1044,106 @@ fn forms_stop_when_the_clock_says_so() {
     );
     assert_eq!(asked, 0);
 }
+
+/// The controls and cut of `page` read under a depth cap.
+fn read_depth(page: &str, depth: u32) -> Forms {
+    let caps = Caps {
+        max_depth: depth,
+        ..Caps::default()
+    };
+    let t = parse_page(page, false, &caps, &mut || true).0.tree;
+    forms(&t, &caps, &mut || true).0
+}
+
+#[test]
+fn a_for_label_or_labelledby_target_cut_by_the_depth_cap_is_a_named_loss() {
+    let deep = |inner: &str| format!("<div><div><div><div>{inner}</div></div></div></div>");
+    let for_label =
+        deep("<label for=x><span><span><b>FORLABEL</b></span></span></label><input id=x name=x>");
+    let target = deep(
+        "<div id=d>Card <span><span><b>No</b></span></span></div><input name=y aria-labelledby=d>",
+    );
+    for cap in 3..=7 {
+        for (page, name) in [(&for_label, "x"), (&target, "y")] {
+            let f = read_depth(page, cap);
+            let c = f
+                .controls
+                .iter()
+                .find(|c| c.name == s(name))
+                .expect("the control");
+            assert_eq!(c.label, None, "{cap} {f:?}");
+            let hit = f.cut.iter().find(|h| h.cap == "depth_names");
+            assert_eq!(hit.map(|h| h.value), Some(1), "{cap} {f:?}");
+        }
+    }
+    // Above the cap both read whole, with no loss.
+    let f = read_depth(&for_label, 12);
+    assert_eq!(f.controls[0].label, s("FORLABEL"));
+    assert!(f.cut.is_empty(), "{:?}", f.cut);
+    let f = read_depth(&target, 12);
+    assert_eq!(f.controls[0].label, s("Card No"));
+    assert!(f.cut.is_empty(), "{:?}", f.cut);
+}
+
+#[test]
+fn secrecy_never_depends_on_a_cap() {
+    // The secret field's form is over the forms cap: the field is not read, but the datalist
+    // it names stays withheld for the plain field that shares it.
+    let caps = Caps {
+        max_forms: 1,
+        ..Caps::default()
+    };
+    let f = read_caps(
+        "<form name=one></form><form name=two><input autocomplete=cc-number list=d name=c>\
+         </form><input name=p list=d><datalist id=d><option value=4111OVERFORMS></datalist>",
+        &caps,
+    );
+    assert_eq!(f.controls.len(), 1, "{f:?}");
+    assert!(!format!("{f:?}").contains("4111OVERFORMS"), "{f:?}");
+    // The secret field is over the fields cap: the same.
+    let caps = Caps {
+        max_fields: 1,
+        ..Caps::default()
+    };
+    let f = read_caps(
+        "<input name=p list=d><input autocomplete=cc-number list=d name=c value=4111VALUE>\
+         <datalist id=d><option value=4111OVERFIELDS></datalist>",
+        &caps,
+    );
+    assert_eq!(f.controls.len(), 1, "{f:?}");
+    let all = format!("{f:?}");
+    assert!(
+        !all.contains("4111OVERFIELDS") && !all.contains("4111VALUE"),
+        "{all}"
+    );
+    // A secret button over the fields cap still shows no text in the walk, and no name reads it.
+    let page = "<input name=a><p>Pay <button id=b autocomplete=cc-number>BTNOVERCAP</button></p>\
+                <input name=z aria-labelledby=b>";
+    let t = tree(page);
+    let (f, map) = forms(&t, &caps, &mut || true);
+    let h = hidden(&t, &[], &|_| false);
+    let w = walk(&t, &h, &map, &WalkOptions::default(), &caps, &mut || true);
+    let all = format!("{f:?} {:?}", w.blocks);
+    assert!(!all.contains("BTNOVERCAP"), "{all}");
+}
+
+#[test]
+fn options_past_the_cap_are_counted_and_a_late_selected_one_still_read() {
+    let caps = Caps {
+        max_options: 2,
+        ..Caps::default()
+    };
+    let f = read_caps(
+        "<select name=s><option>A<option>B<option>C<option selected>D<option>E</select>",
+        &caps,
+    );
+    let c = &f.controls[0];
+    assert_eq!(c.options, strings(&["A", "B"]));
+    assert_eq!(c.value, s("D"));
+    let hit = f
+        .cut
+        .iter()
+        .find(|h| h.cap == "options")
+        .expect("options cut");
+    assert_eq!(hit.value, 5);
+}

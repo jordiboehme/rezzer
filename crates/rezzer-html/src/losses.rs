@@ -98,15 +98,17 @@ impl Losses {
 
     /// The one loss for a stop, whichever step it hit first.
     pub(crate) fn stopped(&mut self, step: &str) {
+        self.stopped_losing(step, "the content after that point was not read");
+    }
+
+    /// As [`Losses::stopped`], with what the stop lost in place of the content after it.
+    pub(crate) fn stopped_losing(&mut self, step: &str, lost: &str) {
         if self.stop_told {
             return;
         }
         self.stop_told = true;
         let why = self.stop_reason();
-        self.cut(
-            BODY,
-            format!("{why} while {step}; the content after that point was not read"),
-        );
+        self.cut(BODY, format!("{why} while {step}; {lost}"));
     }
 
     /// What stopped the read, as the start of a sentence.

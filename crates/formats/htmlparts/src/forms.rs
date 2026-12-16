@@ -136,6 +136,8 @@ struct Found {
     /// The `label` without `for` that holds it and names it.
     holder_label: Option<NodeId>,
     group: Option<Rc<str>>,
+    /// Its holding label or a legend above it lost its text to the depth cap.
+    names_cut: bool,
 }
 
 /// What an element passes to its children.
@@ -231,6 +233,8 @@ struct Reader<'t, 'c, 'k> {
     tick: &'k mut dyn FnMut() -> bool,
     /// The clock stopped the reading.
     stopped: bool,
+    /// Controls whose label source lost its text to the depth cap.
+    depth_names: u64,
     names: Names<'t>,
     cut: Vec<CapHit>,
     /// Options stored so far, on the whole page.
@@ -397,6 +401,16 @@ impl Reader<'_, '_, '_> {
                     );
                 }
                 "option" => {
+                    // Past the options cap an option is only counted: its text is read only
+                    // when it can still be the value (selected, or the first for a combo).
+                    let is_selected = tree.attr(n, "selected").is_some();
+                    if self.options >= self.caps.max_options
+                        && !is_selected
+                        && (first.is_some() || !combo)
+                    {
+                        self.push_option(&mut list, String::new());
+                        continue;
+                    }
                     let Some(text) = self.option_text(n) else {
                         continue;
                     };
@@ -405,7 +419,7 @@ impl Reader<'_, '_, '_> {
                         None => text,
                     };
                     let disabled = off || tree.attr(n, "disabled").is_some();
-                    if tree.attr(n, "selected").is_some() {
+                    if is_selected {
                         if single {
                             selected.clear();
                             selected_chars = 0;
@@ -494,6 +508,7 @@ pub fn forms(tree: &Tree, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> (Forms
         caps,
         tick,
         stopped: false,
+        depth_names: 0,
         names: Names::new(tree),
         cut: Vec::new(),
         options: 0,
@@ -511,7 +526,6 @@ pub fn forms(tree: &Tree, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> (Forms
     let mut page_ctx: BTreeMap<NodeId, Ctx> = BTreeMap::new();
     // The search for controls reads no clock: like the walk after a late stop, its work is one
     // step per node the parse built and paid for. The clock is read for the form work itself.
-    let mut names_cut = 0u64;
     while let Some((id, ctx)) = stack.pop() {
         work::add(1);
         let page_parent = tree.lifted_from(id);
@@ -576,10 +590,10 @@ pub fn forms(tree: &Tree, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> (Forms
                     .filter(|l| labelable(tree, id, local) && taken.insert(*l));
                 // Below the depth cap a holding label or a legend can have lost its text: it
                 // was lifted next to them. Never guessed; counted for a named loss.
-                if ctx.names_cut || holder_label.is_some_and(|l| tree.lifted_parents.contains(&l)) {
-                    names_cut += 1;
-                }
+                let names_cut =
+                    ctx.names_cut || holder_label.is_some_and(|l| tree.lifted_parents.contains(&l));
                 found.push(Found {
+                    names_cut,
                     node: id,
                     holder_form: ctx.form,
                     holder_label,
@@ -607,13 +621,18 @@ pub fn forms(tree: &Tree, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> (Forms
         }
     }
 
-    if names_cut > 0 {
-        record(
-            &mut r.cut,
-            "depth_names",
-            names_cut,
-            u64::from(caps.max_depth),
-        );
+    // The datalists a secret field names: their options may be secrets (saved card numbers),
+    // withheld for every field that names them. Read over every control found, before any
+    // cap drops one: secrecy never depends on a cap.
+    let mut secret_lists: BTreeSet<NodeId> = BTreeSet::new();
+    for f in &found {
+        work::add(1);
+        if is_secret_control(tree, f.node)
+            && let Some(list) = tree.attr(f.node, "list")
+            && let Some(d) = r.names.ids().get(tree.tree_root(f.node), list)
+        {
+            secret_lists.insert(d);
+        }
     }
 
     // The listed forms, within the cap.
@@ -690,18 +709,6 @@ pub fn forms(tree: &Tree, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> (Forms
     if seen > caps.max_fields {
         record(&mut r.cut, "fields", seen as u64, caps.max_fields as u64);
     }
-    // The datalists a secret field names: their options may be secrets (saved card numbers),
-    // withheld for every field that names them.
-    let mut secret_lists: BTreeSet<NodeId> = BTreeSet::new();
-    for (f, _) in &kept {
-        work::add(1);
-        if is_secret_control(tree, f.node)
-            && let Some(list) = tree.attr(f.node, "list")
-            && let Some(d) = r.names.ids().get(tree.tree_root(f.node), list)
-        {
-            secret_lists.insert(d);
-        }
-    }
     let mut map = BTreeMap::new();
     for (f, form) in kept.into_iter().take(caps.max_fields) {
         // A control is built whole or not at all: one built after a stop could miss options.
@@ -714,6 +721,14 @@ pub fn forms(tree: &Tree, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> (Forms
         }
         map.insert(c.node, ControlRef(out.controls.len() as u32));
         out.controls.push(c);
+    }
+    if r.depth_names > 0 {
+        record(
+            &mut r.cut,
+            "depth_names",
+            r.depth_names,
+            u64::from(caps.max_depth),
+        );
     }
     out.cut = r.cut;
     out.stopped = r.stopped;
@@ -859,18 +874,21 @@ fn control(
 
     // The name.
     let labelable = labelable(tree, id, local);
-    let by_for = if labelable {
-        attr("id")
-            .filter(|v| !v.is_empty())
-            .and_then(|v| {
-                let root = tree.tree_root(id);
-                let l = *label_for.get(&(root, v.to_owned()))?;
-                (r.names.ids().get(root, v) == Some(id)).then_some(l)
-            })
-            .and_then(|l| r.names.text(l))
+    let for_label = if labelable {
+        attr("id").filter(|v| !v.is_empty()).and_then(|v| {
+            let root = tree.tree_root(id);
+            let l = *label_for.get(&(root, v.to_owned()))?;
+            (r.names.ids().get(root, v) == Some(id)).then_some(l)
+        })
     } else {
         None
     };
+    // Below the depth cap a label source can have lost its text: the cap lifted its content
+    // next to it. Never guessed; the control is counted for a named loss.
+    if f.names_cut || lifted_names(r, id, for_label) {
+        r.depth_names += 1;
+    }
+    let by_for = for_label.and_then(|l| r.names.text(l));
     let mut from_placeholder = false;
     c.label = by_for
         .or_else(|| f.holder_label.and_then(|l| r.names.text(l)))
@@ -954,6 +972,31 @@ fn control(
         c.options.clear();
     }
     c
+}
+
+/// True when the `for` label of `id` or one of its `aria-labelledby` targets had its content
+/// lifted out by the depth cap, so its text cannot be read as a name. Free on a page under
+/// the cap; else at most [`crate::LABEL_TARGETS`] lookups.
+fn lifted_names(r: &mut Reader<'_, '_, '_>, id: NodeId, for_label: Option<NodeId>) -> bool {
+    let tree = r.tree;
+    if tree.lifted_parents.is_empty() {
+        return false;
+    }
+    let lifted = |n: &NodeId| tree.lifted_parents.contains(n);
+    if for_label.as_ref().is_some_and(lifted) {
+        return true;
+    }
+    let Some(refs) = tree.attr(id, "aria-labelledby") else {
+        return false;
+    };
+    let ids = r.names.ids();
+    let root = tree.tree_root(id);
+    refs.split_ascii_whitespace()
+        .take(crate::LABEL_TARGETS)
+        .any(|v| {
+            work::add(1);
+            ids.get(root, v).as_ref().is_some_and(lifted)
+        })
 }
 
 /// True for a form control whose value is a secret (spec 10.4, Global Constraints): a
