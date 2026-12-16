@@ -36,8 +36,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::MessageContext;
 use crate::envelope::loss;
 use crate::parts::{
-    declared_as, holder, is_attached_picture, is_body_part, is_body_text, is_html, picture_type,
-    sha256_hex,
+    contradicted_by, declared_as, holder, is_attached_picture, is_body_part, is_body_text, is_html,
+    picture_type, sha256_hex,
 };
 
 /// The loss of an HTML version next to the text that is read (plan, "Branch base").
@@ -344,14 +344,16 @@ pub(crate) struct BodyRead {
 }
 
 /// Whether `part` is a picture shown in the body: an image part of the mail itself that
-/// `mimeparts` puts in a body list (`MediaBody`), with its bytes. One without bytes stays in
-/// the parts table with its loss.
+/// `mimeparts` puts in a body list (`MediaBody`), with its bytes that do not contradict its
+/// type ([`contradicted_by`]). One without bytes, or with bytes of another kind (text, a PDF),
+/// stays in the parts table with its loss.
 fn is_inline_picture(part: &Part) -> bool {
     part.in_message.is_none()
         && part.role == PartRole::MediaBody
         && part.multipart.as_deref() != Some("multipart/encrypted")
         && part.media_type.starts_with("image/")
         && part.bytes().is_some()
+        && contradicted_by(part).is_none()
 }
 
 /// The body of the mail: the text parts, the inline pictures and the pictures sent as

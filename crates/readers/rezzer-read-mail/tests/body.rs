@@ -1624,3 +1624,49 @@ fn an_inline_picture_rezzer_cannot_confirm_is_listed_with_a_note() {
     let note = doc.losses.iter().find(|l| l.location == "part/2").unwrap();
     assert!(note.what.contains("cannot confirm"), "{}", note.what);
 }
+
+/// An inline picture whose bytes are plain text is no picture: it is listed with the parts and
+/// a note says the bytes are text. A picture type that is text by design (SVG) is not
+/// contradicted by text: it stays in place for vision, with the note that the type is not
+/// confirmed.
+#[test]
+fn an_inline_picture_of_text_is_none_unless_its_type_is_text() {
+    let text = String::from_utf8(pictured()).unwrap().replace(
+        "iVBORw0KGgo=",
+        "VGhpcyBpcyBubyBwaWN0dXJlLCBvbmx5IHdvcmRzLgo=",
+    );
+    let r = read(text.as_bytes());
+    let doc = &r.outcome.document;
+    assert!(doc.assets.is_empty(), "{:?}", doc.assets);
+    let note = doc
+        .losses
+        .iter()
+        .find(|l| l.location == "part/2")
+        .unwrap_or_else(|| panic!("{:#?}", doc.losses));
+    assert_eq!(
+        (note.why, note.severity),
+        (LossReason::Damaged, Severity::Info)
+    );
+    assert!(note.what.contains("text/plain"), "{}", note.what);
+
+    let svg = String::from_utf8(pictured())
+        .unwrap()
+        .replace(
+            "image/png; name=\"chart.png\"",
+            "image/svg+xml; name=\"chart.svg\"",
+        )
+        .replace(
+            "iVBORw0KGgo=",
+            "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxIiBoZWlnaHQ9IjEiLz4K",
+        );
+    let r = read(svg.as_bytes());
+    let doc = &r.outcome.document;
+    let assets: Vec<(&str, &str, bool)> = doc
+        .assets
+        .iter()
+        .map(|a| (a.id.as_str(), a.mime.as_str(), a.needs_vision))
+        .collect();
+    assert_eq!(assets, vec![("mail-2", "image/svg+xml", true)]);
+    let note = doc.losses.iter().find(|l| l.location == "part/2").unwrap();
+    assert_eq!(note.why, LossReason::Uncertain, "{}", note.what);
+}

@@ -1781,3 +1781,61 @@ fn a_picture_rezzer_cannot_confirm_stays_for_vision_unless_its_bytes_contradict(
     assert!(at("part/6").contains("application/pdf"), "{}", at("part/6"));
     assert!(doc.losses.iter().all(|l| l.severity == Severity::Info));
 }
+
+/// Picture types that are text by design (SVG, XBM, XPM, EPS) are not contradicted by text:
+/// an attached SVG is a picture for vision with the note that its type is not confirmed. JSON
+/// declared as SVG is no picture.
+#[test]
+fn a_text_picture_type_is_not_contradicted_by_text() {
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>\n".to_vec();
+    let xbm = b"#define a_width 1\n#define a_height 1\nstatic char a_bits[] = { 0x00 };\n".to_vec();
+    let json = b"{\"not\": \"a picture\"}".to_vec();
+    let mut mail = String::from(
+        "From: a@example.com\r\nSubject: svg\r\nMessage-ID: <svg@example.com>\r\n\
+         Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\n\
+         Content-Type: text/plain\r\n\r\nDrawings.\r\n",
+    );
+    for (declared, name, bytes) in [
+        ("image/svg+xml", "a.svg", &svg),
+        ("image/x-xbitmap", "b.xbm", &xbm),
+        ("image/svg+xml", "c.svg", &json),
+    ] {
+        mail.push_str(&format!(
+            "--b\r\nContent-Type: {declared}; name=\"{name}\"\r\n\
+             Content-Transfer-Encoding: base64\r\n\
+             Content-Disposition: attachment; filename=\"{name}\"\r\n\r\n{}\r\n",
+            base64_lines(bytes).replace('\n', "\r\n")
+        ));
+    }
+    mail.push_str("--b--\r\n");
+    let r = read(mail.as_bytes());
+    let doc = &r.outcome.document;
+    let assets: Vec<(&str, &str)> = doc
+        .assets
+        .iter()
+        .map(|a| (a.id.as_str(), a.mime.as_str()))
+        .collect();
+    assert_eq!(
+        assets,
+        vec![("mail-2", "image/svg+xml"), ("mail-3", "image/x-xbitmap")]
+    );
+    let derived: Vec<&str> = r.derived.iter().map(|d| d.part.as_str()).collect();
+    assert_eq!(derived, ["4"]);
+    let mut notes: Vec<(&str, LossReason)> = doc
+        .losses
+        .iter()
+        .filter(|l| l.location.starts_with("part/"))
+        .map(|l| (l.location.as_str(), l.why))
+        .collect();
+    notes.sort_by_key(|n| n.0);
+    assert_eq!(
+        notes,
+        vec![
+            ("part/2", LossReason::Uncertain),
+            ("part/3", LossReason::Uncertain),
+            ("part/4", LossReason::Damaged),
+        ],
+        "{:#?}",
+        doc.losses
+    );
+}

@@ -128,7 +128,26 @@ pub(crate) fn contradicted_by(part: &Part) -> Option<&'static str> {
     if !part.media_type.starts_with("image/") || picture_type(part).is_some() {
         return None;
     }
-    rezzer_detect::confirmed_media_type(bytes).filter(|t| !t.starts_with("image/"))
+    rezzer_detect::confirmed_media_type(bytes)
+        .filter(|t| !t.starts_with("image/"))
+        .filter(|t| *t != "text/plain" || !is_text_picture_type(&part.media_type))
+}
+
+/// Picture types whose files are text by design, so plain text does not contradict them (JSON
+/// or a document type still does): SVG and any other `+xml` picture (RFC 7303), XBM and XPM
+/// (C source), and EPS (PostScript). Such a picture is written as a file for vision and never
+/// rendered or run.
+const TEXT_PICTURE_TYPES: [&str; 5] = [
+    "image/x-xbitmap",
+    "image/x-xpixmap",
+    "image/x-eps",
+    "image/eps",
+    "image/x-epsf",
+];
+
+/// Whether `declared` is a picture type that is text by design ([`TEXT_PICTURE_TYPES`]).
+fn is_text_picture_type(declared: &str) -> bool {
+    declared.ends_with("+xml") || TEXT_PICTURE_TYPES.contains(&declared)
 }
 
 /// The type a part declares when it says nothing about its content. Older mail programs and
@@ -762,6 +781,20 @@ pub(crate) fn read_parts(
         let Some(bytes) = part.bytes() else {
             continue;
         };
+        // A declared picture whose bytes are something else (text, a PDF) is no picture,
+        // inline or attached: a note says what the bytes are.
+        if let Some(found) = contradicted_by(part) {
+            losses.push(loss(
+                &format!("part/{}", part.id),
+                format!(
+                    "part {} is declared {}, but its bytes are {found}: it is listed with the \
+                     parts, not shown as a picture",
+                    part.id, part.media_type
+                ),
+                LossReason::Damaged,
+                Severity::Info,
+            ));
+        }
         match kind {
             Kind::Forward if ctx.depth >= max_depth => losses.push(loss(
                 &format!("part/{}", part.id),
@@ -790,23 +823,7 @@ pub(crate) fn read_parts(
                     inline: false,
                 });
             }
-            Kind::Attachment => {
-                // A declared picture whose bytes are something else (text, a PDF) is kept as
-                // an attachment, with a note: the bytes contradict the declared type.
-                if let Some(found) = contradicted_by(part) {
-                    losses.push(loss(
-                        &format!("part/{}", part.id),
-                        format!(
-                            "part {} is declared {}, but its bytes are {found}: it is kept as \
-                             an attachment, not shown as a picture",
-                            part.id, part.media_type
-                        ),
-                        LossReason::Damaged,
-                        Severity::Info,
-                    ));
-                }
-                attachment(part, bytes, &mut out)
-            }
+            Kind::Attachment => attachment(part, bytes, &mut out),
             Kind::Inline | Kind::NotShown | Kind::Other => {
                 if (ctx.reads)(bytes, &part.media_type) {
                     attachment(part, bytes, &mut out);
