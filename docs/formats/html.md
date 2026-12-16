@@ -9,8 +9,8 @@ File types: `.html`, `.htm`, `.xhtml`, and web pages saved as one file (MHTML: `
 Built on (versions as used in the development version):
 
 - Rezzer's own crate htmlparts for the document tree, with its own bounds on depth, attributes and work. It parses HTML with [html5ever](https://crates.io/crates/html5ever) 0.40.1 and XHTML with [xml5ever](https://crates.io/crates/xml5ever) 0.40.0. Rezzer carries a copy of both with a work counter, so it can stop a parser that works too long. A page that is not well-formed XML is read as HTML
-- [encoding_rs](https://crates.io/crates/encoding_rs) 0.8.44 for the character encoding. Rezzer finds it by the WHATWG rules: byte order mark, the type given with the file, the `meta` element, then a default
-- Rezzer's own crate mimeparts for MHTML archives. It reads the MIME parts with [mail-parser](https://crates.io/crates/mail-parser) 1.0.1
+- [encoding_rs](https://crates.io/crates/encoding_rs) 0.8.44 for the character encoding. Rezzer finds it by the WHATWG rules: byte order mark, the type given with the file, the `meta` element (for XHTML also the XML declaration), then the bytes themselves: valid UTF-8, else Rezzer's own guess from the bytes. The output says which one decided
+- Rezzer's own crate mimeparts for MHTML archives. It reads the MIME parts with [mail-parser](https://crates.io/crates/mail-parser) 1.0.1, in a copy that finds part boundaries in linear time
 - Rezzer's own reader for the rest: the walk into its document model, landmarks, notes, entities, forms, links and pictures
 
 ## What Rezzer reads
@@ -50,7 +50,7 @@ Rezzer finds the main content by landmarks only: the `main` element and the ARIA
 ### Pictures and embedded files
 
 - Pictures the page carries (`data:` addresses and the parts of an MHTML archive) are extracted to files and listed as needing vision. Inline SVG is cleaned of scripts first
-- Barcodes and QR codes in carried pictures are read
+- Barcodes and QR codes in carried PNG and JPEG pictures are read
 - Pictures at remote addresses are never fetched. Their addresses are listed
 - Audio and video the page carries are written as files when their own container checks out
 
@@ -79,7 +79,7 @@ Example from the W3C forms tutorial:
 
 - Scripts are never run. Content that a page builds with JavaScript when it is shown is not there. The output says how many scripts the page has
 - Files on disk that the page points to are not read: style sheets and pictures at an address relative to the page (like the folder a browser saves next to the page) or from the root of the site. Their addresses are listed, and the hiding rules in such style sheets are not applied
-- Secret values are withheld: password and hidden form fields, fields for secrets and secret `meta` values like a CSRF token. They are listed without their value and without its length
+- Secret values are withheld: password and hidden form fields, fields for secrets and secret `meta` values like a CSRF token. They are listed without the value and without its length
 - RDFa is not read, only the Open Graph tags of the page. The output says when a page uses RDFa
 - The `srcdoc` page of a frame is not read. Its size is listed
 - Safari web archives (`.webarchive`) are not read
