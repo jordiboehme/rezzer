@@ -1653,10 +1653,12 @@ dependencies = [
 name = "rezzer-read-mail"
 version = "0.1.1"
 dependencies = [
+ "htmlparts",
  "mailstore",
  "mimeparts",
  "percent-encoding",
  "rezzer-detect",
+ "rezzer-html",
  "rezzer-limits",
  "rezzer-model",
  "sha2",
