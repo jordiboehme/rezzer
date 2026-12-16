@@ -458,18 +458,50 @@ async fn web_address_in_inspect_or_file_is_refused_without_a_request() {
     assert!(message.contains("not found"), "{message}");
 }
 
+/// What the rez description says of HTML pages and the content section.
+const HTML_SECTIONS: &str = "HTML pages come with their page chrome after the main content, \
+    under Outside the main content, and with their forms and entities in later sections; \
+    sections: [\"content\"] leaves out those later sections and keeps the chrome.";
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rez_description_points_to_the_content_section() {
     let client = connect(config()).await;
     let tools = client.list_all_tools().await.unwrap();
     let rez = tools.iter().find(|t| t.name == "rez").unwrap();
     let description = rez.description.as_deref().unwrap();
+    assert!(description.contains(HTML_SECTIONS), "{description}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_content_section_of_a_page_is_what_the_description_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(
+        dir.path(),
+        "page.html",
+        "<!DOCTYPE html><title>T</title><body><nav><a href=/a>Home</a> \
+         <a href=/b>Blog</a></nav><main><h1>Article</h1><p>The text.</p>\
+         <form action=/s><label>Name <input name=n></label></form></main></body>",
+    );
+    let mut registry = registry();
+    registry.register(Box::new(rezzer_read_html::HtmlReader));
+    let client = connect_to(Pipeline::new(config(), registry)).await;
+    let whole = call(&client, "rez", json!({ "path": path })).await;
+    assert!(text(&whole).contains("## Logic"), "{}", text(&whole));
+    let only = call(
+        &client,
+        "rez",
+        json!({ "path": path, "sections": ["content"] }),
+    )
+    .await;
+    let md = text(&only);
+    // The article, then the chrome under its own heading; no form table.
+    let article = md.find("The text.").expect(md);
+    let chrome = md.find("Outside the main content").expect(md);
+    assert!(article < chrome, "{md}");
+    assert!(md[chrome..].contains("Home"), "{md}");
     assert!(
-        description.contains(
-            "HTML pages come with their forms, entities and page chrome after the main content; \
-             ask for sections: [\"content\"] for the article only."
-        ),
-        "{description}"
+        !md.contains("## Logic") && !md.contains("| Field |"),
+        "{md}"
     );
 }
 
