@@ -504,6 +504,24 @@ fn video_is_listed_and_its_poster_is_a_picture() {
 }
 
 #[test]
+fn the_media_loss_names_only_the_kinds_the_page_has() {
+    let what = |html: &str| -> String {
+        let b = read(html);
+        one_loss(&b, "the page has", LossReason::NotImplemented)
+            .what
+            .clone()
+    };
+    assert!(
+        what("<video src=\"https://v.example/a.mp4\"></video>")
+            .starts_with("the page has 1 video element; it is listed, not played"),
+    );
+    assert!(
+        what("<audio src=\"https://v.example/a.mp3\"></audio><audio src=\"https://v.example/b.mp3\"></audio>")
+            .starts_with("the page has 2 audio elements; they are listed, not played"),
+    );
+}
+
+#[test]
 fn svg_that_draws_nothing_the_page_holds_is_no_asset() {
     // An icon of a sprite sheet: its only shape is elsewhere in the page.
     let b = read(

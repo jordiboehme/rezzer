@@ -308,7 +308,7 @@ Last modified: [2025-11-07 04:32:09 UTC](https://github.com/python/peps/commits/
 | Where | What | Why | Severity |
 | --- | --- | --- | --- |
 | body | 1 hidden part of the page was left out; its text: "Following system colour scheme Selected dark colour scheme Selected light colour..." | unsupported | info |
-| style sheets | 5 style sheets (4 in the folder next to the page, 1 at an address from the root of the site or disk the page came from, starting with "/") were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
+| style sheets | 5 style sheets (4 at addresses relative to the page, 1 at an address from the root of the site or disk the page came from, starting with "/") were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
 | body | the page has 6 scripts; content they build when the page is shown is not here; 1 event handler attribute (onclick, onload and the like) is not run | not implemented | info |
 | body | 2 custom elements hold no content in the file (pagefind-searchbox); scripts would build it | not implemented | info |
 | pictures | 3 references to shapes outside the picture, to pictures at other addresses or to data: addresses were left out of the SVG pictures; what they show is missing there | not implemented | info |

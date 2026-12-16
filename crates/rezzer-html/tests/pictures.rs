@@ -433,7 +433,7 @@ fn saved_complete_page_pictures_stay_local_and_relative() {
         ]
     );
     assert!(embedded_of(&body, "remote-resource").is_empty());
-    let l = one_loss(&body, "next to the page", LossReason::NotImplemented);
+    let l = one_loss(&body, "relative to the page", LossReason::NotImplemented);
     assert!(l.what.contains("4 pictures"), "{}", l.what);
     assert_eq!(l.location, "picture 1");
 }
@@ -952,7 +952,7 @@ fn the_remote_loss_says_how_many_are_listed() {
     );
     // All listed: no word of leaving out. Same for local.
     let body = read("<p><img src=\"a.png\"></p><p><img src=\"a.png\"></p>");
-    let l = one_loss(&body, "next to the page", LossReason::NotImplemented);
+    let l = one_loss(&body, "relative to the page", LossReason::NotImplemented);
     assert!(
         l.what.contains("2 pictures") && l.what.contains("1 address is listed"),
         "{}",
@@ -1162,7 +1162,7 @@ fn a_cut_of_one_kind_is_said_only_in_its_own_loss() {
     let body = run(&input(html.as_bytes(), &caps));
     let r = one_loss(&body, "not fetched", LossReason::NotImplemented);
     assert!(r.what.contains("left out"), "{}", r.what);
-    let l = one_loss(&body, "next to the page", LossReason::NotImplemented);
+    let l = one_loss(&body, "relative to the page", LossReason::NotImplemented);
     assert!(!l.what.contains("left out"), "{}", l.what);
     // Only local pictures cut, a remote one listed before them.
     let local: String = (0..60)
@@ -1172,7 +1172,7 @@ fn a_cut_of_one_kind_is_said_only_in_its_own_loss() {
     let body = run(&input(html.as_bytes(), &caps));
     let r = one_loss(&body, "not fetched", LossReason::NotImplemented);
     assert!(!r.what.contains("left out"), "{}", r.what);
-    let l = one_loss(&body, "next to the page", LossReason::NotImplemented);
+    let l = one_loss(&body, "relative to the page", LossReason::NotImplemented);
     assert!(l.what.contains("left out"), "{}", l.what);
 }
 
@@ -1189,7 +1189,9 @@ fn a_local_address_from_the_root_has_its_own_reason() {
     };
     let near = l("<p><img src=\"Page_files/x.png\" alt=\"X\"></p>");
     assert!(
-        near.starts_with("1 picture in files next to the page"),
+        near.starts_with(
+            "1 picture at an address relative to the page or on the machine that saved it"
+        ),
         "{near}"
     );
     assert!(!near.contains("root"), "{near}");
@@ -1204,8 +1206,8 @@ fn a_local_address_from_the_root_has_its_own_reason() {
     let both = l("<p><img src=\"a.png\" alt=\"A\"><img src=\"/b.png\" alt=\"B\"></p>");
     assert!(
         both.starts_with(
-            "2 pictures (1 in files next to the page or on the machine that saved it, 1 at an \
-             address from the root"
+            "2 pictures (1 at an address relative to the page or on the machine that saved it, \
+             1 at an address from the root"
         ),
         "{both}"
     );

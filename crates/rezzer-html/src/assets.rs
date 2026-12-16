@@ -441,9 +441,9 @@ pub(crate) fn from_root(address: &str) -> bool {
 }
 
 /// Where local files are, for a loss: `n` of them, `root` of those at an address from a
-/// root ([`from_root`]), `near` what the others are (one, many: "in a file next to the
-/// page"). "3 pictures in files next to the page", "1 picture at an address from the root of
-/// the site or disk the page came from (starting with "/")", or both parts.
+/// root ([`from_root`]), `near` what the others are (one, many: "at an address relative to
+/// the page"). "3 pictures at addresses relative to the page", "1 picture at an address from
+/// the root of the site or disk the page came from (starting with "/")", or both parts.
 pub(crate) fn local_where(
     n: u32,
     root: u32,
@@ -1971,8 +1971,8 @@ impl<'a> Pictures<'a> {
                         self.local_root,
                         ("picture", "pictures"),
                         (
-                            "in files next to the page or on the machine that saved it",
-                            "in files next to the page or on the machine that saved it"
+                            "at an address relative to the page or on the machine that saved it",
+                            "at addresses relative to the page or on the machine that saved it"
                         )
                     ),
                     is(self.local),

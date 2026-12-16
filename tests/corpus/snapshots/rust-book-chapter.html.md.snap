@@ -514,7 +514,7 @@ Picture pic8 (image/svg+xml) is not extracted. :status[Needs vision]{yellow}
 
 | Where | What | Why | Severity |
 | --- | --- | --- | --- |
-| style sheets | 12 style sheets in the folder next to the page were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
+| style sheets | 12 style sheets at addresses relative to the page were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
 | body | the page has 14 scripts; content they build when the page is shown is not here | not implemented | info |
 | body | 1 frame is not loaded; its address is listed | not implemented | info |
 | body | 1 custom element holds no content in the file (mdbook-sidebar-scrollbox); scripts would build it | not implemented | info |

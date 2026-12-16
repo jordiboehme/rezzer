@@ -507,8 +507,9 @@ impl Styles {
             );
         if all_remote > 0 {
             what.push(format!(
-                "{} at remote addresses {} not fetched",
+                "{} {} {} not fetched",
                 sheets(all_remote),
+                pick(all_remote, "at a remote address", "at remote addresses"),
                 was(all_remote)
             ));
         }
@@ -520,8 +521,8 @@ impl Styles {
                     root,
                     ("style sheet", "style sheets"),
                     (
-                        "in the folder next to the page",
-                        "in the folder next to the page"
+                        "at an address relative to the page",
+                        "at addresses relative to the page"
                     )
                 ),
                 was(all_local)

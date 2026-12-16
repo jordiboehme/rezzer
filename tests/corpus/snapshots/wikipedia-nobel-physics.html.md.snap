@@ -1300,7 +1300,7 @@ flowchart LR
 | body | 1 hidden part of the page was left out; its text: "Revision as of 20:40, 24 October 2026 by IJVin ( talk \| contribs ) ( → Laureates..." | unsupported | info |
 | tables | 4 data tables inside table cells were flattened into their cell (cells joined with " / ", rows with "; ") | not implemented | info |
 | style sheets | 2 style sheets at addresses from the root of the site or disk the page came from (starting with "/") were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
-| body | the page has 4 scripts; content they build when the page is shown is not here; 1 link points at script addresses (javascript:, vbscript:, livescript:); its text is kept, the script is not run | not implemented | info |
+| body | the page has 4 scripts; content they build when the page is shown is not here; 1 link points at a script address (javascript:, vbscript:, livescript:); its text is kept, the script is not run | not implemented | info |
 | pictures | 1 tracking picture (remote, 1 by 1 pixel) was left out: it is counted, not extracted or listed; a non-empty alt text is kept | unsupported | info |
 | picture 4 | 446 pictures at remote addresses were not fetched; 273 addresses are listed | not implemented | info |
 | picture 1 | 5 pictures at addresses from the root of the site or disk the page came from (starting with "/") are not read; 5 addresses are listed as written | not implemented | info |

@@ -435,13 +435,13 @@ source: crates/rezzer/tests/corpus.rs
     {
       "location": "style sheets",
       "severity": "info",
-      "what": "1 style sheet in the folder next to the page was not read; its hiding rules are not applied; its address is listed",
+      "what": "1 style sheet at an address relative to the page was not read; its hiding rules are not applied; its address is listed",
       "why": "not_implemented"
     },
     {
       "location": "body",
       "severity": "info",
-      "what": "the page has 3 scripts; content they build when the page is shown is not here; 1 link points at script addresses (javascript:, vbscript:, livescript:); its text is kept, the script is not run",
+      "what": "the page has 3 scripts; content they build when the page is shown is not here; 1 link points at a script address (javascript:, vbscript:, livescript:); its text is kept, the script is not run",
       "why": "not_implemented"
     }
   ],

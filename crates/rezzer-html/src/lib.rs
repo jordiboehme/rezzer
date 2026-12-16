@@ -1048,10 +1048,16 @@ fn read_tree(
         );
     }
     if mapper.videos > 0 || mapper.audios > 0 {
+        // Only the kinds the page has: "1 video element", "2 audio elements", "1 video and 1
+        // audio elements".
+        let kinds = [(mapper.videos, "video"), (mapper.audios, "audio")]
+            .iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, kind)| format!("{n} {kind}"))
+            .collect::<Vec<_>>()
+            .join(" and ");
         let mut what = vec![format!(
-            "the page has {} video and {} audio {}; {} listed, not played",
-            mapper.videos,
-            mapper.audios,
+            "the page has {kinds} {}; {} listed, not played",
             pick(
                 mapper.videos.saturating_add(mapper.audios),
                 "element",

@@ -484,9 +484,10 @@ pub(crate) fn listing(f: &Listing, l: &mut Losses) {
     }
     if f.script_links > 0 {
         what.push(format!(
-            "{} at script addresses (javascript:, vbscript:, livescript:); {} text is \
-             kept, the script is not run",
+            "{} {} (javascript:, vbscript:, livescript:); {} text is kept, the script is \
+             not run",
             count(f.script_links, "link points", "links point"),
+            pick(f.script_links, "at a script address", "at script addresses"),
             its(f.script_links)
         ));
     }

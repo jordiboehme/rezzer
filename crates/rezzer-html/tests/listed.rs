@@ -251,7 +251,7 @@ fn inline_script_text_appears_nowhere() {
     );
     assert!(l.what.contains("1 event handler attribute "), "{}", l.what);
     assert!(
-        l.what.contains("1 link points at script addresses"),
+        l.what.contains("1 link points at a script address ("),
         "{}",
         l.what
     );
@@ -261,7 +261,7 @@ fn inline_script_text_appears_nowhere() {
         "{}",
         l.what
     );
-    assert_eq!(losses_with(&body, "at script addresses").len(), 1);
+    assert_eq!(losses_with(&body, "at a script address").len(), 1);
     // A `noframes` inside `noframes` content of a frameset page stays raw text: never shown,
     // never named, counted as left out.
     let page = "<html><frameset><frame src=\"a.html\"></frameset><noframes><p>Outer</p>\

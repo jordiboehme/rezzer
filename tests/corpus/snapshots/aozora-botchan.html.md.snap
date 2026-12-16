@@ -591,5 +591,5 @@ language: "ja"
 | Where | What | Why | Severity |
 | --- | --- | --- | --- |
 | body | 1 hidden part of the page, with no text, was left out | unsupported | info |
-| style sheets | 1 style sheet in the folder next to the page was not read; its hiding rules are not applied; its address is listed | not implemented | info |
-| body | the page has 3 scripts; content they build when the page is shown is not here; 1 link points at script addresses (javascript:, vbscript:, livescript:); its text is kept, the script is not run | not implemented | info |
+| style sheets | 1 style sheet at an address relative to the page was not read; its hiding rules are not applied; its address is listed | not implemented | info |
+| body | the page has 3 scripts; content they build when the page is shown is not here; 1 link points at a script address (javascript:, vbscript:, livescript:); its text is kept, the script is not run | not implemented | info |

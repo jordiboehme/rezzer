@@ -820,7 +820,7 @@ flowchart LR
 | links | 13 links have no text and no name (no aria-labelledby, aria-label or title); their address is shown as their text | damaged | info |
 | body | 24 hidden parts of the page were left out; the first with text: "지원되지 않는 변수 무시됨: \| = ( 도움말 )" | unsupported | info |
 | style sheets | 3 style sheets at addresses from the root of the site or disk the page came from (starting with "/") were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
-| body | the page has 4 scripts; content they build when the page is shown is not here; 1 link points at script addresses (javascript:, vbscript:, livescript:); its text is kept, the script is not run | not implemented | info |
+| body | the page has 4 scripts; content they build when the page is shown is not here; 1 link points at a script address (javascript:, vbscript:, livescript:); its text is kept, the script is not run | not implemented | info |
 | pictures | 1 tracking picture (remote, 1 by 1 pixel) was left out: it is counted, not extracted or listed; a non-empty alt text is kept | unsupported | info |
 | picture 4 | 10 pictures at remote addresses were not fetched; 9 addresses are listed | not implemented | info |
 | picture 1 | 5 pictures at addresses from the root of the site or disk the page came from (starting with "/") are not read; 5 addresses are listed as written | not implemented | info |

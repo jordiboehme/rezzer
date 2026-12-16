@@ -321,7 +321,12 @@ fn remote_and_local_style_sheets_are_listed_not_read() {
         "{}",
         l.what
     );
-    assert!(l.what.contains("1 style sheet in the folder"), "{}", l.what);
+    assert!(
+        l.what
+            .contains("1 style sheet at an address relative to the page"),
+        "{}",
+        l.what
+    );
 }
 
 /// Carry 3 (B5b): style text the depth cap lifted out of a document `style` is read into the
@@ -715,8 +720,8 @@ fn quirks_mode_needs_the_page_origin() {
     assert_eq!(text(&body), "KEPT");
 }
 
-/// A style sheet at an address from a root (`/w/load.php`) is not in the folder next to the
-/// page: its loss names the root instead.
+/// A style sheet at an address from a root (`/w/load.php`) is not at an address relative to
+/// the page: its loss names the root instead.
 #[test]
 fn a_style_sheet_from_the_root_has_its_own_reason() {
     let what = |html: &str| {
@@ -740,13 +745,18 @@ fn a_style_sheet_from_the_root_has_its_own_reason() {
     );
     assert!(
         w.starts_with(
-            "3 style sheets (1 in the folder next to the page, 2 at addresses from the root"
+            "3 style sheets (1 at an address relative to the page, 2 at addresses from the root"
         ),
         "{w}"
     );
     let w = what("<link rel=stylesheet href=\"b.css\"><p>KEPT</p>");
     assert!(
-        w.starts_with("1 style sheet in the folder next to the page was not read"),
+        w.starts_with("1 style sheet at an address relative to the page was not read"),
+        "{w}"
+    );
+    let w = what("<link rel=stylesheet href=\"https://cdn.example/a.css\"><p>KEPT</p>");
+    assert!(
+        w.starts_with("1 style sheet at a remote address was not fetched"),
         "{w}"
     );
 }

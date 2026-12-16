@@ -6,7 +6,7 @@
 //! with it, so a count of one is never said in the plural (`1 frame is`, not `1 frames
 //! are`). The MHTML reader uses it too.
 
-/// The count as `u64`; a count past `u64` (never on a real machine) reads as many.
+/// True for every count but one; a count past `u64` (never on a real machine) is many.
 fn many(n: impl TryInto<u64>) -> bool {
     n.try_into().ok() != Some(1)
 }

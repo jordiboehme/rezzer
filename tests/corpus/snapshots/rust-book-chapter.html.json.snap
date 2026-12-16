@@ -677,7 +677,7 @@ source: crates/rezzer/tests/corpus.rs
     {
       "location": "style sheets",
       "severity": "info",
-      "what": "12 style sheets in the folder next to the page were not read; their hiding rules are not applied; their addresses are listed",
+      "what": "12 style sheets at addresses relative to the page were not read; their hiding rules are not applied; their addresses are listed",
       "why": "not_implemented"
     },
     {
