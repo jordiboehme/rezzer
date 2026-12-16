@@ -20,7 +20,7 @@ detected_by: "html doctype"
 encoding: "UTF-8"
 reader: "html/0.1.1"
 completeness: complete
-losses: 4
+losses: 5
 language: "en-GB"
 ---
 
@@ -58,8 +58,8 @@ Picture pic1 (image/svg+xml) is not extracted.
    1. [I](#i)
    2. [II](#ii)
    3. [III](#iii)
-4. [Dedication](#iii)
-5. [Epigraph](#iii)
+4. Dedication
+5. Epigraph
 6. [On Liberty](#on-liberty-1)
    1. [I: Introductory](#i-1)
    2. [II: Of the Liberty of Thought and Discussion](#ii-1)
@@ -506,3 +506,4 @@ Before the main content
 | style sheets | 2 rules of the page's style sheets position elements (absolute or fixed); they are read in document order | uncertain | info |
 | picture 1 | pictures of a kind not scanned for codes: 2 SVG pictures (pictures 1, 2); only PNG and JPEG pictures are read for barcodes and QR codes | unsupported | info |
 | pictures | 2 parts of the SVG pictures that Rezzer does not write into a picture file (style sheets, style and class attributes, url() values naming other files, unknown elements and attributes) were left out; the drawing may look different | not implemented | info |
+| links | 2 in-page links point at places whose section has no heading of its own; their text is kept | uncertain | info |

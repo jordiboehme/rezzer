@@ -287,6 +287,10 @@ pub(crate) struct Scan {
     /// name, with the first such element: a link to one of them that lands nowhere points at
     /// content the read left out, it is not broken.
     pub(crate) present: BTreeMap<String, htmlparts::NodeId>,
+    /// The elements of `present` whose heading before them (in document order) stands in a
+    /// sectioning element (`section`, `article`, `aside`, `nav`) that does not hold them: that
+    /// heading names another part of the page, so a link to them does not land on it.
+    pub(crate) astray: BTreeSet<htmlparts::NodeId>,
     /// The page's style sheets in document order, each with its scope: the text of each
     /// `style` element (an SVG one too) and each `link rel=stylesheet`. [`crate::styles`]
     /// joins them into one sheet per scope.
@@ -323,16 +327,29 @@ pub(crate) fn scan(
     let mut raw: Vec<RawStyle> = Vec::new();
     let mut first_base: Option<Result<Option<htmlparts::Base>, BaseDrop>> = None;
     let mut hrefs: Vec<&str> = Vec::new();
-    let mut named: BTreeMap<&str, htmlparts::NodeId> = BTreeMap::new();
+    // Each id (and `a` name) with its first element, and whether the heading before that
+    // element stands in a section that does not hold it.
+    let mut named: BTreeMap<&str, (htmlparts::NodeId, bool)> = BTreeMap::new();
+    // The last heading of the document tree met so far, in document order, with the
+    // sectioning element around it as its place in `open` (`None`: the body).
+    let mut heading: Option<(htmlparts::NodeId, Option<(usize, htmlparts::NodeId)>)> = None;
+    // The sectioning elements (`section`, `article`, `aside`, `nav`) around the node being
+    // visited, outermost first, each with its depth. A node of depth `d` closes every open one
+    // at depth `d` or deeper: in document order it comes after their content.
+    let mut open: Vec<(u32, htmlparts::NodeId)> = Vec::new();
     // Each node with the shadow root of its tree (`None`: the document).
-    let mut stack: Vec<(htmlparts::NodeId, Option<htmlparts::NodeId>)> = tree
+    // Each with its depth below the document.
+    let mut stack: Vec<(htmlparts::NodeId, Option<htmlparts::NodeId>, u32)> = tree
         .children(tree.document())
         .iter()
         .rev()
-        .map(|&c| (c, None))
+        .map(|&c| (c, None, 0))
         .collect();
-    while let Some((id, scope)) = stack.pop() {
+    while let Some((id, scope, depth)) = stack.pop() {
         work::add(1);
+        while open.last().is_some_and(|&(d, _)| d >= depth) {
+            open.pop();
+        }
         // A node the depth cap lifted out of a shadow tree is still of that tree.
         let scope = tree.lifted_scope(id).or(scope);
         let sheet_scope = match scope {
@@ -353,14 +370,27 @@ pub(crate) fn scan(
             // A fragment names an element of the document tree only, never one inside a
             // shadow tree.
             NodeKind::Element(e) if scope.is_none() => {
+                // A heading counts before its own id: a link to it lands on it.
+                if e.ns == Ns::Html && is_heading(&e.local) {
+                    heading = Some((id, open.len().checked_sub(1).map(|i| (i, open[i].1))));
+                }
+                // The heading before stands in a section that does not hold this element.
+                let astray = heading.is_some_and(|(_, around)| {
+                    around.is_some_and(|(i, s)| open.get(i).is_none_or(|&(_, o)| o != s))
+                });
                 if let Some(v) = tree.attr(id, "id").filter(|v| !v.is_empty()) {
-                    named.entry(v).or_insert(id);
+                    named.entry(v).or_insert((id, astray));
                 }
                 if e.ns == Ns::Html
                     && e.local == "a"
                     && let Some(v) = tree.attr(id, "name").filter(|v| !v.is_empty())
                 {
-                    named.entry(v).or_insert(id);
+                    named.entry(v).or_insert((id, astray));
+                }
+                if e.ns == Ns::Html
+                    && matches!(e.local.as_str(), "section" | "article" | "aside" | "nav")
+                {
+                    open.push((depth, id));
                 }
             }
             _ => {}
@@ -449,9 +479,19 @@ pub(crate) fn scan(
         }
         // A host's shadow tree is part of the page: its sheets, links and targets count.
         if let Some(root) = tree.element(id).and_then(|e| e.shadow) {
-            stack.extend(tree.children(root).iter().rev().map(|&c| (c, Some(root))));
+            stack.extend(
+                tree.children(root)
+                    .iter()
+                    .rev()
+                    .map(|&c| (c, Some(root), depth + 1)),
+            );
         }
-        stack.extend(tree.children(id).iter().rev().map(|&c| (c, scope)));
+        stack.extend(
+            tree.children(id)
+                .iter()
+                .rev()
+                .map(|&c| (c, scope, depth + 1)),
+        );
     }
     for r in raw {
         r.finish(caps, &mut out);
@@ -518,12 +558,20 @@ pub(crate) fn scan(
             }
         }
     }
-    out.present = out
-        .keep
-        .iter()
-        .filter_map(|f| named.get(f.as_str()).map(|&n| (f.clone(), n)))
-        .collect();
+    for f in &out.keep {
+        if let Some(&(n, astray)) = named.get(f.as_str()) {
+            out.present.insert(f.clone(), n);
+            if astray {
+                out.astray.insert(n);
+            }
+        }
+    }
     out
+}
+
+/// True for the HTML heading elements `h1` to `h6`.
+fn is_heading(local: &str) -> bool {
+    matches!(local, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
 }
 
 /// Why a base address was not used.

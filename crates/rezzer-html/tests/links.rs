@@ -972,3 +972,67 @@ fn a_block_holding_only_a_form_control_gives_no_empty_block() {
     assert!(md.contains("Before\n\n"), "{md}");
     assert!(md.contains("| Ann |"), "{md}");
 }
+
+fn astray_losses(body: &Body) -> Vec<String> {
+    body.losses
+        .iter()
+        .filter(|l| l.what.contains("section has no heading of its own"))
+        .inspect(|l| assert_eq!((l.severity, l.why), (Severity::Info, LossReason::Uncertain)))
+        .map(|l| l.what.clone())
+        .collect()
+}
+
+#[test]
+fn a_target_in_a_section_without_a_heading_does_not_take_the_heading_of_another_section() {
+    // The Standard Ebooks shape: the heading before `#dedication` and `#epigraph` belongs to
+    // the introduction's last part, a section that does not hold them.
+    let page = "<section id=\"introduction\"><h2>Introduction</h2>\
+                <section id=\"intro-3\"><h3>III</h3><p>c</p></section></section>\
+                <section id=\"dedication\"><p>To the memory of</p></section>\
+                <section id=\"epigraph\"><blockquote><p>The grand principle</p></blockquote>\
+                </section>\
+                <section id=\"chapter-1\"><h2>Chapter I</h2><p>d</p></section>\
+                <nav><p><a href=\"#dedication\">Dedication</a> <a href=\"#epigraph\">Epigraph</a> \
+                <a href=\"#intro-3\">3</a> <a href=\"#chapter-1\">One</a></p></nav>";
+    let body = read(page);
+    assert_eq!(
+        links(&body.blocks),
+        [link("3", "#iii", true), link("One", "#chapter-i", true)]
+    );
+    assert_eq!(
+        astray_losses(&body),
+        [
+            "2 in-page links point at places whose section has no heading of its own; their \
+          text is kept"
+        ]
+    );
+    // The link text stays.
+    let text = format!("{:?}", body.blocks);
+    assert!(
+        text.contains("Dedication") && text.contains("Epigraph"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_target_in_the_section_of_the_heading_before_still_lands_on_it() {
+    // The heading's section is the body (main is not a sectioning element): it holds the
+    // target.
+    let body = read(
+        "<main><h1>T</h1><section id=\"intro\"><p>i</p></section></main><p><a href=\"#intro\">a</a></p>",
+    );
+    assert_eq!(links(&body.blocks), [link("a", "#t", true)]);
+    assert!(astray_losses(&body).is_empty(), "{:?}", body.losses);
+    // A target inside the heading's own section.
+    let body = read(
+        "<section><h2>A</h2><div><p id=\"in\">x</p></div></section><p><a href=\"#in\">a</a></p>",
+    );
+    assert_eq!(links(&body.blocks), [link("a", "#a", true)]);
+    // A section that opens with its own heading lands on it, whatever stands before.
+    let body = read(
+        "<section><h2>A</h2></section><section id=\"x\"><h2>B</h2><p>b</p></section>\
+         <p><a href=\"#x\">a</a></p>",
+    );
+    assert_eq!(links(&body.blocks), [link("a", "#b", true)]);
+    assert!(body.losses.is_empty(), "{:?}", body.losses);
+}

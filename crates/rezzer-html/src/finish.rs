@@ -47,6 +47,9 @@ pub(crate) struct LinkFacts {
     pub(crate) left_at: BTreeMap<NodeId, u32>,
     /// In-page links past the check cap: counted, never looked up, written as text.
     pub(crate) unchecked: u32,
+    /// In-page links whose target has no heading of its own and stands after a heading of
+    /// another section (see [`crate::page::Scan::astray`]): written as text.
+    pub(crate) astray: u32,
     /// In-page links looked up so far (the ones that count against the cap).
     checked: usize,
     /// For each fragment the link list asked for (see [`Plan::want`]): the slug of the
@@ -234,6 +237,9 @@ struct Places {
     first: Option<String>,
     /// The slug of the last heading or titled section in output order.
     last: Option<String>,
+    /// The anchors that landed on the heading after them (marks directly before a heading),
+    /// not on the one before.
+    forward: BTreeSet<String>,
     /// The slug each chrome section got, by its reserved name.
     sections: BTreeMap<String, String>,
 }
@@ -245,7 +251,10 @@ struct Places {
 /// shows the target at the top of the next section: a paragraph that holds only marks and
 /// stands directly before a heading (no content between them) lands on that heading. This is
 /// how an `a name` before a heading (`<a name="x"></a><h2>`) and an ancestor id of a heading
-/// (`<section id="x"><h2>`, whose id the walk puts before the heading) are read.
+/// (`<section id="x"><h2>`, whose id the walk puts before the heading) are read. An anchor
+/// that would land on the heading before it, while that heading stands in a section that does
+/// not hold the target (a `section` with no heading of its own after another section's last
+/// heading), lands nowhere: its links stay text (see [`crate::page::Scan::astray`]).
 ///
 /// In a fragment (`outside`) the reader's own `Footnotes` section gets no slug and no anchor:
 /// the caller moves its definitions into the document's footnotes.
@@ -337,6 +346,9 @@ fn slugs(
                 Some(s.clone())
             };
             for a in waiting.drain(..) {
+                if !moved {
+                    places.forward.insert(a.clone());
+                }
                 places.at.insert(a, named.clone());
             }
             current = Some(s.clone());
@@ -384,6 +396,15 @@ impl Resolver<'_> {
             && let Some(anchor) = self.targets.find(element)
         {
             return match self.places.at.get(&anchor.0) {
+                // The heading before names a section that does not hold the target: a wrong
+                // place is worse than the link text alone.
+                Some(Some(_))
+                    if !self.places.forward.contains(&anchor.0)
+                        && self.targets.is_astray(element) =>
+                {
+                    facts.astray = facts.astray.saturating_add(1);
+                    None
+                }
                 Some(Some(slug)) => Some(slug.clone()),
                 Some(None) if self.plan.outside => self.plan.heading_before.clone(),
                 Some(None) => self.places.first.clone(),

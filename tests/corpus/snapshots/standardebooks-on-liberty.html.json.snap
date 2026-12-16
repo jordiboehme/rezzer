@@ -191,15 +191,8 @@ source: crates/rezzer/tests/corpus.rs
           {
             "inlines": [
               {
-                "inlines": [
-                  {
-                    "text": "Dedication",
-                    "type": "text"
-                  }
-                ],
-                "internal": true,
-                "target": "#iii",
-                "type": "link"
+                "text": "Dedication",
+                "type": "text"
               }
             ],
             "type": "paragraph"
@@ -209,15 +202,8 @@ source: crates/rezzer/tests/corpus.rs
           {
             "inlines": [
               {
-                "inlines": [
-                  {
-                    "text": "Epigraph",
-                    "type": "text"
-                  }
-                ],
-                "internal": true,
-                "target": "#iii",
-                "type": "link"
+                "text": "Epigraph",
+                "type": "text"
               }
             ],
             "type": "paragraph"
@@ -598,13 +584,11 @@ source: crates/rezzer/tests/corpus.rs
           "text": "III"
         },
         {
-          "anchor": "h:iii",
           "href": "#dedication",
           "target": "#dedication",
           "text": "Dedication"
         },
         {
-          "anchor": "h:iii",
           "href": "#epigraph",
           "target": "#epigraph",
           "text": "Epigraph"
@@ -726,6 +710,12 @@ source: crates/rezzer/tests/corpus.rs
       "severity": "info",
       "what": "2 parts of the SVG pictures that Rezzer does not write into a picture file (style sheets, style and class attributes, url() values naming other files, unknown elements and attributes) were left out; the drawing may look different",
       "why": "not_implemented"
+    },
+    {
+      "location": "links",
+      "severity": "info",
+      "what": "2 in-page links point at places whose section has no heading of its own; their text is kept",
+      "why": "uncertain"
     }
   ],
   "model_version": 1,

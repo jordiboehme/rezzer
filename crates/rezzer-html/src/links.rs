@@ -363,6 +363,9 @@ pub(crate) struct IdTargets {
     /// The next number per anchor name that clashed or was cut, so numbering never probes a
     /// name twice.
     next: BTreeMap<String, u32>,
+    /// The elements whose heading before them stands in a section that does not hold them
+    /// (see [`crate::page::Scan::astray`]).
+    astray: BTreeSet<NodeId>,
 }
 
 impl IdTargets {
@@ -377,6 +380,18 @@ impl IdTargets {
             prefix: prefix.to_string(),
             ..IdTargets::default()
         }
+    }
+
+    /// Takes the elements whose heading before them names another section.
+    pub(crate) fn set_astray(&mut self, astray: BTreeSet<NodeId>) {
+        self.astray = astray;
+    }
+
+    /// True when the element a fragment names stands where the heading before it names
+    /// another section: a link to it does not land on that heading.
+    pub(crate) fn is_astray(&self, element: &str) -> bool {
+        self.node_of(element)
+            .is_some_and(|n| self.astray.contains(&n))
     }
 
     /// Takes the anchor names other bodies of the document gave (the caller's

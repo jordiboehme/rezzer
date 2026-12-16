@@ -742,6 +742,7 @@ fn read_tree(
         std::mem::take(&mut scan.present),
         input.anchor_prefix,
     );
+    targets.set_astray(std::mem::take(&mut scan.astray));
     targets.reserve(std::mem::take(&mut state.anchors));
     // The notes that become footnotes: a reference may point forward, so all are found first.
     let note_plan = notes::plan(
@@ -1390,6 +1391,16 @@ fn read_tree(
                 facts.first.join(", ")
             ),
             LossReason::Damaged,
+        );
+    }
+    if facts.astray > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} at places whose section has no heading of its own; their text is kept",
+                count(facts.astray, "in-page link points", "in-page links point"),
+            ),
+            LossReason::Uncertain,
         );
     }
     links::left_out_losses(&facts, tree, &hidden, &mut l);
