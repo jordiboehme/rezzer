@@ -27,7 +27,7 @@ Release 0.2.0 brings PowerPoint (PPTX) first, then EPUB, then HTML. With it, Rez
 | [CSV](csv.md) | CSV, TSV | ✅ Available |
 | [Plain text](text.md) | Plain text in any encoding | ✅ Available |
 | [Markdown](markdown.md) | Markdown | ✅ Available |
-| [HTML](html.md) | HTML | 🗓️ 0.2.0 |
+| [HTML](html.md) | HTML, XHTML, MHTML | 🗓️ 0.2.0: works in the development version |
 | [DOCX](docx.md) | DOCX | 📝 Planned |
 | [PPTX](pptx.md) | PPTX | 🗓️ 0.2.0 |
 | [ODT](odt.md) | ODT | 📝 Planned |
