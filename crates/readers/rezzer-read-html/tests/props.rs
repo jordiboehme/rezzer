@@ -807,3 +807,27 @@ fn a_microdata_item_of_another_vocabulary_is_no_main_entity() {
     assert!(page(&doc).dates.is_empty());
     assert_eq!(page(&doc).entities[0].types, ["Article"]);
 }
+
+#[test]
+fn only_a_schema_org_address_makes_a_microdata_main_entity() {
+    // A foreign `Article` first, then schema.org's: the second is the main entity.
+    let doc = read(&body_page(
+        "",
+        r#"<div itemscope itemtype="http://example.org/v/Article">
+             <time itemprop="datePublished" datetime="2020-01-01">x</time></div>
+           <div itemscope itemtype="http://schema.org/Article">
+             <time itemprop="datePublished" datetime="2026-10-01">y</time></div>"#,
+    ));
+    assert_eq!(doc.properties.created, date("2026-10-01"));
+    let e = &page(&doc).entities;
+    assert_eq!(e[0].type_addresses, ["http://example.org/v/Article"]);
+    assert_eq!(e[1].type_addresses, ["http://schema.org/Article"]);
+    // A property that happens to be named `itemtype` changes nothing.
+    let doc = read(&body_page(
+        "",
+        r#"<div itemscope itemtype="https://schema.org/Article">
+             <span itemprop="itemtype">x</span>
+             <time itemprop="datePublished" datetime="2026-10-01">y</time></div>"#,
+    ));
+    assert_eq!(doc.properties.created, date("2026-10-01"));
+}

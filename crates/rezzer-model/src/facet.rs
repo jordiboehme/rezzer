@@ -560,6 +560,10 @@ pub struct Entity {
     /// The types (`@type` or `itemtype`), for example `Article`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<String>,
+    /// For microdata: the full `itemtype` address of each type, in the order of `types`
+    /// (`https://schema.org/Article`). Empty for JSON-LD.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_addresses: Vec<String>,
     /// The identifier (`@id` or `itemid`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,

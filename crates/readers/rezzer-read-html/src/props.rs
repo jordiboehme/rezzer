@@ -141,16 +141,19 @@ pub(crate) fn fill(props: &mut Properties, page: &mut Page, pp: PageProps, parse
 ///    not about the page: a wrong author or date is worse than none.
 ///
 /// The list holds the JSON-LD entities before the microdata items, so a JSON-LD main entity
-/// comes first. A microdata item of another vocabulary than schema.org (it keeps its full type
-/// address in an `itemtype` property) is never the main entity: its `Article` is not
-/// schema.org's.
+/// comes first. A microdata type counts only when its full address
+/// ([`Entity::type_addresses`]) is a schema.org address: the `Article` of another vocabulary
+/// is not schema.org's.
 fn main_entity(entities: &[Entity]) -> Option<&Entity> {
     let main = |e: &Entity| {
         work::add(1);
-        e.types
-            .iter()
-            .any(|t| MAIN_TYPES.contains(&htmlparts::schema_term(t)))
-            && !(e.source == "microdata" && e.properties.iter().any(|p| p.key == "itemtype"))
+        e.types.iter().enumerate().any(|(i, t)| {
+            MAIN_TYPES.contains(&htmlparts::schema_term(t))
+                && (e.source != "microdata"
+                    || e.type_addresses
+                        .get(i)
+                        .is_some_and(|a| schema_org_address(a)))
+        })
     };
     let mut referred = vec![false; entities.len()];
     let mut named_main = vec![false; entities.len()];
@@ -189,6 +192,12 @@ fn main_entity(entities: &[Entity]) -> Option<&Entity> {
         .zip(&named_main)
         .find(|(e, n)| **n && main(e))
         .map(|(e, _)| e)
+}
+
+/// True for a schema.org address (`https://schema.org/Article`, with `http:` too, any case):
+/// [`htmlparts::schema_term`] takes its prefix off.
+fn schema_org_address(a: &str) -> bool {
+    htmlparts::schema_term(a).len() < a.len()
 }
 
 /// The text values of an entity's property `term` (a schema.org term, with or without the

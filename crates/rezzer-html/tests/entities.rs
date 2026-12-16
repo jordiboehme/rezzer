@@ -77,6 +77,7 @@ fn entities_map_into_the_page_facet_and_the_graph() {
         [
             Entity {
                 types: vec!["Article".into()],
+                type_addresses: Vec::new(),
                 id: None,
                 name: Some("Title".into()),
                 source: "json-ld".into(),
@@ -88,6 +89,7 @@ fn entities_map_into_the_page_facet_and_the_graph() {
             },
             Entity {
                 types: vec!["Person".into()],
+                type_addresses: Vec::new(),
                 id: None,
                 name: Some("Jo".into()),
                 source: "json-ld".into(),
@@ -369,6 +371,7 @@ fn microdata_caps_are_info_losses_without_values() {
     let caps = Caps {
         max_items: 1,
         max_itemref_steps: 1,
+        max_item_text_nodes: 1,
         ..Caps::default()
     };
     let body = read_caps(
@@ -389,7 +392,12 @@ fn microdata_caps_are_info_losses_without_values() {
     );
     assert!(
         text.iter()
-            .any(|t| t.contains("more than 1 element through itemref")),
+            .any(|t| t.contains("more than 1 elements through itemref")),
+        "{text:?}"
+    );
+    assert!(
+        text.iter()
+            .any(|t| t.contains("text values together lie past 1 nodes")),
         "{text:?}"
     );
     assert!(

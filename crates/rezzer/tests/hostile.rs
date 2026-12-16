@@ -2666,7 +2666,7 @@ fn hostile_html_pages_end_within_their_caps() {
     for loss in [
         "a microdata item reached one of its own elements again",
         "the page has more than 10000 microdata items, the cap",
-        "microdata items that reach more than 1000 element through itemref",
+        "microdata items that reach more than 1000 elements through itemref",
     ] {
         assert!(r.has_loss(loss), "{loss}: {:?}", r.losses);
     }

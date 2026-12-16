@@ -1699,6 +1699,7 @@ fn full_page() -> Page {
         }],
         entities: vec![Entity {
             types: vec!["Article".into()],
+            type_addresses: vec!["https://schema.org/Article".into()],
             id: Some("#a".into()),
             name: Some("A page".into()),
             source: "json-ld".into(),

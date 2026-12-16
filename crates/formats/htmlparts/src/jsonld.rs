@@ -48,6 +48,10 @@ use crate::{CapHit, Caps, address_form, record, stored_href, work};
 pub struct HEntity {
     /// The types, schema.org terms without their prefix, at most [`Caps::max_properties`].
     pub types: Vec<String>,
+    /// For a microdata item: the full `itemtype` address of each of [`HEntity::types`], in
+    /// the same order, stored as an address is (empty when it was left out over the address
+    /// byte cap). Empty for JSON-LD, whose types are terms.
+    pub type_addresses: Vec<String>,
     /// The `@id`, stored as an address is when it is one.
     pub id: Option<String>,
     /// The first text of `name`, else `headline`, else `alternateName`.
@@ -191,6 +195,7 @@ pub fn json_ld(blocks: &[String], caps: &Caps, tick: &mut dyn FnMut() -> bool) -
         .into_iter()
         .map(|b| HEntity {
             types: b.types,
+            type_addresses: Vec::new(),
             id: b.id,
             name: b.name,
             source: "json-ld",

@@ -96,6 +96,7 @@ pub(crate) fn map(
         .into_iter()
         .map(|e| Entity {
             types: e.types,
+            type_addresses: e.type_addresses,
             id: e.id,
             name: e.name,
             source: e.source.into(),
@@ -141,7 +142,7 @@ fn microdata_losses(md: &Microdata, l: &mut Losses) {
                 hit.max
             ),
             "itemref_steps" => format!(
-                "microdata items that reach more than {} element through itemref read only the \
+                "microdata items that reach more than {} elements through itemref read only the \
                  first {}; the rest of what itemref names was not read",
                 hit.max, hit.max
             ),
@@ -160,6 +161,12 @@ fn microdata_losses(md: &Microdata, l: &mut Losses) {
             ),
             "value_chars" => format!(
                 "microdata values longer than {} characters were cut (a text value stays whole \
+                 in the body)",
+                hit.max
+            ),
+            "item_text_nodes" => format!(
+                "microdata items whose text values together lie past {} nodes keep what was \
+                 read; later text values of such an item were cut or left out (the text stays \
                  in the body)",
                 hit.max
             ),

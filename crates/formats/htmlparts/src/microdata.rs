@@ -30,26 +30,32 @@
 //!   An `itemprop` on a form control or list that holds values (a password, hidden or
 //!   secret-autocomplete control, `textarea`, `select`, `option`, `datalist`), on an element
 //!   inside one, or on a `meta` whose `name` or `http-equiv` marks a secret, gives
-//!   [`crate::WITHHELD`]; an `itemprop` on a `script` or `style` gives no value.
+//!   [`crate::WITHHELD`]; an `itemprop` on a `script` or `style` gives no value. A `title`
+//!   gives its text.
 //! - The type shown is the last path segment of each `itemtype` address
-//!   (`https://schema.org/BlogPosting` gives `BlogPosting`). A type of another vocabulary than
-//!   schema.org keeps its full address in an `itemtype` property, the entity's first. `itemid`
-//!   is the entity's id, stored as an address is when it is one.
+//!   (`https://schema.org/BlogPosting` gives `BlogPosting`); the full address is kept as
+//!   written in [`HEntity::type_addresses`], for every vocabulary. `itemid` is the entity's
+//!   id, stored as an address is when it is one.
 //! - The name is the first text of `name`, else `headline`, else `alternateName`, as for
 //!   JSON-LD; the property it came from is no longer among the properties.
 //!
 //! Caps: [`Caps::max_items`] items per page, [`Caps::max_itemref_steps`] elements reached
-//! through `itemref` per item, and the entity caps JSON-LD uses: [`Caps::max_properties`] per
+//! through `itemref` per item, [`Caps::max_item_text_nodes`] nodes of text per item, and the
+//! entity caps JSON-LD uses: [`Caps::max_properties`] per
 //! item, keys cut at [`Caps::max_value_chars`], and [`Caps::max_entity_bytes`] for the page,
 //! shared with JSON-LD (the caller passes the bytes JSON-LD used).
 //!
 //! Work: one step per node of the page to find the items (the clock is not asked: a page
 //! without items asks it nothing), one per node in the crawl and in each value's text, which
-//! reads at most [`MICRODATA_VALUE_NODES`] nodes. The clock is asked once per item and once
+//! reads at most [`MICRODATA_VALUE_NODES`] nodes, and all of one item's texts together at most
+//! [`Caps::max_item_text_nodes`]. A text read in full is read once per page and shared, so
+//! items that reach one element through `itemref` copy nothing until an entity keeps it, and
+//! once the page's total of entity bytes is spent no value is read. The clock is asked once per item and once
 //! per 4,096 steps of crawl and text. A stop keeps the items read before it, without their
 //! references to the items not read.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use crate::jsonld::{NAME_KEYS, STORED_COST};
 use crate::page_ids::PageIds;
@@ -89,8 +95,9 @@ pub struct Microdata {
     /// cap plus one, where the crawl stopped), `"properties"` and `"types"` (value: the most
     /// one item had), `"key_chars"` (a property name or type cut at [`Caps::max_value_chars`]),
     /// `"value_chars"` (a value cut at [`MICRODATA_VALUE_CHARS`]), `"value_nodes"` (a text
-    /// value cut at [`MICRODATA_VALUE_NODES`]), `"entity_bytes"` and `"link_bytes"` (an
-    /// address left out).
+    /// value cut at [`MICRODATA_VALUE_NODES`]), `"item_text_nodes"` (a text value cut or left
+    /// out at [`Caps::max_item_text_nodes`]), `"entity_bytes"` and `"link_bytes"` (an address
+    /// left out).
     pub cut: Vec<CapHit>,
     /// The clock stopped the reading.
     pub stopped: bool,
@@ -131,6 +138,8 @@ pub fn microdata(
         order: Vec::new(),
         seen: 0,
         memory: BTreeSet::new(),
+        item_left: 0,
+        texts: BTreeMap::new(),
     };
     let mut built: Vec<HEntity> = Vec::new();
     'tops: for top in tops {
@@ -212,7 +221,8 @@ struct Stop;
 
 /// A property value while an item is read.
 enum Val {
-    Text(String),
+    /// Shared, so a text read once per page costs no copy until an entity keeps it.
+    Text(Rc<str>),
     Ref(u32),
 }
 
@@ -239,6 +249,12 @@ struct Reader<'a> {
     seen: u64,
     /// The elements met while the properties of one item are read.
     memory: BTreeSet<NodeId>,
+    /// Nodes the current item may still read for its text values
+    /// ([`Caps::max_item_text_nodes`]).
+    item_left: usize,
+    /// The text values read in full (or cut by their own limits, the same for every reader),
+    /// once per page: an element several items reach through `itemref` is read once.
+    texts: BTreeMap<NodeId, Option<Rc<str>>>,
 }
 
 impl Reader<'_> {
@@ -285,6 +301,7 @@ impl Reader<'_> {
 
     fn build(&mut self, el: NodeId) -> Result<HEntity, Stop> {
         self.check()?;
+        self.item_left = self.caps.max_item_text_nodes;
         let mut e = HEntity {
             source: "microdata",
             ..HEntity::default()
@@ -303,8 +320,8 @@ impl Reader<'_> {
         Ok(e)
     }
 
-    /// The types of `itemtype`, each its last path segment; for another vocabulary than
-    /// schema.org the full address too, as an `itemtype` property.
+    /// The types of `itemtype`, each its last path segment, with its full address as written
+    /// (stored as an address is) in [`HEntity::type_addresses`] at the same place.
     fn types(&mut self, el: NodeId, e: &mut HEntity) {
         let Some(list) = self.tree.attr(el, "itemtype") else {
             return;
@@ -321,14 +338,11 @@ impl Reader<'_> {
                 continue;
             }
             let seg = self.cut_key(seg);
-            if self.keep(seg.len() + STORED_COST) {
+            // An address over the byte cap is left out: an empty one names no vocabulary.
+            let address = self.address(t).unwrap_or_default();
+            if self.keep(seg.len() + address.len() + 2 * STORED_COST) {
                 e.types.push(seg);
-            }
-            if schema_term(t) == t
-                && !self.full(e)
-                && let Some(a) = self.address(t)
-            {
-                self.push(e, "itemtype", Val::Text(a));
+                e.type_addresses.push(address);
             }
         }
         if count > self.caps.max_properties as u64 {
@@ -434,6 +448,17 @@ impl Reader<'_> {
             if self.full(e) {
                 continue;
             }
+            // Past the page's total of entity bytes nothing more is kept: no value is read.
+            if self.stored >= self.caps.max_entity_bytes {
+                record(
+                    &mut self.cut,
+                    "entity_bytes",
+                    self.stored as u64 + 1,
+                    self.caps.max_entity_bytes as u64,
+                );
+                e.more_properties = e.more_properties.saturating_add(1);
+                continue;
+            }
             // The value is read once, when the first name has room for it.
             if value.is_none() {
                 value = Some(self.value(p)?);
@@ -442,7 +467,7 @@ impl Reader<'_> {
                 return Ok(());
             };
             let v = match v {
-                Val::Text(t) => Val::Text(t.clone()),
+                Val::Text(t) => Val::Text(Rc::clone(t)),
                 Val::Ref(i) => Val::Ref(*i),
             };
             let key = self.cut_key(name);
@@ -458,7 +483,7 @@ impl Reader<'_> {
             return Ok(self.item(p).map(Val::Ref));
         }
         if self.in_values.get(p.0 as usize).copied().unwrap_or(false) {
-            return Ok(Some(Val::Text(WITHHELD.to_owned())));
+            return Ok(Some(Val::Text(WITHHELD.into())));
         }
         let Some(el) = tree.element(p) else {
             return Ok(None);
@@ -477,10 +502,10 @@ impl Reader<'_> {
         let addr = match local {
             "meta" => {
                 if secret_meta(tree, p) {
-                    return Ok(Some(Val::Text(WITHHELD.to_owned())));
+                    return Ok(Some(Val::Text(WITHHELD.into())));
                 }
                 let content = tree.attr(p, "content").unwrap_or("");
-                return Ok(Some(Val::Text(self.cut_text(content))));
+                return Ok(Some(Val::Text(self.cut_text(content).into())));
             }
             "audio" | "embed" | "iframe" | "img" | "source" | "track" | "video" => {
                 address_of("src")
@@ -489,27 +514,68 @@ impl Reader<'_> {
             "object" => address_of("data"),
             "data" | "meter" => {
                 let v = tree.attr(p, "value").unwrap_or("");
-                return Ok(Some(Val::Text(self.cut_text(v))));
+                return Ok(Some(Val::Text(self.cut_text(v).into())));
             }
             "time" => match tree.attr(p, "datetime") {
-                Some(v) => return Ok(Some(Val::Text(self.cut_text(v)))),
+                Some(v) => return Ok(Some(Val::Text(self.cut_text(v).into()))),
                 None => None,
             },
             _ => None,
         };
         if let Some(a) = addr {
-            return Ok(a.and_then(|a| self.address(a)).map(Val::Text));
+            return Ok(a.and_then(|a| self.address(a)).map(|a| Val::Text(a.into())));
         }
-        self.text(p)
+        if let Some(t) = self.texts.get(&p) {
+            work::add(1);
+            return Ok(t.clone().map(Val::Text));
+        }
+        if self.item_left == 0 {
+            record(
+                &mut self.cut,
+                "item_text_nodes",
+                (self.caps.max_item_text_nodes + 1) as u64,
+                self.caps.max_item_text_nodes as u64,
+            );
+            return Ok(None);
+        }
+        let limit = self.item_left.min(MICRODATA_VALUE_NODES);
+        let (text, used, over) = self.text(p, limit)?;
+        self.item_left -= used;
+        if over && limit < MICRODATA_VALUE_NODES {
+            // Cut by the item's budget: another item may read it whole, so it is not kept.
+            record(
+                &mut self.cut,
+                "item_text_nodes",
+                (self.caps.max_item_text_nodes + 1) as u64,
+                self.caps.max_item_text_nodes as u64,
+            );
+        } else {
+            if over {
+                record(
+                    &mut self.cut,
+                    "value_nodes",
+                    (MICRODATA_VALUE_NODES + 1) as u64,
+                    MICRODATA_VALUE_NODES as u64,
+                );
+            }
+            self.texts.insert(p, text.clone());
+        }
+        Ok(text.map(Val::Text))
     }
 
-    /// The text of an element (see the module documentation), within
-    /// [`MICRODATA_VALUE_NODES`] nodes and [`MICRODATA_VALUE_CHARS`] characters.
-    fn text(&mut self, p: NodeId) -> Result<Option<Val>, Stop> {
+    /// The text of an element (see the module documentation), within `limit` nodes and
+    /// [`MICRODATA_VALUE_CHARS`] characters: the text (`None` when the element shows none or
+    /// nothing was read before the limit), the nodes read, and whether the limit cut it. A
+    /// `title` gives its text: it is plain text, never a form value, and the guard skips it
+    /// only because a browser does not show it in the page.
+    fn text(&mut self, p: NodeId, limit: usize) -> Result<(Option<Rc<str>>, usize, bool), Stop> {
         let tree = self.tree;
         let mut guard = TextGuard::for_names();
-        if guard.skip(tree, p) {
-            return Ok(None);
+        let title = tree
+            .element(p)
+            .is_some_and(|e| e.ns == Ns::Html && e.local == "title");
+        if !title && guard.skip(tree, p) {
+            return Ok((None, 1, false));
         }
         enum Visit {
             Node(NodeId),
@@ -530,11 +596,11 @@ impl Reader<'_> {
                     continue;
                 }
             };
-            nodes += 1;
-            if nodes > MICRODATA_VALUE_NODES {
+            if nodes == limit {
                 over_nodes = true;
                 break;
             }
+            nodes += 1;
             self.charge(1)?;
             if tree.cap_breaks_words(n) {
                 space = true;
@@ -560,12 +626,13 @@ impl Reader<'_> {
                             break;
                         }
                         if space && !out.is_empty() {
-                            out.push(' ');
-                            chars += 1;
-                            if chars == MICRODATA_VALUE_CHARS {
+                            // A cut never ends on the folded space.
+                            if chars + 1 == MICRODATA_VALUE_CHARS {
                                 over_chars = true;
                                 break;
                             }
+                            out.push(' ');
+                            chars += 1;
                         }
                         space = false;
                         out.push(c);
@@ -592,18 +659,9 @@ impl Reader<'_> {
                 MICRODATA_VALUE_CHARS as u64,
             );
         }
-        if over_nodes {
-            record(
-                &mut self.cut,
-                "value_nodes",
-                (MICRODATA_VALUE_NODES + 1) as u64,
-                MICRODATA_VALUE_NODES as u64,
-            );
-            if out.is_empty() {
-                return Ok(None);
-            }
-        }
-        Ok(Some(Val::Text(out)))
+        // Nothing read before the limit: no value, never an empty one.
+        let text = (!(over_nodes && out.is_empty())).then(|| Rc::from(out));
+        Ok((text, nodes, over_nodes))
     }
 
     /// Chooses the name; the property it came from leaves the properties.
@@ -638,7 +696,10 @@ impl Reader<'_> {
         }
         work::add(key.len() as u64);
         let v = match v {
-            Val::Text(t) => HValue::Text(t),
+            Val::Text(t) => {
+                work::add(t.len() as u64);
+                HValue::Text(t.to_string())
+            }
             Val::Ref(i) => HValue::Ref(i),
         };
         e.properties.push((key.to_owned(), v));

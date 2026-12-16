@@ -418,6 +418,18 @@ pub struct Caps {
     /// times that element. 1,000 keeps real references whole and bounds the work of a page to
     /// [`Caps::max_items`] times this.
     pub max_itemref_steps: usize,
+    /// Nodes one microdata item reads for the text of all its values together (`CapHit
+    /// "item_text_nodes"`; a value past it keeps what was read, or is left out when nothing
+    /// was). Each value also stops at `MICRODATA_VALUE_NODES`, and a text read in full is
+    /// read once per page, so items that share an element through `itemref` do not read it
+    /// again. Reason: nested `itemprop` elements each read the text below them, so without a
+    /// total one item of 200 nested properties reads the same subtree 200 times, and through
+    /// `itemref` every item of a page could do so again. Real items have a few text values of
+    /// a few nodes each; 8,192 is four values of the full budget. With it, one item costs at
+    /// most [`Caps::max_itemref_steps`] plus this in its crawl through `itemref` and its text,
+    /// and a page at most [`Caps::max_items`] times that, besides one pass over its own
+    /// elements.
+    pub max_item_text_nodes: usize,
 }
 
 impl Default for Caps {
@@ -468,6 +480,7 @@ impl Default for Caps {
             max_entity_bytes: 16 << 20,
             max_items: 10_000,
             max_itemref_steps: 1_000,
+            max_item_text_nodes: 8_192,
         }
     }
 }

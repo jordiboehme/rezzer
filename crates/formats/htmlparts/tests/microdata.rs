@@ -135,15 +135,17 @@ fn microdata_nested_items() {
         prop(&md.entities[3], "url"),
         [&text("https://example.org/logo.png")]
     );
-    // Another vocabulary: the last segment is shown and the full address kept.
+    // The last segment is shown and the full address kept as written, for every item.
     let old = &md.entities[4];
     assert_eq!(old.types, ["Person"]);
+    assert_eq!(old.type_addresses, ["http://data-vocabulary.org/Person/"]);
+    assert_eq!(post.type_addresses, ["https://schema.org/BlogPosting"]);
     assert_eq!(
-        prop(old, "itemtype"),
-        [&text("http://data-vocabulary.org/Person/")]
+        md.entities[2].type_addresses,
+        ["http://schema.org/Organization"]
     );
-    // A schema.org type keeps no `itemtype` property: the term names it.
-    assert!(prop(post, "itemtype").is_empty());
+    // The addresses are no properties.
+    assert!(md.entities.iter().all(|e| prop(e, "itemtype").is_empty()));
 }
 
 #[test]
@@ -534,4 +536,110 @@ fn names_and_types_are_cut_at_the_key_cap_both_ways() {
     assert!(has_cap(&md, "key_chars"));
     // The value is not cut by the key cap.
     assert_eq!(prop(&md.entities[0], "abcde"), [&text("v")]);
+}
+
+#[test]
+fn a_title_property_gives_its_text() {
+    let md = read(
+        r#"<html itemscope itemtype="https://schema.org/WebPage"><head>
+           <title itemprop="name">Page  title</title></head>
+           <body><p itemprop="description">d</p></body></html>"#,
+    );
+    assert_eq!(md.entities[0].name.as_deref(), Some("Page title"));
+    assert!(md.cut.is_empty(), "{:?}", md.cut);
+}
+
+#[test]
+fn schema_org_and_foreign_types_keep_their_addresses() {
+    let md = read(
+        r#"<div itemscope itemtype="http://example.org/v/Article"><b itemprop=name>F</b></div>
+           <div itemscope itemtype="https://schema.org/Article  http://schema.org/Thing">
+             <b itemprop=name>S</b></div>"#,
+    );
+    assert_eq!(md.entities[0].types, ["Article"]);
+    assert_eq!(
+        md.entities[0].type_addresses,
+        ["http://example.org/v/Article"]
+    );
+    assert_eq!(md.entities[1].types, ["Article", "Thing"]);
+    assert_eq!(
+        md.entities[1].type_addresses,
+        ["https://schema.org/Article", "http://schema.org/Thing"]
+    );
+}
+
+/// One block of `depth` nested text properties around `MICRODATA_VALUE_NODES - 1` empty
+/// elements, named by `items` items through `itemref`.
+fn nested_shared(items: usize, depth: usize) -> String {
+    format!(
+        "<div id=b>{}{}{}</div>{}",
+        "<span itemprop=p>".repeat(depth),
+        "<i></i>".repeat(MICRODATA_VALUE_NODES - 1),
+        "</span>".repeat(depth),
+        "<div itemscope itemref=b></div>".repeat(items)
+    )
+}
+
+#[test]
+fn the_text_of_one_item_reads_at_most_its_budget_both_ways() {
+    let c = Caps::default();
+    assert_eq!(c.max_item_text_nodes, 8_192);
+    // One item with two text values of 2 nodes each (the element and its text).
+    let page = "<div itemscope><b itemprop=a>1</b><b itemprop=b>2</b></div>";
+    let caps = Caps {
+        max_item_text_nodes: 4,
+        ..Caps::default()
+    };
+    let md = read_caps(page, &caps);
+    assert_eq!(keys(&md.entities[0]), ["a", "b"]);
+    assert!(!has_cap(&md, "item_text_nodes"));
+    let caps = Caps {
+        max_item_text_nodes: 3,
+        ..Caps::default()
+    };
+    let md = read_caps(page, &caps);
+    assert_eq!(keys(&md.entities[0]), ["a"]);
+    assert!(has_cap(&md, "item_text_nodes"));
+    // An attribute value costs no text: it is read past the budget.
+    let md = read_caps(
+        "<div itemscope><b itemprop=a>1</b><b itemprop=b>2</b><meta itemprop=c content=3></div>",
+        &caps,
+    );
+    assert_eq!(keys(&md.entities[0]), ["a", "c"]);
+}
+
+#[test]
+fn items_sharing_an_element_each_get_its_values() {
+    let md = read(&nested_shared(3, 2).replace("<i></i>", ""));
+    assert_eq!(md.entities.len(), 3);
+    for e in &md.entities {
+        assert_eq!(keys(e), ["p", "p"]);
+    }
+}
+
+#[test]
+fn nested_properties_shared_through_itemref_cost_linear_work() {
+    // Each of the 200 nested properties would read the same deep subtree: the budget of each
+    // item and the values read once per page keep the work linear in the items, far below
+    // what the item count times every value's budget would be.
+    linear("nested shared", |n| nested_shared(n, 200), 250);
+    if let Some(steps) = steps(&nested_shared(1_000, 200)) {
+        let caps = Caps::default();
+        let bound = 1_000 * (caps.max_itemref_steps + caps.max_item_text_nodes) as u64;
+        assert!(steps < bound, "{steps} steps, bound {bound}");
+    }
+    // Without itemref: many items, each holding the nested block itself.
+    linear(
+        "nested own",
+        |n| {
+            format!(
+                "<div itemscope>{}{}{}</div>",
+                "<span itemprop=p>".repeat(100),
+                "<i></i>".repeat(MICRODATA_VALUE_NODES - 1),
+                "</span>".repeat(100)
+            )
+            .repeat(n)
+        },
+        5,
+    );
 }
