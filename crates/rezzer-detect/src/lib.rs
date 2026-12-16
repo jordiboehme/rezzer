@@ -14,7 +14,7 @@
 mod container;
 mod magic;
 mod source;
-pub use source::declared_mime;
+pub use source::{MimeRefused, check_declared_mime, declared_mime};
 mod text;
 mod zipwalk;
 

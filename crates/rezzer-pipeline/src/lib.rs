@@ -36,6 +36,7 @@ pub use config::{
     config_path_from,
 };
 pub use files::{bundle_name, folder_stem, main_name, parts_folder};
+pub use rezzer_detect::MimeRefused;
 pub use rezzer_limits::{CancelToken, Clock, check_part_size};
 pub use rezzer_render::{NoteLevel, OutputSection, TableStyle};
 
@@ -122,6 +123,11 @@ pub struct Request {
     /// Ask the reader for page geometry. Such a run neither looks up nor stores the cache,
     /// because the cache keeps the serialized model, which has no geometry.
     pub geometry: bool,
+    /// Why the caller dropped the type the sender declared for bytes before it reached
+    /// [`Pipeline::run_bytes`] (the `data:` URI parser drops a type with an unclosed quote or
+    /// past [`rezzer_limits::MAX_MIME_BYTES`] without copying it). The read then names it in a
+    /// note, as it names a type it refuses itself.
+    pub refused_type: Option<MimeRefused>,
 }
 
 impl Default for Request {
@@ -139,6 +145,7 @@ impl Default for Request {
             notes: None,
             sheets: Vec::new(),
             geometry: false,
+            refused_type: None,
         }
     }
 }
@@ -270,7 +277,7 @@ impl Pipeline {
     pub fn run_path(&self, path: &Path, req: &Request) -> RunResult {
         let path = canonical_path(path);
         match self.open(|d| rezzer_detect::open_with_detector(&path, &self.config.limits, d)) {
-            Ok((src, detect_panic)) => self.run_source(&src, detect_panic, req),
+            Ok((src, detect_panic)) => self.run_source(&src, detect_panic, None, req),
             Err(e) => RunResult::failed(e.to_string()),
         }
     }
@@ -284,11 +291,16 @@ impl Pipeline {
         mime: Option<&str>,
         req: &Request,
     ) -> RunResult {
+        // A declared type that is not used is named, never applied: the caller's reason, else
+        // the detector's own.
+        let refused = req
+            .refused_type
+            .or_else(|| mime.and_then(|m| rezzer_detect::check_declared_mime(m).err()));
         let opened = self.open(|d| {
             rezzer_detect::from_bytes_with_detector(name, mime, bytes, &self.config.limits, d)
         });
         match opened {
-            Ok((src, detect_panic)) => self.run_source(&src, detect_panic, req),
+            Ok((src, detect_panic)) => self.run_source(&src, detect_panic, refused, req),
             Err(e) => RunResult::failed(e.to_string()),
         }
     }
@@ -354,7 +366,13 @@ impl Pipeline {
         }
     }
 
-    fn run_source(&self, src: &Source, detect_panic: Option<String>, req: &Request) -> RunResult {
+    fn run_source(
+        &self,
+        src: &Source,
+        detect_panic: Option<String>,
+        refused: Option<MimeRefused>,
+        req: &Request,
+    ) -> RunResult {
         // The request's or the config's: a config built in code is checked here too.
         let part_size = req.part_size.unwrap_or(self.config.limits.part_size);
         if req.output_dir.is_some()
@@ -375,6 +393,19 @@ impl Pipeline {
             }
             None => self.document(src, req),
         };
+        // Added after the cache: the cached read keeps no note about this request's type.
+        if let Some(refused) = refused {
+            document.losses.push(Loss {
+                location: "document".into(),
+                what: format!(
+                    "the declared type was not used: {}; the format was found from the content \
+                     and no charset parameter was applied",
+                    refused.says()
+                ),
+                why: LossReason::Damaged,
+                severity: Severity::Info,
+            });
+        }
         // Sheet selection is a render option over the full read: the names come from it.
         let sheets = if req.sheets.is_empty() {
             None

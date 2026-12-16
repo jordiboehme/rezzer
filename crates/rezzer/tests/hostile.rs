@@ -2464,6 +2464,9 @@ fn hostile_html_pages_end_within_their_caps() {
     assert_eq!(r.completeness(), Completeness::Complete);
     assert!(r.text.contains("caf\u{e9}"), "{}", r.text);
     assert!(!r.json.contains(&long_run));
+    // The standard reads no declaration there, so there is nothing to name.
+    assert!(!r.has_loss("declared type"), "{:?}", r.losses);
+    assert!(!r.has_loss("encoding label"), "{:?}", r.losses);
     let mime = format!("text/html; charset={label}");
     let r = hostile_read(
         "long_transport_label",
@@ -2475,6 +2478,12 @@ fn hostile_html_pages_end_within_their_caps() {
     assert_eq!(r.completeness(), Completeness::Complete);
     assert!(r.text.contains("caf\u{e9}"), "{}", r.text);
     assert!(!r.json.contains(&long_run));
+    // The dropped type is named, never shown.
+    assert!(
+        r.has_loss("the declared type was not used: it is longer than 256 bytes"),
+        "{:?}",
+        r.losses
+    );
     // A label of 900 bytes inside the first 1,024: the note keeps its first 64 bytes.
     let r = hostile_read(
         "cut_meta_label",

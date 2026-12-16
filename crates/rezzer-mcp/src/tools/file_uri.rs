@@ -47,6 +47,9 @@ pub struct FileData {
     /// token (type and subtype lowercased) plus every parameter except `name` and `base64`,
     /// as written, in order, joined by `;`.
     pub mime: Option<String>,
+    /// Why a declared type was dropped here (an unclosed quote, or longer than
+    /// [`MAX_MIME_BYTES`]); the read names it in a note.
+    pub refused: Option<rezzer_pipeline::MimeRefused>,
     pub bytes: Vec<u8>,
 }
 
@@ -108,7 +111,14 @@ pub fn parse_file_uri(uri: String, max: u64) -> Result<FileData, String> {
     // The detector applies the same cap and shape check again for every caller; here the
     // value is dropped early so that it never grows past the cap: a long type token is not
     // copied and later parameters stop being added.
-    let mime = mime.filter(|m| balanced && !too_long && m.len() <= MAX_MIME_BYTES);
+    let refused = if too_long || mime.as_ref().is_some_and(|m| m.len() > MAX_MIME_BYTES) {
+        Some(rezzer_pipeline::MimeRefused::TooLong)
+    } else if !balanced && mime.is_some() {
+        Some(rezzer_pipeline::MimeRefused::UnclosedQuote)
+    } else {
+        None
+    };
+    let mime = mime.filter(|_| refused.is_none());
     let size = if base64 {
         base64_decoded_len(data.as_bytes())
     } else {
@@ -132,6 +142,7 @@ pub fn parse_file_uri(uri: String, max: u64) -> Result<FileData, String> {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| DEFAULT_NAME.to_string()),
         mime,
+        refused,
         bytes,
     })
 }
@@ -310,7 +321,14 @@ mod tests {
             format!("data:{head}{},abc", "a".repeat(n - head.len()))
         };
         assert_eq!(parse(&at(256)).mime.map(|m| m.len()), Some(256));
+        assert_eq!(parse(&at(256)).refused, None);
         assert_eq!(parse(&at(257)).mime, None);
+        // The dropped type is named for the read.
+        assert_eq!(
+            parse(&at(257)).refused,
+            Some(rezzer_pipeline::MimeRefused::TooLong)
+        );
+        assert_eq!(f.refused, Some(rezzer_pipeline::MimeRefused::TooLong));
     }
 
     #[test]
@@ -322,11 +340,18 @@ mod tests {
         let g = parse("data:text/html;charset=\"x;base64,PGh0bWw+");
         assert_eq!(g.mime, None);
         assert_eq!(g.bytes, b"<html>");
+        assert_eq!(f.refused, Some(rezzer_pipeline::MimeRefused::UnclosedQuote));
+        // Without a type there is no type to drop.
+        assert_eq!(parse("data:;x=\"a,abc").refused, None);
     }
 
     #[test]
     fn a_huge_type_token_gives_no_type() {
         let long = "a".repeat(2 * 1024 * 1024);
         assert_eq!(parse(&format!("data:{long}/html,abc")).mime, None);
+        assert_eq!(
+            parse(&format!("data:{long}/html,abc")).refused,
+            Some(rezzer_pipeline::MimeRefused::TooLong)
+        );
     }
 }

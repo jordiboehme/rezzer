@@ -181,6 +181,56 @@ async fn rez_data_uri_file() {
     assert!(text(&result).contains("a.csv"), "{}", text(&result));
 }
 
+/// The losses of a `rez` call with `format: json`, as `what` texts.
+async fn json_losses(client: &RunningService<RoleClient, ()>, file: &str) -> Vec<String> {
+    let result = call(client, "rez", json!({ "file": file, "format": "json" })).await;
+    let doc: Value = serde_json::from_str(text(&result)).expect("the model");
+    doc["losses"]
+        .as_array()
+        .map(|l| {
+            l.iter()
+                .map(|x| x["what"].as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_type_that_is_dropped_is_named() {
+    let client = connect(config()).await;
+    // "Hello there.\n" in base64.
+    let data = "SGVsbG8gdGhlcmUuCg==";
+    let fine = json_losses(
+        &client,
+        &format!("data:text/plain;charset=utf-8;name=a.txt;base64,{data}"),
+    )
+    .await;
+    assert!(fine.is_empty(), "{fine:?}");
+    let label = "x".repeat(10_000);
+    let long = json_losses(
+        &client,
+        &format!("data:text/plain;charset={label};name=a.txt;base64,{data}"),
+    )
+    .await;
+    assert_eq!(
+        long,
+        [
+            "the declared type was not used: it is longer than 256 bytes; the format was found \
+          from the content and no charset parameter was applied"
+        ],
+    );
+    let open = json_losses(
+        &client,
+        &format!("data:text/plain;x=\"a;name=a.txt;base64,{data}"),
+    )
+    .await;
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert!(
+        open[0].starts_with("the declared type was not used: a quoted parameter is not closed;"),
+        "{open:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rez_percent_encoded_data_uri() {
     let client = connect(config()).await;

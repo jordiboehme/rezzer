@@ -426,7 +426,13 @@ pub fn rez(pipeline: &Pipeline, args: Map<String, Value>, cancel: CancelToken) -
         let max = pipeline.config().limits.inline_bytes();
         // The encoded text is consumed here, so it is gone before the pipeline runs.
         match parse_file_uri(file, max) {
-            Ok(data) => pipeline.run_bytes(&data.name, data.bytes, data.mime.as_deref(), &request),
+            Ok(data) => {
+                let request = Request {
+                    refused_type: data.refused,
+                    ..request
+                };
+                pipeline.run_bytes(&data.name, data.bytes, data.mime.as_deref(), &request)
+            }
             Err(message) => return rez_failed(message),
         }
     } else {

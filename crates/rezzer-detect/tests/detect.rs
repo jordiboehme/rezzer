@@ -2517,3 +2517,27 @@ fn mhtml_and_mail_still_win_over_the_html_walk() {
     let eml = "From: a@example.org\nTo: b@example.org\nDate: Mon, 1 Jan 2024 10:00:00 +0000\nSubject: hi\n\n<!DOCTYPE html><html></html>\n";
     assert_eq!(html_of(eml.as_bytes()).0, FormatId::Eml);
 }
+
+#[test]
+fn a_declared_type_that_is_not_used_says_why() {
+    use rezzer_detect::{MimeRefused, check_declared_mime};
+    assert_eq!(
+        check_declared_mime(" Text/HTML; charset=Shift_JIS"),
+        Ok("text/html;charset=Shift_JIS".to_string())
+    );
+    let at = format!(
+        "text/html;x={}",
+        "a".repeat(rezzer_limits::MAX_MIME_BYTES - 12)
+    );
+    assert_eq!(at.len(), rezzer_limits::MAX_MIME_BYTES);
+    assert!(check_declared_mime(&at).is_ok());
+    let over = format!("{at}a");
+    assert_eq!(check_declared_mime(&over), Err(MimeRefused::TooLong));
+    assert_eq!(
+        check_declared_mime("text/html\u{202E}"),
+        Err(MimeRefused::Unsafe)
+    );
+    assert_eq!(check_declared_mime("html"), Err(MimeRefused::Shape));
+    assert_eq!(check_declared_mime("text/ht ml"), Err(MimeRefused::Shape));
+    assert_eq!(MimeRefused::TooLong.says(), "it is longer than 256 bytes");
+}
