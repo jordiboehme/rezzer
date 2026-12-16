@@ -4,9 +4,9 @@ source: crates/rezzer/tests/corpus.rs
 ---
 type: source
 title: "Data Types - The Rust Programming Language"
-description: "HTML, 61 paragraphs, \"Data Types - The Rust Programming Language\". 2 tables, 10 form fields, 8 pictures that need vision, 5 parts not read."
+description: "HTML, 61 paragraphs, \"Data Types - The Rust Programming Language\". 13 headings, 2 tables, 8 pictures that need vision, 5 parts not read."
 resource: "<corpus>/html/rust-book-chapter.html"
-tags: ["rezzer", "html", "form"]
+tags: ["rezzer", "html"]
 generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: inferred
@@ -29,12 +29,22 @@ language: "en"
 
 | Part | Kind | Size | Role | Reads from |
 | --- | --- | --- | --- | --- |
-| Outside the main content | other | 22 paragraphs |  |  |
+| Outside the main content | other | 18 paragraphs |  |  |
 
-- Images: 10 (8 distinct)
-- Form fields: 10
-- Scripts: 14
-- Embedded: 14
+- Main content: the main region (15,681 characters, 61 paragraphs)
+- Moved after it: 2 runs of other content, 3 navigation regions (286 characters)
+- Encoding: UTF-8 (meta)
+- Parser: html, doctype html
+- Links: 25 internal, 2 external
+- Top hosts: en.wikipedia.org 1, github.com 1
+- Pictures: 10 (10 inline SVG)
+- Scripts: 14, not run
+- Frames: 1
+- Templates: 5, not shown
+- Custom elements: 1 holds no content in the file (mdbook-sidebar-scrollbox); scripts would build it
+- Source comments: 39, not shown
+- Form fields: 10 (0 in the main content)
+- Embedded: 13
 - Not read: 5
 
 ## [Data Types](#data-types)

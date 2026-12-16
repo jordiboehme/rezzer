@@ -395,6 +395,10 @@ pub struct Page {
     /// input came with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// The `target` of the first `base` element that has one, as written: where the page's
+    /// links open (`_blank`, a frame name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_target: Option<String>,
     /// The address the page claims for itself (`link rel=canonical`, else `og:url`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical: Option<String>,
@@ -776,12 +780,21 @@ pub struct PageCounts {
     /// Data blocks (`script` of a data type, `template` data).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub data_blocks: u64,
+    /// The largest data block whose size is known, as (name, size in bytes): the name its
+    /// `Embedded` entry has (its `id`, else `data block <n>`). Only listed data blocks are
+    /// looked at: one past the listing's limits is counted in `data_blocks` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub largest_data_block: Option<(String, u64)>,
     /// Event handler attributes (`on...`).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub handlers: u64,
     /// Comments in the source.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub comments: u64,
+    /// Head links that only serve the browser (icons, preload, prefetch, preconnect,
+    /// dns-prefetch, modulepreload): counted, not listed (spec 6.1).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub browser_links: u64,
     /// `template` elements.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub templates: u64,

@@ -6,9 +6,10 @@ use std::time::Instant;
 
 use rezzer_enrich::{EnrichOptions, enrich};
 use rezzer_model::{
-    Anchor, Annotation, Asset, Block, Cell, Confidence, Detection, Document, Edge, Event, FormatId,
-    Formula, Graph, Inline, Loss, LossReason, Node, Parameter, Role, Rule, SectionKind, Severity,
-    SourceInfo, Value,
+    Anchor, Annotation, Asset, Block, Cell, Confidence, Detection, Document, Edge, Entity,
+    EntityProperty, Event, FormatId, Formula, Graph, HeadLink, Inline, Landmark, LinkStats, Loss,
+    LossReason, Node, Page, PageCounts, PageDate, Parameter, PictureNote, Refresh, Role, Rule,
+    SavedBy, SectionKind, Severity, SourceInfo, SourceUrl, Value,
 };
 
 fn doc() -> Document {
@@ -1332,4 +1333,414 @@ fn generated_sheet_headings_are_not_sampled_for_the_language() {
     });
     enrich(&mut d, &only(&[]));
     assert_eq!(d.properties.language.as_deref(), Some("de"));
+}
+
+// The facts of a web page (spec 19.2): the `page` facet in the Overview.
+
+fn field_mark(anchor: &str) -> Block {
+    Block::Paragraph {
+        inlines: vec![Inline::AnchorMark { anchor: a(anchor) }],
+        role: None,
+        anchor: None,
+    }
+}
+
+fn form_field(anchor: &str) -> rezzer_model::FormField {
+    rezzer_model::FormField {
+        anchor: a(anchor),
+        name: anchor.trim_start_matches("field:").into(),
+        label: None,
+        kind: "text".into(),
+        value: None,
+        role: None,
+        format: None,
+        calc_order: None,
+        actions: Vec::new(),
+        flags: Vec::new(),
+        options: Vec::new(),
+        pages: Vec::new(),
+        group: None,
+    }
+}
+
+fn landmark(kind: &str, characters: u64, moved: bool) -> Landmark {
+    Landmark {
+        kind: kind.into(),
+        moved,
+        characters,
+        ..Landmark::default()
+    }
+}
+
+/// A page with every fact of the Overview list: a main region of two paragraphs and a
+/// paragraph holding only a field mark, and the moved chrome with a search field.
+fn html_doc() -> Document {
+    let mut d = doc();
+    d.source.format = FormatId::Html;
+    d.source.name = "p.html".into();
+    d.source.encoding = Some("windows-1252".into());
+    d.body = vec![
+        para("One.", None),
+        para("Two.", None),
+        field_mark("field:form1/q"),
+        Block::Section {
+            kind: SectionKind::Other,
+            title: Some("Outside the main content".into()),
+            anchor: Some(a("h:outside-the-main-content")),
+            blocks: vec![para("Menu", None), field_mark("field:form2/s")],
+        },
+    ];
+    d.facets.fields = vec![form_field("field:form1/q"), form_field("field:form2/s")];
+    let entity = |types: &[&str], props: Vec<EntityProperty>| Entity {
+        types: types.iter().map(|t| (*t).to_string()).collect(),
+        source: "json-ld".into(),
+        properties: props,
+        ..Entity::default()
+    };
+    let prop = |k: &str, v: &str| EntityProperty {
+        key: k.into(),
+        value: v.into(),
+        ..EntityProperty::default()
+    };
+    d.facets.page = Some(Page {
+        parser: "html".into(),
+        doctype: Some("html".into()),
+        encoding_from: "meta".into(),
+        declared_encoding: Some("windows-1252".into()),
+        canonical: Some("https://example.com/a".into()),
+        source_url: Some(SourceUrl {
+            url: "https://example.com/a?x=1".into(),
+            from: "saved-from comment".into(),
+        }),
+        saved: Some(SavedBy {
+            tool: Some("SingleFile".into()),
+            date: Some("2026-03-04T05:06:07Z".into()),
+            date_written: Some("Wed Mar 04 2026".into()),
+        }),
+        refresh: Some(Refresh {
+            seconds: 5,
+            target: Some("https://example.com/b".into()),
+        }),
+        dates: vec![
+            PageDate {
+                key: "published".into(),
+                value: "2026-10-01".into(),
+                source: "article:published_time".into(),
+            },
+            PageDate {
+                key: "published".into(),
+                value: "2026-09-30".into(),
+                source: "json-ld".into(),
+            },
+            PageDate {
+                key: "modified".into(),
+                value: "2026-10-02".into(),
+                source: "article:modified_time".into(),
+            },
+        ],
+        entities: vec![
+            entity(
+                &["Article"],
+                vec![prop("@context", "https://example.org/ctx")],
+            ),
+            entity(&["Organization"], Vec::new()),
+            entity(&["Organization"], Vec::new()),
+        ],
+        landmarks: vec![
+            Landmark {
+                anchor: Some(a("chrome:outside")),
+                section: Some(a("h:outside-the-main-content")),
+                ..landmark("outside", 2_100, true)
+            },
+            landmark("header", 600, true),
+            landmark("main", 18_400, false),
+            landmark("navigation", 1_000, true),
+            landmark("navigation", 400, true),
+            landmark("footer", 100, true),
+        ],
+        links: vec![HeadLink {
+            rel: "alternate".into(),
+            href: "/feed.xml".into(),
+            resolved: Some("https://example.com/feed.xml".into()),
+            media_type: Some("application/rss+xml".into()),
+            title: Some("News".into()),
+            ..HeadLink::default()
+        }],
+        link_stats: LinkStats {
+            internal: 40,
+            external: 3,
+            broken: 1,
+            broken_first: vec!["#gone".into()],
+            by_scheme: vec![("https".into(), 3)],
+            top_hosts: vec![("b.org".into(), 1), ("a.org".into(), 2)],
+        },
+        pictures: vec![
+            PictureNote {
+                target: "https://example.com/a.png".into(),
+                kind: "remote".into(),
+                ..PictureNote::default()
+            },
+            PictureNote {
+                target: "svg".into(),
+                kind: "svg".into(),
+                decorative: vec!["aria-hidden".into()],
+                ..PictureNote::default()
+            },
+        ],
+        counts: PageCounts {
+            scripts: 7,
+            data_blocks: 2,
+            largest_data_block: Some(("__NEXT_DATA__".into(), 240_000)),
+            handlers: 3,
+            comments: 14,
+            templates: 8,
+            frames: 1,
+            withheld: 2,
+            custom_elements: vec![("app-root".into(), 1), ("cookie-consent".into(), 2)],
+            ..PageCounts::default()
+        },
+        ..Page::default()
+    });
+    d
+}
+
+fn facts_of(d: &Document) -> Vec<(String, String)> {
+    d.overview.as_ref().expect("overview").facts.clone()
+}
+
+fn fact<'a>(facts: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    facts
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+#[test]
+fn overview_html_facts_in_order() {
+    let mut d = html_doc();
+    enrich(&mut d, &only(&["language"]));
+    let facts = facts_of(&d);
+    let keys: Vec<&str> = facts.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "Main content",
+            "Moved after it",
+            "Encoding",
+            "Parser",
+            "Source address",
+            "Canonical address",
+            "Saved",
+            "Redirect",
+            "Published",
+            "Modified",
+            "Entities",
+            "JSON-LD context",
+            "Links",
+            "Top hosts",
+            "Feeds",
+            "Pictures",
+            "Scripts",
+            "Data blocks",
+            "Frames",
+            "Templates",
+            "Custom elements",
+            "Source comments",
+            "Withheld values",
+            "Form fields",
+        ],
+        "{facts:#?}"
+    );
+    let v = |k: &str| fact(&facts, k).unwrap();
+    // The paragraph holding only a field mark is no paragraph; the chrome's are not counted.
+    assert_eq!(
+        v("Main content"),
+        "the main region (18,400 characters, 2 paragraphs)"
+    );
+    assert_eq!(
+        v("Moved after it"),
+        "1 header, 2 navigation regions, 1 footer (2,100 characters)"
+    );
+    assert_eq!(v("Encoding"), "windows-1252 (meta)");
+    assert_eq!(v("Parser"), "html, doctype html");
+    assert_eq!(
+        v("Source address"),
+        "https://example.com/a?x=1 (saved-from comment)"
+    );
+    assert_eq!(v("Canonical address"), "https://example.com/a");
+    assert_eq!(v("Saved"), "2026-03-04T05:06:07Z by SingleFile");
+    assert_eq!(v("Redirect"), "to https://example.com/b after 5 seconds");
+    // Every source when they disagree.
+    assert_eq!(
+        v("Published"),
+        "2026-10-01 (article:published_time); 2026-09-30 (json-ld)"
+    );
+    assert_eq!(v("Modified"), "2026-10-02 (article:modified_time)");
+    assert_eq!(v("Entities"), "3 (Article 1, Organization 2)");
+    assert_eq!(
+        v("JSON-LD context"),
+        "https://example.org/ctx not resolved; keys as written"
+    );
+    assert_eq!(v("Links"), "40 internal, 3 external, 1 broken (#gone)");
+    // By count, then by host.
+    assert_eq!(v("Top hosts"), "a.org 2, b.org 1");
+    assert_eq!(
+        v("Feeds"),
+        "https://example.com/feed.xml (application/rss+xml, \"News\")"
+    );
+    assert_eq!(v("Pictures"), "2 (1 remote, 1 inline SVG); 1 decorative");
+    assert_eq!(v("Scripts"), "7, not run; 3 event handler attributes");
+    assert_eq!(
+        v("Data blocks"),
+        "2; the largest, __NEXT_DATA__ (240,000 bytes), may hold content a script would show"
+    );
+    assert_eq!(v("Frames"), "1");
+    assert_eq!(v("Templates"), "8, not shown");
+    assert_eq!(
+        v("Custom elements"),
+        "3 hold no content in the file (app-root, cookie-consent); scripts would build it"
+    );
+    assert_eq!(v("Source comments"), "14, not shown");
+    assert_eq!(v("Withheld values"), "2, not shown");
+    // The facet counts every field; the main content holds one of them.
+    assert_eq!(v("Form fields"), "2 (1 in the main content)");
+    // No generic line repeats a page fact.
+    for gone in ["Images", "Embedded", "Last changed"] {
+        assert_eq!(fact(&facts, gone), None, "{gone}");
+    }
+}
+
+#[test]
+fn overview_html_facts_leave_out_what_is_empty() {
+    let mut d = html_doc();
+    d.facets.page = Some(Page {
+        parser: "html".into(),
+        ..Page::default()
+    });
+    d.body = vec![para("One.", None)];
+    d.facets.fields.clear();
+    enrich(&mut d, &only(&["language"]));
+    let facts = facts_of(&d);
+    assert_eq!(
+        facts,
+        [
+            (
+                "Main content".to_string(),
+                "the whole page, nothing moved (1 paragraph)".to_string()
+            ),
+            ("Encoding".to_string(), "windows-1252".to_string()),
+            (
+                "Parser".to_string(),
+                "html, no doctype (quirks mode)".to_string()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn overview_dates_that_agree_are_one_value_with_its_sources() {
+    let mut d = html_doc();
+    let page = d.facets.page.as_mut().unwrap();
+    page.dates = vec![
+        PageDate {
+            key: "published".into(),
+            value: "2026-10-01".into(),
+            source: "json-ld".into(),
+        },
+        PageDate {
+            key: "published".into(),
+            value: "2026-10-01".into(),
+            source: "microdata".into(),
+        },
+    ];
+    enrich(&mut d, &only(&["language"]));
+    let facts = facts_of(&d);
+    assert_eq!(
+        fact(&facts, "Published"),
+        Some("2026-10-01 (json-ld, microdata)")
+    );
+    assert_eq!(fact(&facts, "Modified"), None);
+}
+
+#[test]
+fn overview_data_block_named_only_over_100_kb() {
+    let at = |bytes: u64| {
+        let mut d = html_doc();
+        d.facets.page.as_mut().unwrap().counts.largest_data_block = Some(("big".into(), bytes));
+        enrich(&mut d, &only(&["language"]));
+        fact(&facts_of(&d), "Data blocks").unwrap().to_string()
+    };
+    assert_eq!(at(100_000), "2");
+    assert_eq!(
+        at(100_001),
+        "2; the largest, big (100,001 bytes), may hold content a script would show"
+    );
+}
+
+#[test]
+fn overview_lists_stop_at_ten_names() {
+    let mut d = html_doc();
+    let page = d.facets.page.as_mut().unwrap();
+    page.link_stats.top_hosts = (0..11).map(|i| (format!("h{i:02}.org"), 1)).collect();
+    page.counts.custom_elements = (0..11).map(|i| (format!("x-e{i:02}"), 1)).collect();
+    enrich(&mut d, &only(&["language"]));
+    let facts = facts_of(&d);
+    let hosts = fact(&facts, "Top hosts").unwrap();
+    assert!(hosts.ends_with("h09.org 1"), "{hosts}");
+    assert!(!hosts.contains("h10"), "{hosts}");
+    let custom = fact(&facts, "Custom elements").unwrap();
+    assert!(custom.contains("x-e09, and 1 more)"), "{custom}");
+    // Ten fit whole.
+    let mut d = html_doc();
+    let page = d.facets.page.as_mut().unwrap();
+    page.link_stats.top_hosts = (0..10).map(|i| (format!("h{i:02}.org"), 1)).collect();
+    page.counts.custom_elements = (0..10).map(|i| (format!("x-e{i:02}"), 1)).collect();
+    enrich(&mut d, &only(&["language"]));
+    let facts = facts_of(&d);
+    assert!(fact(&facts, "Top hosts").unwrap().ends_with("h09.org 1"));
+    let custom = fact(&facts, "Custom elements").unwrap();
+    assert!(custom.contains("x-e09)"), "{custom}");
+}
+
+#[test]
+fn overview_without_page_facet_has_no_page_facts() {
+    let mut d = html_doc();
+    d.facets.page = None;
+    enrich(&mut d, &only(&["language"]));
+    let facts = facts_of(&d);
+    assert_eq!(fact(&facts, "Main content"), None);
+    // Without the page the generic count stands, every field counted.
+    assert_eq!(fact(&facts, "Form fields"), Some("2"));
+}
+
+#[test]
+fn overview_page_facts_work_grows_linearly() {
+    let steps = |n: usize| {
+        let mut d = html_doc();
+        let page = d.facets.page.as_mut().unwrap();
+        page.dates = (0..n)
+            .map(|i| PageDate {
+                key: "published".into(),
+                value: format!("2026-01-{:02}", i % 28 + 1),
+                source: format!("s{i}"),
+            })
+            .collect();
+        page.entities = (0..n)
+            .map(|i| Entity {
+                types: vec![format!("T{i}")],
+                source: "json-ld".into(),
+                ..Entity::default()
+            })
+            .collect();
+        page.link_stats.top_hosts = (0..n).map(|i| (format!("h{i}.org"), 1)).collect();
+        d.body = (0..n).map(|_| para("x", None)).collect();
+        let before = rezzer_enrich::work_steps();
+        enrich(&mut d, &only(&["language"]));
+        before.zip(rezzer_enrich::work_steps()).map(|(b, a)| a - b)
+    };
+    if let (Some(small), Some(big)) = (steps(1_000), steps(4_000)) {
+        // Four times the input takes about four times the steps, never sixteen.
+        assert!(big <= small * 5, "{small} then {big}");
+        assert!(big >= small * 3, "{small} then {big}");
+    }
 }

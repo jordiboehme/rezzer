@@ -1667,6 +1667,7 @@ fn full_page() -> Page {
         declared_encoding: Some("windows-1252".into()),
         title: Some("A page".into()),
         base: Some("https://example.com/dir/".into()),
+        base_target: Some("_blank".into()),
         canonical: Some("https://example.com/a".into()),
         source_url: Some(SourceUrl {
             url: "https://example.com/a".into(),
@@ -1782,8 +1783,10 @@ fn full_page() -> Page {
         counts: PageCounts {
             scripts: 3,
             data_blocks: 1,
+            largest_data_block: Some(("__NEXT_DATA__".into(), 120_000)),
             handlers: 2,
             comments: 4,
+            browser_links: 3,
             templates: 1,
             frames: 1,
             tracking_pixels: 1,

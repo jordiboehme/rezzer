@@ -19,6 +19,7 @@ use rezzer_model::{
 };
 
 use crate::anchors::{collect, sheet_prefixes};
+use crate::page_facts as page;
 use crate::{Pass, walk};
 
 pub(crate) struct Overview;
@@ -279,14 +280,37 @@ fn size(section: &Block, totals: Option<(usize, usize)>) -> String {
             (None, None) => {}
         }
     }
-    let mut paragraphs = 0;
+    plural(paragraphs(blocks), "paragraph", "paragraphs")
+}
+
+/// The paragraphs of `blocks`, nested ones too, without those that hold only form field
+/// marks ([`only_field_marks`]).
+pub(crate) fn paragraphs(blocks: &[Block]) -> usize {
+    let mut n = 0;
     walk::blocks(blocks, |b| {
-        if matches!(b, Block::Paragraph { .. }) {
-            paragraphs += 1;
+        if let Block::Paragraph { inlines, .. } = b
+            && !only_field_marks(inlines)
+        {
+            n += 1;
         }
         true
     });
-    plural(paragraphs, "paragraph", "paragraphs")
+    n
+}
+
+/// True for a paragraph that holds only form field marks (`field:` anchor marks) and white
+/// space: the place of a control, no text of the page (the renderer's description counts the
+/// same way).
+fn only_field_marks(list: &[Inline]) -> bool {
+    let mut marks = false;
+    for i in list {
+        match i {
+            Inline::AnchorMark { anchor } if anchor.0.starts_with("field:") => marks = true,
+            Inline::Text { text, .. } if text.trim().is_empty() => {}
+            _ => return false,
+        }
+    }
+    marks
 }
 
 /// The `rows` and `columns` counts a reader put in the properties, when both are whole numbers.
@@ -392,11 +416,17 @@ fn workbook_facts(doc: &Document, out: &mut Vec<(String, String)>) {
 
 /// The facts in display order; counts that are zero are left out. A workbook gets its own
 /// counts first and no graph count (its one graph is the dependency graph in Logic).
+/// A web page's facts come first, in the order of [`crate::page_facts::facts`], and the counts they say
+/// (links, pictures, scripts, embedded entries, dates) are not repeated after them.
 fn facts(doc: &Document) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let workbook = is_workbook(doc);
     if workbook {
         workbook_facts(doc, &mut out);
+    }
+    let page = doc.facets.page.as_ref();
+    if let Some(p) = page {
+        page::facts(doc, p, &mut out);
     }
     let mut count = |label: &str, n: usize| {
         if n > 0 {
@@ -408,16 +438,18 @@ fn facts(doc: &Document) -> Vec<(String, String)> {
         count("Formulas", doc.facets.formulas.len());
         count("Graphs", doc.facets.graphs.len());
     }
-    count(
-        "Links",
-        doc.facets
-            .graphs
-            .iter()
-            .flat_map(|g| &g.edges)
-            .filter(|e| e.kind == "links_to")
-            .count(),
-    );
-    let (places, distinct) = images(doc);
+    if page.is_none() {
+        count(
+            "Links",
+            doc.facets
+                .graphs
+                .iter()
+                .flat_map(|g| &g.edges)
+                .filter(|e| e.kind == "links_to")
+                .count(),
+        );
+    }
+    let (places, distinct) = if page.is_none() { images(doc) } else { (0, 0) };
     count("Images", places);
     // Barcodes and QR codes read, by kind; a picture that looks like one but gave none.
     let mut kinds: Vec<(&str, usize)> = Vec::new();
@@ -431,24 +463,43 @@ fn facts(doc: &Document) -> Vec<(String, String)> {
     if !workbook {
         count("Annotations", doc.facets.annotations.len());
     }
-    count("Form fields", doc.facets.fields.len());
-    count(
-        "Scripts",
-        doc.facets
-            .embedded
-            .iter()
-            .filter(|e| e.kind == "script")
-            .count(),
-    );
+    let fields = doc.facets.fields.len();
+    if fields > 0 {
+        let main = page.map_or(fields, |_| page::main_fields(doc));
+        let value = if main == fields {
+            fields.to_string()
+        } else {
+            format!("{fields} ({main} in the main content)")
+        };
+        out.push(("Form fields".into(), value));
+    }
+    let mut count = |label: &str, n: usize| {
+        if n > 0 {
+            out.push((label.to_string(), n.to_string()));
+        }
+    };
+    if page.is_none() {
+        count(
+            "Scripts",
+            doc.facets
+                .embedded
+                .iter()
+                .filter(|e| e.kind == "script")
+                .count(),
+        );
+    }
     count("Signatures", doc.facets.signatures.len());
     count("Changes", doc.facets.timeline.len());
-    // Scripts have their own count.
+    // Scripts have their own count; on a web page so do data blocks and frames.
     count(
         "Embedded",
         doc.facets
             .embedded
             .iter()
-            .filter(|e| e.kind != "script")
+            .filter(|e| {
+                e.kind != "script"
+                    && (page.is_none() || !matches!(e.kind.as_str(), "data-block" | "iframe"))
+            })
             .count(),
     );
     // Losses that say something was not read: every loss but an uncertain one. An
@@ -468,7 +519,7 @@ fn facts(doc: &Document) -> Vec<(String, String)> {
     if unread > 0 {
         codes.push(("Codes not decoded".into(), unread.to_string()));
     }
-    let at = ["Images", "Links", "Graphs", "Formulas", "Pages"]
+    let at = ["Images", "Pictures", "Links", "Graphs", "Formulas", "Pages"]
         .iter()
         .find_map(|k| out.iter().position(|(l, _)| l == k))
         .map_or(0, |i| i + 1);
@@ -479,10 +530,12 @@ fn facts(doc: &Document) -> Vec<(String, String)> {
     {
         *v = format!("{places} ({distinct} distinct)");
     }
+    // A web page's dates stand in its Published and Modified facts, with their sources.
     let changed = [&doc.properties.modified, &doc.properties.created]
         .into_iter()
         .flatten()
-        .find_map(date_text);
+        .find_map(date_text)
+        .filter(|_| page.is_none());
     if let Some(changed) = changed {
         out.push(("Last changed".into(), changed));
     }

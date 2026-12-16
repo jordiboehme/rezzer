@@ -898,21 +898,54 @@ source: crates/rezzer/tests/corpus.rs
   "overview": {
     "facts": [
       [
-        "Form fields",
-        "1"
+        "Main content",
+        "the main region (6,843 characters, 63 paragraphs)"
+      ],
+      [
+        "Moved after it",
+        "2 runs of other content, 1 navigation region (396 characters)"
+      ],
+      [
+        "Encoding",
+        "UTF-8 (meta)"
+      ],
+      [
+        "Parser",
+        "html, doctype html"
+      ],
+      [
+        "Canonical address",
+        "https://peps.python.org/pep-0758/"
+      ],
+      [
+        "Links",
+        "40 internal, 9 external"
+      ],
+      [
+        "Top hosts",
+        "github.com 4, discuss.python.org 3, docs.python.org 1, www.python.org 1"
+      ],
+      [
+        "Feeds",
+        "https://peps.python.org/peps.rss (application/rss+xml, \"Latest PEPs\")"
       ],
       [
         "Scripts",
-        "6"
+        "6, not run; 1 event handler attribute"
+      ],
+      [
+        "Custom elements",
+        "2 hold no content in the file (pagefind-searchbox); scripts would build it"
+      ],
+      [
+        "Form fields",
+        "1 (0 in the main content)"
       ],
       [
         "Embedded",
         "5"
       ],
-      [
-        "Not read",
-        "7"
-      ]
+      "<1 more items>"
     ],
     "parts": [
       {

@@ -13,6 +13,7 @@
 mod anchors;
 mod language;
 mod overview;
+mod page_facts;
 mod walk;
 mod work;
 

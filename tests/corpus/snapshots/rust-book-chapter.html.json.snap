@@ -708,32 +708,61 @@ source: crates/rezzer/tests/corpus.rs
   "overview": {
     "facts": [
       [
-        "Images",
-        "10 (8 distinct)"
+        "Main content",
+        "the main region (15,681 characters, 61 paragraphs)"
       ],
       [
-        "Form fields",
-        "10"
+        "Moved after it",
+        "2 runs of other content, 3 navigation regions (286 characters)"
+      ],
+      [
+        "Encoding",
+        "UTF-8 (meta)"
+      ],
+      [
+        "Parser",
+        "html, doctype html"
+      ],
+      [
+        "Links",
+        "25 internal, 2 external"
+      ],
+      [
+        "Top hosts",
+        "en.wikipedia.org 1, github.com 1"
+      ],
+      [
+        "Pictures",
+        "10 (10 inline SVG)"
       ],
       [
         "Scripts",
-        "14"
+        "14, not run"
       ],
       [
-        "Embedded",
-        "14"
+        "Frames",
+        "1"
       ],
       [
-        "Not read",
-        "5"
-      ]
+        "Templates",
+        "5, not shown"
+      ],
+      [
+        "Custom elements",
+        "1 holds no content in the file (mdbook-sidebar-scrollbox); scripts would build it"
+      ],
+      [
+        "Source comments",
+        "39, not shown"
+      ],
+      "<3 more items>"
     ],
     "parts": [
       {
         "id": "h:outside-the-main-content",
         "kind": "other",
         "name": "Outside the main content",
-        "size": "22 paragraphs"
+        "size": "18 paragraphs"
       }
     ]
   },
