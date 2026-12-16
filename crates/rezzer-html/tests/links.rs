@@ -823,3 +823,37 @@ fn a_link_that_shows_only_a_picture_without_text_takes_its_name() {
         "{losses:?}"
     );
 }
+
+#[test]
+fn an_svg_link_is_named_by_its_alt_text_not_by_its_drawn_text() {
+    // An SVG with a title or an aria-label has alt text: the link shows it. Text drawn in the
+    // SVG is written with the picture, outside the line, so a link holding only such an SVG
+    // shows nothing and is named: aria-label, else its address with the loss.
+    let drawn = "<svg viewBox=\"0 0 9 9\"><text x=\"1\" y=\"5\">Hi</text></svg>";
+    let body = read(&format!(
+        "<p>Follow <a href=\"https://g.example/a\"><svg viewBox=\"0 0 1 1\"><title>Octocat\
+         </title><path d=\"M0 0L1 1\"/></svg></a> now</p>\
+         <p>Follow <a href=\"https://g.example/b\"><svg role=\"img\" aria-label=\"GitHub\" \
+         viewBox=\"0 0 1 1\"><path d=\"M0 0L1 1\"/></svg></a> now</p>\
+         <p>Follow <a href=\"https://g.example/c\" aria-label=\"Hello\">{drawn}</a> now</p>\
+         <p>Follow <a href=\"https://g.example/d\">{drawn}</a> now</p>"
+    ));
+    assert_eq!(
+        links(&body.blocks),
+        [
+            link("Octocat", "https://g.example/a", false),
+            link("GitHub", "https://g.example/b", false),
+            link("Hello", "https://g.example/c", false),
+            link("https://g.example/d", "https://g.example/d", false),
+        ]
+    );
+    let losses: Vec<String> = body.losses.iter().map(|l| l.what.clone()).collect();
+    assert!(
+        losses.contains(
+            &"1 links have no text and no name (no aria-label or title); their address is \
+              shown as their text"
+                .to_owned()
+        ),
+        "{losses:?}"
+    );
+}

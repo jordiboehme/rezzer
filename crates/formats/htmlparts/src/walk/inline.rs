@@ -317,17 +317,16 @@ pub(super) struct Inl {
     pub(super) starts: Vec<(usize, usize)>,
 }
 
-/// Whether an item of a link's content shows text: not an id, not a table value mark, and
-/// not a picture without text (no alt, no SVG title or drawn text).
+/// Whether an item of a link's content shows text in the link: not an id, not a table value
+/// mark, and not a picture without alt text (its `alt`, `aria-label` or SVG `title`). The
+/// drawn text of an SVG does not count: the picture is written outside the line, so the link
+/// would show nothing of it.
 fn shows_text(i: &HInline) -> bool {
     match i {
         HInline::Id(_) => false,
         HInline::Picture(p) => {
             let some = |t: &Option<String>| t.as_deref().is_some_and(|t| !t.trim().is_empty());
-            some(&p.alt)
-                || p.svg
-                    .as_ref()
-                    .is_some_and(|s| some(&s.title) || some(&s.text))
+            some(&p.alt) || p.svg.as_ref().is_some_and(|s| some(&s.title))
         }
         i => !super::layout::is_mark(i),
     }
