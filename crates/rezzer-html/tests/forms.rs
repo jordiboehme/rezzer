@@ -727,3 +727,55 @@ fn a_loss_about_unplaced_fields_names_the_first_five() {
         "{what}"
     );
 }
+
+#[test]
+fn a_button_or_meter_between_two_words_keeps_them_apart() {
+    let line = |html: &str| -> String {
+        let body = read(html);
+        body.blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph { inlines, .. } => plain_text(inlines),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    // A button, a meter and a progress bar are boxes with edges: the words around them stay
+    // apart, with white space or without.
+    assert_eq!(
+        line("<p>Press <button>Go</button>back to start.</p>"),
+        "Press Go back to start."
+    );
+    assert_eq!(line("<p>Press<button>Go</button>back</p>"), "Press Go back");
+    assert_eq!(
+        line("<p>Press <button>Go</button> back</p>"),
+        "Press Go back"
+    );
+    assert_eq!(
+        line("<p>Level<meter value=0.5>half</meter>done</p>"),
+        "Level half done"
+    );
+    assert_eq!(
+        line("<p>Load<progress value=1 max=2>half</progress>ing</p>"),
+        "Load half ing"
+    );
+    // Punctuation next to a box gets no space.
+    assert_eq!(line("<p>Press <button>Go</button>.</p>"), "Press Go.");
+    assert_eq!(line("<p>(<meter value=0.6>60%</meter>)</p>"), "(60%)");
+    // An inline element is no box: the words join as the page shows them.
+    assert_eq!(line("<p>a<span>b</span>c</p>"), "abc");
+}
+
+#[test]
+fn a_label_from_text_with_a_button_keeps_the_words_apart() {
+    let body = read(
+        "<form><p><span id=lb>Press<button>Go</button>back</span> \
+         <input name=x aria-labelledby=lb></p></form>",
+    );
+    assert_eq!(field(&body, "x").label.as_deref(), Some("Press Go back"));
+    // Inline elements in the label text join.
+    let body =
+        read("<form><p><span id=lb>a<b>b</b>c</span> <input name=x aria-labelledby=lb></p></form>");
+    assert_eq!(field(&body, "x").label.as_deref(), Some("abc"));
+}
