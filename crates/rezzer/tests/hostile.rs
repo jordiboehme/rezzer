@@ -2703,3 +2703,242 @@ fn hostile_html_pages_end_within_their_caps() {
 /// The clock readings of the two microdata pages, measured once (see [`hostile_read`]).
 const MICRODATA_ANCESTOR_READS: u64 = 152_508;
 const MICRODATA_RING_READS: u64 = 50_071;
+
+// Hostile MHTML archives (spec 21), each built here: the archive caps of `mimeparts` (parts,
+// nesting, decoded bytes per part) and the shapes around them. Every root page has the two
+// sentinel paragraphs.
+
+const MHTML_BOUNDARY: &str = "----MultipartBoundary--hostile----";
+
+/// The top of an MHTML archive in Chrome's form, up to the first part's delimiter.
+fn mhtml_top() -> String {
+    format!(
+        "From: <Saved by Blink>\r\nSnapshot-Content-Location: https://example.org/\r\n\
+         Subject: hostile\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n\
+         \ttype=\"text/html\";\r\n\tboundary=\"{MHTML_BOUNDARY}\"\r\n\r\n"
+    )
+}
+
+/// One part: its delimiter, its header lines and its body.
+fn mhtml_part(out: &mut Vec<u8>, headers: &str, body: &[u8]) {
+    out.extend_from_slice(format!("--{MHTML_BOUNDARY}\r\n{headers}\r\n").as_bytes());
+    out.extend_from_slice(body);
+    out.extend_from_slice(b"\r\n");
+}
+
+/// The root page part of an archive: `body` between the sentinels, sent as 8bit.
+fn mhtml_root(out: &mut Vec<u8>, body: &str) {
+    mhtml_part(
+        out,
+        "Content-Type: text/html\r\nContent-Location: https://example.org/\r\n",
+        &page("", body),
+    );
+}
+
+fn mhtml_close(out: &mut Vec<u8>) {
+    out.extend_from_slice(format!("--{MHTML_BOUNDARY}--\r\n").as_bytes());
+}
+
+/// A PNG of 40 by 30 with an empty IDAT, in base64 (RFC 4648): an archive with binary bytes
+/// is not detected as MHTML, as saving tools never write them.
+fn hostile_png() -> Vec<u8> {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let raw = raw_png();
+    let mut out = Vec::new();
+    for c in raw.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            out.push(if i <= c.len() {
+                A[(n >> (18 - 6 * i) & 63) as usize]
+            } else {
+                b'='
+            });
+        }
+    }
+    out
+}
+
+fn raw_png() -> Vec<u8> {
+    let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
+    v.extend(13u32.to_be_bytes());
+    v.extend(b"IHDR");
+    v.extend(40u32.to_be_bytes());
+    v.extend(30u32.to_be_bytes());
+    v.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    v.extend(0u32.to_be_bytes());
+    v.extend(b"IEND");
+    v.extend([0xae, 0x42, 0x60, 0x82]);
+    v
+}
+
+#[test]
+fn hostile_mhtml_archives_end_within_their_caps() {
+    // 10,001 parts: the part cap of 10,000 stops the archive reader; the page and the parts
+    // before the cap are read, the rest are counted in one Info loss.
+    let mut bytes = mhtml_top().into_bytes();
+    mhtml_root(&mut bytes, "<p>Many parts.</p>");
+    for i in 0..10_000 {
+        mhtml_part(
+            &mut bytes,
+            &format!("Content-Type: text/plain\r\nContent-Location: https://example.org/{i}\r\n"),
+            b"x",
+        );
+    }
+    mhtml_close(&mut bytes);
+    let r = hostile_read(
+        "mhtml_many_parts",
+        "parts.mhtml",
+        bytes,
+        None,
+        MHTML_PARTS_READS,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("After the hostile part."));
+    assert!(
+        r.has_loss("the archive has more than 10000 parts"),
+        "{:?}",
+        r.losses
+    );
+    let facts = r.page().mhtml.clone().expect("the archive facts");
+    assert_eq!(facts.unused_parts + 1, facts.parts);
+
+    // Multiparts nested 5 deep below the root page: the one past 4 levels is not read.
+    let mut bytes = mhtml_top().into_bytes();
+    mhtml_root(&mut bytes, "<img src=\"cid:deep@x\" alt=\"Deep picture\">");
+    let mut nested = Vec::new();
+    for level in 0..5 {
+        nested.push(format!("{MHTML_BOUNDARY}-{level}"));
+    }
+    bytes.extend_from_slice(format!("--{MHTML_BOUNDARY}\r\n").as_bytes());
+    for (i, b) in nested.iter().enumerate() {
+        bytes.extend_from_slice(
+            format!("Content-Type: multipart/related; boundary=\"{b}\"\r\n\r\n--{b}\r\n")
+                .as_bytes(),
+        );
+        if i + 1 == nested.len() {
+            bytes.extend_from_slice(
+                b"Content-Type: image/png\r\nContent-ID: <deep@x>\r\n\
+                  Content-Transfer-Encoding: base64\r\n\r\n",
+            );
+            bytes.extend_from_slice(&hostile_png());
+            bytes.extend_from_slice(b"\r\n");
+        }
+    }
+    for b in nested.iter().rev() {
+        bytes.extend_from_slice(format!("--{b}--\r\n").as_bytes());
+    }
+    mhtml_close(&mut bytes);
+    let r = hostile_read(
+        "mhtml_nested_5",
+        "nested.mhtml",
+        bytes,
+        None,
+        MHTML_NESTED_READS,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("After the hostile part."));
+    assert!(r.has_loss("nested deeper than 4 levels"), "{:?}", r.losses);
+
+    // A boundary that never comes again: the last part, which has no header block, runs to
+    // the end of the file (8 MiB), and the missing close is said.
+    let mut bytes = mhtml_top().into_bytes();
+    mhtml_root(&mut bytes, "<p>Unterminated.</p>");
+    bytes.extend_from_slice(format!("--{MHTML_BOUNDARY}\r\n\r\n").as_bytes());
+    bytes.resize(bytes.len() + 8 * MB, b'y');
+    let r = hostile_read(
+        "mhtml_unterminated",
+        "open.mhtml",
+        bytes,
+        None,
+        MHTML_UNTERMINATED_READS,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("After the hostile part."));
+    assert!(r.has_loss("no closing delimiter"), "{:?}", r.losses);
+
+    // 200,000 pictures that name one part: the part is looked up and read once, every place
+    // shares its asset. (A million pictures pass the heap bound of this test in any page, with
+    // or without parts: their model is the cost, not the archive.)
+    let mut bytes = mhtml_top().into_bytes();
+    mhtml_root(&mut bytes, &"<img src=\"cid:x@y\">".repeat(200_000));
+    mhtml_part(
+        &mut bytes,
+        "Content-Type: image/png\r\nContent-ID: <x@y>\r\nContent-Transfer-Encoding: base64\r\n",
+        &hostile_png(),
+    );
+    mhtml_close(&mut bytes);
+    let r = hostile_read(
+        "mhtml_one_part_200k_times",
+        "one.mhtml",
+        bytes,
+        None,
+        MHTML_ONE_PART_READS,
+    );
+    let doc = r.result.document.as_ref().expect("a document");
+    assert_eq!(doc.assets.len(), 1);
+    assert_eq!(r.page().mhtml.as_ref().map(|m| m.unused_parts), Some(0));
+
+    // A quoted-printable root of 72 MiB that decodes to 24 MiB: the part cap is on the decoded
+    // size, so the page is read.
+    let mut bytes = mhtml_top().into_bytes();
+    bytes.extend_from_slice(
+        format!(
+            "--{MHTML_BOUNDARY}\r\nContent-Type: text/html\r\n\
+             Content-Transfer-Encoding: quoted-printable\r\n\r\n<p>Before the hostile part.</p><p>"
+        )
+        .as_bytes(),
+    );
+    for _ in 0..(24 * MB / 64) {
+        bytes.extend_from_slice("=41".repeat(64).as_bytes());
+        bytes.extend_from_slice(b"=\r\n");
+    }
+    bytes.extend_from_slice(b"</p><p>After the hostile part.</p>\r\n");
+    mhtml_close(&mut bytes);
+    let r = hostile_read(
+        "mhtml_huge_qp_root",
+        "qp.mhtml",
+        bytes,
+        None,
+        MHTML_QP_READS,
+    );
+    assert!(r.text.contains("After the hostile part."));
+
+    // A root page of 65 MiB: over the part cap of 64 MiB, it is not decoded, and the read
+    // fails with one Error loss.
+    let mut bytes = mhtml_top().into_bytes();
+    bytes.extend_from_slice(
+        format!("--{MHTML_BOUNDARY}\r\nContent-Type: text/html\r\n\r\n").as_bytes(),
+    );
+    bytes.resize(bytes.len() + 65 * MB, b'z');
+    bytes.extend_from_slice(b"\r\n");
+    mhtml_close(&mut bytes);
+    let (result, seen, took, peak) = read_html("big.mhtml", bytes, None);
+    eprintln!(
+        "mhtml_root_over_cap: {seen} clock readings, peak heap {} MiB in {took:?}",
+        peak >> 20
+    );
+    assert!(took < SAFETY);
+    assert!((peak as u64) < RSS_BOUND);
+    assert_eq!(result.completeness, Completeness::Failed);
+    let doc = result.document.as_ref().expect("a document");
+    let errors: Vec<_> = doc
+        .losses
+        .iter()
+        .filter(|l| l.severity == rezzer_model::Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 1, "{:?}", doc.losses);
+    assert!(
+        errors[0].what.contains("over the part limit"),
+        "{:?}",
+        errors[0]
+    );
+}
+
+/// The clock readings of the MHTML archives, measured once (see [`hostile_read`]).
+const MHTML_PARTS_READS: u64 = 22;
+const MHTML_NESTED_READS: u64 = 21;
+const MHTML_UNTERMINATED_READS: u64 = 22;
+const MHTML_ONE_PART_READS: u64 = 400_077;
+const MHTML_QP_READS: u64 = 405;

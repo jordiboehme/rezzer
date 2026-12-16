@@ -105,6 +105,7 @@ impl PartResolver for Parts {
             media_type: mime.clone(),
             charset: None,
             bytes,
+            location: None,
         })
     }
 }

@@ -1,0 +1,586 @@
+From: <Saved by Blink>
+Snapshot-Content-Location: https://peps.python.org/pep-0758/
+Subject: =?utf-8?Q?PEP_758_=E2=80=93_Allow_except_and_except=2A_expressions_wit?=
+ =?utf-8?Q?hout_parentheses_=7C_peps=2Epython=2Eorg?=
+Date: Wed, 16 Dec 2026 10:00:00 +0100
+MIME-Version: 1.0
+Content-Type: multipart/related;
+	type="text/html";
+	boundary="----MultipartBoundary--rezzerCorpusPep758----"
+
+------MultipartBoundary--rezzerCorpusPep758----
+Content-Type: text/html
+Content-ID: <frame-2B6E0A1C@mhtml.blink>
+Content-Transfer-Encoding: quoted-printable
+Content-Location: https://peps.python.org/pep-0758/
+
+
+<!DOCTYPE html>
+<html lang=3D"en">
+<head>
+    <meta charset=3D"utf-8">
+    <meta name=3D"viewport" content=3D"width=3Ddevice-width, initial-scale=
+=3D1.0">
+    <meta name=3D"color-scheme" content=3D"light dark">
+    <title>PEP 758 =E2=80=93 Allow except and except* expressions without p=
+arentheses | peps.python.org</title>
+    <link rel=3D"shortcut icon" href=3D"../_static/py.png">
+    <link rel=3D"canonical" href=3D"https://peps.python.org/pep-0758/">
+    <link rel=3D"stylesheet" href=3D"/pagefind/pagefind-component-ui.css" t=
+ype=3D"text/css">
+    <link rel=3D"stylesheet" href=3D"../_static/style.css" type=3D"text/css=
+">
+    <link rel=3D"stylesheet" href=3D"../_static/mq.css" type=3D"text/css">
+    <link rel=3D"stylesheet" href=3D"../_static/pygments.css" type=3D"text/=
+css" media=3D"(prefers-color-scheme: light)" id=3D"pyg-light">
+    <link rel=3D"stylesheet" href=3D"../_static/pygments_dark.css" type=3D"=
+text/css" media=3D"(prefers-color-scheme: dark)" id=3D"pyg-dark">
+    <link rel=3D"alternate" type=3D"application/rss+xml" title=3D"Latest PE=
+Ps" href=3D"https://peps.python.org/peps.rss">
+    <meta property=3D"og:title" content=3D'PEP 758 =E2=80=93 Allow except a=
+nd except* expressions without parentheses | peps.python.org'>
+    <meta property=3D"og:description" content=3D"This PEP 1 proposes to all=
+ow unparenthesized except and except* blocks in Python=E2=80=99s exception =
+handling syntax only when not using the as clause. Currently, when catching=
+ multiple exceptions, parentheses are required around the exception types. =
+This was a...">
+    <meta property=3D"og:type" content=3D"website">
+    <meta property=3D"og:url" content=3D"https://peps.python.org/pep-0758/"=
+>
+    <meta property=3D"og:site_name" content=3D"Python Enhancement Proposals=
+ (PEPs)">
+    <meta property=3D"og:image" content=3D"https://peps.python.org/_static/=
+og-image.png">
+    <meta property=3D"og:image:alt" content=3D"Python PEPs">
+    <meta property=3D"og:image:width" content=3D"200">
+    <meta property=3D"og:image:height" content=3D"200">
+    <meta name=3D"description" content=3D"This PEP 1 proposes to allow unpa=
+renthesized except and except* blocks in Python=E2=80=99s exception handlin=
+g syntax only when not using the as clause. Currently, when catching multip=
+le exceptions, parentheses are required around the exception types. This wa=
+s a...">
+    <meta name=3D"theme-color" content=3D"#3776ab">
+</head>
+<body>
+   =20
+<svg xmlns=3D"http://www.w3.org/2000/svg" style=3D"display: none;">
+  <symbol id=3D"svg-sun-half" viewBox=3D"0 0 24 24" pointer-events=3D"all">
+    <title>Following system colour scheme</title>
+    <svg xmlns=3D"http://www.w3.org/2000/svg" viewBox=3D"0 0 24 24" fill=3D=
+"none"
+         stroke=3D"currentColor" stroke-width=3D"2" stroke-linecap=3D"round=
+" stroke-linejoin=3D"round">
+      <circle cx=3D"12" cy=3D"12" r=3D"9"></circle>
+      <path d=3D"M12 3v18m0-12l4.65-4.65M12 14.3l7.37-7.37M12 19.6l8.85-8.8=
+5"></path>
+    </svg>
+  </symbol>
+  <symbol id=3D"svg-moon" viewBox=3D"0 0 24 24" pointer-events=3D"all">
+    <title>Selected dark colour scheme</title>
+    <svg xmlns=3D"http://www.w3.org/2000/svg" viewBox=3D"0 0 24 24" fill=3D=
+"none"
+         stroke=3D"currentColor" stroke-width=3D"2" stroke-linecap=3D"round=
+" stroke-linejoin=3D"round">
+      <path stroke=3D"none" d=3D"M0 0h24v24H0z" fill=3D"none"></path>
+      <path d=3D"M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0=
+ 1 1 -8.313 -12.454z"></path>
+    </svg>
+  </symbol>
+  <symbol id=3D"svg-sun" viewBox=3D"0 0 24 24" pointer-events=3D"all">
+    <title>Selected light colour scheme</title>
+    <svg xmlns=3D"http://www.w3.org/2000/svg" viewBox=3D"0 0 24 24" fill=3D=
+"none"
+         stroke=3D"currentColor" stroke-width=3D"2" stroke-linecap=3D"round=
+" stroke-linejoin=3D"round">
+      <circle cx=3D"12" cy=3D"12" r=3D"5"></circle>
+      <line x1=3D"12" y1=3D"1" x2=3D"12" y2=3D"3"></line>
+      <line x1=3D"12" y1=3D"21" x2=3D"12" y2=3D"23"></line>
+      <line x1=3D"4.22" y1=3D"4.22" x2=3D"5.64" y2=3D"5.64"></line>
+      <line x1=3D"18.36" y1=3D"18.36" x2=3D"19.78" y2=3D"19.78"></line>
+      <line x1=3D"1" y1=3D"12" x2=3D"3" y2=3D"12"></line>
+      <line x1=3D"21" y1=3D"12" x2=3D"23" y2=3D"12"></line>
+      <line x1=3D"4.22" y1=3D"19.78" x2=3D"5.64" y2=3D"18.36"></line>
+      <line x1=3D"18.36" y1=3D"5.64" x2=3D"19.78" y2=3D"4.22"></line>
+    </svg>
+  </symbol>
+</svg>
+    <script>
+
+        document.documentElement.dataset.colour_scheme =3D localStorage.get=
+Item("colour_scheme") || "auto"
+    </script>
+    <section id=3D"pep-page-section">
+        <header>
+            <h1 data-pagefind-ignore>Python Enhancement Proposals</h1>
+            <ul class=3D"breadcrumbs">
+                <li><a href=3D"https://www.python.org/" title=3D"The Python=
+ Programming Language">Python</a> &raquo; </li>
+                <li><a href=3D"../" title=3D"Python Enhancement Proposals (=
+PEPs)">PEP Index</a> &raquo; </li>
+                <li>PEP 758</li>
+            </ul>
+            <button id=3D"colour-scheme-cycler" onClick=3D"setColourScheme(=
+nextColourScheme())">
+                <svg aria-hidden=3D"true" class=3D"colour-scheme-icon-when-=
+auto"><use href=3D"#svg-sun-half"></use></svg>
+                <svg aria-hidden=3D"true" class=3D"colour-scheme-icon-when-=
+dark"><use href=3D"#svg-moon"></use></svg>
+                <svg aria-hidden=3D"true" class=3D"colour-scheme-icon-when-=
+light"><use href=3D"#svg-sun"></use></svg>
+                <span class=3D"visually-hidden">Toggle light / dark / auto =
+colour theme</span>
+            </button>
+        </header>
+       =20
+        <div id=3D"mobile-search" class=3D"mobile-search-container">
+            <pagefind-searchbox hide-shortcut style=3D"font-family: inherit=
+"></pagefind-searchbox>
+        </div>
+       =20
+        <main data-pagefind-body>
+           =20
+            <span data-pagefind-meta=3D"title:PEP 758 =E2=80=93 Allow excep=
+t and except* expressions without parentheses" data-pagefind-weight=3D"10" =
+class=3D"visually-hidden">PEP 758 =E2=80=93 Allow except and except* expres=
+sions without parentheses</span>
+            <section id=3D"pep-content">
+<h1 class=3D"page-title">PEP 758 =E2=80=93 Allow <code class=3D"docutils li=
+teral notranslate"><span class=3D"pre">except</span></code> and <code class=
+=3D"docutils literal notranslate"><span class=3D"pre">except*</span></code>=
+ expressions without parentheses</h1>
+<dl class=3D"rfc2822 field-list simple">
+<dt class=3D"field-odd">Author<span class=3D"colon">:</span></dt>
+<dd class=3D"field-odd">Pablo Galindo Salgado &lt;pablogsal at python.org&g=
+t;, Brett Cannon &lt;brett at python.org&gt;</dd>
+<dt class=3D"field-even">Discussions-To<span class=3D"colon">:</span></dt>
+<dd class=3D"field-even"><a class=3D"reference external" href=3D"https://di=
+scuss.python.org/t/66453">Discourse thread</a></dd>
+<dt class=3D"field-odd">Status<span class=3D"colon">:</span></dt>
+<dd class=3D"field-odd"><abbr title=3D"Accepted and implementation complete=
+, or no longer active">Final</abbr></dd>
+<dt class=3D"field-even">Type<span class=3D"colon">:</span></dt>
+<dd class=3D"field-even"><abbr title=3D"Normative PEP with a new feature fo=
+r Python, implementation change for CPython or interoperability standard fo=
+r the ecosystem">Standards Track</abbr></dd>
+<dt class=3D"field-odd">Created<span class=3D"colon">:</span></dt>
+<dd class=3D"field-odd">30-Sep-2024</dd>
+<dt class=3D"field-even">Python-Version<span class=3D"colon">:</span></dt>
+<dd class=3D"field-even">3.14</dd>
+<dt class=3D"field-odd">Post-History<span class=3D"colon">:</span></dt>
+<dd class=3D"field-odd"><a class=3D"reference external" href=3D"https://dis=
+cuss.python.org/t/66453" title=3D"Discourse thread">02-Oct-2024</a></dd>
+<dt class=3D"field-even">Resolution<span class=3D"colon">:</span></dt>
+<dd class=3D"field-even"><a class=3D"reference external" href=3D"https://di=
+scuss.python.org/t/66453/63">14-Mar-2025</a></dd>
+</dl>
+<hr class=3D"docutils" />
+<section id=3D"contents">
+<details><summary>Table of Contents</summary><ul class=3D"simple">
+<li><a class=3D"reference internal" href=3D"#abstract">Abstract</a></li>
+<li><a class=3D"reference internal" href=3D"#motivation">Motivation</a></li=
+>
+<li><a class=3D"reference internal" href=3D"#rationale">Rationale</a></li>
+<li><a class=3D"reference internal" href=3D"#specification">Specification</=
+a></li>
+<li><a class=3D"reference internal" href=3D"#backwards-compatibility">Backw=
+ards Compatibility</a></li>
+<li><a class=3D"reference internal" href=3D"#security-implications">Securit=
+y Implications</a></li>
+<li><a class=3D"reference internal" href=3D"#how-to-teach-this">How to Teac=
+h This</a></li>
+<li><a class=3D"reference internal" href=3D"#reference-implementation">Refe=
+rence Implementation</a></li>
+<li><a class=3D"reference internal" href=3D"#rejected-ideas">Rejected Ideas=
+</a></li>
+<li><a class=3D"reference internal" href=3D"#deferred-ideas">Deferred Ideas=
+</a></li>
+<li><a class=3D"reference internal" href=3D"#footnotes">Footnotes</a></li>
+<li><a class=3D"reference internal" href=3D"#copyright">Copyright</a></li>
+</ul>
+</details></section>
+<div class=3D"pep-banner canonical-doc sticky-banner admonition important">
+<p class=3D"admonition-title">Important</p>
+<p>This PEP is a historical document. The up-to-date, canonical documentati=
+on can now be found at <a class=3D"reference external" href=3D"https://docs=
+.python.org/3/reference/compound_stmts.html#try" title=3D"(in Python)"><spa=
+n>The try statement</span></a>.</p>
+<p class=3D"close-button">=C3=97</p>
+<p>See <a class=3D"pep reference internal" href=3D"../pep-0001/" title=3D"P=
+EP 1 =E2=80=93 PEP Purpose and Guidelines">PEP 1</a> for how to propose cha=
+nges.</p>
+</div>
+<section id=3D"abstract">
+<h2><a class=3D"toc-backref" href=3D"#abstract" role=3D"doc-backlink">Abstr=
+act</a></h2>
+<p>This PEP <a class=3D"footnote-reference brackets" href=3D"#id2" id=3D"id=
+1">[1]</a> proposes to allow unparenthesized <code class=3D"docutils litera=
+l notranslate"><span class=3D"pre">except</span></code> and <code class=3D"=
+docutils literal notranslate"><span class=3D"pre">except*</span></code>
+blocks in Python=E2=80=99s exception handling syntax only when not using th=
+e <code class=3D"docutils literal notranslate"><span class=3D"pre">as</span=
+></code>
+clause. Currently, when catching multiple exceptions, parentheses are requi=
+red
+around the exception types. This was a Python 2 remnant. This PEP suggests =
+allowing
+the omission of these parentheses, simplifying the syntax, making it more c=
+onsistent
+with other parts of the syntax that make parentheses optional, and improvin=
+g readability
+in certain cases.</p>
+</section>
+<section id=3D"motivation">
+<h2><a class=3D"toc-backref" href=3D"#motivation" role=3D"doc-backlink">Mot=
+ivation</a></h2>
+<p>The current syntax for catching multiple exceptions requires parentheses=
+ in the
+<code class=3D"docutils literal notranslate"><span class=3D"pre">except</sp=
+an></code> expression (equivalently for the <code class=3D"docutils literal=
+ notranslate"><span class=3D"pre">except*</span></code> expression). For
+example:</p>
+<div class=3D"highlight-python notranslate"><div class=3D"highlight"><pre><=
+span></span><span class=3D"k">try</span><span class=3D"p">:</span>
+    <span class=3D"o">...</span>
+<span class=3D"k">except</span> <span class=3D"p">(</span><span class=3D"n"=
+>ExceptionA</span><span class=3D"p">,</span> <span class=3D"n">ExceptionB</=
+span><span class=3D"p">,</span> <span class=3D"n">ExceptionC</span><span cl=
+ass=3D"p">):</span>
+    <span class=3D"o">...</span>
+</pre></div>
+</div>
+<p>While this syntax is clear and unambiguous, it can be seen as unnecessar=
+ily
+verbose in some cases, especially when catching a large number of exception=
+s. By
+allowing the omission of parentheses, we can simplify the syntax:</p>
+<div class=3D"highlight-python notranslate"><div class=3D"highlight"><pre><=
+span></span><span class=3D"k">try</span><span class=3D"p">:</span>
+    <span class=3D"o">...</span>
+<span class=3D"k">except</span> <span class=3D"n">ExceptionA</span><span cl=
+ass=3D"p">,</span> <span class=3D"n">ExceptionB</span><span class=3D"p">,</=
+span> <span class=3D"n">ExceptionC</span><span class=3D"p">:</span>
+    <span class=3D"o">...</span>
+</pre></div>
+</div>
+<p>This change would bring the syntax more in line with other comma-separat=
+ed lists
+in Python, such as function arguments, generator expressions inside of a
+function call, and tuple literals, where parentheses are optional.</p>
+<p>The same change would apply to <code class=3D"docutils literal notransla=
+te"><span class=3D"pre">except*</span></code> expressions. For example:</p>
+<div class=3D"highlight-python notranslate"><div class=3D"highlight"><pre><=
+span></span><span class=3D"k">try</span><span class=3D"p">:</span>
+    <span class=3D"o">...</span>
+<span class=3D"k">except</span><span class=3D"o">*</span> <span class=3D"n"=
+>ExceptionA</span><span class=3D"p">,</span> <span class=3D"n">ExceptionB</=
+span><span class=3D"p">,</span> <span class=3D"n">ExceptionC</span><span cl=
+ass=3D"p">:</span>
+    <span class=3D"o">...</span>
+</pre></div>
+</div>
+<p>When using the <code class=3D"docutils literal notranslate"><span class=
+=3D"pre">as</span></code> clause to capture the exception instance parenthe=
+ses must
+be used as before. Some users have expressed that they would find it confus=
+ing not
+to require parentheses as it would be unclear what exactly is being assigne=
+d to
+the target since in other parts of the language multiple <code class=3D"doc=
+utils literal notranslate"><span class=3D"pre">as</span></code> clauses can=
+ be used
+in similar situations (like in imports and context managers). This means th=
+at if
+an <code class=3D"docutils literal notranslate"><span class=3D"pre">as</spa=
+n></code> clause its being added to the previous example it must be done as=
+:</p>
+<div class=3D"highlight-python notranslate"><div class=3D"highlight"><pre><=
+span></span><span class=3D"k">try</span><span class=3D"p">:</span>
+    <span class=3D"o">...</span>
+<span class=3D"k">except</span> <span class=3D"p">(</span><span class=3D"n"=
+>ExceptionA</span><span class=3D"p">,</span> <span class=3D"n">ExceptionB</=
+span><span class=3D"p">,</span> <span class=3D"n">ExceptionC</span><span cl=
+ass=3D"p">)</span> <span class=3D"k">as</span> <span class=3D"n">e</span><s=
+pan class=3D"p">:</span>
+    <span class=3D"o">...</span>
+</pre></div>
+</div>
+</section>
+<section id=3D"rationale">
+<h2><a class=3D"toc-backref" href=3D"#rationale" role=3D"doc-backlink">Rati=
+onale</a></h2>
+<p>The decision to allow unparenthesized <code class=3D"docutils literal no=
+translate"><span class=3D"pre">except</span></code> blocks is based on the
+following considerations:</p>
+<ol class=3D"arabic simple">
+<li>Simplicity: Removing the requirement for parentheses simplifies the syn=
+tax,
+making it more consistent with other parts of the language.</li>
+<li>Readability: In cases where many exceptions are being caught, the remov=
+al of
+parentheses can improve readability by reducing visual clutter.</li>
+<li>Consistency: This change makes the <code class=3D"docutils literal notr=
+anslate"><span class=3D"pre">except</span></code> clause more consistent wi=
+th
+other parts of Python where unambiguous, comma-separated lists don=E2=80=99=
+t require
+parentheses.</li>
+</ol>
+</section>
+<section id=3D"specification">
+<h2><a class=3D"toc-backref" href=3D"#specification" role=3D"doc-backlink">=
+Specification</a></h2>
+<p>The syntax for the except clause will be modified to allow an unparenthe=
+sized
+list of exception types. The grammar will be updated as follows:</p>
+<div class=3D"highlight-peg notranslate"><div class=3D"highlight"><pre><spa=
+n></span><span class=3D"nc">except_block</span><span class=3D"o">:</span>
+    <span class=3D"o">|</span> <span class=3D"s1">'except'</span> <span cla=
+ss=3D"nc">expressions</span> <span class=3D"s1">':'</span> <span class=3D"n=
+c">block</span>
+    <span class=3D"o">|</span> <span class=3D"s1">'except'</span> <span cla=
+ss=3D"nc">expression</span> <span class=3D"s1">'as'</span> <span class=3D"n=
+c">NAME</span> <span class=3D"s1">':'</span> <span class=3D"nc">block</span=
+>
+    <span class=3D"o">|</span> <span class=3D"s1">'except'</span> <span cla=
+ss=3D"s1">':'</span> <span class=3D"nc">block</span>
+
+<span class=3D"nc">except_star_block</span>
+    <span class=3D"o">|</span> <span class=3D"s1">'except'</span> <span cla=
+ss=3D"s1">'*'</span> <span class=3D"nc">expressions</span> <span class=3D"s=
+1">':'</span> <span class=3D"nc">block</span>
+    <span class=3D"o">|</span> <span class=3D"s1">'except'</span> <span cla=
+ss=3D"s1">'*'</span> <span class=3D"nc">expression</span> <span class=3D"s1=
+">'as'</span> <span class=3D"nc">NAME</span> <span class=3D"s1">':'</span> =
+<span class=3D"nc">block</span>
+</pre></div>
+</div>
+<p>This allows both the current parenthesized syntax and the new unparenthe=
+sized
+syntax while requiring parentheses when the <code class=3D"docutils literal=
+ notranslate"><span class=3D"pre">as</span></code> keyword is used:</p>
+<div class=3D"highlight-python notranslate"><div class=3D"highlight"><pre><=
+span></span><span class=3D"k">try</span><span class=3D"p">:</span>
+    <span class=3D"o">...</span>
+<span class=3D"k">except</span> <span class=3D"p">(</span><span class=3D"n"=
+>ExceptionA</span><span class=3D"p">,</span> <span class=3D"n">ExceptionB</=
+span><span class=3D"p">):</span>  <span class=3D"c1"># Still valid</span>
+    <span class=3D"o">...</span>
+<span class=3D"k">except</span> <span class=3D"n">ExceptionC</span><span cl=
+ass=3D"p">,</span> <span class=3D"n">ExceptionD</span><span class=3D"p">:</=
+span>    <span class=3D"c1"># New syntax</span>
+    <span class=3D"o">...</span>
+<span class=3D"k">except</span> <span class=3D"p">(</span><span class=3D"n"=
+>ExceptionE</span><span class=3D"p">,</span> <span class=3D"n">ExceptionF</=
+span><span class=3D"p">)</span> <span class=3D"k">as</span> <span class=3D"=
+n">e</span><span class=3D"p">:</span> <span class=3D"c1"># Parentheses stil=
+l required</span>
+    <span class=3D"o">...</span>
+</pre></div>
+</div>
+<p>The semantics of exception handling remain unchanged. The interpreter wi=
+ll catch
+any of the listed exceptions, regardless of whether they are parenthesized =
+or
+not.</p>
+</section>
+<section id=3D"backwards-compatibility">
+<h2><a class=3D"toc-backref" href=3D"#backwards-compatibility" role=3D"doc-=
+backlink">Backwards Compatibility</a></h2>
+<p>This change is fully backwards compatible. All existing code using paren=
+thesized
+<code class=3D"docutils literal notranslate"><span class=3D"pre">except</sp=
+an></code> and <code class=3D"docutils literal notranslate"><span class=3D"=
+pre">except*</span></code> blocks will continue to work without modificatio=
+n.
+The new syntax is purely additive and does not break any existing code.</p>
+<p>It=E2=80=99s worth noting that in Python 2 the unparenthesized syntax wa=
+s allowed with
+two elements, but had different semantics, in which the first element of th=
+e
+list was used as the exception type and the second element as the capture
+variable. This change does not reintroduce the Python 2 semantics, and the
+unparenthesized syntax will behave identically to the parenthesized version=
+.</p>
+</section>
+<section id=3D"security-implications">
+<h2><a class=3D"toc-backref" href=3D"#security-implications" role=3D"doc-ba=
+cklink">Security Implications</a></h2>
+<p>There are no known security implications for this change. The semantics =
+of
+exception handling remain the same, and this is purely a syntactic change.<=
+/p>
+</section>
+<section id=3D"how-to-teach-this">
+<h2><a class=3D"toc-backref" href=3D"#how-to-teach-this" role=3D"doc-backli=
+nk">How to Teach This</a></h2>
+<p>For new Python users, the unparenthesized syntax can be taught as the st=
+andard
+way to catch multiple exceptions:</p>
+<div class=3D"highlight-python notranslate"><div class=3D"highlight"><pre><=
+span></span><span class=3D"k">try</span><span class=3D"p">:</span>
+    <span class=3D"n">risky_operation</span><span class=3D"p">()</span>
+<span class=3D"k">except</span> <span class=3D"ne">ValueError</span><span c=
+lass=3D"p">,</span> <span class=3D"ne">TypeError</span><span class=3D"p">,<=
+/span> <span class=3D"ne">OSError</span><span class=3D"p">:</span>
+    <span class=3D"n">handle_errors</span><span class=3D"p">()</span>
+</pre></div>
+</div>
+<p>For experienced users, it can be introduced as a new, optional syntax th=
+at can
+be used interchangeably with the parenthesized version. Documentation shoul=
+d
+note that both forms are equivalent:</p>
+<div class=3D"highlight-python notranslate"><div class=3D"highlight"><pre><=
+span></span><span class=3D"c1"># These are equivalent:</span>
+<span class=3D"k">except</span> <span class=3D"p">(</span><span class=3D"ne=
+">ValueError</span><span class=3D"p">,</span> <span class=3D"ne">TypeError<=
+/span><span class=3D"p">):</span>
+    <span class=3D"o">...</span>
+
+<span class=3D"k">except</span> <span class=3D"ne">ValueError</span><span c=
+lass=3D"p">,</span> <span class=3D"ne">TypeError</span><span class=3D"p">:<=
+/span>
+    <span class=3D"o">...</span>
+</pre></div>
+</div>
+<p>It should be emphasized that this is purely a syntactic change and does =
+not
+affect the behaviour of exception handling.</p>
+</section>
+<section id=3D"reference-implementation">
+<h2><a class=3D"toc-backref" href=3D"#reference-implementation" role=3D"doc=
+-backlink">Reference Implementation</a></h2>
+<p>A proof-of-concept implementation is available at
+<a class=3D"reference external" href=3D"https://github.com/pablogsal/cpytho=
+n/commits/notuples/">https://github.com/pablogsal/cpython/commits/notuples/=
+</a>. This implementation
+modifies the Python parser to accept the new syntax and ensures that it beh=
+aves
+identically to the parenthesized version.</p>
+</section>
+<section id=3D"rejected-ideas">
+<h2><a class=3D"toc-backref" href=3D"#rejected-ideas" role=3D"doc-backlink"=
+>Rejected Ideas</a></h2>
+<ol class=3D"arabic">
+<li>Allowing mixed parenthesized and unparenthesized syntax:<div class=3D"h=
+ighlight-python notranslate"><div class=3D"highlight"><pre><span></span><sp=
+an class=3D"k">try</span><span class=3D"p">:</span>
+    <span class=3D"o">...</span>
+<span class=3D"k">except</span> <span class=3D"p">(</span><span class=3D"ne=
+">ValueError</span><span class=3D"p">,</span> <span class=3D"ne">TypeError<=
+/span><span class=3D"p">),</span> <span class=3D"ne">OSError</span><span cl=
+ass=3D"p">:</span>
+   <span class=3D"o">...</span>
+</pre></div>
+</div>
+<p>This was rejected due to the potential for confusion and to maintain a c=
+lear
+distinction between the two styles.</p>
+</li>
+</ol>
+</section>
+<section id=3D"deferred-ideas">
+<h2><a class=3D"toc-backref" href=3D"#deferred-ideas" role=3D"doc-backlink"=
+>Deferred Ideas</a></h2>
+<ol class=3D"arabic simple">
+<li>Allowing unparenthesized expressions when the <code class=3D"docutils l=
+iteral notranslate"><span class=3D"pre">as</span></code> keyword is used. T=
+he reason
+we have decided to defer this particular form given that there isn=E2=80=99=
+t clear
+consensus either way and there are reasonable arguments for both positions,=
+ the safest
+approach is keeping the parentheses requirement since it can be removed lat=
+er if users
+find the disconnect too acute, while taking it out and users deciding it wa=
+s a bad idea
+doesn=E2=80=99t make it easy to put back.</li>
+</ol>
+</section>
+<section id=3D"footnotes">
+<h2><a class=3D"toc-backref" href=3D"#footnotes" role=3D"doc-backlink">Foot=
+notes</a></h2>
+<aside class=3D"footnote-list brackets">
+<aside class=3D"footnote brackets" id=3D"id2" role=3D"doc-footnote">
+<dt class=3D"label" id=3D"id2">[<a href=3D"#id1">1</a>]</dt>
+<dd>Originally named =E2=80=9CParenthetically Speaking, We Don=E2=80=99t Ne=
+ed =E2=80=98Em=E2=80=9D</aside>
+</aside>
+</section>
+<section id=3D"copyright">
+<h2><a class=3D"toc-backref" href=3D"#copyright" role=3D"doc-backlink">Copy=
+right</a></h2>
+<p>This document is placed in the public domain or under the
+CC0-1.0-Universal license, whichever is more permissive.</p>
+</section>
+</section>
+
+        </main>
+        <nav id=3D"pep-sidebar">
+            <pagefind-searchbox shortcut=3D"/" style=3D"font-family: inheri=
+t"></pagefind-searchbox>
+            <h2>Contents</h2>
+            <ul>
+<li><a class=3D"reference internal" href=3D"#abstract">Abstract</a></li>
+<li><a class=3D"reference internal" href=3D"#motivation">Motivation</a></li=
+>
+<li><a class=3D"reference internal" href=3D"#rationale">Rationale</a></li>
+<li><a class=3D"reference internal" href=3D"#specification">Specification</=
+a></li>
+<li><a class=3D"reference internal" href=3D"#backwards-compatibility">Backw=
+ards Compatibility</a></li>
+<li><a class=3D"reference internal" href=3D"#security-implications">Securit=
+y Implications</a></li>
+<li><a class=3D"reference internal" href=3D"#how-to-teach-this">How to Teac=
+h This</a></li>
+<li><a class=3D"reference internal" href=3D"#reference-implementation">Refe=
+rence Implementation</a></li>
+<li><a class=3D"reference internal" href=3D"#rejected-ideas">Rejected Ideas=
+</a></li>
+<li><a class=3D"reference internal" href=3D"#deferred-ideas">Deferred Ideas=
+</a></li>
+<li><a class=3D"reference internal" href=3D"#footnotes">Footnotes</a></li>
+<li><a class=3D"reference internal" href=3D"#copyright">Copyright</a></li>
+</ul>
+
+            <br>
+            <a id=3D"source" href=3D"https://github.com/python/peps/blob/ma=
+in/peps/pep-0758.rst?plain=3D1">Page Source (GitHub)</a>
+        </nav>
+        <footer id=3D"pep-page-footer">
+            <p>Source: <a href=3D"https://github.com/python/peps/blob/main/=
+peps/pep-0758.rst">https://github.com/python/peps/blob/main/peps/pep-0758.r=
+st</a></p>
+            <p>Last modified: <a href=3D"https://github.com/python/peps/com=
+mits/main/peps/pep-0758.rst">2025-11-07 04:32:09 UTC</a></p>
+        </footer>
+    </section>
+    <script src=3D"../_static/colour_scheme.js"></script>
+    <script src=3D"../_static/wrap_tables.js"></script>
+    <script src=3D"../_static/sticky_banner.js"></script>
+    <script src=3D"https://analytics.python.org/js/script.outbound-links.js=
+"
+            data-domain=3D"peps.python.org" defer></script>
+    <script src=3D"/pagefind/pagefind-component-ui.js" type=3D"module"></sc=
+ript>
+</body>
+</html>
+
+------MultipartBoundary--rezzerCorpusPep758----
+Content-Type: text/css
+Content-Transfer-Encoding: quoted-printable
+Content-Location: https://peps.python.org/_static/style.css
+
+/* A stand-in for the page's style sheet, written for the Rezzer corpus. */
+body { margin: 0 auto; max-width: 50em; }
+
+
+------MultipartBoundary--rezzerCorpusPep758----
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+Content-Location: https://peps.python.org/_static/py.png
+
+iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mMwyJxBEmIY1TCqYfhq
+AAC+XjEQHwyHXQAAAABJRU5ErkJggg==
+
+------MultipartBoundary--rezzerCorpusPep758------

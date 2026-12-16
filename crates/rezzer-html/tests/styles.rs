@@ -60,6 +60,7 @@ impl PartResolver for Parts {
                 .unwrap_or_else(|| "text/css".into()),
             charset: None,
             bytes,
+            location: None,
         })
     }
 }

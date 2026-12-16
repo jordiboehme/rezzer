@@ -14,6 +14,9 @@ use crate::work;
 /// What `title_from` says when the title is the first heading of the main content.
 pub(crate) const FIRST_HEADING: &str = "first heading";
 
+/// What `title_from` says when the title is the `Subject` of an MHTML archive.
+pub(crate) const MHTML_SUBJECT: &str = "mhtml subject";
+
 /// What `title_from` says when the title is the Open Graph title.
 pub(crate) const OG_TITLE: &str = "og:title";
 
@@ -97,11 +100,18 @@ enum List {
 /// Fills the properties from what the page says about itself, and the page's dates.
 ///
 /// - Title: the `title` element (`title_from` stays empty), else `og:title`, else the first
-///   level 1 heading of the main content, else none (the renderer names the file).
+///   level 1 heading of the main content, else `subject` (an MHTML archive's `Subject`), else
+///   none (the renderer names the file).
 /// - Language: `xml:lang` on the root when the page was parsed as XML, else `lang` on `html`,
 ///   else the first `Content-Language` tag. `parser` names the parser that built the tree.
 /// - Authors, created, modified, description and keywords by spec 6.6.
-pub(crate) fn fill(props: &mut Properties, page: &mut Page, pp: PageProps, parser: &str) {
+pub(crate) fn fill(
+    props: &mut Properties,
+    page: &mut Page,
+    pp: PageProps,
+    parser: &str,
+    subject: Option<String>,
+) {
     work::add(1);
     let og = |key: &str| find(&page.open_graph, key);
     if let Some(title) = pp.title {
@@ -112,6 +122,9 @@ pub(crate) fn fill(props: &mut Properties, page: &mut Page, pp: PageProps, parse
     } else if let Some(heading) = pp.first_heading {
         props.title = Some(heading);
         props.title_from = Some(FIRST_HEADING.to_string());
+    } else if let Some(subject) = subject {
+        props.title = Some(subject);
+        props.title_from = Some(MHTML_SUBJECT.to_string());
     }
     let xml_lang = pp.xml_lang.filter(|_| parser == "xml");
     props.language = xml_lang.or(pp.lang).or(pp.content_language);
@@ -449,7 +462,7 @@ mod tests {
 
     fn fill_with(pp: PageProps, parser: &str) -> Properties {
         let mut p = Properties::default();
-        fill(&mut p, &mut Page::default(), pp, parser);
+        fill(&mut p, &mut Page::default(), pp, parser, None);
         p
     }
 

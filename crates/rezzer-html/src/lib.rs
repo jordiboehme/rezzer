@@ -82,6 +82,9 @@ pub struct PartRef<'a> {
     pub media_type: String,
     pub charset: Option<String>,
     pub bytes: &'a [u8],
+    /// The part's own address (`Content-Location`) as written, when it has one: a frame
+    /// part is listed by it.
+    pub location: Option<&'a str>,
 }
 
 /// Why a [`PartResolver`] gave no part.
@@ -97,6 +100,33 @@ pub enum PartMiss {
 /// Finds the parts a page refers to, by the address as written and as resolved.
 pub trait PartResolver {
     fn resolve(&self, written: &str, resolved: &str) -> Result<PartRef<'_>, PartMiss>;
+}
+
+/// The parts of a MIME message (an MHTML file, a mail), found by [`mimeparts::Message::lookup`]:
+/// a `cid:` address by its Content-ID, any other by its resolved address against the parts'
+/// Content-Location. Nothing is looked up outside the message: no file, no network.
+#[derive(Debug, Clone, Copy)]
+pub struct MimeResolver<'a> {
+    pub message: &'a mimeparts::Message,
+}
+
+impl PartResolver for MimeResolver<'_> {
+    fn resolve(&self, written: &str, resolved: &str) -> Result<PartRef<'_>, PartMiss> {
+        let part = self
+            .message
+            .lookup(written, resolved)
+            .ok_or(PartMiss::NotFound)?;
+        let bytes = part.bytes().ok_or(PartMiss::Cut {
+            size: part.decoded_len,
+        })?;
+        Ok(PartRef {
+            id: part.id.clone(),
+            media_type: part.media_type.clone(),
+            charset: part.charset.clone(),
+            bytes,
+            location: part.content_location.as_deref(),
+        })
+    }
 }
 
 /// The input of [`read_body`].

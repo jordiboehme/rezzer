@@ -264,6 +264,7 @@ impl PartResolver for Parts {
             media_type: "image/png".into(),
             charset: None,
             bytes,
+            location: None,
         })
     }
 }

@@ -386,6 +386,7 @@ impl PartResolver for Parts {
             media_type: "image/svg+xml".into(),
             charset: None,
             bytes,
+            location: None,
         })
     }
 }

@@ -25,7 +25,7 @@ use rezzer_pipeline::Request;
 
 /// One sample per format, below `tests/corpus`. A format the binary lists that is missing
 /// here fails the test.
-const SAMPLES: [(&str, &str); 10] = [
+const SAMPLES: [(&str, &str); 11] = [
     ("text", "web-text/text-utf8-gutenberg-faust.txt"),
     (
         "markdown",
@@ -39,6 +39,7 @@ const SAMPLES: [(&str, &str); 10] = [
     ("ods", "office/merged.ods"),
     ("pdf", "pdf/pdfjs-structure-simple.pdf"),
     ("html", "html/python-pep-758.html"),
+    ("mhtml", "html/python-pep-758.mhtml"),
 ];
 
 /// The formats of `rezzer formats`, with HOME and the config dir in a temp dir.

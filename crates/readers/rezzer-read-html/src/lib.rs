@@ -3,13 +3,16 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The HTML reader of Rezzer: one page in, through [`rezzer_html::read_body`], one document
-//! out. MHTML archives get a reader of their own later; until then the pipeline answers that
-//! it cannot read them yet.
+//! out. An MHTML archive is read the same way: its root page with the archive's parts.
 
 #![forbid(unsafe_code)]
 
+mod mhtml;
 mod props;
 mod work;
+
+#[doc(hidden)]
+pub use mhtml::{MAX_DATE_CHARS, MAX_TOOL_CHARS};
 
 pub use work::work_steps;
 
@@ -38,7 +41,7 @@ impl Reader for HtmlReader {
     }
 
     fn formats(&self) -> &'static [FormatId] {
-        &[FormatId::Html]
+        &[FormatId::Html, FormatId::Mhtml]
     }
 
     fn read(&self, src: &Source, opts: &ReadOptions, budget: &Budget) -> ReadOutcome {
@@ -54,6 +57,9 @@ pub fn read_with_caps(
     budget: &Budget,
     caps: &htmlparts::Caps,
 ) -> ReadOutcome {
+    if src.format == FormatId::Mhtml {
+        return mhtml::read(src, opts, budget, caps);
+    }
     let mime = src.mime.as_deref();
     let input = BodyInput {
         bytes: src.bytes(),
@@ -70,18 +76,41 @@ pub fn read_with_caps(
         caps,
     };
     let body = rezzer_html::read_body(&input, &mut BodyState::default(), budget);
-    outcome(src, body)
+    outcome(src, body, None)
 }
 
-/// Moves what `read_body` read into the document.
-fn outcome(src: &Source, body: Body) -> ReadOutcome {
+/// The document of a source, with the reader named.
+fn document(src: &Source, encoding: Option<String>) -> Document {
     let mut info = source_info(src);
-    info.encoding = Some(body.encoding);
+    info.encoding = encoding;
     info.reader = Some(ReaderInfo {
         id: HtmlReader.id().to_string(),
         version: HtmlReader.version().to_string(),
     });
-    let mut doc = Document::new(info);
+    Document::new(info)
+}
+
+/// A read that failed, with its one Error loss.
+fn failed(src: &Source, what: String, why: LossReason) -> ReadOutcome {
+    work::add(1);
+    let mut doc = document(src, None);
+    doc.losses.push(Loss {
+        location: "document".into(),
+        what,
+        why,
+        severity: Severity::Error,
+    });
+    ReadOutcome {
+        document: doc,
+        completeness: Completeness::Failed,
+        blobs: Vec::new(),
+    }
+}
+
+/// Moves what `read_body` read into the document. `subject` is an MHTML archive's `Subject`,
+/// the last title candidate.
+fn outcome(src: &Source, body: Body, subject: Option<String>) -> ReadOutcome {
+    let mut doc = document(src, Some(body.encoding));
     work::add(1);
     let completeness = if body.props.no_element {
         doc.losses.push(Loss {
@@ -104,7 +133,7 @@ fn outcome(src: &Source, body: Body) -> ReadOutcome {
     doc.facets.graphs = body.graphs;
     let mut page = body.page;
     let parser = page.parser.clone();
-    props::fill(&mut doc.properties, &mut page, body.props, &parser);
+    props::fill(&mut doc.properties, &mut page, body.props, &parser, subject);
     doc.facets.page = Some(page);
     ReadOutcome {
         document: doc,
@@ -151,7 +180,7 @@ mod tests {
             },
             ..Body::default()
         };
-        let out = outcome(&src(), body);
+        let out = outcome(&src(), body, None);
         assert_eq!(out.completeness, Completeness::Failed);
         let errors: Vec<_> = out
             .document
@@ -169,9 +198,12 @@ mod tests {
             cut: true,
             ..Body::default()
         };
-        assert_eq!(outcome(&src(), cut).completeness, Completeness::Partial);
         assert_eq!(
-            outcome(&src(), Body::default()).completeness,
+            outcome(&src(), cut, None).completeness,
+            Completeness::Partial
+        );
+        assert_eq!(
+            outcome(&src(), Body::default(), None).completeness,
             Completeness::Complete
         );
     }

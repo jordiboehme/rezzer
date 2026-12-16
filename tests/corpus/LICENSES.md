@@ -1081,7 +1081,11 @@ contributors." The code samples on MDN are public domain (CC0). The file is not 
 share-alike term applies to this file and to adaptations of it, not to Rezzer code that only
 reads it.
 
-### Python Enhancement Proposals (public domain or CC0-1.0): `html/python-pep-758.html`
+### Python Enhancement Proposals (public domain or CC0-1.0): `html/python-pep-758.html`, `html/python-pep-758.mhtml`
+
+`html/python-pep-758.mhtml` is derived: the page below wrapped as an MHTML archive by
+`scripts/corpus/mhtml-from-page.py`, with a style sheet and an icon that the script writes and
+that are dedicated to the public domain (CC0-1.0).
 
 "PEP 758: Allow except and except* expressions without parentheses", by Pablo Galindo Salgado
 and Brett Cannon, https://peps.python.org/pep-0758/ , source

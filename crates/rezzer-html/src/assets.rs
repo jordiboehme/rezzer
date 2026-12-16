@@ -49,7 +49,7 @@ use sha2::{Digest, Sha256};
 
 use crate::codes::{self, ScanStop};
 use crate::losses::Losses;
-use crate::{PartMiss, PartResolver};
+use crate::{PartMiss, PartRef, PartResolver};
 
 /// Where losses about pictures are.
 pub(crate) const PICTURES: &str = "pictures";
@@ -152,6 +152,32 @@ pub(crate) fn picture_type(b: &[u8]) -> Option<&'static str> {
         return Some("image/x-icon");
     }
     None
+}
+
+/// Whether a part's bytes contradict its declared type, by the rule the mail reader follows:
+/// plain text (valid UTF-8 without a NUL byte) is never a raster picture, even when it starts
+/// with a picture signature such as `GIF89a`; and an SVG file (text) is no picture of a type
+/// declared as another picture type, except a type that is text by design (`+xml`, XBM,
+/// XPM). Bytes of no picture type are not judged here: they are no picture anyway.
+pub(crate) fn contradicts(declared: &str, bytes: &[u8]) -> bool {
+    let essence = declared
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match picture_type(bytes) {
+        None => false,
+        Some("image/svg+xml") => {
+            essence.starts_with("image/")
+                && !essence.ends_with("+xml")
+                && !matches!(essence.as_str(), "image/x-xbitmap" | "image/x-xpixmap")
+        }
+        Some(_) => {
+            crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
+            !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+        }
+    }
 }
 
 pub(crate) use crate::sniff::media_type;
@@ -421,6 +447,8 @@ pub(crate) enum Outcome {
     Missing,
     /// Bytes of no picture type.
     NotPicture,
+    /// A part whose bytes contradict its declared type ([`contradicts`]).
+    Contradicted,
     /// A `data:` URL that does not decode.
     Malformed,
     /// A `data:` URL over `Caps::max_data_url_bytes`.
@@ -465,7 +493,7 @@ pub(crate) enum Unresolved {
 }
 
 /// The kinds of losses located at their first picture.
-const LOSS_KINDS: usize = 9;
+const LOSS_KINDS: usize = 10;
 
 /// The index of an outcome's loss in [`Pictures::first_place`]; `None` for an outcome that
 /// gives no loss of its own.
@@ -480,6 +508,7 @@ fn loss_kind(o: Outcome) -> Option<usize> {
         Outcome::Remote => 6,
         Outcome::Local => 7,
         Outcome::SvgUnreadable => 8,
+        Outcome::Contradicted => 9,
         Outcome::Asset(_)
         | Outcome::SvgEmpty
         | Outcome::SvgOverTotal
@@ -630,6 +659,8 @@ pub(crate) struct Pictures<'a> {
     /// The distinct parts over the part cap.
     cut_parts: u32,
     not_pictures: u32,
+    /// Places of pictures whose part holds bytes that contradict its declared type.
+    contradicted: u32,
     malformed: u32,
     too_large: u32,
     /// The unpacked limit that stopped extraction, and the pictures left out after it.
@@ -708,6 +739,7 @@ impl<'a> Pictures<'a> {
             cut_count: 0,
             cut_parts: 0,
             not_pictures: 0,
+            contradicted: 0,
             malformed: 0,
             too_large: 0,
             unpacked: None,
@@ -1065,6 +1097,7 @@ impl<'a> Pictures<'a> {
         let n = match outcome {
             Outcome::Cut => &mut self.cut_count,
             Outcome::NotPicture => &mut self.not_pictures,
+            Outcome::Contradicted => &mut self.contradicted,
             Outcome::Malformed => &mut self.malformed,
             Outcome::TooLarge => &mut self.too_large,
             Outcome::Unpacked => &mut self.unpacked_left,
@@ -1144,7 +1177,7 @@ impl<'a> Pictures<'a> {
         if let Some(&o) = self.by_part.get(&part.id) {
             return (o, "part");
         }
-        let outcome = match self.check(part.bytes, true) {
+        let outcome = match self.check_part(&part) {
             Err(o) => o,
             Ok((_, sha, _)) if self.by_hash.contains_key(&sha) => self.add("", sha, p, &[], None),
             Ok((mime, sha, cleaned)) => {
@@ -1168,6 +1201,36 @@ impl<'a> Pictures<'a> {
         }
         self.by_part.insert(part.id, outcome);
         (outcome, "part")
+    }
+
+    /// [`Pictures::check`] for a part: its bytes must not contradict its declared type.
+    #[allow(clippy::type_complexity)]
+    fn check_part(
+        &mut self,
+        part: &PartRef<'_>,
+    ) -> Result<(&'static str, String, Option<Vec<u8>>), Outcome> {
+        if contradicts(&part.media_type, part.bytes) {
+            return Err(Outcome::Contradicted);
+        }
+        self.check(part.bytes, true)
+    }
+
+    /// Whether the page came with parts (an archive or a mail).
+    pub(crate) fn has_parts(&self) -> bool {
+        self.resolver.is_some()
+    }
+
+    /// The part a frame names (spec 12.6), marked used: a frame part is listed, never read.
+    /// Its stored address is its `Content-Location` when that is a web address, else the
+    /// address as written (a `file:` location names a path on the machine that saved the
+    /// page). `None` when no part has the address or its bytes were not kept.
+    pub(crate) fn frame_part(&mut self, written: &str, resolved: &str) -> Option<String> {
+        let part = self.resolver?.resolve(written, resolved).ok()?;
+        self.used.insert(part.id.clone());
+        let web = part
+            .location
+            .filter(|l| matches!(htmlparts::scheme(l).as_deref(), Some("http" | "https")));
+        Some(htmlparts::stored_href(web.unwrap_or(written)))
     }
 
     /// Charges `n` unpacked bytes; false once the limit is reached (said once).
@@ -1622,6 +1685,18 @@ impl<'a> Pictures<'a> {
                     self.not_pictures
                 ),
                 LossReason::Unsupported,
+            );
+        }
+        if self.contradicted > 0 {
+            l.info(
+                &self.place(9),
+                format!(
+                    "{} pictures name parts whose bytes contradict their declared type (plain \
+                     text, or an SVG file in a part declared as another picture type); they \
+                     were not extracted, their alt text is kept",
+                    self.contradicted
+                ),
+                LossReason::Damaged,
             );
         }
         if self.malformed > 0 {

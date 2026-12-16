@@ -78,7 +78,7 @@ fn body_texts(doc: &Document) -> Vec<String> {
 #[test]
 fn identity() {
     assert_eq!(HtmlReader.id(), "html");
-    assert_eq!(HtmlReader.formats(), &[FormatId::Html]);
+    assert_eq!(HtmlReader.formats(), &[FormatId::Html, FormatId::Mhtml]);
 }
 
 #[test]
@@ -366,7 +366,7 @@ fn counted_work_is_linear_on_a_large_page() {
 }
 
 #[test]
-fn mhtml_still_gets_the_unsupported_format_answer() {
+fn mhtml_is_read() {
     let mhtml = b"From: <Saved by Blink>\n\
 Snapshot-Content-Location: https://example.org/notes/\n\
 Subject: Field notes\n\
@@ -381,18 +381,22 @@ Content-Type: text/html\n\
 <html><body><h1>Field notes</h1></body></html>\n\
 ------MultipartBoundary--Xq3Lk9------\n";
     let out = pipeline().run_bytes("page.mhtml", mhtml.to_vec(), None, &Request::default());
-    assert_eq!(out.completeness, Completeness::Partial);
-    let doc = out.document.expect("a document with the source facts");
-    assert_eq!(doc.source.format, FormatId::Mhtml);
-    assert!(body_texts(&doc).iter().any(|t| t == NO_READER_TEXT));
-    assert!(
-        doc.losses
-            .iter()
-            .any(|l| l.why == LossReason::Unsupported && l.severity == Severity::Error),
+    assert_eq!(
+        out.completeness,
+        Completeness::Complete,
         "{:?}",
-        doc.losses
+        out.message
     );
-    assert!(doc.facets.page.is_none());
+    let doc = out.document.expect("a document");
+    assert_eq!(doc.source.format, FormatId::Mhtml);
+    assert_eq!(body_texts(&doc), ["Field notes"]);
+    assert!(!body_texts(&doc).iter().any(|t| t == NO_READER_TEXT));
+    let page = doc.facets.page.as_ref().expect("the page facet");
+    assert_eq!(page.mhtml.as_ref().map(|m| m.parts), Some(1));
+    assert_eq!(
+        page.source_url.as_ref().map(|s| s.url.as_str()),
+        Some("https://example.org/notes/")
+    );
 }
 
 #[test]

@@ -1204,7 +1204,7 @@ fn derez_refuses_stdin() {
 }
 
 #[test]
-fn mhtml_is_named_and_not_read_yet() {
+fn mhtml_is_named_and_read() {
     let env = Env::new();
     let page = env.file(
         "page.mhtml",
@@ -1227,15 +1227,11 @@ Content-Type: text/html\n\
         .arg("read")
         .arg(&page)
         .assert()
-        .code(2)
+        .success()
         .stdout(predicate::str::contains("format: mhtml\n"))
         .stdout(predicate::str::contains("description: \"MHTML,"))
-        .stdout(predicate::str::contains(
-            "Rezzer can't read this format yet.",
-        ))
-        .stdout(predicate::str::contains(
-            "| document | mhtml files | unsupported | error |",
-        ))
+        .stdout(predicate::str::contains("# Field notes"))
+        .stdout(predicate::str::contains("Rezzer can't read this format yet.").not())
         .stdout(predicate::str::contains("format: eml").not())
         .stdout(predicate::str::contains("\"eml\"").not());
 }

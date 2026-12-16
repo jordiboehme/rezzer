@@ -103,6 +103,8 @@ enum Lead {
     /// Relative to a base that was not used.
     NoBase,
     Unusable,
+    /// A part of the archive or mail the page came in, in its stored form: listed, never read.
+    Part(String),
 }
 
 impl Lead {
@@ -114,13 +116,14 @@ impl Lead {
             Lead::Script => "script address, not run",
             Lead::NoBase => "relative to a base address that was not used",
             Lead::Unusable => "address not usable",
+            Lead::Part(_) => "archive part, not read",
         }
     }
 
     /// The stored address, and whether it may name the entry (a `data:` address never does).
     fn target(self) -> (Option<String>, bool) {
         match self {
-            Lead::Remote(t) | Lead::Local(t) => (Some(t), true),
+            Lead::Remote(t) | Lead::Local(t) | Lead::Part(t) => (Some(t), true),
             Lead::Data(t) => (Some(t), false),
             _ => (None, false),
         }
@@ -1927,7 +1930,7 @@ impl<'a> Mapper<'a> {
             }
         };
         let lead = match written.as_deref() {
-            Some(w) => match self.timed_lead(w) {
+            Some(w) => match self.timed_lead(w, key != "script" && key != "data-block") {
                 Some(lead) => Some(lead),
                 None => return,
             },
@@ -1971,7 +1974,9 @@ impl<'a> Mapper<'a> {
     /// [`Mapper::lead`] on the clock: the clock is read at the first address and every
     /// [`LINK_TIME_EVERY`] after it; `None` once it says the read is out of time (nothing
     /// more is listed, [`Mapper::listing_stop`]).
-    fn timed_lead(&mut self, written: &str) -> Option<Lead> {
+    /// With `frame` (a frame, an object or an embed), a part of the archive the page came in
+    /// is looked up first ([`Mapper::part_lead`]).
+    fn timed_lead(&mut self, written: &str, frame: bool) -> Option<Lead> {
         self.listing_resolves = self.listing_resolves.saturating_add(1);
         if (self.listing_resolves - 1).is_multiple_of(LINK_TIME_EVERY)
             && let Err(hit) = self.budget.check_time()
@@ -1979,7 +1984,34 @@ impl<'a> Mapper<'a> {
             self.listing_stop = Some(hit.limit);
             return None;
         }
+        if frame && let Some(lead) = self.part_lead(written) {
+            return Some(lead);
+        }
         Some(self.lead(written))
+    }
+
+    /// The part of the archive or mail a frame names (spec 12.6): marked used and listed by
+    /// its address, never read. `None` when the page came with no parts or no part has the
+    /// address; a `data:` or script address is never looked up.
+    fn part_lead(&mut self, written: &str) -> Option<Lead> {
+        if !self.pics.as_ref().is_some_and(Pictures::has_parts)
+            || crate::assets::is_data(written)
+            || script_address(written)
+        {
+            return None;
+        }
+        let resolved = if self.base_unknown_for(written) {
+            None
+        } else {
+            resolve_checked_with(self.base, written).ok()
+        };
+        // A part is named without the fragment, as for pictures.
+        let r = resolved
+            .as_deref()
+            .map_or(written, |r| r.split('#').next().unwrap_or(r));
+        crate::work::add(1 + r.len() as u64 / 64);
+        let stored = self.pics.as_mut()?.frame_part(written, r)?;
+        Some(Lead::Part(stored))
     }
 
     /// The alt text of a picture whose address was not read, as plain text.
