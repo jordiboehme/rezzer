@@ -57,7 +57,6 @@ fn cites(body: &Body) -> Vec<String> {
     values(body, "cite: Some(\"")
 }
 
-/// The bytes the body holds in addresses.
 /// The bytes the stored addresses count against the total: each its length plus 40 for the
 /// string that holds it.
 fn held(body: &Body) -> usize {

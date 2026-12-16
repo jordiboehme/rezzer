@@ -1128,3 +1128,19 @@ fn the_counts_and_the_dropped_links_add_up_to_the_links_seen() {
     );
     check(&body, "text size");
 }
+
+#[test]
+fn under_an_unknown_base_an_in_page_link_names_no_id() {
+    // A base too long to use: a browser uses it all the same, so `#sec` points into the page
+    // at that base, which is not known. The scan of link targets skips it: `sec` gets no
+    // anchor.
+    let page = "<h1>T</h1><p id=sec>s</p><p><a href=\"#sec\">a</a></p>";
+    let long = format!("https://other.example/{}/", "a".repeat(9000));
+    let body = read_with(page, &Caps::default(), Some(&long));
+    let blocks = format!("{:?}", body.blocks);
+    assert!(!blocks.contains("id:sec"), "{blocks}");
+    // With a known base the same link names the id.
+    let body = read_with(page, &Caps::default(), Some("https://e.org/d/p"));
+    let blocks = format!("{:?}", body.blocks);
+    assert!(blocks.contains("id:sec"), "{blocks}");
+}
