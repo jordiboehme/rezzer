@@ -101,7 +101,28 @@ fn run_with(pipeline: &Pipeline, file: &Path, notes: NoteLevel) -> Output {
     run_request(pipeline, file, &req)
 }
 
+/// A mail file is read as `rezzer read` and MCP `rez` with a path read it
+/// (`rezzer_mail::read_inline`, the mail's own document): a single mail that starts with an
+/// mbox `From ` line detects as an mbox, which only that entry reads as its one mail. An mbox
+/// of several mails is a mailbox that entry refuses (it is converted, not read): its facts are
+/// what the pipeline says of the file.
 fn run_request(pipeline: &Pipeline, file: &Path, req: &Request) -> Output {
+    #[cfg(feature = "fmt-mail")]
+    let result = if rezzer_mail::is_mail_file(pipeline, file) {
+        let inline = rezzer_mail::read_inline(pipeline, file, req, false);
+        let name = file.file_name().unwrap().to_string_lossy();
+        let mbox = std::fs::File::open(file)
+            .and_then(|f| pipeline.detect_file(&f, &name))
+            .is_ok_and(|(format, _)| format == rezzer_model::FormatId::Mbox);
+        if inline.json.is_none() && mbox {
+            pipeline.run_path(file, req)
+        } else {
+            inline
+        }
+    } else {
+        pipeline.run_path(file, req)
+    };
+    #[cfg(not(feature = "fmt-mail"))]
     let result = pipeline.run_path(file, req);
     let json_text = result
         .json
@@ -2351,6 +2372,96 @@ mod mail_files {
             .collect();
         forwards.sort_unstable();
         (read(&own), forwards.into_iter().map(read).collect())
+    }
+
+    /// A mail written with an output folder names every picture it extracted, and each
+    /// named file is there; read inline it extracts none and says so. The text and the files
+    /// agree in both (RFC 2046's example JPEG part, a picture that needs vision).
+    #[test]
+    fn pictures_named_in_the_text_are_the_files_written() {
+        let file = mail_file("eml-rfc2046-multipart-example.eml");
+        let out = tempfile::tempdir().unwrap();
+        let (own, _) = convert(&file, out.path());
+        assert!(!own.contains("is not extracted"), "{own}");
+        let mail_dir = out.path().join("mail");
+        let mut named = 0;
+        for piece in own.split("](").skip(1) {
+            let target = &piece[..piece.find(')').unwrap()];
+            if target.contains(".assets/") {
+                named += 1;
+                assert!(mail_dir.join(target).is_file(), "{target} is not written");
+            }
+        }
+        assert!(named > 0, "the picture is named: {own}");
+        let mut assets = 0;
+        for entry in std::fs::read_dir(&mail_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                for asset in std::fs::read_dir(&path).unwrap() {
+                    let name = asset.unwrap().file_name().to_string_lossy().into_owned();
+                    let dir = path.file_name().unwrap().to_string_lossy().into_owned();
+                    assert!(
+                        own.contains(&format!("({dir}/{name})")),
+                        "{name} is not named"
+                    );
+                    assets += 1;
+                }
+            }
+        }
+        assert_eq!(assets, 1);
+        let req = Request {
+            output_dir: None,
+            ..request(out.path())
+        };
+        let inline = rezzer_mail::read_inline(&pipeline(), &file, &req, true);
+        let text = inline.markdown_pages.join("");
+        assert!(
+            text.contains("Picture mail-3-2 (image/jpeg) is not extracted."),
+            "{text}"
+        );
+        assert!(inline.written.is_empty());
+    }
+
+    /// CPython's `msg_43.txt` starts with an mbox `From ` line, so it detects as an mbox of one
+    /// message and reads as that mail (plan, "A saved single mail that starts with a `From `
+    /// line"). The read inline and the read into an output folder agree: the mail's source is
+    /// the message without the separator line, as for every mail of an mbox, and it is tagged
+    /// `mbox`.
+    #[test]
+    fn mail_with_an_mbox_from_line_reads_alike_inline_and_written() {
+        let file = mail_file("eml-cpython-msg43-delivery-report.eml");
+        let out = tempfile::tempdir().unwrap();
+        let (own, _) = convert(&file, out.path());
+        let req = Request {
+            output_dir: None,
+            ..request(out.path())
+        };
+        let inline = rezzer_mail::read_inline(&pipeline(), &file, &req, false);
+        let text = inline.markdown_pages.join("");
+        let keys = [
+            "tags: ",
+            "source_sha256: ",
+            "source_size: ",
+            "format: ",
+            "mail_key: ",
+        ];
+        let lines = |md: &str| -> Vec<String> {
+            md.lines()
+                .filter(|l| keys.iter().any(|k| l.starts_with(k)))
+                .map(str::to_string)
+                .collect()
+        };
+        let written = lines(&own);
+        assert_eq!(written.len(), keys.len(), "{own}");
+        assert_eq!(lines(&text), written);
+        assert!(
+            written.contains(
+                &"source_sha256: \"90bff1442ca0045563bce995406404e942f783a627a219593237ed6b5729d9a6\""
+                    .to_string()
+            ),
+            "{written:?}"
+        );
+        assert!(written[0].contains("\"mbox\""), "{written:?}");
     }
 
     /// RFC 2049 Appendix A: the forward's `From: (mailbox in US-ASCII)` and `To: (address in

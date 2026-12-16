@@ -1,10 +1,33 @@
 [
   {
     "pointer": "/source/format",
+    "equals": "eml"
+  },
+  {
+    "pointer": "/facets/mail/source_format",
     "equals": "mbox"
   },
   {
+    "pointer": "/source/sha256",
+    "equals": "90bff1442ca0045563bce995406404e942f783a627a219593237ed6b5729d9a6"
+  },
+  {
+    "pointer": "/source/size",
+    "equals": 9083
+  },
+  {
+    "pointer": "/facets/mail/id",
+    "equals": "edab.7804f5cb8070@python.org"
+  },
+  {
+    "pointer": "/facets/mail/subject",
+    "equals": "Banned file: auto__mail.python.bat in mail from you"
+  },
+  {
+    "contains": "BANNED FILENAME ALERT"
+  },
+  {
     "pointer": "/losses",
-    "contains": "mbox files"
+    "contains": "kept as a plain attachment, not read as a mail"
   }
 ]
