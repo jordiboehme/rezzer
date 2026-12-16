@@ -5010,9 +5010,18 @@ impl Built {
         // A raised marker at the end of a heading or after a word in it is written apart from
         // that word, as in a cell: a footnote number of the heading, never a part of its last
         // word or number.
-        let mut owned: Vec<Run> = runs.into_iter().cloned().collect();
-        markers_apart(&mut owned);
-        let runs: Vec<&Run> = owned.iter().collect();
+        let owned: Vec<Run>;
+        let mut runs = runs;
+        if runs.len() > 1
+            && runs
+                .iter()
+                .any(|r| layoutregions::extract::pairs::marker_text(&r.text))
+        {
+            let mut copy: Vec<Run> = runs.iter().map(|r| (*r).clone()).collect();
+            markers_apart(&mut copy);
+            owned = copy;
+            runs = owned.iter().collect();
+        }
         if let Some(mut inlines) = self.inlines(&runs, cx) {
             // Heading fonts are mostly bold; the heading says that already.
             for i in &mut inlines {
@@ -6057,7 +6066,93 @@ fn classified(
         slots.push(slot);
         kept.push(r);
     }
+    marker_slots(&kept, &mut slots);
     (kept, slots)
+}
+
+/// Gives a raised marker that the tags make a paragraph element of its own the slot of the
+/// heading or paragraph it is raised after. Tagged files often mark a footnote number after a
+/// heading or a label as an element of its own (a `Lbl` beside the heading or inside it); read
+/// by its tag it would be a paragraph of its own (a loose number after the heading), while
+/// the same page without tags reads it in its heading. The marker is the only run of its
+/// element and reads as a marker ([`layoutregions::extract::pairs::marker_text`]); its word is
+/// a run of a heading or paragraph element on its line (the order puts a raised marker on the
+/// line of its word, see `order::raised_hosts`) that it is raised after
+/// ([`raised_after_run`]), the one whose end is nearest where the marker starts. Where the
+/// file draws the marker does not matter. A list item or table cell keeps its slot: a label
+/// in a list is the item's own.
+fn marker_slots(runs: &[Run], slots: &mut [Slot]) {
+    use layoutregions::extract::pairs::marker_text;
+    let mut count: HashMap<usize, usize> = HashMap::new();
+    for s in slots.iter() {
+        if let Slot::Para(e, None) = *s {
+            *count.entry(e).or_default() += 1;
+        }
+    }
+    let candidate = |i: usize| {
+        matches!(slots[i], Slot::Para(e, None) if count.get(&e) == Some(&1))
+            && !runs[i].off_axis
+            && marker_text(&runs[i].text)
+    };
+    crate::work::add(runs.len() as u64);
+    if !(0..runs.len()).any(candidate) {
+        return;
+    }
+    // The words a marker may stand after, by line and where their ink ends.
+    let host = |i: usize| matches!(slots[i], Slot::Heading(..) | Slot::Para(..));
+    let mut ends: Vec<(u32, u32, f32, usize)> = (0..runs.len())
+        .filter(|&i| host(i) && !runs[i].off_axis && !runs[i].text.trim().is_empty())
+        .map(|i| (runs[i].page, runs[i].line, runs[i].x + runs[i].w, i))
+        .collect();
+    ends.sort_by(|a, b| {
+        (a.0, a.1)
+            .cmp(&(b.0, b.1))
+            .then(a.2.total_cmp(&b.2))
+            .then(a.3.cmp(&b.3))
+    });
+    crate::work::add(ends.len() as u64 * (usize::BITS - ends.len().leading_zeros()) as u64);
+    let mut moved: Vec<(usize, Slot)> = Vec::new();
+    for m in (0..runs.len()).filter(|&m| candidate(m)) {
+        let r = &runs[m];
+        let reach = layoutregions::line::TOUCH * r.size / crate::order::RAISED_SMALLEST;
+        let key = |e: &(u32, u32, f32, usize)| (e.0, e.1);
+        let from = ends.partition_point(|e| {
+            key(e) < (r.page, r.line) || (key(e) == (r.page, r.line) && e.2 < r.x - reach)
+        });
+        let to = ends.partition_point(|e| {
+            key(e) < (r.page, r.line) || (key(e) == (r.page, r.line) && e.2 <= r.x + reach)
+        });
+        let to = to.min(from + crate::order::HOST_LOOKS);
+        crate::work::add((to - from) as u64 + 1);
+        let best = ends[from..to]
+            .iter()
+            .filter(|e| e.3 != m && slots[e.3] != slots[m] && raised_after_run(r, &runs[e.3]))
+            .min_by(|a, b| (a.2 - r.x).abs().total_cmp(&(b.2 - r.x).abs()));
+        if let Some(e) = best {
+            moved.push((m, slots[e.3]));
+        }
+    }
+    for (m, slot) in moved {
+        slots[m] = slot;
+    }
+}
+
+/// Whether the run `m` is a raised marker of the word the run `w` ends with: on its page, its
+/// text reads as a marker, it is not far smaller than `w` (see `order::RAISED_SMALLEST`), its
+/// place is raised against `w` by the engine's test
+/// ([`layoutregions::extract::pairs::raised_place`]) with its baseline under the top of `w`
+/// (see `order::RAISED_TOP`), and it starts where the ink of `w` ends, closer than a space
+/// ([`layoutregions::line::TOUCH`] of the size of `w`, either way). The same test as the
+/// order's for fragments.
+fn raised_after_run(m: &Run, w: &Run) -> bool {
+    use layoutregions::extract::pairs::{marker_text, raised_place};
+    m.page == w.page
+        && marker_text(&m.text)
+        && m.size >= crate::order::RAISED_SMALLEST * w.size
+        && raised_place(m.size, m.y, w.size, w.y)
+        && m.y - w.y <= crate::order::RAISED_TOP * w.size
+        && m.x > w.x
+        && (m.x - (w.x + w.w)).abs() <= layoutregions::line::TOUCH * w.size
 }
 
 /// The runs of a tagged page's flow, as the layout makes it (see [`classified`] and

@@ -669,20 +669,20 @@ fn pieces_in(frags: &[Frag], ids: &[usize], head: &[usize], base: usize) -> (Vec
 /// share of that word's size: the top of the word's height in [`extent`] (three quarters of
 /// the size over the baseline). A small number whose baseline stands higher than the top of
 /// the word under it is set over that word, a line of its own, not raised after it.
-const RAISED_TOP: f32 = 0.75;
+pub(crate) const RAISED_TOP: f32 = 0.75;
 
 /// The smallest share of its word's size a raised marker is set in: a footnote number at 0.4
 /// of a 10 point word is 4 points, about the least print shows as a number. It bounds where the
 /// word of a marker is looked for: within [`layoutregions::line::TOUCH`] of the word's size,
 /// so within `TOUCH / RAISED_SMALLEST` of the marker's own size. A smaller run keeps the row
 /// its height gives it.
-const RAISED_SMALLEST: f32 = 0.4;
+pub(crate) const RAISED_SMALLEST: f32 = 0.4;
 
 /// The most words a marker is weighed against: the words whose ink ends within its reach,
 /// nearest first. Words of other lines end there too when a page sets its labels flush right,
 /// one a line, and a page holds fewer lines than this at any size that is read. It bounds the
 /// work of a page of many small runs (a grid of digits) to a fixed number of looks for each.
-const HOST_LOOKS: usize = 128;
+pub(crate) const HOST_LOOKS: usize = 128;
 
 /// The word each raised marker among the fragments `ids` is raised after (see
 /// [`raised_after`]), by fragment: of the words whose ink ends near where the marker starts
