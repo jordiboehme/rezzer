@@ -1,0 +1,1148 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "anchor": "h:banner",
+      "blocks": [
+        {
+          "inlines": [
+            {
+              "inlines": [
+                {
+                  "alt": "WHATWG",
+                  "target": "https://resources.whatwg.org/logo.svg",
+                  "type": "image"
+                }
+              ],
+              "internal": false,
+              "target": "https://whatwg.org/",
+              "type": "link"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "anchor": "h:html",
+          "inlines": [
+            {
+              "text": "HTML",
+              "type": "text"
+            }
+          ],
+          "level": 1,
+          "type": "heading"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Living Standard — Last Updated 16 December 2026",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        }
+      ],
+      "kind": "other",
+      "title": "Banner",
+      "type": "section"
+    },
+    {
+      "anchor": "h:navigation",
+      "blocks": [
+        {
+          "inlines": [
+            {
+              "inlines": [
+                {
+                  "text": "← 4.8.15 MathML",
+                  "type": "text"
+                }
+              ],
+              "internal": false,
+              "target": "embedded-content-other.html",
+              "type": "link"
+            },
+            {
+              "text": " — ",
+              "type": "text"
+            },
+            {
+              "inlines": [
+                {
+                  "text": "Table of Contents",
+                  "type": "text"
+                }
+              ],
+              "internal": false,
+              "target": "./",
+              "type": "link"
+            },
+            {
+              "text": " — ",
+              "type": "text"
+            },
+            {
+              "inlines": [
+                {
+                  "text": "4.10 Forms →",
+                  "type": "text"
+                }
+              ],
+              "internal": false,
+              "target": "forms.html",
+              "type": "link"
+            }
+          ],
+          "type": "paragraph"
+        }
+      ],
+      "kind": "other",
+      "title": "Navigation",
+      "type": "section"
+    },
+    {
+      "items": [
+        [
+          {
+            "items": [
+              [
+                {
+                  "inlines": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "4.9 Tabular data",
+                          "type": "text"
+                        }
+                      ],
+                      "internal": false,
+                      "target": "tables.html#tables",
+                      "type": "link"
+                    }
+                  ],
+                  "type": "paragraph"
+                },
+                {
+                  "items": [
+                    [
+                      {
+                        "inlines": [
+                          {
+                            "inlines": [
+                              {
+                                "text": "4.9.1 The ",
+                                "type": "text"
+                              },
+                              {
+                                "text": "table",
+                                "type": "code"
+                              },
+                              {
+                                "text": " element",
+                                "type": "text"
+                              }
+                            ],
+                            "internal": false,
+                            "target": "tables.html#the-table-element",
+                            "type": "link"
+                          }
+                        ],
+                        "type": "paragraph"
+                      },
+                      {
+                        "items": [
+                          [
+                            {
+                              "inlines": [
+                                {
+                                  "inlines": [
+                                    {
+                                      "text": "4.9.1.1 Techniques for describing tables",
+                                      "type": "text"
+                                    }
+                                  ],
+                                  "internal": false,
+                                  "target": "tables.html#table-descriptions-techniques",
+                                  "type": "link"
+                                }
+                              ],
+                              "type": "paragraph"
+                            }
+                          ],
+                          [
+                            {
+                              "inlines": [
+                                {
+                                  "inlines": [
+                                    {
+                                      "text": "4.9.1.2 Techniques for table design",
+                                      "type": "text"
+                                    }
+                                  ],
+                                  "internal": false,
+                                  "target": "tables.html#table-layout-techniques",
+                                  "type": "link"
+                                }
+                              ],
+                              "type": "paragraph"
+                            }
+                          ]
+                        ],
+                        "ordered": true,
+                        "type": "list"
+                      }
+                    ],
+                    [
+                      {
+                        "inlines": [
+                          {
+                            "inlines": [
+                              {
+                                "text": "4.9.2 The ",
+                                "type": "text"
+                              },
+                              {
+                                "text": "caption",
+                                "type": "code"
+                              },
+                              {
+                                "text": " element",
+                                "type": "text"
+                              }
+                            ],
+                            "internal": false,
+                            "target": "tables.html#the-caption-element",
+                            "type": "link"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    [
+                      {
+                        "inlines": [
+                          {
+                            "inlines": [
+                              {
+                                "text": "4.9.3 The ",
+                                "type": "text"
+                              },
+                              {
+                                "text": "colgroup",
+                                "type": "code"
+                              },
+                              {
+                                "text": " element",
+                                "type": "text"
+                              }
+                            ],
+                            "internal": false,
+                            "target": "tables.html#the-colgroup-element",
+                            "type": "link"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    [
+                      {
+                        "inlines": [
+                          {
+                            "inlines": [
+                              {
+                                "text": "4.9.4 The ",
+                                "type": "text"
+                              },
+                              {
+                                "text": "col",
+                                "type": "code"
+                              },
+                              {
+                                "text": " element",
+                                "type": "text"
+                              }
+                            ],
+                            "internal": false,
+                            "target": "tables.html#the-col-element",
+                            "type": "link"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    [
+                      {
+                        "inlines": [
+                          {
+                            "inlines": [
+                              {
+                                "text": "4.9.5 The ",
+                                "type": "text"
+                              },
+                              {
+                                "text": "tbody",
+                                "type": "code"
+                              },
+                              {
+                                "text": " element",
+                                "type": "text"
+                              }
+                            ],
+                            "internal": false,
+                            "target": "tables.html#the-tbody-element",
+                            "type": "link"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    [
+                      {
+                        "inlines": [
+                          {
+                            "inlines": [
+                              {
+                                "text": "4.9.6 The ",
+                                "type": "text"
+                              },
+                              {
+                                "text": "thead",
+                                "type": "code"
+                              },
+                              {
+                                "text": " element",
+                                "type": "text"
+                              }
+                            ],
+                            "internal": false,
+                            "target": "tables.html#the-thead-element",
+                            "type": "link"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    [
+                      {
+                        "inlines": [
+                          {
+                            "inlines": [
+                              {
+                                "text": "4.9.7 The ",
+                                "type": "text"
+                              },
+                              {
+                                "text": "tfoot",
+                                "type": "code"
+                              },
+                              {
+                                "text": " element",
+                                "type": "text"
+                              }
+                            ],
+                            "internal": false,
+                            "target": "tables.html#the-tfoot-element",
+                            "type": "link"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    [
+                      {
+                        "inlines": [
+                          {
+                            "inlines": [
+                              {
+                                "text": "4.9.8 The ",
+                                "type": "text"
+                              },
+                              {
+                                "text": "tr",
+                                "type": "code"
+                              },
+                              {
+                                "text": " element",
+                                "type": "text"
+                              }
+                            ],
+                            "internal": false,
+                            "target": "tables.html#the-tr-element",
+                            "type": "link"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    [
+                      {
+                        "inlines": [
+                          {
+                            "inlines": [
+                              {
+                                "text": "4.9.9 The ",
+                                "type": "text"
+                              },
+                              {
+                                "text": "td",
+                                "type": "code"
+                              },
+                              {
+                                "text": " element",
+                                "type": "text"
+                              }
+                            ],
+                            "internal": false,
+                            "target": "tables.html#the-td-element",
+                            "type": "link"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    [
+                      {
+                        "inlines": [
+                          {
+                            "inlines": [
+                              {
+                                "text": "4.9.10 The ",
+                                "type": "text"
+                              },
+                              {
+                                "text": "th",
+                                "type": "code"
+                              },
+                              {
+                                "text": " element",
+                                "type": "text"
+                              }
+                            ],
+                            "internal": false,
+                            "target": "tables.html#the-th-element",
+                            "type": "link"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    [
+                      {
+                        "inlines": [
+                          {
+                            "inlines": [
+                              {
+                                "text": "4.9.11 Attributes common to ",
+                                "type": "text"
+                              },
+                              {
+                                "text": "td",
+                                "type": "code"
+                              },
+                              {
+                                "text": " and ",
+                                "type": "text"
+                              },
+                              {
+                                "text": "th",
+                                "type": "code"
+                              },
+                              {
+                                "text": " elements",
+                                "type": "text"
+                              }
+                            ],
+                            "internal": false,
+                            "target": "tables.html#attributes-common-to-td-and-th-elements",
+                            "type": "link"
+                          }
+                        ],
+                        "type": "paragraph"
+                      }
+                    ],
+                    [
+                      {
+                        "inlines": [
+                          {
+                            "inlines": [
+                              {
+                                "text": "4.9.12 Processing model",
+                                "type": "text"
+                              }
+                            ],
+                            "internal": false,
+                            "target": "tables.html#table-processing-model",
+                            "type": "link"
+                          }
+                        ],
+                        "type": "paragraph"
+                      },
+                      {
+                        "items": [
+                          [
+                            {
+                              "inlines": [
+                                {
+                                  "inlines": [
+                                    {
+                                      "text": "4.9.12.1 Forming a table",
+                                      "type": "text"
+                                    }
+                                  ],
+                                  "internal": false,
+                                  "target": "tables.html#forming-a-table",
+                                  "type": "link"
+                                }
+                              ],
+                              "type": "paragraph"
+                            }
+                          ],
+                          [
+                            {
+                              "inlines": [
+                                {
+                                  "inlines": [
+                                    {
+                                      "text": "4.9.12.2 Forming relationships between data cells and header cells",
+                                      "type": "text"
+                                    }
+                                  ],
+                                  "internal": false,
+                                  "target": "tables.html#header-and-data-cell-semantics",
+                                  "type": "link"
+                                }
+                              ],
+                              "type": "paragraph"
+                            }
+                          ]
+                        ],
+                        "ordered": true,
+                        "type": "list"
+                      }
+                    ],
+                    "<1 more items>"
+                  ],
+                  "ordered": true,
+                  "type": "list"
+                }
+              ]
+            ],
+            "ordered": true,
+            "type": "list"
+          }
+        ]
+      ],
+      "ordered": true,
+      "type": "list"
+    },
+    {
+      "anchor": "h:49-tabular-datatables",
+      "inlines": [
+        {
+          "anchor": "id:tables",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "4.9 Tabular data",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "#tables",
+              "type": "text"
+            }
+          ],
+          "internal": true,
+          "target": "#49-tabular-datatables",
+          "type": "link"
+        }
+      ],
+      "level": 3,
+      "type": "heading"
+    },
+    {
+      "anchor": "h:491-the-table-elementthe-table-element",
+      "inlines": [
+        {
+          "anchor": "id:the-table-element",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "4.9.1 The ",
+          "type": "text"
+        },
+        {
+          "text": "table",
+          "type": "code"
+        },
+        {
+          "text": " element",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "#the-table-element",
+              "type": "text"
+            }
+          ],
+          "internal": true,
+          "target": "#491-the-table-elementthe-table-element",
+          "type": "link"
+        }
+      ],
+      "level": 4,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "anchor": "field:field1",
+          "type": "anchor_mark"
+        },
+        {
+          "strong": true,
+          "text": "✔",
+          "type": "text"
+        },
+        {
+          "text": "MDN",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "inlines": [
+            {
+              "text": "Element/table",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "https://developer.mozilla.org/en-US/docs/Web/HTML/Element/table",
+          "title": "The <table> HTML element represents tabular data — that is, information presented in a two-dimensional table comprised of rows and columns of cells containing data.",
+          "type": "link"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Support in all current engines.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Firefox1+Safari1+Chrome1+",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "type": "rule"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Opera12.1+Edge79+",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "type": "rule"
+    },
+    "<362 more items>"
+  ],
+  "facets": {
+    "embedded": [
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 1",
+        "target": "https://resources.whatwg.org/logo.svg"
+      },
+      {
+        "detail": "/images/table-scope-diagram.png",
+        "kind": "local-resource",
+        "name": "local picture 1",
+        "target": "/images/table-scope-diagram.png"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote style sheet 1",
+        "target": "https://resources.whatwg.org/standard-shared-with-dev.css"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote style sheet 2",
+        "target": "https://resources.whatwg.org/standard.css"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote style sheet 3",
+        "target": "https://resources.whatwg.org/spec.css"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote style sheet 4",
+        "target": "https://html.spec.whatwg.org/styles.css"
+      },
+      {
+        "detail": "local",
+        "kind": "script",
+        "name": "/link-fixup.js",
+        "target": "/link-fixup.js"
+      },
+      {
+        "detail": "162 bytes inline",
+        "kind": "script",
+        "name": "script 2"
+      },
+      {
+        "detail": "local",
+        "kind": "script",
+        "name": "/html-dfn.js",
+        "target": "/html-dfn.js"
+      },
+      {
+        "detail": "remote",
+        "kind": "script",
+        "name": "https://html.spec.whatwg.org/var-click-highlighting.js",
+        "target": "https://html.spec.whatwg.org/var-click-highlighting.js"
+      }
+    ],
+    "fields": [
+      {
+        "anchor": "field:field1",
+        "kind": "button",
+        "name": "field1",
+        "value": {
+          "type": "text",
+          "value": "✔MDN"
+        }
+      },
+      {
+        "anchor": "field:field2",
+        "kind": "button",
+        "name": "field2",
+        "value": {
+          "type": "text",
+          "value": "✔MDN"
+        }
+      },
+      {
+        "anchor": "field:field3",
+        "kind": "button",
+        "name": "field3",
+        "value": {
+          "type": "text",
+          "value": "✔MDN"
+        }
+      },
+      {
+        "anchor": "field:field4",
+        "kind": "button",
+        "name": "field4",
+        "value": {
+          "type": "text",
+          "value": "✔MDN"
+        }
+      },
+      {
+        "anchor": "field:field5",
+        "kind": "button",
+        "name": "field5",
+        "value": {
+          "type": "text",
+          "value": "✔MDN"
+        }
+      },
+      {
+        "anchor": "field:field6",
+        "kind": "button",
+        "name": "field6",
+        "value": {
+          "type": "text",
+          "value": "✔MDN"
+        }
+      },
+      {
+        "anchor": "field:field7",
+        "kind": "button",
+        "name": "field7",
+        "value": {
+          "type": "text",
+          "value": "✔MDN"
+        }
+      },
+      {
+        "anchor": "field:field8",
+        "kind": "button",
+        "name": "field8",
+        "value": {
+          "type": "text",
+          "value": "✔MDN"
+        }
+      },
+      {
+        "anchor": "field:field9",
+        "kind": "button",
+        "name": "field9",
+        "value": {
+          "type": "text",
+          "value": "✔MDN"
+        }
+      },
+      {
+        "anchor": "field:field10",
+        "kind": "button",
+        "name": "field10",
+        "value": {
+          "type": "text",
+          "value": "✔MDN"
+        }
+      },
+      {
+        "anchor": "field:field11",
+        "kind": "button",
+        "name": "field11",
+        "value": {
+          "type": "text",
+          "value": "✔MDN"
+        }
+      },
+      {
+        "anchor": "field:field12",
+        "kind": "button",
+        "name": "field12",
+        "value": {
+          "type": "text",
+          "value": "✔MDN"
+        }
+      },
+      "<20 more items>"
+    ],
+    "page": {
+      "counts": {
+        "browser_links": 1,
+        "code_language_unread": 20,
+        "handlers": 32,
+        "scripts": 4
+      },
+      "declared_encoding": "utf-8",
+      "doctype": "html",
+      "encoding_from": "meta",
+      "landmarks": [
+        {
+          "anchor": "chrome:1",
+          "characters": 57,
+          "kind": "header",
+          "section": "h:banner"
+        },
+        {
+          "anchor": "chrome:2",
+          "characters": 50,
+          "kind": "navigation",
+          "section": "h:navigation"
+        },
+        {
+          "anchor": "chrome:3",
+          "characters": 50,
+          "kind": "navigation",
+          "section": "h:navigation-1"
+        }
+      ],
+      "link_list": [
+        {
+          "href": "https://whatwg.org/",
+          "target": "https://whatwg.org/",
+          "text": "WHATWG"
+        },
+        {
+          "href": "embedded-content-other.html",
+          "target": "embedded-content-other.html",
+          "text": "← 4.8.15 MathML"
+        },
+        {
+          "href": "./",
+          "target": "./",
+          "text": "Table of Contents"
+        },
+        {
+          "href": "forms.html",
+          "target": "forms.html",
+          "text": "4.10 Forms →"
+        },
+        {
+          "href": "tables.html#tables",
+          "target": "tables.html#tables",
+          "text": "4.9 Tabular data"
+        },
+        {
+          "href": "tables.html#the-table-element",
+          "target": "tables.html#the-table-element",
+          "text": "4.9.1 The table element"
+        },
+        {
+          "href": "tables.html#table-descriptions-techniques",
+          "target": "tables.html#table-descriptions-techniques",
+          "text": "4.9.1.1 Techniques for describing tables"
+        },
+        {
+          "href": "tables.html#table-layout-techniques",
+          "target": "tables.html#table-layout-techniques",
+          "text": "4.9.1.2 Techniques for table design"
+        },
+        {
+          "href": "tables.html#the-caption-element",
+          "target": "tables.html#the-caption-element",
+          "text": "4.9.2 The caption element"
+        },
+        {
+          "href": "tables.html#the-colgroup-element",
+          "target": "tables.html#the-colgroup-element",
+          "text": "4.9.3 The colgroup element"
+        },
+        {
+          "href": "tables.html#the-col-element",
+          "target": "tables.html#the-col-element",
+          "text": "4.9.4 The col element"
+        },
+        {
+          "href": "tables.html#the-tbody-element",
+          "target": "tables.html#the-tbody-element",
+          "text": "4.9.5 The tbody element"
+        },
+        "<952 more items>"
+      ],
+      "link_stats": {
+        "by_scheme": [
+          [
+            "https",
+            164
+          ]
+        ],
+        "external": 164,
+        "internal": 800,
+        "top_hosts": [
+          [
+            "webidl.spec.whatwg.org",
+            69
+          ],
+          [
+            "dom.spec.whatwg.org",
+            33
+          ],
+          [
+            "developer.mozilla.org",
+            32
+          ],
+          [
+            "w3c.github.io",
+            21
+          ],
+          [
+            "infra.spec.whatwg.org",
+            8
+          ],
+          [
+            "whatwg.org",
+            1
+          ]
+        ]
+      },
+      "meta": [
+        [
+          "viewport",
+          "width=device-width, initial-scale=1, shrink-to-fit=no"
+        ],
+        [
+          "theme-color",
+          "#3c790a"
+        ],
+        [
+          "color-scheme",
+          "light dark"
+        ]
+      ],
+      "parser": "html",
+      "pictures": [
+        {
+          "alt": "WHATWG",
+          "height": "100",
+          "kind": "remote",
+          "target": "https://resources.whatwg.org/logo.svg",
+          "width": "100"
+        },
+        {
+          "decorative": [
+            "alt"
+          ],
+          "height": "256",
+          "kind": "local",
+          "target": "/images/table-scope-diagram.png",
+          "width": "459"
+        }
+      ],
+      "tables": [
+        {
+          "anchor": "table:3",
+          "header_column": true
+        },
+        {
+          "anchor": "table:4",
+          "header_column": true
+        },
+        {
+          "anchor": "table:8",
+          "header_column": true
+        },
+        {
+          "anchor": "table:9",
+          "header_column": true
+        }
+      ],
+      "title": "HTML Standard"
+    }
+  },
+  "losses": [
+    {
+      "location": "links",
+      "severity": "info",
+      "what": "18 links have no text and no name (no aria-labelledby, aria-label or title); their address is shown as their text",
+      "why": "damaged"
+    },
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "4 style sheets at remote addresses were not fetched; their hiding rules are not applied; their addresses are listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "the page has 4 scripts; content they build when the page is shown is not here; 32 event handler attributes (onclick, onload and the like) are not run",
+      "why": "not_implemented"
+    },
+    {
+      "location": "picture 1",
+      "severity": "info",
+      "what": "1 picture at a remote address was not fetched; 1 address is listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "picture 2",
+      "severity": "info",
+      "what": "1 picture in files next to the page or on the machine that saved it is not read; 1 address is listed as written",
+      "why": "not_implemented"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Main content",
+        "the whole page, nothing moved (607 paragraphs)"
+      ],
+      [
+        "Headings",
+        "19 (h1 1, h3 1, h4 13, h5 4)"
+      ],
+      [
+        "Tables",
+        "9 data tables"
+      ],
+      [
+        "Lists",
+        "57 (25 unordered, 32 numbered)"
+      ],
+      [
+        "Code blocks",
+        "20 (language not read 20)"
+      ],
+      [
+        "Encoding",
+        "UTF-8 (meta)"
+      ],
+      [
+        "Parser",
+        "html, doctype html"
+      ],
+      [
+        "Links",
+        "800 internal, 164 external"
+      ],
+      [
+        "Top hosts",
+        "webidl.spec.whatwg.org 69, dom.spec.whatwg.org 33, developer.mozilla.org 32, w3c.github.io 21, infra.spec.whatwg.org 8, whatwg.org 1"
+      ],
+      [
+        "Pictures",
+        "2 (1 local, 1 remote); 1 decorative"
+      ],
+      [
+        "Scripts",
+        "4, not run; 32 event handler attributes"
+      ],
+      [
+        "Form fields",
+        "32"
+      ],
+      "<2 more items>"
+    ],
+    "parts": [
+      {
+        "id": "h:banner",
+        "kind": "other",
+        "name": "Banner",
+        "size": "2 paragraphs"
+      },
+      {
+        "id": "h:navigation",
+        "kind": "other",
+        "name": "Navigation",
+        "size": "1 paragraph"
+      },
+      {
+        "id": "h:navigation-1",
+        "kind": "other",
+        "name": "Navigation",
+        "size": "1 paragraph"
+      }
+    ]
+  },
+  "properties": {
+    "language": "en-US-x-hixie",
+    "title": "HTML Standard"
+  },
+  "source": {
+    "detection": {
+      "confidence": "certain",
+      "evidence": "html doctype"
+    },
+    "encoding": "UTF-8",
+    "format": "html",
+    "modified": "<modified>",
+    "name": "whatwg-tables.html",
+    "path": "<corpus>/html/whatwg-tables.html",
+    "reader": {
+      "id": "html",
+      "version": "0.1.1"
+    },
+    "sha256": "e9a185923436330795e666819b628f6cb5acb11c228a00609974b8beb51b3c1b",
+    "size": 254880
+  }
+}

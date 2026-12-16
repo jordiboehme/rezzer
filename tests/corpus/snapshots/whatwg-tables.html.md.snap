@@ -1,0 +1,1904 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "HTML Standard"
+description: "HTML, 254880 bytes, \"HTML Standard\". 19 headings, 9 tables, 32 form fields, 5 parts not read."
+resource: "<corpus>/html/whatwg-tables.html"
+tags: ["rezzer", "html", "form"]
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+source_date: <modified>
+temporal_confidence: inferred
+status: stable
+source_sha256: "e9a185923436330795e666819b628f6cb5acb11c228a00609974b8beb51b3c1b"
+source_size: 254880
+file_modified: <modified>
+format: html
+detected_by: "html doctype"
+encoding: "UTF-8"
+reader: "html/0.1.1"
+completeness: complete
+losses: 5
+language: "en-US-x-hixie"
+---
+
+# HTML Standard
+
+## Overview
+
+| Part | Kind | Size | Role | Reads from |
+| --- | --- | --- | --- | --- |
+| Banner | other | 2 paragraphs |  |  |
+| Navigation | other | 1 paragraph |  |  |
+| Navigation | other | 1 paragraph |  |  |
+
+- Main content: the whole page, nothing moved (607 paragraphs)
+- Headings: 19 (h1 1, h3 1, h4 13, h5 4)
+- Tables: 9 data tables
+- Lists: 57 (25 unordered, 32 numbered)
+- Code blocks: 20 (language not read 20)
+- Encoding: UTF-8 (meta)
+- Parser: html, doctype html
+- Links: 800 internal, 164 external
+- Top hosts: webidl.spec.whatwg.org 69, dom.spec.whatwg.org 33, developer.mozilla.org 32, w3c.github.io 21, infra.spec.whatwg.org 8, whatwg.org 1
+- Pictures: 2 (1 local, 1 remote); 1 decorative
+- Scripts: 4, not run; 32 event handler attributes
+- Form fields: 32
+- Embedded: 6
+- Not read: 5
+
+## Banner
+
+[![WHATWG](https://resources.whatwg.org/logo.svg)](https://whatwg.org/)
+
+## HTML
+
+Living Standard — Last Updated 16 December 2026
+
+## Navigation
+
+[← 4.8.15 MathML](embedded-content-other.html) — [Table of Contents](./) — [4.10 Forms →](forms.html)
+
+1. 1. [4.9 Tabular data](tables.html#tables)
+      1. [4.9.1 The `table` element](tables.html#the-table-element)
+         1. [4.9.1.1 Techniques for describing tables](tables.html#table-descriptions-techniques)
+         2. [4.9.1.2 Techniques for table design](tables.html#table-layout-techniques)
+      2. [4.9.2 The `caption` element](tables.html#the-caption-element)
+      3. [4.9.3 The `colgroup` element](tables.html#the-colgroup-element)
+      4. [4.9.4 The `col` element](tables.html#the-col-element)
+      5. [4.9.5 The `tbody` element](tables.html#the-tbody-element)
+      6. [4.9.6 The `thead` element](tables.html#the-thead-element)
+      7. [4.9.7 The `tfoot` element](tables.html#the-tfoot-element)
+      8. [4.9.8 The `tr` element](tables.html#the-tr-element)
+      9. [4.9.9 The `td` element](tables.html#the-td-element)
+      10. [4.9.10 The `th` element](tables.html#the-th-element)
+      11. [4.9.11 Attributes common to `td` and `th` elements](tables.html#attributes-common-to-td-and-th-elements)
+      12. [4.9.12 Processing model](tables.html#table-processing-model)
+          1. [4.9.12.1 Forming a table](tables.html#forming-a-table)
+          2. [4.9.12.2 Forming relationships between data cells and header cells](tables.html#header-and-data-cell-semantics)
+      13. [4.9.13 Examples](tables.html#table-examples)
+
+#### 4.9 Tabular data[#tables](#49-tabular-datatables)
+
+##### 4.9.1 The `table` element[#the-table-element](#491-the-table-elementthe-table-element)
+
+**✔MDN**
+
+[Element/table](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/table "The &lt;table> HTML element represents tabular data — that is, information presented in a two-dimensional table comprised of rows and columns of cells containing data.")
+
+Support in all current engines.
+
+Firefox1+Safari1+Chrome1+
+
+---
+
+Opera12.1+Edge79+
+
+---
+
+Edge (Legacy)12+Internet ExplorerYes
+
+---
+
+Firefox Android?Safari iOS?Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+
+
+**✔MDN**
+
+[HTMLTableElement](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableElement "The HTMLTableElement interface provides special properties and methods (beyond the regular HTMLElement object interface it also has available to it by inheritance) for manipulating the layout and presentation of tables in an HTML document.")
+
+Support in all current engines.
+
+Firefox1+Safari3+Chrome1+
+
+---
+
+Opera12.1+Edge79+
+
+---
+
+Edge (Legacy)12+Internet Explorer5.5+
+
+---
+
+Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+
+
+- [Categories](dom.html#concept-element-categories): [Flow content](dom.html#flow-content-2).
+
+  [Palpable content](dom.html#palpable-content-2).
+
+- [Contexts in which this element can be used](dom.html#concept-element-contexts): Where [flow content](dom.html#flow-content-2) is expected.
+
+- [Content model](dom.html#concept-element-content-model): In this order: optionally a [`caption`](#492-the-caption-elementthe-caption-element) element, followed by zero or more [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) elements, followed optionally by a [`thead`](#496-the-thead-elementthe-thead-element) element, followed by either zero or more [`tbody`](#495-the-tbody-elementthe-tbody-element) elements or one or more [`tr`](#498-the-tr-elementthe-tr-element) elements, followed optionally by a [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element, optionally intermixed with one or more [script-supporting elements](dom.html#script-supporting-elements-2).
+
+- [Tag omission in text/html](dom.html#concept-element-tag-omission): Neither tag is omissible.
+
+- [Content attributes](dom.html#concept-element-attributes): [Global attributes](dom.html#global-attributes)
+
+- [Accessibility considerations](dom.html#concept-element-accessibility-considerations): [For authors](https://w3c.github.io/html-aria/#el-table).
+
+  [For implementers](https://w3c.github.io/html-aam/#el-table).
+
+- [Sanitization](dom.html#concept-element-sanitization): [Default](dynamic-markup-insertion.html#sanitizer-category-default).
+
+- [DOM interface](dom.html#concept-element-dom):
+
+  ```
+  [Exposed=Window]
+  interface HTMLTableElement : HTMLElement {
+    [HTMLConstructor] constructor();
+
+    [CEReactions] attribute HTMLTableCaptionElement? caption;
+    HTMLTableCaptionElement createCaption();
+    [CEReactions] undefined deleteCaption();
+
+    [CEReactions] attribute HTMLTableSectionElement? tHead;
+    HTMLTableSectionElement createTHead();
+    [CEReactions] undefined deleteTHead();
+
+    [CEReactions] attribute HTMLTableSectionElement? tFoot;
+    HTMLTableSectionElement createTFoot();
+    [CEReactions] undefined deleteTFoot();
+
+    [SameObject] readonly attribute HTMLCollection tBodies;
+    HTMLTableSectionElement createTBody();
+
+    [SameObject] readonly attribute HTMLCollection rows;
+    HTMLTableRowElement insertRow(optional long index = -1);
+    [CEReactions] undefined deleteRow(long index);
+
+    // also has obsolete members
+  };
+  ```
+
+The [`table`](#491-the-table-elementthe-table-element) element [represents](dom.html#represents) data with more than one dimension, in the form of a [table](#4912-processing-modeltable-processing-model).
+
+The [`table`](#491-the-table-elementthe-table-element) element takes part in the [table model](#4912-processing-modeltable-processing-model). Tables have rows, columns, and cells given by their descendants. The rows and columns form a grid; a table's cells must completely cover that grid without overlap.
+
+Precise rules for determining whether this conformance requirement is met are described in the description of the [table model](#4912-processing-modeltable-processing-model).
+
+Authors are encouraged to provide information describing how to interpret complex tables. Guidance on how to [provide such information](#4911-techniques-for-describing-tablestable-descriptions-techniques) is given below.
+
+Tables must not be used as layout aids. Historically, some web authors have misused tables in HTML as a way to control their page layout. This usage is non-conforming, because tools attempting to extract tabular data from such documents would obtain very confusing results. In particular, users of accessibility tools like screen readers are likely to find it very difficult to navigate pages with tables used for layout.
+
+There are a variety of alternatives to using HTML tables for layout, such as CSS grid layout, CSS flexible box layout ("flexbox"), CSS multi-column layout, CSS positioning, and the CSS table model. [\[CSS\]](references.html#refsCSS)
+
+---
+
+Tables can be complicated to understand and navigate. To help users with this, user agents should clearly delineate cells in a table from each other, unless the user agent has classified the table as a (non-conforming) layout table.
+
+Authors and implementers are encouraged to consider using some of the [table design techniques](#4912-techniques-for-table-designtable-layout-techniques) described below to make tables easier to navigate for users.
+
+User agents, especially those that do table analysis on arbitrary content, are encouraged to find heuristics to determine which tables actually contain data and which are merely being used for layout. This specification does not define a precise heuristic, but the following are suggested as possible indicators:
+
+| Feature | Indication |
+| --- | --- |
+| The use of the [`role`](infrastructure.html#attr-aria-role) attribute with the value [`presentation`](https://w3c.github.io/aria/#presentation) | Probably a layout table |
+| The use of the non-conforming [`border`](obsolete.html#attr-table-border) attribute with the non-conforming value 0 | Probably a layout table |
+| The use of the non-conforming [`cellspacing`](obsolete.html#attr-table-cellspacing) and [`cellpadding`](obsolete.html#attr-table-cellpadding) attributes with the value 0 | Probably a layout table |
+| The use of [`caption`](#492-the-caption-elementthe-caption-element), [`thead`](#496-the-thead-elementthe-thead-element), or [`th`](#4910-the-th-elementthe-th-element) elements | Probably a non-layout table |
+| The use of the [`headers`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) and [`scope`](#4910-the-th-elementthe-th-element) attributes | Probably a non-layout table |
+| The use of the non-conforming [`border`](obsolete.html#attr-table-border) attribute with a value other than 0 | Probably a non-layout table |
+| Explicit visible borders set using CSS | Probably a non-layout table |
+| The use of the [`summary`](obsolete.html#attr-table-summary) attribute | Not a good indicator (both layout and non-layout tables have historically been given this attribute) |
+
+It is quite possible that the above suggestions are wrong. Implementers are urged to provide feedback elaborating on their experiences with trying to create a layout table detection heuristic.
+
+If a [`table`](#491-the-table-elementthe-table-element) element has a (non-conforming) [`summary`](obsolete.html#attr-table-summary) attribute, and the user agent has not classified the table as a layout table, the user agent may report the contents of that attribute to the user.
+
+---
+
+- `table``.`[`caption`](#491-the-table-elementthe-table-element)`  [ =  ``value`` ]` **✔MDN** [HTMLTableElement/caption](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableElement/caption "The HTMLTableElement.caption property represents the table caption. If no caption element is associated with the table, this property is null.") Support in all current engines. Firefox1+Safari3+Chrome1+ Opera12.1+Edge79+ Edge (Legacy)12+Internet Explorer5.5+ Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+: Returns the table's [`caption`](#492-the-caption-elementthe-caption-element) element.
+
+  Can be set, to replace the [`caption`](#492-the-caption-elementthe-caption-element) element.
+
+- `caption``  =  ``table``.`[`createCaption`](#491-the-table-elementthe-table-element)`()` **✔MDN** [HTMLTableElement/createCaption](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableElement/createCaption "The HTMLTableElement.createCaption() method returns the &lt;caption> element associated with a given &lt;table>. If no &lt;caption> element exists on the table, this method creates it, and then returns it.") Support in all current engines. Firefox1+Safari3+Chrome1+ Opera12.1+Edge79+ Edge (Legacy)12+Internet Explorer5.5+ Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+: Ensures the table has a [`caption`](#492-the-caption-elementthe-caption-element) element, and returns it.
+
+- `table``.`[`deleteCaption`](#491-the-table-elementthe-table-element)`()` **✔MDN** [HTMLTableElement/deleteCaption](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableElement/deleteCaption "The HTMLTableElement.deleteCaption() method removes the &lt;caption> element from a given &lt;table>. If there is no &lt;caption> element associated with the table, this method does nothing.") Support in all current engines. Firefox1+Safari3+Chrome1+ Opera12.1+Edge79+ Edge (Legacy)12+Internet Explorer5.5+ Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+: Ensures the table does not have a [`caption`](#492-the-caption-elementthe-caption-element) element.
+
+- `table``.`[`tHead`](#491-the-table-elementthe-table-element)`  [ =  ``value`` ]` **✔MDN** [HTMLTableElement/tHead](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableElement/tHead "The HTMLTableElement.tHead represents the &lt;thead> element of a &lt;table>. Its value will be null if there is no such element.") Support in all current engines. Firefox1+Safari3+Chrome1+ Opera12.1+Edge79+ Edge (Legacy)12+Internet Explorer5.5+ Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+: Returns the table's [`thead`](#496-the-thead-elementthe-thead-element) element.
+
+  Can be set, to replace the [`thead`](#496-the-thead-elementthe-thead-element) element. If the new value is not a [`thead`](#496-the-thead-elementthe-thead-element) element, throws a ["`HierarchyRequestError`"](https://webidl.spec.whatwg.org/#hierarchyrequesterror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+
+- `thead``  =  ``table``.`[`createTHead`](#491-the-table-elementthe-table-element)`()` **✔MDN** [HTMLTableElement/createTHead](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableElement/createTHead "The createTHead() method of HTMLTableElement objects returns the &lt;thead> element associated with a given &lt;table>. If no header exists in the table, this method creates it, and then returns it.") Support in all current engines. Firefox1+Safari3+Chrome1+ Opera12.1+Edge79+ Edge (Legacy)12+Internet Explorer5.5+ Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+: Ensures the table has a [`thead`](#496-the-thead-elementthe-thead-element) element, and returns it.
+
+- `table``.`[`deleteTHead`](#491-the-table-elementthe-table-element)`()` **✔MDN** [HTMLTableElement/deleteTHead](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableElement/deleteTHead "The HTMLTableElement.deleteTHead() removes the &lt;thead> element from a given &lt;table>.") Support in all current engines. Firefox1+Safari3+Chrome1+ Opera12.1+Edge79+ Edge (Legacy)12+Internet Explorer5.5+ Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+: Ensures the table does not have a [`thead`](#496-the-thead-elementthe-thead-element) element.
+
+- `table``.`[`tFoot`](#491-the-table-elementthe-table-element)`  [ =  ``value`` ]` **✔MDN** [HTMLTableElement/tFoot](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableElement/tFoot "The HTMLTableElement.tFoot property represents the &lt;tfoot> element of a &lt;table>. Its value will be null if there is no such element.") Support in all current engines. Firefox1+Safari3+Chrome1+ Opera12.1+Edge79+ Edge (Legacy)12+Internet Explorer5.5+ Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+: Returns the table's [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element.
+
+  Can be set, to replace the [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element. If the new value is not a [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element, throws a ["`HierarchyRequestError`"](https://webidl.spec.whatwg.org/#hierarchyrequesterror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+
+- `tfoot``  =  ``table``.`[`createTFoot`](#491-the-table-elementthe-table-element)`()` **✔MDN** [HTMLTableElement/createTFoot](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableElement/createTFoot "The createTFoot() method of HTMLTableElement objects returns the &lt;tfoot> element associated with a given &lt;table>. If no footer exists in the table, this method creates it, and then returns it.") Support in all current engines. Firefox1+Safari3+Chrome1+ Opera12.1+Edge79+ Edge (Legacy)12+Internet Explorer5.5+ Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+: Ensures the table has a [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element, and returns it.
+
+- `table``.`[`deleteTFoot`](#491-the-table-elementthe-table-element)`()` **✔MDN** [HTMLTableElement/deleteTFoot](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableElement/deleteTFoot "The HTMLTableElement.deleteTFoot() method removes the &lt;tfoot> element from a given &lt;table>.") Support in all current engines. Firefox1+Safari3+Chrome1+ Opera12.1+Edge79+ Edge (Legacy)12+Internet Explorer5.5+ Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+: Ensures the table does not have a [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element.
+
+- `table``.`[`tBodies`](#491-the-table-elementthe-table-element) **✔MDN** [HTMLTableElement/tBodies](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableElement/tBodies "The HTMLTableElement.tBodies read-only property returns a live HTMLCollection of the bodies in a &lt;table>.") Support in all current engines. Firefox1+Safari3+Chrome1+ Opera12.1+Edge79+ Edge (Legacy)12+Internet Explorer5.5+ Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+: Returns an [`HTMLCollection`](https://dom.spec.whatwg.org/#interface-htmlcollection) of the [`tbody`](#495-the-tbody-elementthe-tbody-element) elements of the table.
+
+- `tbody``  =  ``table``.`[`createTBody`](#491-the-table-elementthe-table-element)`()` **✔MDN** [HTMLTableElement/createTBody](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableElement/createTBody "The createTBody() method of HTMLTableElement objects creates and returns a new &lt;tbody> element associated with a given &lt;table>.") Support in all current engines. Firefox25+Safari6+Chrome20+ Opera?Edge79+ Edge (Legacy)12+Internet Explorer9+ Firefox Android?Safari iOS?Chrome Android?WebView Android?Samsung Internet?Opera Android?: Creates a [`tbody`](#495-the-tbody-elementthe-tbody-element) element, inserts it into the table, and returns it.
+
+- `table``.`[`rows`](#491-the-table-elementthe-table-element) **✔MDN** [HTMLTableElement/rows](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableElement/rows "The read-only HTMLTableElement property rows returns a live HTMLCollection of all the rows in the table, including the rows contained within any &lt;thead>, &lt;tfoot>, and &lt;tbody> elements.") Support in all current engines. Firefox1+Safari3+Chrome1+ Opera12.1+Edge79+ Edge (Legacy)12+Internet Explorer5.5+ Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+: Returns an [`HTMLCollection`](https://dom.spec.whatwg.org/#interface-htmlcollection) of the [`tr`](#498-the-tr-elementthe-tr-element) elements of the table.
+
+- `tr``  =  ``table``.`[`insertRow`](#491-the-table-elementthe-table-element)`([ ``index`` ])` **✔MDN** [HTMLTableElement/insertRow](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableElement/insertRow "The HTMLTableElement.insertRow() method inserts a new row (&lt;tr>) in a given &lt;table>, and returns a reference to the new row.") Support in all current engines. Firefox1+Safari4+Chrome1+ Opera10+Edge79+ Edge (Legacy)12+Internet Explorer5.5+ Firefox Android?Safari iOS3+Chrome Android?WebView Android37+Samsung Internet?Opera Android10.1+: Creates a [`tr`](#498-the-tr-elementthe-tr-element) element, along with a [`tbody`](#495-the-tbody-elementthe-tbody-element) if required, inserts them into the table at the position given by the argument, and returns the [`tr`](#498-the-tr-elementthe-tr-element).
+
+  The position is relative to the rows in the table. The index −1, which is the default if the argument is omitted, is equivalent to inserting at the end of the table.
+
+  If the given position is less than −1 or greater than the number of rows, throws an ["`IndexSizeError`"](https://webidl.spec.whatwg.org/#indexsizeerror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+
+- `table``.`[`deleteRow`](#491-the-table-elementthe-table-element)`(``index``)` **✔MDN** [HTMLTableElement/deleteRow](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableElement/deleteRow "The HTMLTableElement.deleteRow() method removes a specific row (&lt;tr>) from a given &lt;table>.") Support in all current engines. Firefox1+Safari3+Chrome1+ Opera12.1+Edge79+ Edge (Legacy)12+Internet Explorer5.5+ Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+: Removes the [`tr`](#498-the-tr-elementthe-tr-element) element with the given position in the table.
+
+  The position is relative to the rows in the table. The index −1 is equivalent to deleting the last row of the table.
+
+  If the given position is less than −1 or greater than the index of the last row, or if there are no rows, throws an ["`IndexSizeError`"](https://webidl.spec.whatwg.org/#indexsizeerror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+
+To *create a table element* given *tableElement* (a [`table`](#491-the-table-elementthe-table-element) element) and *localName* (a string), return the result of [creating an element](https://dom.spec.whatwg.org/#concept-create-element) given *tableElement*'s [node document](https://dom.spec.whatwg.org/#concept-node-document), *localName*, and the [HTML namespace](https://infra.spec.whatwg.org/#html-namespace).
+
+The `caption` getter steps are to return the first [`caption`](#492-the-caption-elementthe-caption-element) element child of [this](https://webidl.spec.whatwg.org/#this), if any; otherwise null.
+
+The [`caption`](#491-the-table-elementthe-table-element) setter steps are:
+
+1. Remove the first [`caption`](#492-the-caption-elementthe-caption-element) element child of [this](https://webidl.spec.whatwg.org/#this), if any.
+2. If the given value is not null, then insert it as the first node of [this](https://webidl.spec.whatwg.org/#this).
+
+The `createCaption()` method steps are:
+
+1. If [this](https://webidl.spec.whatwg.org/#this) has a [`caption`](#492-the-caption-elementthe-caption-element) element child, then return the first such element.
+2. Let *caption* be the result of [creating a table element](#491-the-table-elementthe-table-element) given [this](https://webidl.spec.whatwg.org/#this) and "`caption`".
+3. Insert *caption* as the first node of [this](https://webidl.spec.whatwg.org/#this).
+4. Return *caption*.
+
+The `deleteCaption()` method steps are to remove the first [`caption`](#492-the-caption-elementthe-caption-element) element child of [this](https://webidl.spec.whatwg.org/#this), if any.
+
+The `tHead` getter steps are to return the first [`thead`](#496-the-thead-elementthe-thead-element) element child of [this](https://webidl.spec.whatwg.org/#this), if any; otherwise null.
+
+The [`tHead`](#491-the-table-elementthe-table-element) setter steps are:
+
+1. If the given value is neither null nor a [`thead`](#496-the-thead-elementthe-thead-element) element, then throw a ["`HierarchyRequestError`"](https://webidl.spec.whatwg.org/#hierarchyrequesterror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+2. Remove the first [`thead`](#496-the-thead-elementthe-thead-element) element child of [this](https://webidl.spec.whatwg.org/#this), if any.
+3. If the given value is not null, then insert it immediately before the first element child of [this](https://webidl.spec.whatwg.org/#this) that is neither a [`caption`](#492-the-caption-elementthe-caption-element) element nor a [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element, if any; otherwise insert it at the end of [this](https://webidl.spec.whatwg.org/#this).
+
+The `createTHead()` method steps are:
+
+1. If [this](https://webidl.spec.whatwg.org/#this) has a [`thead`](#496-the-thead-elementthe-thead-element) element child, then return the first such element.
+2. Let *thead* be the result of [creating a table element](#491-the-table-elementthe-table-element) given [this](https://webidl.spec.whatwg.org/#this) and "`thead`".
+3. Insert *thead* immediately before the first element child of [this](https://webidl.spec.whatwg.org/#this) that is neither a [`caption`](#492-the-caption-elementthe-caption-element) element nor a [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element, if any; otherwise insert *thead* at the end of [this](https://webidl.spec.whatwg.org/#this).
+4. Return *thead*.
+
+The `deleteTHead()` method steps are to remove the first [`thead`](#496-the-thead-elementthe-thead-element) element child of [this](https://webidl.spec.whatwg.org/#this), if any.
+
+The `tFoot` getter steps are to return the first [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element child of [this](https://webidl.spec.whatwg.org/#this), if any; otherwise null.
+
+The [`tFoot`](#491-the-table-elementthe-table-element) setter steps are:
+
+1. If the given value is neither null nor a [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element, then throw a ["`HierarchyRequestError`"](https://webidl.spec.whatwg.org/#hierarchyrequesterror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+2. Remove the first [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element child of [this](https://webidl.spec.whatwg.org/#this), if any.
+3. If the given value is not null, then insert it at the end of [this](https://webidl.spec.whatwg.org/#this).
+
+The `createTFoot()` method steps are:
+
+1. If [this](https://webidl.spec.whatwg.org/#this) has a [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element child, then return the first such element.
+2. Let *tfoot* be the result of [creating a table element](#491-the-table-elementthe-table-element) given [this](https://webidl.spec.whatwg.org/#this) and "`tfoot`".
+3. Insert *tfoot* at the end of [this](https://webidl.spec.whatwg.org/#this).
+4. Return *tfoot*.
+
+The `deleteTFoot()` method steps are to remove the first [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element child of [this](https://webidl.spec.whatwg.org/#this), if any.
+
+The `tBodies` getter steps are to return an [`HTMLCollection`](https://dom.spec.whatwg.org/#interface-htmlcollection) rooted at [this](https://webidl.spec.whatwg.org/#this), whose filter matches only [`tbody`](#495-the-tbody-elementthe-tbody-element) elements that are children of [this](https://webidl.spec.whatwg.org/#this).
+
+The `createTBody()` method steps are:
+
+1. Let *tbody* be the result of [creating a table element](#491-the-table-elementthe-table-element) given [this](https://webidl.spec.whatwg.org/#this) and "`tbody`".
+2. Insert *tbody* immediately after the last [`tbody`](#495-the-tbody-elementthe-tbody-element) element child of [this](https://webidl.spec.whatwg.org/#this), if any; otherwise insert *tbody* at the end of [this](https://webidl.spec.whatwg.org/#this).
+3. Return *tbody*.
+
+The `rows` getter steps are to return an [`HTMLCollection`](https://dom.spec.whatwg.org/#interface-htmlcollection) rooted at [this](https://webidl.spec.whatwg.org/#this), whose filter matches only [`tr`](#498-the-tr-elementthe-tr-element) elements that are either children of [this](https://webidl.spec.whatwg.org/#this), or children of [`thead`](#496-the-thead-elementthe-thead-element), [`tbody`](#495-the-tbody-elementthe-tbody-element), or [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) elements that are themselves children of [this](https://webidl.spec.whatwg.org/#this). The elements in the collection must be ordered such that those elements whose parent is a [`thead`](#496-the-thead-elementthe-thead-element) are included first, in [tree order](https://dom.spec.whatwg.org/#concept-tree-order), followed by those elements whose parent is either [this](https://webidl.spec.whatwg.org/#this) or a [`tbody`](#495-the-tbody-elementthe-tbody-element) element, again in [tree order](https://dom.spec.whatwg.org/#concept-tree-order), followed finally by those elements whose parent is a [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element, still in [tree order](https://dom.spec.whatwg.org/#concept-tree-order).
+
+The `insertRow(index)` method steps are:
+
+1. If *index* is less than −1 or greater than the number of elements in the [`rows`](#491-the-table-elementthe-table-element) collection, then throw an ["`IndexSizeError`"](https://webidl.spec.whatwg.org/#indexsizeerror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+2. Let *tr* be the result of [creating a table element](#491-the-table-elementthe-table-element) given [this](https://webidl.spec.whatwg.org/#this) and "`tr`".
+3. If the [`rows`](#491-the-table-elementthe-table-element) collection has zero elements in it, and [this](https://webidl.spec.whatwg.org/#this) has no [`tbody`](#495-the-tbody-elementthe-tbody-element) elements in it:
+   1. Let *tbody* be the result of [creating a table element](#491-the-table-elementthe-table-element) given [this](https://webidl.spec.whatwg.org/#this) and "`tbody`".
+   2. Append *tr* to *tbody*.
+   3. Append *tbody* to [this](https://webidl.spec.whatwg.org/#this).
+4. Otherwise, if the [`rows`](#491-the-table-elementthe-table-element) collection has zero elements in it, then append *tr* to the last [`tbody`](#495-the-tbody-elementthe-tbody-element) element in [this](https://webidl.spec.whatwg.org/#this).
+5. Otherwise, if *index* is −1 or equal to the number of items in the [`rows`](#491-the-table-elementthe-table-element) collection, then append *tr* to the parent of the last [`tr`](#498-the-tr-elementthe-tr-element) element in the [`rows`](#491-the-table-elementthe-table-element) collection.
+6. Otherwise, insert *tr* immediately before the *index*th [`tr`](#498-the-tr-elementthe-tr-element) element in the [`rows`](#491-the-table-elementthe-table-element) collection, in the same parent.
+7. Return *tr*.
+
+The `deleteRow(index)` method steps are:
+
+1. If *index* is less than −1 or greater than or equal to the number of elements in the [`rows`](#491-the-table-elementthe-table-element) collection, then throw an ["`IndexSizeError`"](https://webidl.spec.whatwg.org/#indexsizeerror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+2. If *index* is −1, then [remove](https://dom.spec.whatwg.org/#concept-node-remove) the last element in the [`rows`](#491-the-table-elementthe-table-element) collection from its parent, or do nothing if the [`rows`](#491-the-table-elementthe-table-element) collection is empty.
+3. Otherwise, [remove](https://dom.spec.whatwg.org/#concept-node-remove) the *index*th element in the [`rows`](#491-the-table-elementthe-table-element) collection from its parent.
+
+Here is an example of a table being used to mark up a Sudoku puzzle. Observe the lack of headers, which are not necessary in such a table.
+
+```
+<style>
+ #sudoku { border-collapse: collapse; border: solid thick; }
+ #sudoku colgroup, table#sudoku tbody { border: solid medium; }
+ #sudoku td { border: solid thin; height: 1.4em; width: 1.4em; text-align: center; padding: 0; }
+</style>
+<h1>Today's Sudoku</h1>
+<table id="sudoku">
+ <colgroup><col><col><col>
+ <colgroup><col><col><col>
+ <colgroup><col><col><col>
+ <tbody>
+  <tr> <td> 1 <td>   <td> 3 <td> 6 <td>   <td> 4 <td> 7 <td>   <td> 9
+  <tr> <td>   <td> 2 <td>   <td>   <td> 9 <td>   <td>   <td> 1 <td>
+  <tr> <td> 7 <td>   <td>   <td>   <td>   <td>   <td>   <td>   <td> 6
+ <tbody>
+  <tr> <td> 2 <td>   <td> 4 <td>   <td> 3 <td>   <td> 9 <td>   <td> 8
+  <tr> <td>   <td>   <td>   <td>   <td>   <td>   <td>   <td>   <td>
+  <tr> <td> 5 <td>   <td>   <td> 9 <td>   <td> 7 <td>   <td>   <td> 1
+ <tbody>
+  <tr> <td> 6 <td>   <td>   <td>   <td> 5 <td>   <td>   <td>   <td> 2
+  <tr> <td>   <td>   <td>   <td>   <td> 7 <td>   <td>   <td>   <td>
+  <tr> <td> 9 <td>   <td>   <td> 8 <td>   <td> 2 <td>   <td>   <td> 5
+</table>
+```
+
+###### 4.9.1.1 Techniques for describing tables[#table-descriptions-techniques](#4911-techniques-for-describing-tablestable-descriptions-techniques)
+
+For tables that consist of more than just a grid of cells with headers in the first row and headers in the first column, and for any table in general where the reader might have difficulty understanding the content, authors should include explanatory information introducing the table. This information is useful for all users, but is especially useful for users who cannot see the table, e.g. users of screen readers.
+
+Such explanatory information should introduce the purpose of the table, outline its basic cell structure, highlight any trends or patterns, and generally teach the user how to use the table.
+
+For instance, the following table:
+
+**Characteristics with positive and negative sides**
+
+| Negative | Characteristic | Positive |
+| --- | --- | --- |
+| Sad | Mood | Happy |
+| Failing | Grade | Passing |
+
+...might benefit from a description explaining the way the table is laid out, something like "Characteristics are given in the second column, with the negative side in the left column and the positive side in the right column".
+
+There are a variety of ways to include this information, such as:
+
+- In prose, surrounding the table:
+
+  ```
+  <p>In the following table, characteristics are given in the second
+  column, with the negative side in the left column and the positive
+  side in the right column.</p>
+  <table>
+   <caption>Characteristics with positive and negative sides</caption>
+   <thead>
+    <tr>
+     <th id="n"> Negative
+     <th> Characteristic
+     <th> Positive
+   <tbody>
+    <tr>
+     <td headers="n r1"> Sad
+     <th id="r1"> Mood
+     <td> Happy
+    <tr>
+     <td headers="n r2"> Failing
+     <th id="r2"> Grade
+     <td> Passing
+  </table>
+  ```
+
+- In the table's [`caption`](#492-the-caption-elementthe-caption-element):
+
+  ```
+  <table>
+   <caption>
+    <strong>Characteristics with positive and negative sides.</strong>
+    <p>Characteristics are given in the second column, with the
+    negative side in the left column and the positive side in the right
+    column.</p>
+   </caption>
+   <thead>
+    <tr>
+     <th id="n"> Negative
+     <th> Characteristic
+     <th> Positive
+   <tbody>
+    <tr>
+     <td headers="n r1"> Sad
+     <th id="r1"> Mood
+     <td> Happy
+    <tr>
+     <td headers="n r2"> Failing
+     <th id="r2"> Grade
+     <td> Passing
+  </table>
+  ```
+
+- In the table's [`caption`](#492-the-caption-elementthe-caption-element), in a [`details`](interactive-elements.html#the-details-element) element:
+
+  ```
+  <table>
+   <caption>
+    <strong>Characteristics with positive and negative sides.</strong>
+    <details>
+     <summary>Help</summary>
+     <p>Characteristics are given in the second column, with the
+     negative side in the left column and the positive side in the right
+     column.</p>
+    </details>
+   </caption>
+   <thead>
+    <tr>
+     <th id="n"> Negative
+     <th> Characteristic
+     <th> Positive
+   <tbody>
+    <tr>
+     <td headers="n r1"> Sad
+     <th id="r1"> Mood
+     <td> Happy
+    <tr>
+     <td headers="n r2"> Failing
+     <th id="r2"> Grade
+     <td> Passing
+  </table>
+  ```
+
+- Next to the table, in the same [`figure`](grouping-content.html#the-figure-element):
+
+  ```
+  <figure>
+   <figcaption>Characteristics with positive and negative sides</figcaption>
+   <p>Characteristics are given in the second column, with the
+   negative side in the left column and the positive side in the right
+   column.</p>
+   <table>
+    <thead>
+     <tr>
+      <th id="n"> Negative
+      <th> Characteristic
+      <th> Positive
+    <tbody>
+     <tr>
+      <td headers="n r1"> Sad
+      <th id="r1"> Mood
+      <td> Happy
+     <tr>
+      <td headers="n r2"> Failing
+      <th id="r2"> Grade
+      <td> Passing
+   </table>
+  </figure>
+  ```
+
+- Next to the table, in a [`figure`](grouping-content.html#the-figure-element)'s [`figcaption`](grouping-content.html#the-figcaption-element):
+
+  ```
+  <figure>
+   <figcaption>
+    <strong>Characteristics with positive and negative sides</strong>
+    <p>Characteristics are given in the second column, with the
+    negative side in the left column and the positive side in the right
+    column.</p>
+   </figcaption>
+   <table>
+    <thead>
+     <tr>
+      <th id="n"> Negative
+      <th> Characteristic
+      <th> Positive
+    <tbody>
+     <tr>
+      <td headers="n r1"> Sad
+      <th id="r1"> Mood
+      <td> Happy
+     <tr>
+      <td headers="n r2"> Failing
+      <th id="r2"> Grade
+      <td> Passing
+   </table>
+  </figure>
+  ```
+
+Authors may also use other techniques, or combinations of the above techniques, as appropriate.
+
+The best option, of course, rather than writing a description explaining the way the table is laid out, is to adjust the table such that no explanation is needed.
+
+In the case of the table used in the examples above, a simple rearrangement of the table so that the headers are on the top and left sides removes the need for an explanation as well as removing the need for the use of [`headers`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) attributes:
+
+```
+<table>
+ <caption>Characteristics with positive and negative sides</caption>
+ <thead>
+  <tr>
+   <th> Characteristic
+   <th> Negative
+   <th> Positive
+ <tbody>
+  <tr>
+   <th> Mood
+   <td> Sad
+   <td> Happy
+  <tr>
+   <th> Grade
+   <td> Failing
+   <td> Passing
+</table>
+```
+
+###### 4.9.1.2 Techniques for table design[#table-layout-techniques](#4912-techniques-for-table-designtable-layout-techniques)
+
+Good table design is key to making tables more readable and usable.
+
+In visual media, providing column and row borders and alternating row backgrounds can be very effective to make complicated tables more readable.
+
+For tables with large volumes of numeric content, using monospaced fonts can help users see patterns, especially in situations where a user agent does not render the borders. (Unfortunately, for historical reasons, not rendering borders on tables is a common default.)
+
+In speech media, table cells can be distinguished by reporting the corresponding headers before reading the cell's contents, and by allowing users to navigate the table in a grid fashion, rather than serializing the entire contents of the table in source order.
+
+Authors are encouraged to use CSS to achieve these effects.
+
+User agents are encouraged to render tables using these techniques whenever the page does not use CSS and the table is not classified as a layout table.
+
+##### 4.9.2 The `caption` element[#the-caption-element](#492-the-caption-elementthe-caption-element)
+
+**✔MDN**
+
+[Element/caption](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/caption "The &lt;caption> HTML element specifies the caption (or title) of a table.")
+
+Support in all current engines.
+
+Firefox1+Safari4+Chrome1+
+
+---
+
+Opera?Edge79+
+
+---
+
+Edge (Legacy)12+Internet ExplorerYes
+
+---
+
+Firefox Android?Safari iOS?Chrome Android?WebView Android?Samsung Internet?Opera Android?
+
+**✔MDN**
+
+[HTMLTableCaptionElement](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableCaptionElement "The HTMLTableCaptionElement interface provides special properties (beyond the regular HTMLElement interface it also has available to it by inheritance) for manipulating table &lt;caption> elements.")
+
+Support in all current engines.
+
+Firefox1+Safari3+Chrome1+
+
+---
+
+Opera12.1+Edge79+
+
+---
+
+Edge (Legacy)12+Internet Explorer5.5+
+
+---
+
+Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+
+
+- [Categories](dom.html#concept-element-categories): None.
+
+- [Contexts in which this element can be used](dom.html#concept-element-contexts): As the first element child of a [`table`](#491-the-table-elementthe-table-element) element.
+
+- [Content model](dom.html#concept-element-content-model): [Flow content](dom.html#flow-content-2), but with no descendant [`table`](#491-the-table-elementthe-table-element) elements.
+
+- [Tag omission in text/html](dom.html#concept-element-tag-omission): A [`caption`](#492-the-caption-elementthe-caption-element) element's [end tag](syntax.html#syntax-end-tag) can be omitted if the [`caption`](#492-the-caption-elementthe-caption-element) element is not immediately followed by [ASCII whitespace](https://infra.spec.whatwg.org/#ascii-whitespace) or a [comment](syntax.html#syntax-comments).
+
+- [Content attributes](dom.html#concept-element-attributes): [Global attributes](dom.html#global-attributes)
+
+- [Accessibility considerations](dom.html#concept-element-accessibility-considerations): [For authors](https://w3c.github.io/html-aria/#el-caption).
+
+  [For implementers](https://w3c.github.io/html-aam/#el-caption).
+
+- [Sanitization](dom.html#concept-element-sanitization): [Default](dynamic-markup-insertion.html#sanitizer-category-default).
+
+- [DOM interface](dom.html#concept-element-dom):
+
+  ```
+  [Exposed=Window]
+  interface HTMLTableCaptionElement : HTMLElement {
+    [HTMLConstructor] constructor();
+
+    // also has obsolete members
+  };
+  ```
+
+The [`caption`](#492-the-caption-elementthe-caption-element) element [represents](dom.html#represents) the title of the [`table`](#491-the-table-elementthe-table-element) that is its parent, if it has a parent and that is a [`table`](#491-the-table-elementthe-table-element) element.
+
+The [`caption`](#492-the-caption-elementthe-caption-element) element takes part in the [table model](#4912-processing-modeltable-processing-model).
+
+When a [`table`](#491-the-table-elementthe-table-element) element is the only content in a [`figure`](grouping-content.html#the-figure-element) element other than the [`figcaption`](grouping-content.html#the-figcaption-element), the [`caption`](#492-the-caption-elementthe-caption-element) element should be omitted in favor of the [`figcaption`](grouping-content.html#the-figcaption-element).
+
+A caption can introduce context for a table, making it significantly easier to understand.
+
+Consider, for instance, the following table:
+
+|  | 1 | 2 | 3 | 4 | 5 | 6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+| 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+| 5 | 6 | 7 | 8 | 9 | 10 | 11 |
+| 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+
+In the abstract, this table is not clear. However, with a caption giving the table's number (for [reference](dom.html#referenced) in the main prose) and explaining its use, it makes more sense:
+
+```
+<caption>
+<p>Table 1.
+<p>This table shows the total score obtained from rolling two
+six-sided dice. The first row represents the value of the first die,
+the first column the value of the second die. The total is given in
+the cell that corresponds to the values of the two dice.
+</caption>
+```
+
+This provides the user with more context:
+
+**Table 1. This table shows the total score obtained from rolling two six-sided dice. The first row represents the value of the first die, the first column the value of the second die. The total is given in the cell that corresponds to the values of the two dice.**
+
+|  | 1 | 2 | 3 | 4 | 5 | 6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+| 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+| 5 | 6 | 7 | 8 | 9 | 10 | 11 |
+| 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+
+##### 4.9.3 The `colgroup` element[#the-colgroup-element](#493-the-colgroup-elementthe-colgroup-element)
+
+**✔MDN**
+
+[Element/colgroup](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/colgroup "The &lt;colgroup> HTML element defines a group of columns within a table.")
+
+Support in all current engines.
+
+Firefox1+Safari4+Chrome1+
+
+---
+
+Opera?Edge79+
+
+---
+
+Edge (Legacy)12+Internet ExplorerYes
+
+---
+
+Firefox Android?Safari iOS?Chrome Android?WebView Android?Samsung Internet?Opera Android?
+
+**✔MDN**
+
+[HTMLTableColElement](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableColElement "The HTMLTableColElement interface provides properties for manipulating single or grouped table column elements.")
+
+Support in all current engines.
+
+Firefox1+Safari3+Chrome1+
+
+---
+
+Opera12.1+Edge79+
+
+---
+
+Edge (Legacy)12+Internet Explorer5.5+
+
+---
+
+Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+
+
+- [Categories](dom.html#concept-element-categories): None.
+
+- [Contexts in which this element can be used](dom.html#concept-element-contexts): As a child of a [`table`](#491-the-table-elementthe-table-element) element, after any [`caption`](#492-the-caption-elementthe-caption-element) elements and before any [`thead`](#496-the-thead-elementthe-thead-element), [`tbody`](#495-the-tbody-elementthe-tbody-element), [`tfoot`](#497-the-tfoot-elementthe-tfoot-element), and [`tr`](#498-the-tr-elementthe-tr-element) elements.
+
+- [Content model](dom.html#concept-element-content-model): If the [`span`](#493-the-colgroup-elementthe-colgroup-element) attribute is present: [Nothing](dom.html#concept-content-nothing).
+
+  If the [`span`](#493-the-colgroup-elementthe-colgroup-element) attribute is absent: Zero or more [`col`](#494-the-col-elementthe-col-element) and [`template`](scripting.html#the-template-element) elements.
+
+- [Tag omission in text/html](dom.html#concept-element-tag-omission): A [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element's [start tag](syntax.html#syntax-start-tag) can be omitted if the first thing inside the [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element is a [`col`](#494-the-col-elementthe-col-element) element, and if the element is not immediately preceded by another [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element whose [end tag](syntax.html#syntax-end-tag) has been omitted. (It can't be omitted if the element is empty.)
+
+  A [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element's [end tag](syntax.html#syntax-end-tag) can be omitted if the [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element is not immediately followed by [ASCII whitespace](https://infra.spec.whatwg.org/#ascii-whitespace) or a [comment](syntax.html#syntax-comments).
+
+- [Content attributes](dom.html#concept-element-attributes): [Global attributes](dom.html#global-attributes)
+
+  [`span`](#493-the-colgroup-elementthe-colgroup-element) — Number of columns spanned by the element
+
+- [Accessibility considerations](dom.html#concept-element-accessibility-considerations): [For authors](https://w3c.github.io/html-aria/#el-colgroup).
+
+  [For implementers](https://w3c.github.io/html-aam/#el-colgroup).
+
+- [Sanitization](dom.html#concept-element-sanitization): [Default](dynamic-markup-insertion.html#sanitizer-category-default) with attributes [`span`](#493-the-colgroup-elementthe-colgroup-element).
+
+- [DOM interface](dom.html#concept-element-dom):
+
+  ```
+  [Exposed=Window]
+  interface HTMLTableColElement : HTMLElement {
+    [HTMLConstructor] constructor();
+
+    [CEReactions, Reflect, ReflectDefault=1, ReflectRange=(1, 1000)] attribute unsigned long span;
+
+    // also has obsolete members
+  };
+  ```
+
+The [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element [represents](dom.html#represents) a [group](#4912-processing-modeltable-processing-model) of one or more [columns](#4912-processing-modeltable-processing-model) in the [`table`](#491-the-table-elementthe-table-element) that is its parent, if it has a parent and that is a [`table`](#491-the-table-elementthe-table-element) element.
+
+If the [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element contains no [`col`](#494-the-col-elementthe-col-element) elements, then the element may have a `span` content attribute specified, whose value must be a [valid non-negative integer](common-microsyntaxes.html#valid-non-negative-integer) greater than zero and less than or equal to 1000.
+
+The [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element and its [`span`](#493-the-colgroup-elementthe-colgroup-element) attribute take part in the [table model](#4912-processing-modeltable-processing-model).
+
+##### 4.9.4 The `col` element[#the-col-element](#494-the-col-elementthe-col-element)
+
+**✔MDN**
+
+[Element/col](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/col "The &lt;col> HTML element defines a column within a table and is used for defining common semantics on all common cells. It is generally found within a &lt;colgroup> element.")
+
+Support in all current engines.
+
+Firefox1+Safari4+Chrome1+
+
+---
+
+Opera?Edge79+
+
+---
+
+Edge (Legacy)12+Internet ExplorerYes
+
+---
+
+Firefox Android?Safari iOS?Chrome Android?WebView Android?Samsung Internet?Opera Android?
+
+- [Categories](dom.html#concept-element-categories): None.
+
+- [Contexts in which this element can be used](dom.html#concept-element-contexts): As a child of a [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element that doesn't have a [`span`](#494-the-col-elementthe-col-element) attribute.
+
+- [Content model](dom.html#concept-element-content-model): [Nothing](dom.html#concept-content-nothing).
+
+- [Tag omission in text/html](dom.html#concept-element-tag-omission): No [end tag](syntax.html#syntax-end-tag).
+
+- [Content attributes](dom.html#concept-element-attributes): [Global attributes](dom.html#global-attributes)
+
+  [`span`](#494-the-col-elementthe-col-element) — Number of columns spanned by the element
+
+- [Accessibility considerations](dom.html#concept-element-accessibility-considerations): [For authors](https://w3c.github.io/html-aria/#el-col).
+
+  [For implementers](https://w3c.github.io/html-aam/#el-col).
+
+- [Sanitization](dom.html#concept-element-sanitization): [Default](dynamic-markup-insertion.html#sanitizer-category-default) with attributes [`span`](#494-the-col-elementthe-col-element).
+
+- [DOM interface](dom.html#concept-element-dom): Uses [`HTMLTableColElement`](#493-the-colgroup-elementthe-colgroup-element), as defined for [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) elements.
+
+If a [`col`](#494-the-col-elementthe-col-element) element has a parent and that is a [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element that itself has a parent that is a [`table`](#491-the-table-elementthe-table-element) element, then the [`col`](#494-the-col-elementthe-col-element) element [represents](dom.html#represents) one or more [columns](#4912-processing-modeltable-processing-model) in the [column group](#4912-processing-modeltable-processing-model) represented by that [`colgroup`](#493-the-colgroup-elementthe-colgroup-element).
+
+The element may have a `span` content attribute specified, whose value must be a [valid non-negative integer](common-microsyntaxes.html#valid-non-negative-integer) greater than zero and less than or equal to 1000.
+
+The [`col`](#494-the-col-elementthe-col-element) element and its [`span`](#494-the-col-elementthe-col-element) attribute take part in the [table model](#4912-processing-modeltable-processing-model).
+
+##### 4.9.5 The `tbody` element[#the-tbody-element](#495-the-tbody-elementthe-tbody-element)
+
+**✔MDN**
+
+[Element/tbody](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/tbody "The &lt;tbody> HTML element encapsulates a set of table rows (&lt;tr> elements), indicating that they comprise the body of the table (&lt;table>).")
+
+Support in all current engines.
+
+Firefox1+Safari1+Chrome1+
+
+---
+
+Opera12.1+Edge79+
+
+---
+
+Edge (Legacy)12+Internet ExplorerYes
+
+---
+
+Firefox Android?Safari iOS?Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+
+
+**✔MDN**
+
+[HTMLTableSectionElement](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableSectionElement "The HTMLTableSectionElement interface provides special properties and methods (beyond the HTMLElement interface it also has available to it by inheritance) for manipulating the layout and presentation of sections, that is headers, footers and bodies (&lt;thead>, &lt;tfoot>, and &lt;tbody>, respectively) in an HTML table.")
+
+Support in all current engines.
+
+Firefox1+Safari3+Chrome1+
+
+---
+
+Opera12.1+Edge79+
+
+---
+
+Edge (Legacy)12+Internet Explorer5.5+
+
+---
+
+Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+
+
+- [Categories](dom.html#concept-element-categories): None.
+
+- [Contexts in which this element can be used](dom.html#concept-element-contexts): As a child of a [`table`](#491-the-table-elementthe-table-element) element, after any [`caption`](#492-the-caption-elementthe-caption-element), [`colgroup`](#493-the-colgroup-elementthe-colgroup-element), and [`thead`](#496-the-thead-elementthe-thead-element) elements, but only if there are no [`tr`](#498-the-tr-elementthe-tr-element) elements that are children of the [`table`](#491-the-table-elementthe-table-element) element.
+
+- [Content model](dom.html#concept-element-content-model): Zero or more [`tr`](#498-the-tr-elementthe-tr-element) and [script-supporting](dom.html#script-supporting-elements-2) elements.
+
+- [Tag omission in text/html](dom.html#concept-element-tag-omission): A [`tbody`](#495-the-tbody-elementthe-tbody-element) element's [start tag](syntax.html#syntax-start-tag) can be omitted if the first thing inside the [`tbody`](#495-the-tbody-elementthe-tbody-element) element is a [`tr`](#498-the-tr-elementthe-tr-element) element, and if the element is not immediately preceded by a [`tbody`](#495-the-tbody-elementthe-tbody-element), [`thead`](#496-the-thead-elementthe-thead-element), or [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element whose [end tag](syntax.html#syntax-end-tag) has been omitted. (It can't be omitted if the element is empty.)
+
+  A [`tbody`](#495-the-tbody-elementthe-tbody-element) element's [end tag](syntax.html#syntax-end-tag) can be omitted if the [`tbody`](#495-the-tbody-elementthe-tbody-element) element is immediately followed by a [`tbody`](#495-the-tbody-elementthe-tbody-element) or [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element, or if there is no more content in the parent element.
+
+- [Content attributes](dom.html#concept-element-attributes): [Global attributes](dom.html#global-attributes)
+
+- [Accessibility considerations](dom.html#concept-element-accessibility-considerations): [For authors](https://w3c.github.io/html-aria/#el-tbody).
+
+  [For implementers](https://w3c.github.io/html-aam/#el-tbody).
+
+- [Sanitization](dom.html#concept-element-sanitization): [Default](dynamic-markup-insertion.html#sanitizer-category-default).
+
+- [DOM interface](dom.html#concept-element-dom):
+
+  ```
+  [Exposed=Window]
+  interface HTMLTableSectionElement : HTMLElement {
+    [HTMLConstructor] constructor();
+
+    [SameObject] readonly attribute HTMLCollection rows;
+    HTMLTableRowElement insertRow(optional long index = -1);
+    [CEReactions] undefined deleteRow(long index);
+
+    // also has obsolete members
+  };
+  ```
+
+  The [`HTMLTableSectionElement`](#495-the-tbody-elementthe-tbody-element) interface is also used for [`thead`](#496-the-thead-elementthe-thead-element) and [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) elements.
+
+The [`tbody`](#495-the-tbody-elementthe-tbody-element) element [represents](dom.html#represents) a [block](#4912-processing-modeltable-processing-model) of [rows](#4912-processing-modeltable-processing-model) that consist of a body of data for the parent [`table`](#491-the-table-elementthe-table-element) element, if the [`tbody`](#495-the-tbody-elementthe-tbody-element) element has a parent and it is a [`table`](#491-the-table-elementthe-table-element).
+
+The [`tbody`](#495-the-tbody-elementthe-tbody-element) element takes part in the [table model](#4912-processing-modeltable-processing-model).
+
+- `tbody``.`[`rows`](#495-the-tbody-elementthe-tbody-element): Returns an [`HTMLCollection`](https://dom.spec.whatwg.org/#interface-htmlcollection) of the [`tr`](#498-the-tr-elementthe-tr-element) elements of the table section.
+
+- `tr``  =  ``tbody``.`[`insertRow`](#495-the-tbody-elementthe-tbody-element)`([ ``index`` ])`: Creates a [`tr`](#498-the-tr-elementthe-tr-element) element, inserts it into the table section at the position given by the argument, and returns the [`tr`](#498-the-tr-elementthe-tr-element).
+
+  The position is relative to the rows in the table section. The index −1, which is the default if the argument is omitted, is equivalent to inserting at the end of the table section.
+
+  If the given position is less than −1 or greater than the number of rows, throws an ["`IndexSizeError`"](https://webidl.spec.whatwg.org/#indexsizeerror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+
+- `tbody``.`[`deleteRow`](#495-the-tbody-elementthe-tbody-element)`(``index``)`: Removes the [`tr`](#498-the-tr-elementthe-tr-element) element with the given position in the table section.
+
+  The position is relative to the rows in the table section. The index −1 is equivalent to deleting the last row of the table section.
+
+  If the given position is less than −1 or greater than the index of the last row, or if there are no rows, throws an ["`IndexSizeError`"](https://webidl.spec.whatwg.org/#indexsizeerror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+
+The `rows` attribute must return an [`HTMLCollection`](https://dom.spec.whatwg.org/#interface-htmlcollection) rooted at this element, whose filter matches only [`tr`](#498-the-tr-elementthe-tr-element) elements that are children of this element.
+
+The `insertRow(index)` method must act as follows:
+
+1. If *index* is less than −1 or greater than the number of elements in the [`rows`](#495-the-tbody-elementthe-tbody-element) collection, throw an ["`IndexSizeError`"](https://webidl.spec.whatwg.org/#indexsizeerror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+2. Let *table row* be the result of [creating an element](https://dom.spec.whatwg.org/#concept-create-element) given this element's [node document](https://dom.spec.whatwg.org/#concept-node-document), "`tr`", and the [HTML namespace](https://infra.spec.whatwg.org/#html-namespace).
+3. If *index* is −1 or equal to the number of items in the [`rows`](#495-the-tbody-elementthe-tbody-element) collection, then [append](https://dom.spec.whatwg.org/#concept-node-append) *table row* to this element.
+4. Otherwise, [insert](https://dom.spec.whatwg.org/#concept-node-insert) *table row* as a child of this element, immediately before the *index*th [`tr`](#498-the-tr-elementthe-tr-element) element in the [`rows`](#495-the-tbody-elementthe-tbody-element) collection.
+5. Return *table row*.
+
+The `deleteRow(index)` method must, when invoked, act as follows:
+
+1. If *index* is less than −1 or greater than or equal to the number of elements in the [`rows`](#495-the-tbody-elementthe-tbody-element) collection, then throw an ["`IndexSizeError`"](https://webidl.spec.whatwg.org/#indexsizeerror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+2. If *index* is −1, then [remove](https://dom.spec.whatwg.org/#concept-node-remove) the last element in the [`rows`](#495-the-tbody-elementthe-tbody-element) collection from this element, or do nothing if the [`rows`](#495-the-tbody-elementthe-tbody-element) collection is empty.
+3. Otherwise, [remove](https://dom.spec.whatwg.org/#concept-node-remove) the *index*th element in the [`rows`](#495-the-tbody-elementthe-tbody-element) collection from this element.
+
+##### 4.9.6 The `thead` element[#the-thead-element](#496-the-thead-elementthe-thead-element)
+
+**✔MDN**
+
+[Element/thead](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/thead "The &lt;thead> HTML element defines a set of rows defining the head of the columns of the table.")
+
+Support in all current engines.
+
+Firefox1+Safari1+Chrome1+
+
+---
+
+Opera12.1+Edge79+
+
+---
+
+Edge (Legacy)12+Internet ExplorerYes
+
+---
+
+Firefox Android?Safari iOS?Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+
+
+- [Categories](dom.html#concept-element-categories): None.
+
+- [Contexts in which this element can be used](dom.html#concept-element-contexts): As a child of a [`table`](#491-the-table-elementthe-table-element) element, after any [`caption`](#492-the-caption-elementthe-caption-element), and [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) elements and before any [`tbody`](#495-the-tbody-elementthe-tbody-element), [`tfoot`](#497-the-tfoot-elementthe-tfoot-element), and [`tr`](#498-the-tr-elementthe-tr-element) elements, but only if there are no other [`thead`](#496-the-thead-elementthe-thead-element) elements that are children of the [`table`](#491-the-table-elementthe-table-element) element.
+
+- [Content model](dom.html#concept-element-content-model): Zero or more [`tr`](#498-the-tr-elementthe-tr-element) and [script-supporting](dom.html#script-supporting-elements-2) elements.
+
+- [Tag omission in text/html](dom.html#concept-element-tag-omission): A [`thead`](#496-the-thead-elementthe-thead-element) element's [end tag](syntax.html#syntax-end-tag) can be omitted if the [`thead`](#496-the-thead-elementthe-thead-element) element is immediately followed by a [`tbody`](#495-the-tbody-elementthe-tbody-element) or [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element.
+
+- [Content attributes](dom.html#concept-element-attributes): [Global attributes](dom.html#global-attributes)
+
+- [Accessibility considerations](dom.html#concept-element-accessibility-considerations): [For authors](https://w3c.github.io/html-aria/#el-thead).
+
+  [For implementers](https://w3c.github.io/html-aam/#el-thead).
+
+- [Sanitization](dom.html#concept-element-sanitization): [Default](dynamic-markup-insertion.html#sanitizer-category-default).
+
+- [DOM interface](dom.html#concept-element-dom): Uses [`HTMLTableSectionElement`](#495-the-tbody-elementthe-tbody-element), as defined for [`tbody`](#495-the-tbody-elementthe-tbody-element) elements.
+
+The [`thead`](#496-the-thead-elementthe-thead-element) element [represents](dom.html#represents) the [block](#4912-processing-modeltable-processing-model) of [rows](#4912-processing-modeltable-processing-model) that consist of the column labels (headers) and any ancillary non-header cells for the parent [`table`](#491-the-table-elementthe-table-element) element, if the [`thead`](#496-the-thead-elementthe-thead-element) element has a parent and it is a [`table`](#491-the-table-elementthe-table-element).
+
+The [`thead`](#496-the-thead-elementthe-thead-element) element takes part in the [table model](#4912-processing-modeltable-processing-model).
+
+This example shows a [`thead`](#496-the-thead-elementthe-thead-element) element being used. Notice the use of both [`th`](#4910-the-th-elementthe-th-element) and [`td`](#499-the-td-elementthe-td-element) elements in the [`thead`](#496-the-thead-elementthe-thead-element) element: the first row is the headers, and the second row is an explanation of how to fill in the table.
+
+```
+<table>
+ <caption> School auction sign-up sheet </caption>
+ <thead>
+  <tr>
+   <th><label for=e1>Name</label>
+   <th><label for=e2>Product</label>
+   <th><label for=e3>Picture</label>
+   <th><label for=e4>Price</label>
+  <tr>
+   <td>Your name here
+   <td>What are you selling?
+   <td>Link to a picture
+   <td>Your reserve price
+ <tbody>
+  <tr>
+   <td>Ms Danus
+   <td>Doughnuts
+   <td><img src="https://example.com/mydoughnuts.png" title="Doughnuts from Ms Danus">
+   <td>$45
+  <tr>
+   <td><input id=e1 type=text name=who required form=f>
+   <td><input id=e2 type=text name=what required form=f>
+   <td><input id=e3 type=url name=pic form=f>
+   <td><input id=e4 type=number step=0.01 min=0 value=0 required form=f>
+</table>
+<form id=f action="/auction.cgi">
+ <input type=button name=add value="Submit">
+</form>
+```
+
+##### 4.9.7 The `tfoot` element[#the-tfoot-element](#497-the-tfoot-elementthe-tfoot-element)
+
+**✔MDN**
+
+[Element/tfoot](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/tfoot "The &lt;tfoot> HTML element defines a set of rows summarizing the columns of the table.")
+
+Support in all current engines.
+
+Firefox1+Safari1+Chrome1+
+
+---
+
+Opera12.1+Edge79+
+
+---
+
+Edge (Legacy)12+Internet ExplorerYes
+
+---
+
+Firefox Android?Safari iOS?Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+
+
+- [Categories](dom.html#concept-element-categories): None.
+
+- [Contexts in which this element can be used](dom.html#concept-element-contexts): As a child of a [`table`](#491-the-table-elementthe-table-element) element, after any [`caption`](#492-the-caption-elementthe-caption-element), [`colgroup`](#493-the-colgroup-elementthe-colgroup-element), [`thead`](#496-the-thead-elementthe-thead-element), [`tbody`](#495-the-tbody-elementthe-tbody-element), and [`tr`](#498-the-tr-elementthe-tr-element) elements, but only if there are no other [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) elements that are children of the [`table`](#491-the-table-elementthe-table-element) element.
+
+- [Content model](dom.html#concept-element-content-model): Zero or more [`tr`](#498-the-tr-elementthe-tr-element) and [script-supporting](dom.html#script-supporting-elements-2) elements.
+
+- [Tag omission in text/html](dom.html#concept-element-tag-omission): A [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element's [end tag](syntax.html#syntax-end-tag) can be omitted if there is no more content in the parent element.
+
+- [Content attributes](dom.html#concept-element-attributes): [Global attributes](dom.html#global-attributes)
+
+- [Accessibility considerations](dom.html#concept-element-accessibility-considerations): [For authors](https://w3c.github.io/html-aria/#el-tfoot).
+
+  [For implementers](https://w3c.github.io/html-aam/#el-tfoot).
+
+- [Sanitization](dom.html#concept-element-sanitization): [Default](dynamic-markup-insertion.html#sanitizer-category-default).
+
+- [DOM interface](dom.html#concept-element-dom): Uses [`HTMLTableSectionElement`](#495-the-tbody-elementthe-tbody-element), as defined for [`tbody`](#495-the-tbody-elementthe-tbody-element) elements.
+
+The [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element [represents](dom.html#represents) the [block](#4912-processing-modeltable-processing-model) of [rows](#4912-processing-modeltable-processing-model) that consist of the column summaries (footers) for the parent [`table`](#491-the-table-elementthe-table-element) element, if the [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element has a parent and it is a [`table`](#491-the-table-elementthe-table-element).
+
+The [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element takes part in the [table model](#4912-processing-modeltable-processing-model).
+
+##### 4.9.8 The `tr` element[#the-tr-element](#498-the-tr-elementthe-tr-element)
+
+**✔MDN**
+
+[Element/tr](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/tr "The &lt;tr> HTML element defines a row of cells in a table. The row's cells can then be established using a mix of &lt;td> (data cell) and &lt;th> (header cell) elements.")
+
+Support in all current engines.
+
+Firefox1+Safari1+Chrome1+
+
+---
+
+Opera12.1+Edge79+
+
+---
+
+Edge (Legacy)12+Internet ExplorerYes
+
+---
+
+Firefox Android?Safari iOS?Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+
+
+**✔MDN**
+
+[HTMLTableRowElement](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableRowElement "The HTMLTableRowElement interface provides special properties and methods (beyond the HTMLElement interface it also has available to it by inheritance) for manipulating the layout and presentation of rows in an HTML table.")
+
+Support in all current engines.
+
+Firefox1+Safari3+Chrome1+
+
+---
+
+Opera12.1+Edge79+
+
+---
+
+Edge (Legacy)12+Internet Explorer5.5+
+
+---
+
+Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+
+
+- [Categories](dom.html#concept-element-categories): None.
+
+- [Contexts in which this element can be used](dom.html#concept-element-contexts): As a child of a [`thead`](#496-the-thead-elementthe-thead-element) element.
+
+  As a child of a [`tbody`](#495-the-tbody-elementthe-tbody-element) element.
+
+  As a child of a [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element.
+
+  As a child of a [`table`](#491-the-table-elementthe-table-element) element, after any [`caption`](#492-the-caption-elementthe-caption-element), [`colgroup`](#493-the-colgroup-elementthe-colgroup-element), and [`thead`](#496-the-thead-elementthe-thead-element) elements, but only if there are no [`tbody`](#495-the-tbody-elementthe-tbody-element) elements that are children of the [`table`](#491-the-table-elementthe-table-element) element.
+
+- [Content model](dom.html#concept-element-content-model): Zero or more [`td`](#499-the-td-elementthe-td-element), [`th`](#4910-the-th-elementthe-th-element), and [script-supporting](dom.html#script-supporting-elements-2) elements.
+
+- [Tag omission in text/html](dom.html#concept-element-tag-omission): A [`tr`](#498-the-tr-elementthe-tr-element) element's [end tag](syntax.html#syntax-end-tag) can be omitted if the [`tr`](#498-the-tr-elementthe-tr-element) element is immediately followed by another [`tr`](#498-the-tr-elementthe-tr-element) element, or if there is no more content in the parent element.
+
+- [Content attributes](dom.html#concept-element-attributes): [Global attributes](dom.html#global-attributes)
+
+- [Accessibility considerations](dom.html#concept-element-accessibility-considerations): [For authors](https://w3c.github.io/html-aria/#el-tr).
+
+  [For implementers](https://w3c.github.io/html-aam/#el-tr).
+
+- [Sanitization](dom.html#concept-element-sanitization): [Default](dynamic-markup-insertion.html#sanitizer-category-default).
+
+- [DOM interface](dom.html#concept-element-dom):
+
+  ```
+  [Exposed=Window]
+  interface HTMLTableRowElement : HTMLElement {
+    [HTMLConstructor] constructor();
+
+    readonly attribute long rowIndex;
+    readonly attribute long sectionRowIndex;
+    [SameObject] readonly attribute HTMLCollection cells;
+    HTMLTableCellElement insertCell(optional long index = -1);
+    [CEReactions] undefined deleteCell(long index);
+
+    // also has obsolete members
+  };
+  ```
+
+The [`tr`](#498-the-tr-elementthe-tr-element) element [represents](dom.html#represents) a [row](#4912-processing-modeltable-processing-model) of [cells](#4912-processing-modeltable-processing-model) in a [table](#4912-processing-modeltable-processing-model).
+
+The [`tr`](#498-the-tr-elementthe-tr-element) element takes part in the [table model](#4912-processing-modeltable-processing-model).
+
+- `tr``.`[`rowIndex`](#498-the-tr-elementthe-tr-element) **✔MDN** [HTMLTableRowElement/rowIndex](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableRowElement/rowIndex "The HTMLTableRowElement.rowIndex read-only property represents the position of a row in relation to the whole &lt;table>.") Support in all current engines. Firefox1+Safari3+Chrome1+ Opera12.1+Edge79+ Edge (Legacy)12+Internet Explorer5.5+ Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+: Returns the position of the row in the table's [`rows`](#491-the-table-elementthe-table-element) list.
+
+  Returns −1 if the element isn't in a table.
+
+- `tr``.`[`sectionRowIndex`](#498-the-tr-elementthe-tr-element): Returns the position of the row in the table section's [`rows`](#495-the-tbody-elementthe-tbody-element) list.
+
+  Returns −1 if the element isn't in a table section.
+
+- `tr``.`[`cells`](#498-the-tr-elementthe-tr-element): Returns an [`HTMLCollection`](https://dom.spec.whatwg.org/#interface-htmlcollection) of the [`td`](#499-the-td-elementthe-td-element) and [`th`](#4910-the-th-elementthe-th-element) elements of the row.
+
+- `cell``  =  ``tr``.`[`insertCell`](#498-the-tr-elementthe-tr-element)`([ ``index`` ])` **✔MDN** [HTMLTableRowElement/insertCell](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableRowElement/insertCell "The HTMLTableRowElement.insertCell() method inserts a new cell (&lt;td>) into a table row (&lt;tr>) and returns a reference to the cell.") Support in all current engines. Firefox1+Safari3+Chrome1+ Opera12.1+Edge79+ Edge (Legacy)12+Internet Explorer5.5+ Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+: Creates a [`td`](#499-the-td-elementthe-td-element) element, inserts it into the table row at the position given by the argument, and returns the [`td`](#499-the-td-elementthe-td-element).
+
+  The position is relative to the cells in the row. The index −1, which is the default if the argument is omitted, is equivalent to inserting at the end of the row.
+
+  If the given position is less than −1 or greater than the number of cells, throws an ["`IndexSizeError`"](https://webidl.spec.whatwg.org/#indexsizeerror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+
+- `tr``.`[`deleteCell`](#498-the-tr-elementthe-tr-element)`(``index``)`: Removes the [`td`](#499-the-td-elementthe-td-element) or [`th`](#4910-the-th-elementthe-th-element) element with the given position in the row.
+
+  The position is relative to the cells in the row. The index −1 is equivalent to deleting the last cell of the row.
+
+  If the given position is less than −1 or greater than the index of the last cell, or if there are no cells, throws an ["`IndexSizeError`"](https://webidl.spec.whatwg.org/#indexsizeerror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+
+The `rowIndex` attribute must, if this element has a parent [`table`](#491-the-table-elementthe-table-element) element, or a parent [`tbody`](#495-the-tbody-elementthe-tbody-element), [`thead`](#496-the-thead-elementthe-thead-element), or [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element and a *grandparent* [`table`](#491-the-table-elementthe-table-element) element, return the index of this [`tr`](#498-the-tr-elementthe-tr-element) element in that [`table`](#491-the-table-elementthe-table-element) element's [`rows`](#491-the-table-elementthe-table-element) collection. If there is no such [`table`](#491-the-table-elementthe-table-element) element, then the attribute must return −1.
+
+The `sectionRowIndex` attribute must, if this element has a parent [`table`](#491-the-table-elementthe-table-element), [`tbody`](#495-the-tbody-elementthe-tbody-element), [`thead`](#496-the-thead-elementthe-thead-element), or [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element, return the index of the [`tr`](#498-the-tr-elementthe-tr-element) element in the parent element's `rows` collection (for tables, that's [`HTMLTableElement`](#491-the-table-elementthe-table-element)'s [`rows`](#491-the-table-elementthe-table-element) collection; for table sections, that's [`HTMLTableSectionElement`](#495-the-tbody-elementthe-tbody-element)'s [`rows`](#495-the-tbody-elementthe-tbody-element) collection). If there is no such parent element, then the attribute must return −1.
+
+The `cells` attribute must return an [`HTMLCollection`](https://dom.spec.whatwg.org/#interface-htmlcollection) rooted at this [`tr`](#498-the-tr-elementthe-tr-element) element, whose filter matches only [`td`](#499-the-td-elementthe-td-element) and [`th`](#4910-the-th-elementthe-th-element) elements that are children of the [`tr`](#498-the-tr-elementthe-tr-element) element.
+
+The `insertCell(index)` method must act as follows:
+
+1. If *index* is less than −1 or greater than the number of elements in the [`cells`](#498-the-tr-elementthe-tr-element) collection, then throw an ["`IndexSizeError`"](https://webidl.spec.whatwg.org/#indexsizeerror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+2. Let *table cell* be the result of [creating an element](https://dom.spec.whatwg.org/#concept-create-element) given this [`tr`](#498-the-tr-elementthe-tr-element) element's [node document](https://dom.spec.whatwg.org/#concept-node-document), "`td`", and the [HTML namespace](https://infra.spec.whatwg.org/#html-namespace).
+3. If *index* is equal to −1 or equal to the number of items in [`cells`](#498-the-tr-elementthe-tr-element) collection, then [append](https://dom.spec.whatwg.org/#concept-node-append) *table cell* to this [`tr`](#498-the-tr-elementthe-tr-element) element.
+4. Otherwise, [insert](https://dom.spec.whatwg.org/#concept-node-insert) *table cell* as a child of this [`tr`](#498-the-tr-elementthe-tr-element) element, immediately before the *index*th [`td`](#499-the-td-elementthe-td-element) or [`th`](#4910-the-th-elementthe-th-element) element in the [`cells`](#498-the-tr-elementthe-tr-element) collection.
+5. Return *table cell*.
+
+The `deleteCell(index)` method must act as follows:
+
+1. If *index* is less than −1 or greater than or equal to the number of elements in the [`cells`](#498-the-tr-elementthe-tr-element) collection, then throw an ["`IndexSizeError`"](https://webidl.spec.whatwg.org/#indexsizeerror) [`DOMException`](https://webidl.spec.whatwg.org/#dfn-DOMException).
+2. If *index* is −1, then [remove](https://dom.spec.whatwg.org/#concept-node-remove) the last element in the [`cells`](#498-the-tr-elementthe-tr-element) collection from its parent, or do nothing if the [`cells`](#498-the-tr-elementthe-tr-element) collection is empty.
+3. Otherwise, [remove](https://dom.spec.whatwg.org/#concept-node-remove) the *index*th element in the [`cells`](#498-the-tr-elementthe-tr-element) collection from its parent.
+
+##### 4.9.9 The `td` element[#the-td-element](#499-the-td-elementthe-td-element)
+
+**✔MDN**
+
+[Element/td](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/td "The &lt;td> HTML element defines a cell of a table that contains data. It participates in the table model.")
+
+Support in all current engines.
+
+Firefox1+Safari1+Chrome1+
+
+---
+
+Opera12.1+Edge79+
+
+---
+
+Edge (Legacy)12+Internet ExplorerYes
+
+---
+
+Firefox Android?Safari iOS?Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+
+
+**✔MDN**
+
+[HTMLTableCellElement](https://developer.mozilla.org/en-US/docs/Web/API/HTMLTableCellElement "The HTMLTableCellElement interface provides special properties and methods (beyond the regular HTMLElement interface it also has available to it by inheritance) for manipulating the layout and presentation of table cells, either header cells (&lt;th>)) or data cells (&lt;td>), in an HTML document.")
+
+Support in all current engines.
+
+Firefox1+Safari3+Chrome1+
+
+---
+
+Opera12.1+Edge79+
+
+---
+
+Edge (Legacy)12+Internet Explorer5.5+
+
+---
+
+Firefox Android?Safari iOS1+Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+
+
+- [Categories](dom.html#concept-element-categories): None.
+
+- [Contexts in which this element can be used](dom.html#concept-element-contexts): As a child of a [`tr`](#498-the-tr-elementthe-tr-element) element.
+
+- [Content model](dom.html#concept-element-content-model): [Flow content](dom.html#flow-content-2).
+
+- [Tag omission in text/html](dom.html#concept-element-tag-omission): A [`td`](#499-the-td-elementthe-td-element) element's [end tag](syntax.html#syntax-end-tag) can be omitted if the [`td`](#499-the-td-elementthe-td-element) element is immediately followed by a [`td`](#499-the-td-elementthe-td-element) or [`th`](#4910-the-th-elementthe-th-element) element, or if there is no more content in the parent element.
+
+- [Content attributes](dom.html#concept-element-attributes): [Global attributes](dom.html#global-attributes)
+
+  [`colspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) — Number of columns that the cell is to span
+
+  [`rowspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) — Number of rows that the cell is to span
+
+  [`headers`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) — The header cells for this cell
+
+- [Accessibility considerations](dom.html#concept-element-accessibility-considerations): [For authors](https://w3c.github.io/html-aria/#el-td).
+
+  [For implementers](https://w3c.github.io/html-aam/#el-td).
+
+- [Sanitization](dom.html#concept-element-sanitization): [Default](dynamic-markup-insertion.html#sanitizer-category-default) with attributes [`colspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements), [`headers`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements), [`rowspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements).
+
+- [DOM interface](dom.html#concept-element-dom):
+
+  ```
+  [Exposed=Window]
+  interface HTMLTableCellElement : HTMLElement {
+    [HTMLConstructor] constructor();
+
+    [CEReactions, Reflect, ReflectDefault=1, ReflectRange=(1, 1000)] attribute unsigned long colSpan;
+    [CEReactions, Reflect, ReflectDefault=1, ReflectRange=(0, 65534)] attribute unsigned long rowSpan;
+    [CEReactions, Reflect] attribute DOMString headers;
+    readonly attribute long cellIndex;
+
+    [CEReactions] attribute DOMString scope; // only conforming for th elements
+    [CEReactions, Reflect] attribute DOMString abbr;  // only conforming for th elements
+
+    // also has obsolete members
+  };
+  ```
+
+  The [`HTMLTableCellElement`](#499-the-td-elementthe-td-element) interface is also used for [`th`](#4910-the-th-elementthe-th-element) elements.
+
+The [`td`](#499-the-td-elementthe-td-element) element [represents](dom.html#represents) a data [cell](#4912-processing-modeltable-processing-model) in a table.
+
+The [`td`](#499-the-td-elementthe-td-element) element and its [`colspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements), [`rowspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements), and [`headers`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) attributes take part in the [table model](#4912-processing-modeltable-processing-model).
+
+User agents, especially in non-visual environments or where displaying the table as a 2D grid is impractical, may give the user context for the cell when rendering the contents of a cell; for instance, giving its position in the [table model](#4912-processing-modeltable-processing-model), or listing the cell's header cells (as determined by the [algorithm for assigning header cells](#49122-forming-relationships-between-data-cells-and-header-cellsheader-and-data-cell-semantics)). When a cell's header cells are being listed, user agents may use the value of [`abbr`](#4910-the-th-elementthe-th-element) attributes on those header cells, if any, instead of the contents of the header cells themselves.
+
+In this example, we see a snippet of a web application consisting of a grid of editable cells (essentially a simple spreadsheet). One of the cells has been configured to show the sum of the cells above it. Three have been marked as headings, which use [`th`](#4910-the-th-elementthe-th-element) elements instead of [`td`](#499-the-td-elementthe-td-element) elements. A script would attach event handlers to these elements to maintain the total.
+
+```
+<table>
+ <tr>
+  <th><input value="Name">
+  <th><input value="Paid ($)">
+ <tr>
+  <td><input value="Jeff">
+  <td><input value="14">
+ <tr>
+  <td><input value="Britta">
+  <td><input value="9">
+ <tr>
+  <td><input value="Abed">
+  <td><input value="25">
+ <tr>
+  <td><input value="Shirley">
+  <td><input value="2">
+ <tr>
+  <td><input value="Annie">
+  <td><input value="5">
+ <tr>
+  <td><input value="Troy">
+  <td><input value="5">
+ <tr>
+  <td><input value="Pierce">
+  <td><input value="1000">
+ <tr>
+  <th><input value="Total">
+  <td><output value="1060">
+</table>
+```
+
+##### 4.9.10 The `th` element[#the-th-element](#4910-the-th-elementthe-th-element)
+
+**✔MDN**
+
+[Element/th](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/th "The &lt;th> HTML element defines a cell as the header of a group of table cells. The exact nature of this group is defined by the scope and headers attributes.")
+
+Support in all current engines.
+
+Firefox1+Safari1+Chrome1+
+
+---
+
+Opera12.1+Edge79+
+
+---
+
+Edge (Legacy)12+Internet ExplorerYes
+
+---
+
+Firefox Android?Safari iOS?Chrome Android?WebView Android?Samsung Internet?Opera Android12.1+
+
+- [Categories](dom.html#concept-element-categories): None.
+
+- [Contexts in which this element can be used](dom.html#concept-element-contexts): As a child of a [`tr`](#498-the-tr-elementthe-tr-element) element.
+
+- [Content model](dom.html#concept-element-content-model): [Flow content](dom.html#flow-content-2), but with no [`header`](sections.html#the-header-element), [`footer`](sections.html#the-footer-element), [sectioning content](dom.html#sectioning-content-2), or [heading content](dom.html#heading-content-2) descendants.
+
+- [Tag omission in text/html](dom.html#concept-element-tag-omission): A [`th`](#4910-the-th-elementthe-th-element) element's [end tag](syntax.html#syntax-end-tag) can be omitted if the [`th`](#4910-the-th-elementthe-th-element) element is immediately followed by a [`td`](#499-the-td-elementthe-td-element) or [`th`](#4910-the-th-elementthe-th-element) element, or if there is no more content in the parent element.
+
+- [Content attributes](dom.html#concept-element-attributes): [Global attributes](dom.html#global-attributes)
+
+  [`colspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) — Number of columns that the cell is to span
+
+  [`rowspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) — Number of rows that the cell is to span
+
+  [`headers`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) — The header cells for this cell
+
+  [`scope`](#4910-the-th-elementthe-th-element) — Specifies which cells the header cell applies to
+
+  [`abbr`](#4910-the-th-elementthe-th-element) — Alternative label to use for the header cell when referencing the cell in other contexts
+
+- [Accessibility considerations](dom.html#concept-element-accessibility-considerations): [For authors](https://w3c.github.io/html-aria/#el-th).
+
+  [For implementers](https://w3c.github.io/html-aam/#el-th).
+
+- [Sanitization](dom.html#concept-element-sanitization): [Default](dynamic-markup-insertion.html#sanitizer-category-default) with attributes [`abbr`](#4910-the-th-elementthe-th-element), [`colspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements), [`headers`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements), [`rowspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements), [`scope`](#4910-the-th-elementthe-th-element).
+
+- [DOM interface](dom.html#concept-element-dom): Uses [`HTMLTableCellElement`](#499-the-td-elementthe-td-element), as defined for [`td`](#499-the-td-elementthe-td-element) elements.
+
+The [`th`](#4910-the-th-elementthe-th-element) element [represents](dom.html#represents) a header [cell](#4912-processing-modeltable-processing-model) in a table.
+
+The [`th`](#4910-the-th-elementthe-th-element) element may have a `scope` content attribute specified.
+
+The [`scope`](#4910-the-th-elementthe-th-element) attribute is an [enumerated attribute](common-microsyntaxes.html#enumerated-attribute) with the following keywords and states:
+
+| Keyword | State | Brief description |
+| --- | --- | --- |
+| `row` | *Row* | The header cell applies to some of the subsequent cells in the same row(s). |
+| `col` | *Column* | The header cell applies to some of the subsequent cells in the same column(s). |
+| `rowgroup` | *Row Group* | The header cell applies to all the remaining cells in the row group. |
+| `colgroup` | *Column Group* | The header cell applies to all the remaining cells in the column group. |
+
+The attribute's [*missing value default*](common-microsyntaxes.html#missing-value-default) and [*invalid value default*](common-microsyntaxes.html#invalid-value-default) are both the *Auto* state. (In this state the header cell applies to a set of cells selected based on context.)
+
+A [`th`](#4910-the-th-elementthe-th-element) element's [`scope`](#4910-the-th-elementthe-th-element) attribute must not be in the [Row Group](#4910-the-th-elementthe-th-element) state if the element is not anchored in a [row group](#4912-processing-modeltable-processing-model), nor in the [Column Group](#4910-the-th-elementthe-th-element) state if the element is not anchored in a [column group](#4912-processing-modeltable-processing-model).
+
+The [`th`](#4910-the-th-elementthe-th-element) element may have an `abbr` content attribute specified. Its value must be an alternative label for the header cell, to be used when referencing the cell in other contexts (e.g. when describing the header cells that apply to a data cell). It is typically an abbreviated form of the full header cell, but can also be an expansion, or merely a different phrasing.
+
+The [`th`](#4910-the-th-elementthe-th-element) element and its [`colspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements), [`rowspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements), [`headers`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements), and [`scope`](#4910-the-th-elementthe-th-element) attributes take part in the [table model](#4912-processing-modeltable-processing-model).
+
+The following example shows how the [`scope`](#4910-the-th-elementthe-th-element) attribute's [`rowgroup`](#4910-the-th-elementthe-th-element) value affects which data cells a header cell applies to.
+
+Here is a markup fragment showing a table:
+
+```
+<table>
+ <thead>
+  <tr> <th> ID <th> Measurement <th> Average <th> Maximum
+ <tbody>
+  <tr> <td> <th scope=rowgroup> Cats <td> <td>
+  <tr> <td> 93 <th> Legs <td> 3.5 <td> 4
+  <tr> <td> 10 <th> Tails <td> 1 <td> 1
+ <tbody>
+  <tr> <td> <th scope=rowgroup> English speakers <td> <td>
+  <tr> <td> 32 <th> Legs <td> 2.67 <td> 4
+  <tr> <td> 35 <th> Tails <td> 0.33 <td> 1
+</table>
+```
+
+This would result in the following table:
+
+| ID | Measurement | Average | Maximum |
+| --- | --- | --- | --- |
+|  | Cats |  |  |
+| 93 | Legs | 3.5 | 4 |
+| 10 | Tails | 1 | 1 |
+|  | English speakers |  |  |
+| 32 | Legs | 2.67 | 4 |
+| 35 | Tails | 0.33 | 1 |
+
+The headers in the first row all apply directly down to the rows in their column.
+
+The headers with a [`scope`](#4910-the-th-elementthe-th-element) attribute in the [Row Group](#4910-the-th-elementthe-th-element) state apply to all the cells in their row group other than the cells in the first column.
+
+The remaining headers apply just to the cells to the right of them.
+
+![](/images/table-scope-diagram.png)
+
+##### 4.9.11 Attributes common to [`td`](#499-the-td-elementthe-td-element) and [`th`](#4910-the-th-elementthe-th-element) elements[#attributes-common-to-td-and-th-elements](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements)
+
+The [`td`](#499-the-td-elementthe-td-element) and [`th`](#4910-the-th-elementthe-th-element) elements may have a `colspan` content attribute specified, whose value must be a [valid non-negative integer](common-microsyntaxes.html#valid-non-negative-integer) greater than zero and less than or equal to 1000.
+
+The [`td`](#499-the-td-elementthe-td-element) and [`th`](#4910-the-th-elementthe-th-element) elements may also have a `rowspan` content attribute specified, whose value must be a [valid non-negative integer](common-microsyntaxes.html#valid-non-negative-integer) less than or equal to 65534. For this attribute, the value zero means that the cell is to span all the remaining rows in the row group.
+
+These attributes give the number of columns and rows respectively that the cell is to span. These attributes must not be used to overlap cells, as described in the description of the [table model](#4912-processing-modeltable-processing-model).
+
+---
+
+The [`td`](#499-the-td-elementthe-td-element) and [`th`](#4910-the-th-elementthe-th-element) element may have a `headers` content attribute specified. The [`headers`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) attribute, if specified, must contain a string consisting of an [unordered set of unique space-separated tokens](common-microsyntaxes.html#unordered-set-of-unique-space-separated-tokens), none of which are [identical to](https://infra.spec.whatwg.org/#string-is) another token and each of which must have the value of an [ID](https://dom.spec.whatwg.org/#concept-id) of a [`th`](#4910-the-th-elementthe-th-element) element taking part in the same [table](#4912-processing-modeltable-processing-model) as the [`td`](#499-the-td-elementthe-td-element) or [`th`](#4910-the-th-elementthe-th-element) element (as defined by the [table model](#4912-processing-modeltable-processing-model)).
+
+A [`th`](#4910-the-th-elementthe-th-element) element with [ID](https://dom.spec.whatwg.org/#concept-id) *id* is said to be *directly targeted* by all [`td`](#499-the-td-elementthe-td-element) and [`th`](#4910-the-th-elementthe-th-element) elements in the same [table](#4912-processing-modeltable-processing-model) that have [`headers`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) attributes whose values include as one of their tokens the [ID](https://dom.spec.whatwg.org/#concept-id) *id*. A [`th`](#4910-the-th-elementthe-th-element) element *A* is said to be *targeted* by a [`th`](#4910-the-th-elementthe-th-element) or [`td`](#499-the-td-elementthe-td-element) element *B* if either *A* is *directly targeted* by *B* or if there exists an element *C* that is itself *targeted* by the element *B* and *A* is *directly targeted* by *C*.
+
+A [`th`](#4910-the-th-elementthe-th-element) element must not be *targeted* by itself.
+
+The [`colspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements), [`rowspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements), and [`headers`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) attributes take part in the [table model](#4912-processing-modeltable-processing-model).
+
+---
+
+- `cell``.`[`cellIndex`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements): Returns the position of the cell in the row's [`cells`](#498-the-tr-elementthe-tr-element) list. This does not necessarily correspond to the *x*-position of the cell in the table, since earlier cells might cover multiple rows or columns.
+
+  Returns −1 if the element isn't in a row.
+
+The `cellIndex` IDL attribute must, if the element has a parent [`tr`](#498-the-tr-elementthe-tr-element) element, return the index of the cell's element in the parent element's [`cells`](#498-the-tr-elementthe-tr-element) collection. If there is no such parent element, then the attribute must return −1.
+
+The `scope` IDL attribute must [reflect](common-dom-interfaces.html#reflect) the content attribute of the same name, [limited to only known values](common-dom-interfaces.html#limited-to-only-known-values).
+
+##### 4.9.12 Processing model[#table-processing-model](#4912-processing-modeltable-processing-model)
+
+The various table elements and their content attributes together define the *table model*.
+
+A *table* consists of cells aligned on a two-dimensional grid of *slots* with coordinates (*x*, *y*). The grid is finite, and is either empty or has one or more slots. If the grid has one or more slots, then the *x* coordinates are always in the range 0 ≤ *x* &lt; *x\_(width)*, and the *y* coordinates are always in the range 0 ≤ *y* &lt; *y\_(height)*. If one or both of *x\_(width)* and *y\_(height)* are zero, then the table is empty (has no slots). Tables correspond to [`table`](#491-the-table-elementthe-table-element) elements.
+
+A *cell* is a set of slots anchored at a slot (*cellₓ*, *cell\_(y)*), and with a particular *width* and *height* such that the cell covers all the slots with coordinates (*x*, *y*) where *cellₓ* ≤ *x* &lt; *cellₓ*+*width* and *cell\_(y)* ≤ *y* &lt; *cell\_(y)*+*height*. Cells can either be *data cells* or *header cells*. Data cells correspond to [`td`](#499-the-td-elementthe-td-element) elements, and header cells correspond to [`th`](#4910-the-th-elementthe-th-element) elements. Cells of both types can have zero or more associated header cells.
+
+It is possible, in certain error cases, for two cells to occupy the same slot.
+
+A *row* is a complete set of slots from *x*=0 to *x*=*x\_(width)*-1, for a particular value of *y*. Rows usually correspond to [`tr`](#498-the-tr-elementthe-tr-element) elements, though a [row group](#4912-processing-modeltable-processing-model) can have some implied [rows](#4912-processing-modeltable-processing-model) at the end in some cases involving [cells](#4912-processing-modeltable-processing-model) spanning multiple rows.
+
+A *column* is a complete set of slots from *y*=0 to *y*=*y\_(height)*-1, for a particular value of *x*. Columns can correspond to [`col`](#494-the-col-elementthe-col-element) elements. In the absence of [`col`](#494-the-col-elementthe-col-element) elements, columns are implied.
+
+A *row group* is a set of [rows](#4912-processing-modeltable-processing-model) anchored at a slot (0, *group\_(y)*) with a particular *height* such that the row group covers all the slots with coordinates (*x*, *y*) where 0 ≤ *x* &lt; *x\_(width)* and *group\_(y)* ≤ *y* &lt; *group\_(y)*+*height*. Row groups correspond to [`tbody`](#495-the-tbody-elementthe-tbody-element), [`thead`](#496-the-thead-elementthe-thead-element), and [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) elements. Not every row is necessarily in a row group.
+
+A *column group* is a set of [columns](#4912-processing-modeltable-processing-model) anchored at a slot (*groupₓ*, 0) with a particular *width* such that the column group covers all the slots with coordinates (*x*, *y*) where *groupₓ* ≤ *x* &lt; *groupₓ*+*width* and 0 ≤ *y* &lt; *y\_(height)*. Column groups correspond to [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) elements. Not every column is necessarily in a column group.
+
+[Row groups](#4912-processing-modeltable-processing-model) cannot overlap each other. Similarly, [column groups](#4912-processing-modeltable-processing-model) cannot overlap each other.
+
+A [cell](#4912-processing-modeltable-processing-model) cannot cover slots that are from two or more [row groups](#4912-processing-modeltable-processing-model). It is, however, possible for a cell to be in multiple [column groups](#4912-processing-modeltable-processing-model). All the slots that form part of one cell are part of zero or one [row groups](#4912-processing-modeltable-processing-model) and zero or more [column groups](#4912-processing-modeltable-processing-model).
+
+In addition to [cells](#4912-processing-modeltable-processing-model), [columns](#4912-processing-modeltable-processing-model), [rows](#4912-processing-modeltable-processing-model), [row groups](#4912-processing-modeltable-processing-model), and [column groups](#4912-processing-modeltable-processing-model), [tables](#4912-processing-modeltable-processing-model) can have a [`caption`](#492-the-caption-elementthe-caption-element) element associated with them. This gives the table a heading, or legend.
+
+A *table model error* is an error with the data represented by [`table`](#491-the-table-elementthe-table-element) elements and their descendants. Documents must not have table model errors.
+
+###### 4.9.12.1 Forming a table[#forming-a-table](#49121-forming-a-tableforming-a-table)
+
+To determine which elements correspond to which slots in a [table](#4912-processing-modeltable-processing-model) associated with a [`table`](#491-the-table-elementthe-table-element) element, to determine the dimensions of the table (*x\_(width)* and *y\_(height)*), and to determine if there are any [table model errors](#4912-processing-modeltable-processing-model), user agents must use the following algorithm:
+
+1. Let *x\_(width)* be 0.
+
+2. Let *y\_(height)* be 0.
+
+3. Let *pending* [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) *elements* be a list of [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) elements, initially empty.
+
+4. Let *the table* be the [table](#4912-processing-modeltable-processing-model) represented by the [`table`](#491-the-table-elementthe-table-element) element. The *x\_(width)* and *y\_(height)* variables give *the table*'s dimensions. *The table* is initially empty.
+
+5. If the [`table`](#491-the-table-elementthe-table-element) element has no children elements, then return *the table* (which will be empty).
+
+6. Associate the first [`caption`](#492-the-caption-elementthe-caption-element) element child of the [`table`](#491-the-table-elementthe-table-element) element with *the table*. If there are no such children, then it has no associated [`caption`](#492-the-caption-elementthe-caption-element) element.
+
+7. Let the *current element* be the first element child of the [`table`](#491-the-table-elementthe-table-element) element.
+
+   If a step in this algorithm ever requires the *current element* to be *advanced to the next child of the* `table` when there is no such next child, then the user agent must jump to the step labeled *end*, near the end of this algorithm.
+
+8. While the *current element* is not one of the following elements, [advance](#49121-forming-a-tableforming-a-table) the *current element* to the next child of the [`table`](#491-the-table-elementthe-table-element):
+
+   - [`colgroup`](#493-the-colgroup-elementthe-colgroup-element)
+   - [`thead`](#496-the-thead-elementthe-thead-element)
+   - [`tbody`](#495-the-tbody-elementthe-tbody-element)
+   - [`tfoot`](#497-the-tfoot-elementthe-tfoot-element)
+   - [`tr`](#498-the-tr-elementthe-tr-element)
+
+9. If the *current element* is a [`colgroup`](#493-the-colgroup-elementthe-colgroup-element), follow these substeps:
+
+   1. *Column groups*: Process the *current element* according to the appropriate case below:
+      - If the *current element* has any [`col`](#494-the-col-elementthe-col-element) element children: Follow these steps:
+        1. Let *x\_(start)* have the value of *x\_(width)*.
+
+        2. Let the *current column* be the first [`col`](#494-the-col-elementthe-col-element) element child of the [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element.
+
+        3. *Columns*: If the *current column* [`col`](#494-the-col-elementthe-col-element) element has a [`span`](#494-the-col-elementthe-col-element) attribute, then parse its value using the [rules for parsing non-negative integers](common-microsyntaxes.html#rules-for-parsing-non-negative-integers).
+
+           If the result of parsing the value is not an error or zero, then let *span* be that value.
+
+           Otherwise, if the [`col`](#494-the-col-elementthe-col-element) element has no [`span`](#494-the-col-elementthe-col-element) attribute, or if trying to parse the attribute's value resulted in an error or zero, then let *span* be 1.
+
+           If *span* is greater than 1000, let it be 1000 instead.
+
+        4. Increase *x\_(width)* by *span*.
+
+        5. Let the last *span* [columns](#4912-processing-modeltable-processing-model) in *the table* correspond to the *current column* [`col`](#494-the-col-elementthe-col-element) element.
+
+        6. If *current column* is not the last [`col`](#494-the-col-elementthe-col-element) element child of the [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element, then let the *current column* be the next [`col`](#494-the-col-elementthe-col-element) element child of the [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element, and return to the step labeled *columns*.
+
+        7. Let all the last [columns](#4912-processing-modeltable-processing-model) in *the table* from x=*x\_(start)* to x=*x\_(width)*-1 form a new [column group](#4912-processing-modeltable-processing-model), anchored at the slot (*x\_(start)*, 0), with width *x\_(width)*-*x\_(start)*, corresponding to the [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element.
+      - If the *current element* has no [`col`](#494-the-col-elementthe-col-element) element children:
+        1. If the [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element has a [`span`](#493-the-colgroup-elementthe-colgroup-element) attribute, then parse its value using the [rules for parsing non-negative integers](common-microsyntaxes.html#rules-for-parsing-non-negative-integers).
+
+           If the result of parsing the value is not an error or zero, then let *span* be that value.
+
+           Otherwise, if the [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element has no [`span`](#493-the-colgroup-elementthe-colgroup-element) attribute, or if trying to parse the attribute's value resulted in an error or zero, then let *span* be 1.
+
+           If *span* is greater than 1000, let it be 1000 instead.
+
+        2. Increase *x\_(width)* by *span*.
+
+        3. Let the last *span* [columns](#4912-processing-modeltable-processing-model) in *the table* form a new [column group](#4912-processing-modeltable-processing-model), anchored at the slot (*x\_(width)*-*span*, 0), with width *span*, corresponding to the [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element.
+   2. [Advance](#49121-forming-a-tableforming-a-table) the *current element* to the next child of the [`table`](#491-the-table-elementthe-table-element).
+   3. While the *current element* is not one of the following elements, [advance](#49121-forming-a-tableforming-a-table) the *current element* to the next child of the [`table`](#491-the-table-elementthe-table-element):
+      - [`colgroup`](#493-the-colgroup-elementthe-colgroup-element)
+      - [`thead`](#496-the-thead-elementthe-thead-element)
+      - [`tbody`](#495-the-tbody-elementthe-tbody-element)
+      - [`tfoot`](#497-the-tfoot-elementthe-tfoot-element)
+      - [`tr`](#498-the-tr-elementthe-tr-element)
+   4. If the *current element* is a [`colgroup`](#493-the-colgroup-elementthe-colgroup-element) element, jump to the step labeled *column groups* above.
+
+10. Let *y\_(current)* be 0.
+
+11. Let the *list of downward-growing cells* be an empty list.
+
+12. *Rows*: While the *current element* is not one of the following elements, [advance](#49121-forming-a-tableforming-a-table) the *current element* to the next child of the [`table`](#491-the-table-elementthe-table-element):
+
+    - [`thead`](#496-the-thead-elementthe-thead-element)
+    - [`tbody`](#495-the-tbody-elementthe-tbody-element)
+    - [`tfoot`](#497-the-tfoot-elementthe-tfoot-element)
+    - [`tr`](#498-the-tr-elementthe-tr-element)
+
+13. If the *current element* is a [`tr`](#498-the-tr-elementthe-tr-element), then run the [algorithm for processing rows](#49121-forming-a-tableforming-a-table), [advance](#49121-forming-a-tableforming-a-table) the *current element* to the next child of the [`table`](#491-the-table-elementthe-table-element), and return to the step labeled *rows*.
+
+14. Run the [algorithm for ending a row group](#49121-forming-a-tableforming-a-table).
+
+15. If the *current element* is a [`tfoot`](#497-the-tfoot-elementthe-tfoot-element), then add that element to the list of *pending* [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) *elements*, [advance](#49121-forming-a-tableforming-a-table) the *current element* to the next child of the [`table`](#491-the-table-elementthe-table-element), and return to the step labeled *rows*.
+
+16. The *current element* is either a [`thead`](#496-the-thead-elementthe-thead-element) or a [`tbody`](#495-the-tbody-elementthe-tbody-element).
+
+    Run the [algorithm for processing row groups](#49121-forming-a-tableforming-a-table).
+
+17. [Advance](#49121-forming-a-tableforming-a-table) the *current element* to the next child of the [`table`](#491-the-table-elementthe-table-element).
+
+18. Return to the step labeled *rows*.
+
+19. *End*: For each [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) element in the list of *pending* [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) *elements*, in [tree order](https://dom.spec.whatwg.org/#concept-tree-order), run the [algorithm for processing row groups](#49121-forming-a-tableforming-a-table).
+
+20. If there exists a [row](#4912-processing-modeltable-processing-model) or [column](#4912-processing-modeltable-processing-model) in *the table* containing only [slots](#4912-processing-modeltable-processing-model) that do not have a [cell](#4912-processing-modeltable-processing-model) anchored to them, then this is a [table model error](#4912-processing-modeltable-processing-model).
+
+21. Return *the table*.
+
+The *algorithm for processing row groups*, which is invoked by the set of steps above for processing [`thead`](#496-the-thead-elementthe-thead-element), [`tbody`](#495-the-tbody-elementthe-tbody-element), and [`tfoot`](#497-the-tfoot-elementthe-tfoot-element) elements, is:
+
+1. Let *y\_(start)* have the value of *y\_(height)*.
+2. For each [`tr`](#498-the-tr-elementthe-tr-element) element that is a child of the element being processed, in tree order, run the [algorithm for processing rows](#49121-forming-a-tableforming-a-table).
+3. If *y\_(height)* > *y\_(start)*, then let all the last [rows](#4912-processing-modeltable-processing-model) in *the table* from y=*y\_(start)* to y=*y\_(height)*-1 form a new [row group](#4912-processing-modeltable-processing-model), anchored at the slot with coordinate (0, *y\_(start)*), with height *y\_(height)*-*y\_(start)*, corresponding to the element being processed.
+4. Run the [algorithm for ending a row group](#49121-forming-a-tableforming-a-table).
+
+The *algorithm for ending a row group*, which is invoked by the set of steps above when starting and ending a block of rows, is:
+
+1. While *y\_(current)* is less than *y\_(height)*, follow these steps:
+   1. Run the [algorithm for growing downward-growing cells](#49121-forming-a-tableforming-a-table).
+   2. Increase *y\_(current)* by 1.
+2. Empty the *list of downward-growing cells*.
+
+The *algorithm for processing rows*, which is invoked by the set of steps above for processing [`tr`](#498-the-tr-elementthe-tr-element) elements, is:
+
+1. If *y\_(height)* is equal to *y\_(current)*, then increase *y\_(height)* by 1. (*y\_(current)* is never *greater* than *y\_(height)*.)
+
+2. Let *x\_(current)* be 0.
+
+3. Run the [algorithm for growing downward-growing cells](#49121-forming-a-tableforming-a-table).
+
+4. If the [`tr`](#498-the-tr-elementthe-tr-element) element being processed has no [`td`](#499-the-td-elementthe-td-element) or [`th`](#4910-the-th-elementthe-th-element) element children, then increase *y\_(current)* by 1, abort this set of steps, and return to the algorithm above.
+
+5. Let *current cell* be the first [`td`](#499-the-td-elementthe-td-element) or [`th`](#4910-the-th-elementthe-th-element) element child in the [`tr`](#498-the-tr-elementthe-tr-element) element being processed.
+
+6. *Cells*: While *x\_(current)* is less than *x\_(width)* and the slot with coordinate (*x\_(current)*, *y\_(current)*) already has a cell assigned to it, increase *x\_(current)* by 1.
+
+7. If *x\_(current)* is equal to *x\_(width)*, increase *x\_(width)* by 1. (*x\_(current)* is never *greater* than *x\_(width)*.)
+
+8. If the *current cell* has a [`colspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) attribute, then [parse that attribute's value](common-microsyntaxes.html#rules-for-parsing-non-negative-integers), and let *colspan* be the result.
+
+   If parsing that value failed, or returned zero, or if the attribute is absent, then let *colspan* be 1, instead.
+
+   If *colspan* is greater than 1000, let it be 1000 instead.
+
+9. If the *current cell* has a [`rowspan`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) attribute, then [parse that attribute's value](common-microsyntaxes.html#rules-for-parsing-non-negative-integers), and let *rowspan* be the result.
+
+   If parsing that value failed or if the attribute is absent, then let *rowspan* be 1, instead.
+
+   If *rowspan* is greater than 65534, let it be 65534 instead.
+
+10. Let *cell grows downward* be false.
+
+11. If *rowspan* is zero, then set *cell grows downward* to true and set *rowspan* to 1.
+
+12. If *x\_(width)* &lt; *x\_(current)*+*colspan*, then let *x\_(width)* be *x\_(current)*+*colspan*.
+
+13. If *y\_(height)* &lt; *y\_(current)*+*rowspan*, then let *y\_(height)* be *y\_(current)*+*rowspan*.
+
+14. Let the slots with coordinates (*x*, *y*) such that *x\_(current)* ≤ *x* &lt; *x\_(current)*+*colspan* and *y\_(current)* ≤ *y* &lt; *y\_(current)*+*rowspan* be covered by a new [cell](#4912-processing-modeltable-processing-model) *c*, anchored at (*x\_(current)*, *y\_(current)*), which has width *colspan* and height *rowspan*, corresponding to the *current cell* element.
+
+    If the *current cell* element is a [`th`](#4910-the-th-elementthe-th-element) element, let this new cell *c* be a header cell; otherwise, let it be a data cell.
+
+    To establish which header cells apply to the *current cell* element, use the [algorithm for assigning header cells](#49122-forming-relationships-between-data-cells-and-header-cellsheader-and-data-cell-semantics) described in the next section.
+
+    If any of the slots involved already had a [cell](#4912-processing-modeltable-processing-model) covering them, then this is a [table model error](#4912-processing-modeltable-processing-model). Those slots now have two cells overlapping.
+
+15. If *cell grows downward* is true, then add the tuple {*c*, *x\_(current)*, *colspan*} to the *list of downward-growing cells*.
+
+16. Increase *x\_(current)* by *colspan*.
+
+17. If *current cell* is the last [`td`](#499-the-td-elementthe-td-element) or [`th`](#4910-the-th-elementthe-th-element) element child in the [`tr`](#498-the-tr-elementthe-tr-element) element being processed, then increase *y\_(current)* by 1, abort this set of steps, and return to the algorithm above.
+
+18. Let *current cell* be the next [`td`](#499-the-td-elementthe-td-element) or [`th`](#4910-the-th-elementthe-th-element) element child in the [`tr`](#498-the-tr-elementthe-tr-element) element being processed.
+
+19. Return to the step labeled *cells*.
+
+When the algorithms above require the user agent to run the *algorithm for growing downward-growing cells*, the user agent must, for each {*cell*, *cellₓ*, *width*} tuple in the *list of downward-growing cells*, if any, extend the [cell](#4912-processing-modeltable-processing-model) *cell* so that it also covers the slots with coordinates (*x*, *y\_(current)*), where *cellₓ* ≤ *x* &lt; *cellₓ*+*width*.
+
+###### 4.9.12.2 Forming relationships between data cells and header cells[#header-and-data-cell-semantics](#49122-forming-relationships-between-data-cells-and-header-cellsheader-and-data-cell-semantics)
+
+Each cell can be assigned zero or more header cells. The *algorithm for assigning header cells* to *principal cell* (a cell) is as follows.
+
+1. Let *header list* be an empty list of cells.
+2. Let (*principalₓ*, *principal\_(y)*) be the coordinate of the slot to which the *principal cell* is anchored.
+3. - If the *principal cell* has a [`headers`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) attribute specified:
+     1. Take the value of the *principal cell*'s [`headers`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) attribute and [split it on ASCII whitespace](https://infra.spec.whatwg.org/#split-on-ascii-whitespace), letting *id list* be the list of tokens obtained.
+     2. For each token in the *id list*, if the first element in the [`Document`](dom.html#document) with an [ID](https://dom.spec.whatwg.org/#concept-id) equal to the token is a cell in the same [table](#4912-processing-modeltable-processing-model), and that cell is not the *principal cell*, then add that cell to *header list*.
+   - If *principal cell* does not have a [`headers`](#4911-attributes-common-to-td-and-th-elementsattributes-common-to-td-and-th-elements) attribute specified:
+     1. Let *principal\_(width)* be the width of the *principal cell*.
+     2. Let *principal\_(height)* be the height of the *principal cell*.
+     3. For each value of *y* from *principal\_(y)* to *principal\_(y)*+*principal\_(height)*-1, run the [internal algorithm for scanning and assigning header cells](#49122-forming-relationships-between-data-cells-and-header-cellsheader-and-data-cell-semantics), with the *principal cell*, the *header list*, the initial coordinate (*principalₓ*, *y*), and the increments Δ*x*=−1 and Δ*y*=0.
+     4. For each value of *x* from *principalₓ* to *principalₓ*+*principal\_(width)*-1, run the [internal algorithm for scanning and assigning header cells](#49122-forming-relationships-between-data-cells-and-header-cellsheader-and-data-cell-semantics), with the *principal cell*, the *header list*, the initial coordinate (*x*, *principal\_(y)*), and the increments Δ*x*=0 and Δ*y*=−1.
+     5. If the *principal cell* is anchored in a [row group](#4912-processing-modeltable-processing-model), then add all header cells that are [row group headers](#49122-forming-relationships-between-data-cells-and-header-cellsheader-and-data-cell-semantics) and are anchored in the same row group with an *x*-coordinate less than or equal to *principalₓ*+*principal\_(width)*-1 and a *y*-coordinate less than or equal to *principal\_(y)*+*principal\_(height)*-1 to *header list*.
+     6. If the *principal cell* is anchored in a [column group](#4912-processing-modeltable-processing-model), then add all header cells that are [column group headers](#49122-forming-relationships-between-data-cells-and-header-cellsheader-and-data-cell-semantics) and are anchored in the same column group with an *x*-coordinate less than or equal to *principalₓ*+*principal\_(width)*-1 and a *y*-coordinate less than or equal to *principal\_(y)*+*principal\_(height)*-1 to *header list*.
+4. Remove all the [empty cells](#49122-forming-relationships-between-data-cells-and-header-cellsheader-and-data-cell-semantics) from the *header list*.
+5. Remove any duplicates from the *header list*.
+6. Remove *principal cell* from the *header list* if it is there.
+7. Assign the headers in the *header list* to the *principal cell*.
+
+The *internal algorithm for scanning and assigning header cells*, given a *principal cell*, a *header list*, an initial coordinate (*initialₓ*, *initial\_(y)*), and Δ*x* and Δ*y* increments, is as follows:
+
+1. Let *x* equal *initialₓ*.
+
+2. Let *y* equal *initial\_(y)*.
+
+3. Let *opaque headers* be an empty list of cells.
+
+4. - If *principal cell* is a header cell: Let *in header block* be true, and let *headers from current header block* be a list of cells containing just the *principal cell*.
+   - Otherwise: Let *in header block* be false and let *headers from current header block* be an empty list of cells.
+
+5. *Loop*: Increment *x* by Δ*x*; increment *y* by Δ*y*.
+
+   For each invocation of this algorithm, one of Δ*x* and Δ*y* will be −1, and the other will be 0.
+
+6. If either *x* or *y* are less than 0, then abort this internal algorithm.
+
+7. If there is no cell covering slot (*x*, *y*), or if there is more than one cell covering slot (*x*, *y*), return to the substep labeled *loop*.
+
+8. Let *current cell* be the cell covering slot (*x*, *y*).
+
+9. - If *current cell* is a header cell:
+     1. Set *in header block* to true.
+     2. Add *current cell* to *headers from current header block*.
+     3. Let *blocked* be false.
+     4. - If Δ*x* is 0: If there are any cells in the *opaque headers* list anchored with the same *x*-coordinate as the *current cell*, and with the same width as *current cell*, then let *blocked* be true.
+
+          If the *current cell* is not a [column header](#49122-forming-relationships-between-data-cells-and-header-cellsheader-and-data-cell-semantics), then let *blocked* be true.
+
+        - If Δ*y* is 0: If there are any cells in the *opaque headers* list anchored with the same *y*-coordinate as the *current cell*, and with the same height as *current cell*, then let *blocked* be true.
+
+          If the *current cell* is not a [row header](#49122-forming-relationships-between-data-cells-and-header-cellsheader-and-data-cell-semantics), then let *blocked* be true.
+     5. If *blocked* is false, then add the *current cell* to the *header list*.
+   - If *current cell* is a data cell and *in header block* is true: Set *in header block* to false. Add all the cells in *headers from current header block* to the *opaque headers* list, and empty the *headers from current header block* list.
+
+10. Return to the step labeled *loop*.
+
+A header cell anchored at the slot with coordinate (*x*, *y*) with width *width* and height *height* is said to be a *column header* if any of the following are true:
+
+- the cell's [`scope`](#4910-the-th-elementthe-th-element) attribute is in the [Column](#4910-the-th-elementthe-th-element) state; or
+- the cell's [`scope`](#4910-the-th-elementthe-th-element) attribute is in the [Auto](#4910-the-th-elementthe-th-element) state, and there are no data cells in any of the cells covering slots with *y*-coordinates *y* .. *y*+*height*-1.
+
+A header cell anchored at the slot with coordinate (*x*, *y*) with width *width* and height *height* is said to be a *row header* if any of the following are true:
+
+- the cell's [`scope`](#4910-the-th-elementthe-th-element) attribute is in the [Row](#4910-the-th-elementthe-th-element) state; or
+- the cell's [`scope`](#4910-the-th-elementthe-th-element) attribute is in the [Auto](#4910-the-th-elementthe-th-element) state, the cell is not a [column header](#49122-forming-relationships-between-data-cells-and-header-cellsheader-and-data-cell-semantics), and there are no data cells in any of the cells covering slots with *x*-coordinates *x* .. *x*+*width*-1.
+
+A header cell is said to be a *column group header* if its [`scope`](#4910-the-th-elementthe-th-element) attribute is in the [Column Group](#4910-the-th-elementthe-th-element) state.
+
+A header cell is said to be a *row group header* if its [`scope`](#4910-the-th-elementthe-th-element) attribute is in the [Row Group](#4910-the-th-elementthe-th-element) state.
+
+A cell is said to be an *empty cell* if it contains no elements and its [child text content](https://dom.spec.whatwg.org/#concept-child-text-content), if any, consists only of [ASCII whitespace](https://infra.spec.whatwg.org/#ascii-whitespace).
+
+##### 4.9.13 Examples[#table-examples](#4913-examplestable-examples)
+
+*This section is non-normative.*
+
+The following shows how one might mark up the bottom part of table 45 of the *Smithsonian physical tables, Volume 71*:
+
+```
+<table>
+ <caption>Specification values: <b>Steel</b>, <b>Castings</b>,
+ Ann. A.S.T.M. A27-16, Class B;* P max. 0.06; S max. 0.05.</caption>
+ <thead>
+  <tr>
+   <th rowspan=2>Grade.</th>
+   <th rowspan=2>Yield Point.</th>
+   <th colspan=2>Ultimate tensile strength</th>
+   <th rowspan=2>Per cent elong. 50.8&nbsp;mm or 2&nbsp;in.</th>
+   <th rowspan=2>Per cent reduct. area.</th>
+  </tr>
+  <tr>
+   <th>kg/mm<sup>2</sup></th>
+   <th>lb/in<sup>2</sup></th>
+  </tr>
+ </thead>
+ <tbody>
+  <tr>
+   <td>Hard</td>
+   <td>0.45 ultimate</td>
+   <td>56.2</td>
+   <td>80,000</td>
+   <td>15</td>
+   <td>20</td>
+  </tr>
+  <tr>
+   <td>Medium</td>
+   <td>0.45 ultimate</td>
+   <td>49.2</td>
+   <td>70,000</td>
+   <td>18</td>
+   <td>25</td>
+  </tr>
+  <tr>
+   <td>Soft</td>
+   <td>0.45 ultimate</td>
+   <td>42.2</td>
+   <td>60,000</td>
+   <td>22</td>
+   <td>30</td>
+  </tr>
+ </tbody>
+</table>
+```
+
+This table could look like this:
+
+**Specification values: Steel, Castings, Ann. A.S.T.M. A27-16, Class B;\* P max. 0.06; S max. 0.05.**
+
+| Grade. | Yield Point. | Ultimate tensile strength kg/mm² | Ultimate tensile strength lb/in² | Per cent elong. 50.8 mm or 2 in. | Per cent reduct. area. |
+| --- | --- | --- | --- | --- | --- |
+| Hard | 0.45 ultimate | 56.2 | 80,000 | 15 | 20 |
+| Medium | 0.45 ultimate | 49.2 | 70,000 | 18 | 25 |
+| Soft | 0.45 ultimate | 42.2 | 60,000 | 22 | 30 |
+
+---
+
+The following shows how one might mark up the gross margin table on page 46 of Apple, Inc's 10-K filing for fiscal year 2008:
+
+```
+<table>
+ <thead>
+  <tr>
+   <th>
+   <th>2008
+   <th>2007
+   <th>2006
+ <tbody>
+  <tr>
+   <th>Net sales
+   <td>$ 32,479
+   <td>$ 24,006
+   <td>$ 19,315
+  <tr>
+   <th>Cost of sales
+   <td>  21,334
+   <td>  15,852
+   <td>  13,717
+ <tbody>
+  <tr>
+   <th>Gross margin
+   <td>$ 11,145
+   <td>$  8,154
+   <td>$  5,598
+ <tfoot>
+  <tr>
+   <th>Gross margin percentage
+   <td>34.3%
+   <td>34.0%
+   <td>29.0%
+</table>
+```
+
+This table could look like this:
+
+|  | 2008 | 2007 | 2006 |
+| --- | --- | --- | --- |
+| Net sales | $ 32,479 | $ 24,006 | $ 19,315 |
+| Cost of sales | 21,334 | 15,852 | 13,717 |
+| Gross margin | $ 11,145 | $ 8,154 | $ 5,598 |
+| Gross margin percentage | 34.3% | 34.0% | 29.0% |
+
+---
+
+The following shows how one might mark up the operating expenses table from lower on the same page of that document:
+
+```
+<table>
+ <colgroup> <col>
+ <colgroup> <col> <col> <col>
+ <thead>
+  <tr> <th> <th>2008 <th>2007 <th>2006
+ <tbody>
+  <tr> <th scope=rowgroup> Research and development
+       <td> $ 1,109 <td> $ 782 <td> $ 712
+  <tr> <th scope=row> Percentage of net sales
+       <td> 3.4% <td> 3.3% <td> 3.7%
+ <tbody>
+  <tr> <th scope=rowgroup> Selling, general, and administrative
+       <td> $ 3,761 <td> $ 2,963 <td> $ 2,433
+  <tr> <th scope=row> Percentage of net sales
+       <td> 11.6% <td> 12.3% <td> 12.6%
+</table>
+```
+
+This table could look like this:
+
+|  | 2008 | 2007 | 2006 |
+| --- | --- | --- | --- |
+| Research and development | $ 1,109 | $ 782 | $ 712 |
+| Percentage of net sales | 3.4% | 3.3% | 3.7% |
+| Selling, general, and administrative | $ 3,761 | $ 2,963 | $ 2,433 |
+| Percentage of net sales | 11.6% | 12.3% | 12.6% |
+
+## Navigation
+
+[← 4.8.15 MathML](embedded-content-other.html) — [Table of Contents](./) — [4.10 Forms →](forms.html)
+
+## Logic
+
+### Form
+
+| Field | Type | Role | Value | Format | Rule | Reads | Flags |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| field1 | button |  | ✔MDN |  |  |  |  |
+| field2 | button |  | ✔MDN |  |  |  |  |
+| field3 | button |  | ✔MDN |  |  |  |  |
+| field4 | button |  | ✔MDN |  |  |  |  |
+| field5 | button |  | ✔MDN |  |  |  |  |
+| field6 | button |  | ✔MDN |  |  |  |  |
+| field7 | button |  | ✔MDN |  |  |  |  |
+| field8 | button |  | ✔MDN |  |  |  |  |
+| field9 | button |  | ✔MDN |  |  |  |  |
+| field10 | button |  | ✔MDN |  |  |  |  |
+| field11 | button |  | ✔MDN |  |  |  |  |
+| field12 | button |  | ✔MDN |  |  |  |  |
+| field13 | button |  | ✔MDN |  |  |  |  |
+| field14 | button |  | ✔MDN |  |  |  |  |
+| field15 | button |  | ✔MDN |  |  |  |  |
+| field16 | button |  | ✔MDN |  |  |  |  |
+| field17 | button |  | ✔MDN |  |  |  |  |
+| field18 | button |  | ✔MDN |  |  |  |  |
+| field19 | button |  | ✔MDN |  |  |  |  |
+| field20 | button |  | ✔MDN |  |  |  |  |
+| field21 | button |  | ✔MDN |  |  |  |  |
+| field22 | button |  | ✔MDN |  |  |  |  |
+| field23 | button |  | ✔MDN |  |  |  |  |
+| field24 | button |  | ✔MDN |  |  |  |  |
+| field25 | button |  | ✔MDN |  |  |  |  |
+| field26 | button |  | ✔MDN |  |  |  |  |
+| field27 | button |  | ✔MDN |  |  |  |  |
+| field28 | button |  | ✔MDN |  |  |  |  |
+| field29 | button |  | ✔MDN |  |  |  |  |
+| field30 | button |  | ✔MDN |  |  |  |  |
+| field31 | button |  | ✔MDN |  |  |  |  |
+| field32 | button |  | ✔MDN |  |  |  |  |
+
+## Embedded
+
+| Kind | Name | Detail | Target |
+| --- | --- | --- | --- |
+| remote-resource | remote picture 1 |  | `https://resources.whatwg.org/logo.svg` |
+| local-resource | local picture 1 | /images/table-scope-diagram.png | `/images/table-scope-diagram.png` |
+| remote-resource | remote style sheet 1 |  | `https://resources.whatwg.org/standard-shared-with-dev.css` |
+| remote-resource | remote style sheet 2 |  | `https://resources.whatwg.org/standard.css` |
+| remote-resource | remote style sheet 3 |  | `https://resources.whatwg.org/spec.css` |
+| remote-resource | remote style sheet 4 |  | `https://html.spec.whatwg.org/styles.css` |
+| script | /link-fixup.js | local | `/link-fixup.js` |
+| script | script 2 | 162 bytes inline |  |
+| script | /html-dfn.js | local | `/html-dfn.js` |
+| script | https://html.spec.whatwg.org/var-click-highlighting.js | remote | `https://html.spec.whatwg.org/var-click-highlighting.js` |
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| links | 18 links have no text and no name (no aria-labelledby, aria-label or title); their address is shown as their text | damaged | info |
+| style sheets | 4 style sheets at remote addresses were not fetched; their hiding rules are not applied; their addresses are listed | not implemented | info |
+| body | the page has 4 scripts; content they build when the page is shown is not here; 32 event handler attributes (onclick, onload and the like) are not run | not implemented | info |
+| picture 1 | 1 picture at a remote address was not fetched; 1 address is listed | not implemented | info |
+| picture 2 | 1 picture in files next to the page or on the machine that saved it is not read; 1 address is listed as written | not implemented | info |

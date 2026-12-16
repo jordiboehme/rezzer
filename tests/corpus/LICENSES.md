@@ -1155,3 +1155,132 @@ page is mdBook output: its page template and inline scripts come from mdBook
     OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
     IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
     DEALINGS IN THE SOFTWARE.
+
+### Wikipedia (CC BY-SA 4.0): `html/wikipedia-pythagorean-theorem.html`, `html/wikipedia-nobel-physics.html`, `html/ko-wikipedia-pythagoras.html`
+
+Text from Wikipedia, by Wikipedia contributors, licensed under the Creative Commons
+Attribution-ShareAlike 4.0 International License (https://creativecommons.org/licenses/by-sa/4.0/ ;
+each page footer says so, and https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use). The
+authors of each revision are listed in its history:
+
+- "Pythagorean theorem", revision 1379898070,
+  https://en.wikipedia.org/w/index.php?title=Pythagorean_theorem&oldid=1379898070 (history:
+  https://en.wikipedia.org/w/index.php?title=Pythagorean_theorem&action=history)
+- "List of Nobel laureates in Physics", revision 1381788123,
+  https://en.wikipedia.org/w/index.php?title=List_of_Nobel_laureates_in_Physics&oldid=1381788123
+  (history: https://en.wikipedia.org/w/index.php?title=List_of_Nobel_laureates_in_Physics&action=history)
+- Korean Wikipedia, the article on the Pythagorean theorem, revision 41768717,
+  https://ko.wikipedia.org/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC&oldid=41768717
+  (history: the same address with `&action=history` in place of the `oldid`)
+
+The files are the pages as Wikipedia served them on 2026-12-16, not changed. The share-alike
+term applies to these files and to adaptations of them, not to Rezzer code that only reads
+them. The page template, its style rules and its short inline scripts come from MediaWiki
+(https://www.mediawiki.org/ , GPL-2.0-or-later). They are kept in the files as data: they are
+never run, and no part of them is linked into Rezzer. Pictures the pages point to were not
+fetched.
+
+### GOV.UK (Open Government Licence v3.0): `html/govuk-highway-code.html`
+
+"The Highway Code", https://www.gov.uk/guidance/the-highway-code , published by the
+Department for Transport. Contains public sector information licensed under the Open
+Government Licence v3.0 (https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/ ;
+the page footer says: "All content is available under the Open Government Licence v3.0, except
+where otherwise stated"). Crown copyright. The page template is GOV.UK Frontend and the GOV.UK
+publishing components (https://github.com/alphagov/govuk-frontend ,
+https://github.com/alphagov/govuk_publishing_components), both under the MIT license, with
+the notice "Copyright (C) 2017 Crown Copyright (Government Digital Service)" and the MIT
+license text given for the Rust book above.
+
+### WHATWG HTML Standard (CC BY 4.0): `html/whatwg-tables.html`
+
+"HTML Standard", section 4.9 "Tabular data", https://html.spec.whatwg.org/multipage/tables.html ,
+Last Updated 16 December 2026. "Copyright (c) WHATWG (Apple, Google, Mozilla, Microsoft).
+This work is licensed under a Creative Commons Attribution 4.0 International License. To the
+extent portions of it are incorporated into source code, such portions in the source code are
+licensed under the BSD 3-Clause License instead." (from
+https://html.spec.whatwg.org/multipage/acknowledgements.html ; the WHATWG IPR Policy section
+7.1, https://whatwg.org/ipr-policy , says the same). License:
+https://creativecommons.org/licenses/by/4.0/ . The file is not changed.
+
+### W3C Web Accessibility Initiative (W3C Software and Document License): `html/w3c-wai-forms-validation.html`, `html/w3c-wai-forms-grouping.html`
+
+"Validating Input", https://www.w3.org/WAI/tutorials/forms/validation/ , and "Grouping
+Controls", https://www.w3.org/WAI/tutorials/forms/grouping/ , W3C Web Accessibility
+Initiative (WAI) tutorials, editors Eric Eggert and Shadi Abou-Zahra, developed by the
+Education and Outreach Working Group (EOWG). Copyright (c) 2026 World Wide Web Consortium. The
+page footers say that W3C liability, trademark and permissive license rules apply, and link
+"permissive license" to the W3C Software and Document License
+(https://www.w3.org/copyright/software-license-2023/). WAI's page on using its material
+(https://www.w3.org/WAI/about/using-wai-material/) says that WAI material that names no other
+license is under the W3C Document License (https://www.w3.org/copyright/document-license-2023/),
+which allows copies of complete documents with the address, copyright and status. The files
+are complete and not changed. The notice of the W3C Software and Document License:
+
+    This work is being provided by the copyright holders under the following license.
+
+    License
+
+    By obtaining and/or copying this work, you (the licensee) agree that you have read,
+    understood, and will comply with the following terms and conditions.
+
+    Permission to copy, modify, and distribute this work, with or without modification, for
+    any purpose and without fee or royalty is hereby granted, provided that you include the
+    following on ALL copies of the work or portions thereof, including modifications:
+
+    - The full text of this NOTICE in a location viewable to users of the redistributed or
+      derivative work.
+    - Any pre-existing intellectual property disclaimers, notices, or terms and conditions.
+      If none exist, the W3C software and document short notice should be included.
+    - Notice of any changes or modifications, through a copyright statement on the new code
+      or document such as "This software or document includes material copied from or
+      derived from [title and URI of the W3C document]. Copyright (c) [$year-of-document]
+      World Wide Web Consortium. https://www.w3.org/copyright/software-license-2023/"
+
+    Disclaimers
+
+    THIS WORK IS PROVIDED "AS IS," AND COPYRIGHT HOLDERS MAKE NO REPRESENTATIONS OR
+    WARRANTIES, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO, WARRANTIES OF
+    MERCHANTABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF THE SOFTWARE OR
+    DOCUMENT WILL NOT INFRINGE ANY THIRD PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR OTHER
+    RIGHTS.
+
+    COPYRIGHT HOLDERS WILL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL OR CONSEQUENTIAL
+    DAMAGES ARISING OUT OF ANY USE OF THE SOFTWARE OR DOCUMENT.
+
+    The name and trademarks of copyright holders may NOT be used in advertising or publicity
+    pertaining to the work without specific, written prior permission. Title to copyright in
+    this work will at all times remain with copyright holders.
+
+### schema.org examples (CC BY-SA 3.0): `html/schemaorg-microdata-blogposting.html`
+
+Derived: the microdata markup of example #eg-0476 (Blog, BlogPosting) of
+https://github.com/schemaorg/schemaorg/blob/bfe752ea1bdd19984d603351f4e8bb39f0385b95/data/sdo-blogpost-examples.txt ,
+copied as written and put in a minimal page by `scripts/corpus/schemaorg-example-page.py`. The
+schema.org terms of service (https://schema.org/docs/terms.html) license the sponsors'
+copyrights in the schema under the Creative Commons Attribution-ShareAlike License 3.0
+(https://creativecommons.org/licenses/by-sa/3.0/); the repository is under Apache-2.0. The
+example describes a blog post by Richard Wallis on https://www.dataliberate.com/ . The page
+head and the body element written by the script are dedicated to the public domain (CC0-1.0).
+
+### Standard Ebooks (CC0 1.0): `html/standardebooks-on-liberty.html`
+
+"On Liberty" by John Stuart Mill (1859), the Standard Ebooks edition,
+https://standardebooks.org/ebooks/john-stuart-mill/on-liberty , single-page edition
+https://standardebooks.org/ebooks/john-stuart-mill/on-liberty/text/single-page . The text is
+in the public domain. Standard Ebooks dedicates its own work to the public domain under the
+CC0 1.0 Universal Public Domain Dedication (https://creativecommons.org/publicdomain/zero/1.0/ ;
+https://standardebooks.org/about and the book's own Uncopyright page say so). The file is not
+changed.
+
+### Aozora Bunko (public domain text): `html/aozora-botchan.html`
+
+Natsume Soseki, "Botchan" (坊っちゃん), the XHTML edition of Aozora Bunko,
+https://www.aozora.gr.jp/cards/000148/files/752_14964.html . Natsume Soseki died in 1916; the
+work is in the public domain. Aozora Bunko's terms for its files
+(https://www.aozora.gr.jp/guide/kijyunn.html , section "著作権の切れている作品", works whose
+copyright has expired) say that such files can be copied, redistributed and shared freely, for
+a fee or without one, with no payment and no permission needed. They ask that the file's own
+facts (title, author, source book, input and proofreading volunteers, dates and the Aozora
+Bunko note) are not removed: the file is stored byte for byte, with all of them. Input by
+真先芳秋, proofreading by 柳沢成雄, as the file says.
