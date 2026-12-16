@@ -338,6 +338,33 @@ fn sort_value_on_an_element_inside_the_cell_counts() {
     assert!(t.sort_keys.is_empty());
 }
 
+/// MediaWiki's flag template: a picture, a no-break space, then the name the sort value
+/// repeats. The no-break space does not make the key differ; a key that differs still counts.
+#[test]
+fn a_no_break_space_does_not_make_a_sort_key_differ() {
+    let t = table(
+        "<table><tr><th>Country</th><th>Name</th></tr>\
+         <tr><td><span data-sort-value=\"Germany\"><img alt=\"\" src=f.png>\u{a0}Germany</span></td>\
+         <td><span data-sort-value=\"Röntgen, Wilhelm\">Wilhelm\u{a0}Röntgen</span></td></tr>\
+         <tr><td data-sort-value=\"France\">France\u{a0}</td><td>x</td></tr></table>",
+    );
+    assert_eq!(t.sort_keys, vec![(1, 1)]);
+    // In a table read as layout the same comparison decides whether a sort key is lost.
+    let lost = |html: &str| {
+        walked_with(&tree(html), &Caps::default())
+            .facts
+            .table_facts_left_out
+    };
+    assert_eq!(
+        lost("<table><tr><td data-sort-value=\"a\">a\u{a0}</td><td>b</td></tr></table>"),
+        0
+    );
+    assert_eq!(
+        lost("<table><tr><td data-sort-value=\"z\">a\u{a0}</td><td>b</td></tr></table>"),
+        1
+    );
+}
+
 #[test]
 fn overlapping_spans_keep_their_spans_and_drop_column_facts() {
     // Row 2's colspan runs into the slot that b still holds: a table model error. The spans

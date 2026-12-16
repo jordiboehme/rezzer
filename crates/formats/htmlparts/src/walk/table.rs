@@ -30,7 +30,8 @@
 //!
 //! A `data` element inside a cell of a data table is the cell's sort key: its value is not
 //! written into the cell (the visible text is the content), and a key that differs from the
-//! cell's text is counted per column in [`HTable::sort_keys`]. In a layout table it is written
+//! cell's text (white space, the no-break space included, does not count) is counted per
+//! column in [`HTable::sort_keys`]. In a layout table it is written
 //! as in flow. A `data-sort-value` on an element inside a cell (MediaWiki's sort templates put
 //! it on a `span`) is a sort key the same way; the cell's own `data-sort-value` comes first,
 //! then the first of these in the cell.
@@ -49,7 +50,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use super::inline::{collapse, plain};
+use super::inline::{collapse, plain, same_text};
 use super::layout::{self, CellShape, Chunks, Seq, TableMarks};
 use super::rope::{CellText, ISeq, Inls, LCell, Lazy};
 use super::{Close, HBlock, HInline, Kind, Mode, Walker, shows_nothing};
@@ -961,7 +962,7 @@ pub(super) fn finish(
                 }
                 if c.sort_attr
                     && let Some(key) = &c.sort_key
-                    && collapse(key) != collapse(&chunks.text(&c.seq))
+                    && !same_text(key, &chunks.text(&c.seq))
                 {
                     left = true;
                 }
@@ -1016,7 +1017,7 @@ pub(super) fn finish(
             };
             if !unsure
                 && let Some(key) = &p.cell.sort_key
-                && collapse(key) != collapse(&inls.text(&seq))
+                && !same_text(key, &inls.text(&seq))
             {
                 *sort
                     .entry(usize::try_from(p.x).unwrap_or(usize::MAX))

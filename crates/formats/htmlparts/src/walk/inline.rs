@@ -365,6 +365,17 @@ pub(super) fn collapse(s: &str) -> String {
         .join(" ")
 }
 
+/// Whether two texts say the same, for a comparison only (a sort key or a value against the
+/// shown text, an `abbr` against its full form): every Unicode white space run, the no-break
+/// space included, counts as one space, and the ends are trimmed. A no-break space changes
+/// where a line may break, not what the text says; a page puts one after a flag or between a
+/// number and its unit. The written text keeps it: [`collapse`] folds only HTML white space.
+pub(super) fn same_text(a: &str, b: &str) -> bool {
+    a.split(char::is_whitespace)
+        .filter(|w| !w.is_empty())
+        .eq(b.split(char::is_whitespace).filter(|w| !w.is_empty()))
+}
+
 impl Inl {
     /// Whether the last item that is not an id or a control's place is text ending in a
     /// space.
@@ -1192,7 +1203,7 @@ impl Walker<'_> {
     /// The full form of an `abbr` whose (first) part reads `text`, at its first use.
     fn abbr_full_form(&mut self, title: &str, text: &str, marks: Marks) {
         if !text.is_empty()
-            && text != title
+            && !same_text(text, title)
             && self
                 .inl_state
                 .abbrs
@@ -1228,7 +1239,7 @@ impl Walker<'_> {
                         .literal_item(wrap(marks.text(value.clone())), marks);
                     return;
                 }
-                if open.parts == *value {
+                if same_text(&open.parts, value) {
                     return;
                 }
                 if *in_cell {

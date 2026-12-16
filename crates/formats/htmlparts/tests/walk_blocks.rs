@@ -1242,3 +1242,19 @@ fn a_blockquote_of_type_cite_is_marked_as_mail() {
     assert!(!mail("<blockquote type=\"quote\"><p>Said</p></blockquote>"));
     assert!(!mail("<blockquote cite=\"cite\"><p>Said</p></blockquote>"));
 }
+
+/// A no-break space in the shown text (a spacer such as `&nbsp;` after a flag) does not make
+/// it differ from a value or a full form: the comparison folds Unicode white space. The
+/// written text keeps it.
+#[test]
+fn a_no_break_space_does_not_make_a_value_differ() {
+    let b = blocks("<p><data value=\"5\">\u{a0}5</data></p>");
+    assert_eq!(b, vec![p("\u{a0}5")], "{b:?}");
+    let b = blocks("<p><abbr title=\"NATO\">NATO\u{a0}</abbr></p>");
+    assert!(!texts(&b).contains("(NATO)"), "{b:?}");
+    // A value that really differs is still written.
+    let b = blocks("<p><data value=\"6\">\u{a0}5</data></p>");
+    assert!(texts(&b).contains("(6)"), "{b:?}");
+    let b = blocks("<p><abbr title=\"North Atlantic\">NATO\u{a0}</abbr></p>");
+    assert!(texts(&b).contains("(North Atlantic)"), "{b:?}");
+}

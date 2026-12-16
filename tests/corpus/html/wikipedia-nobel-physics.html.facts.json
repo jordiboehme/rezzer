@@ -18,7 +18,7 @@
   { "contains": "\"In recognition of the extraordinary service they rendered by their researches into the [influence of magnetism upon radiation phenomena](https://en.wikipedia.org/wiki/Zeeman_effect \"Zeeman effect\").\"" },
   { "contains": "Pieter Zeeman" },
   { "contains": "Marie Curie" },
-  { "pointer": "/facets/page/tables", "contains": "\"sort_keys\":[[\"Name\"," },
+  { "pointer": "/facets/page/tables/0/sort_keys", "equals": [["Name", 231]] },
   { "pointer": "/facets/page/link_stats/broken", "equals": 1 },
   { "pointer": "/facets/page/link_stats/broken_first", "contains": "1901" },
   { "pointer": "/losses", "contains": "1 in-page link points at an anchor that does not exist" },

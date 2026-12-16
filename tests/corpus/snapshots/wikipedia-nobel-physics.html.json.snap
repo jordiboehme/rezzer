@@ -1269,10 +1269,6 @@ source: crates/rezzer/tests/corpus.rs
             [
               "Name",
               231
-            ],
-            [
-              "Country^([a])",
-              26
             ]
           ]
         },
