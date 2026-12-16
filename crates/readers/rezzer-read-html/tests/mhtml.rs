@@ -1047,3 +1047,65 @@ fn two_addresses_of_one_unread_part_count_as_one_part() {
         "{losses:?}"
     );
 }
+
+// Carried from HTML C7 (ruling 517): the archive's problems as losses.
+
+/// The losses at `mhtml` whose text holds `what`.
+fn archive_losses<'a>(out: &'a ReadOutcome, what: &str) -> Vec<&'a rezzer_model::Loss> {
+    out.document
+        .losses
+        .iter()
+        .filter(|l| l.location == "mhtml" && l.what.contains(what))
+        .collect()
+}
+
+#[test]
+fn a_header_charset_that_cannot_be_decoded_is_one_damaged_loss() {
+    let out = read(&archive(
+        &[],
+        &[
+            part(&["Content-Type: text/html"], "<p>T</p>"),
+            part(
+                &["Content-Type: image/png; name=\"=?x-made-up?Q?a.png?=\""],
+                "x",
+            ),
+        ],
+    ));
+    let found = archive_losses(&out, "names a charset which cannot be decoded");
+    assert_eq!(found.len(), 1, "{:?}", loss_texts(&out));
+    assert!(found[0].what.ends_with(": 2"), "{}", found[0].what);
+    assert_eq!(found[0].why, rezzer_model::LossReason::Damaged);
+}
+
+#[test]
+fn text_after_the_close_delimiter_is_one_damaged_loss() {
+    let mut bytes = archive(&[], &[part(&["Content-Type: text/html"], "<p>T</p>")]);
+    bytes.extend_from_slice(b"Text after the end that may be damaged structure.\r\n");
+    let out = read(&bytes);
+    let found = archive_losses(&out, "hold text outside their parts");
+    assert_eq!(found.len(), 1, "{:?}", loss_texts(&out));
+    assert!(found[0].what.ends_with(": 0"), "{}", found[0].what);
+    assert_eq!(found[0].why, rezzer_model::LossReason::Damaged);
+}
+
+/// The note saving tools write before the first part, for readers without MIME, is no
+/// content of the page: it gives no loss line.
+#[test]
+fn the_standard_preamble_line_gives_no_loss() {
+    let plain = archive(&[], &[part(&["Content-Type: text/html"], "<p>T</p>")]);
+    let text = String::from_utf8(plain).expect("ascii");
+    let first = format!("\r\n\r\n--{BOUNDARY}");
+    let with_note = text.replacen(
+        &first,
+        &format!("\r\n\r\nThis is a multi-part message in MIME format.\r\n\r\n--{BOUNDARY}"),
+        1,
+    );
+    assert_ne!(with_note, text, "the note is in the archive");
+    let out = read(with_note.as_bytes());
+    assert_eq!(body_texts(&out.document), vec!["T".to_string()]);
+    assert!(
+        out.document.losses.iter().all(|l| l.location != "mhtml"),
+        "{:?}",
+        loss_texts(&out)
+    );
+}

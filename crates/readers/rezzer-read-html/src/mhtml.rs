@@ -443,7 +443,7 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
     let (mut more_parts, mut unterminated) = (None, false);
     let mut headers_total = None;
     let mut inner_cut = None;
-    let (mut charset, mut outside, mut note) = (Kind::default(), Kind::default(), Kind::default());
+    let (mut charset, mut outside) = (Kind::default(), Kind::default());
     // The multipart a text outside the parts is in: its part id, or the archive's own.
     let multipart = |part: &Option<String>| part.clone().unwrap_or_else(|| "0".to_string());
     for p in found {
@@ -461,7 +461,10 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
             Problem::InnerNamesCut { kept, more } => inner_cut = Some((*kept, *more)),
             Problem::UnknownCharset { part, .. } => charset.add(part, 0),
             Problem::TextOutside { part, .. } => outside.add(&multipart(part), 0),
-            Problem::PreambleNote { part } => note.add(&multipart(part), 0),
+            // The note a saving tool writes before the first part for readers without MIME
+            // ("This is a multi-part message in MIME format.") is no content of the page:
+            // it gives no loss line.
+            Problem::PreambleNote { .. } => {}
             // The address and Message-ID lists of the archive's header are not read (the
             // reader takes the raw From, Subject and Date fields), so a cut in them loses
             // nothing the output shows.
@@ -583,17 +586,6 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
                 outside.named()
             ),
             LossReason::Damaged,
-        );
-    }
-    if note.n > 0 {
-        push(
-            format!(
-                "{} multiparts have a note before their first part (for mail programs without \
-                 MIME); it was not read: {}",
-                note.n,
-                note.named()
-            ),
-            LossReason::Unsupported,
         );
     }
     for (what, k) in &malformed {
