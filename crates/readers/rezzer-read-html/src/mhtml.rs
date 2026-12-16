@@ -10,7 +10,9 @@
 use std::collections::BTreeSet;
 
 use mimeparts::{Message, Part, Problem};
-use rezzer_html::{BodyInput, BodyState, Chrome, MimeResolver, PartMiss, PartRef, PartResolver};
+use rezzer_html::{
+    BodyInput, BodyState, Chrome, MimeResolver, PartMiss, PartRef, PartResolver, plural,
+};
 use rezzer_limits::Budget;
 use rezzer_model::{
     Loss, LossReason, MhtmlFacts, ReadOptions, ReadOutcome, SavedBy, Severity, Source, SourceUrl,
@@ -625,9 +627,9 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
     if charset.n > 0 {
         push(
             format!(
-                "{} header blocks have a field that names a charset which cannot be decoded; \
-                 its text is read with replacement characters or kept as written: {}",
-                charset.n,
+                "{} a field that names a charset which cannot be decoded; its text is read \
+                 with replacement characters or kept as written: {}",
+                plural::count(charset.n, "header block has", "header blocks have"),
                 charset.named()
             ),
             LossReason::Damaged,
@@ -636,9 +638,10 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
     if outside.n > 0 {
         push(
             format!(
-                "{} multiparts hold text outside their parts that may be damaged structure; it \
-                 is in no part and was not read: {}",
-                outside.n,
+                "{} text outside {} parts that may be damaged structure; it is in no part and \
+                 was not read: {}",
+                plural::count(outside.n, "multipart holds", "multiparts hold"),
+                plural::its(outside.n),
                 outside.named()
             ),
             LossReason::Damaged,
@@ -647,9 +650,10 @@ fn problems(found: &[Problem]) -> Vec<Loss> {
     if note.n > 0 {
         push(
             format!(
-                "{} multiparts have a note before their first part (for mail programs without \
-                 MIME); it was not read: {}",
-                note.n,
+                "{} a note before {} first part (for mail programs without MIME); it was not \
+                 read: {}",
+                plural::count(note.n, "multipart has", "multiparts have"),
+                plural::its(note.n),
                 note.named()
             ),
             LossReason::Unsupported,

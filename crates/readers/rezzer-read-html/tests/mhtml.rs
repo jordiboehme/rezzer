@@ -1131,7 +1131,57 @@ fn a_header_charset_that_cannot_be_decoded_is_one_damaged_loss() {
     let found = archive_losses(&out, "names a charset which cannot be decoded");
     assert_eq!(found.len(), 1, "{:?}", loss_texts(&out));
     assert!(found[0].what.ends_with(": 2"), "{}", found[0].what);
+    assert!(
+        found[0].what.starts_with("1 header block has a field"),
+        "{}",
+        found[0].what
+    );
     assert_eq!(found[0].why, rezzer_model::LossReason::Damaged);
+    // Two such header blocks: the plural.
+    let made_up = || {
+        part(
+            &["Content-Type: image/png; name=\"=?x-made-up?Q?a.png?=\""],
+            "x",
+        )
+    };
+    let out = read(&archive(
+        &[],
+        &[
+            part(&["Content-Type: text/html"], "<p>T</p>"),
+            made_up(),
+            made_up(),
+        ],
+    ));
+    let found = archive_losses(&out, "names a charset which cannot be decoded");
+    assert_eq!(found.len(), 1, "{:?}", loss_texts(&out));
+    assert!(
+        found[0].what.starts_with("2 header blocks have a field"),
+        "{}",
+        found[0].what
+    );
+}
+
+/// An archive of one HTML part and a nested multipart with `inner_note` before its first
+/// part and `inner_tail` after its close delimiter (each left out when empty).
+fn with_inner_multipart(inner_note: &str, inner_tail: &str) -> Vec<u8> {
+    let mut body = String::new();
+    if !inner_note.is_empty() {
+        body.push_str(&format!("{inner_note}\r\n\r\n"));
+    }
+    body.push_str("--inner\r\nContent-Type: text/plain\r\n\r\nx\r\n--inner--\r\n");
+    if !inner_tail.is_empty() {
+        body.push_str(&format!("{inner_tail}\r\n"));
+    }
+    archive(
+        &[],
+        &[
+            part(&["Content-Type: text/html"], "<p>T</p>"),
+            part(
+                &["Content-Type: multipart/alternative; boundary=\"inner\""],
+                &body,
+            ),
+        ],
+    )
 }
 
 #[test]
@@ -1139,10 +1189,30 @@ fn text_after_the_close_delimiter_is_one_damaged_loss() {
     let mut bytes = archive(&[], &[part(&["Content-Type: text/html"], "<p>T</p>")]);
     bytes.extend_from_slice(b"Text after the end that may be damaged structure.\r\n");
     let out = read(&bytes);
-    let found = archive_losses(&out, "hold text outside their parts");
+    let found = archive_losses(&out, "text outside");
     assert_eq!(found.len(), 1, "{:?}", loss_texts(&out));
     assert!(found[0].what.ends_with(": 0"), "{}", found[0].what);
+    assert!(
+        found[0]
+            .what
+            .starts_with("1 multipart holds text outside its parts"),
+        "{}",
+        found[0].what
+    );
     assert_eq!(found[0].why, rezzer_model::LossReason::Damaged);
+    // The archive's own multipart and a nested one: the plural.
+    let mut bytes = with_inner_multipart("", "Text after the inner end.");
+    bytes.extend_from_slice(b"Text after the end that may be damaged structure.\r\n");
+    let out = read(&bytes);
+    let found = archive_losses(&out, "text outside");
+    assert_eq!(found.len(), 1, "{:?}", loss_texts(&out));
+    assert!(
+        found[0]
+            .what
+            .starts_with("2 multiparts hold text outside their parts"),
+        "{}",
+        found[0].what
+    );
 }
 
 /// The note saving tools write before the first part, for readers without MIME, is no
@@ -1189,11 +1259,37 @@ fn another_preamble_text_is_one_info_loss() {
         "Saved from https://example.org/page.html by a tool that writes its own words here.",
     ));
     assert_eq!(body_texts(&out.document), vec!["T".to_string()]);
-    let found = archive_losses(&out, "a note before their first part");
+    let found = archive_losses(&out, "a note before");
     assert_eq!(found.len(), 1, "{:?}", loss_texts(&out));
     assert!(found[0].what.ends_with(": 0"), "{}", found[0].what);
+    assert!(
+        found[0]
+            .what
+            .starts_with("1 multipart has a note before its first part"),
+        "{}",
+        found[0].what
+    );
     assert_eq!(found[0].why, rezzer_model::LossReason::Unsupported);
     assert_eq!(found[0].severity, rezzer_model::Severity::Info);
+    // The archive's own multipart and a nested one: the plural.
+    let text =
+        String::from_utf8(with_inner_multipart("An inner note of a tool.", "")).expect("ascii");
+    let first = format!("\r\n\r\n--{BOUNDARY}");
+    let both = text.replacen(
+        &first,
+        &format!("\r\n\r\nSaved by a tool that writes its own words.\r\n\r\n--{BOUNDARY}"),
+        1,
+    );
+    let out = read(both.as_bytes());
+    let found = archive_losses(&out, "a note before");
+    assert_eq!(found.len(), 1, "{:?}", loss_texts(&out));
+    assert!(
+        found[0]
+            .what
+            .starts_with("2 multiparts have a note before their first part"),
+        "{}",
+        found[0].what
+    );
 }
 
 /// An archive of one HTML part with `note` before its first delimiter.
