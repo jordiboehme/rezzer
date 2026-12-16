@@ -647,3 +647,29 @@ From: c@example.com\r\nSubject: two\r\n\r\nsecond body\r\n--D--\r\n--M--\r\n";
         ]
     );
 }
+
+/// RFC 2046 5.1.5: the `message/rfc822` default holds only for the direct parts of a digest. A
+/// `multipart/mixed` inside a digest starts over with the RFC 2045 default, so its typeless
+/// part is `text/plain`; the body of a typeless digest message is `text/plain` too.
+#[test]
+fn a_multipart_inside_a_digest_resets_the_default_type() {
+    let m = b"From: a@example.com\r\nSubject: D\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/digest; boundary=\"D\"\r\n\r\n--D\r\n\r\n\
+From: b@example.com\r\nSubject: one\r\n\r\nfirst body\r\n--D\r\n\
+Content-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\n\r\nplain in mixed\r\n\
+--M--\r\n--D--\r\n";
+    let message = parse(m, &Caps::default()).expect("parses");
+    let parts: Vec<(&str, &str, Option<&str>)> = message
+        .parts
+        .iter()
+        .map(|p| (p.id.as_str(), p.media_type.as_str(), p.multipart.as_deref()))
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            ("1", "message/rfc822", Some("multipart/digest")),
+            ("1.1", "text/plain", None),
+            ("2.1", "text/plain", Some("multipart/mixed")),
+        ]
+    );
+}

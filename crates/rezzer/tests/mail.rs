@@ -238,3 +238,199 @@ fn json_with_output_dir_says_it_does_not_apply_to_a_mail() {
         .stderr(predicate::str::contains("--json"));
     assert_eq!(md_files(&out.join("mail")).len(), 1);
 }
+
+/// A 1x1 PNG.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\rIDATx\x9cc\xf8\xff\xff?\0\x05\xfe\x02\xfe\xa7\x35\x81\x84\0\0\0\0IEND\xaeB`\x82";
+
+/// [`mail`] with an inline picture between the text and the attachment.
+fn mail_with_picture() -> Vec<u8> {
+    let png = base64_of(PNG);
+    format!(
+        "From: Anne <anne@example.org>\r\n\
+         To: Bert <bert@example.org>\r\n\
+         Subject: Notes with a picture\r\n\
+         Date: Mon, 07 Dec 2026 09:30:00 +0100\r\n\
+         Message-ID: <task23@example.org>\r\n\
+         MIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"b1\"\r\n\
+         \r\n\
+         --b1\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\
+         \r\n\
+         Hello Bert, the notes are attached.\r\n\
+         --b1\r\n\
+         Content-Type: image/png\r\n\
+         Content-Disposition: inline; filename=\"dot.png\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\
+         \r\n\
+         {png}\r\n\
+         --b1\r\n\
+         Content-Type: text/plain; charset=utf-8; name=\"notes.txt\"\r\n\
+         Content-Disposition: attachment; filename=\"notes.txt\"\r\n\
+         \r\n\
+         The attached notes say pineapple.\r\n\
+         --b1--\r\n"
+    )
+    .into_bytes()
+}
+
+fn base64_of(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ABC[(n >> (18 - 6 * i) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The mail reader alone, without the cache: the pipeline paths read no part as a document.
+fn mail_pipeline() -> rezzer_pipeline::Pipeline {
+    let mut registry = rezzer_model::Registry::new();
+    registry.register(Box::new(rezzer_read_mail::MailReader));
+    let config = rezzer_pipeline::Config {
+        cache: false,
+        ..rezzer_pipeline::Config::default()
+    };
+    rezzer_pipeline::Pipeline::new(config, registry)
+}
+
+/// Every file below `dir`, relative, sorted.
+fn files_below(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(p.strip_prefix(dir).unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The lines of `md` that show the parts of the mail: its parts table rows and its
+/// `mail_attachments` entries without the link.
+fn part_lines(md: &str) -> Vec<String> {
+    md.lines()
+        .filter(|l| l.starts_with("| 2 |") || l.starts_with("| 3 |") || l.starts_with("  - {"))
+        .map(|l| match l.find(", link: ") {
+            Some(at) => format!("{} }}", &l[..at]),
+            None => l.to_string(),
+        })
+        .collect()
+}
+
+/// The picture link of `md` (`![dot.png](<target>)`): its target, which must name a file
+/// written next to `md`.
+fn picture_target(md: &str) -> &str {
+    let at = md
+        .find("![dot.png](")
+        .unwrap_or_else(|| panic!("no picture: {md}"))
+        + 11;
+    &md[at..at + md[at..].find(')').unwrap()]
+}
+
+/// The CLI folder convert, `run_path` (MCP `rez` with a path into an output folder) and
+/// `run_bytes` (MCP `rez` with data) agree on a mail with a picture and an attachment: the
+/// same parts rows and attachment entries, the picture written with its bytes and linked where
+/// it is, and the attachment text in the one place each path writes it. The folder convert
+/// writes `attachment/<key>.md` with the text and links it; the two pipeline paths write no
+/// document for a part, link none and say so in a loss (`UNWRITTEN_PARTS`).
+#[test]
+fn cli_convert_run_path_and_run_bytes_agree_on_parts_and_files() {
+    let env = Env::new();
+    let src = env.path("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("notes.eml"), mail_with_picture()).unwrap();
+    let cli = env.path("cli");
+    env.cmd()
+        .args(["convert"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&cli)
+        .arg("--quiet")
+        .assert()
+        .success();
+    let mails = md_files(&cli.join("mail"));
+    assert_eq!(mails.len(), 1, "{mails:?}");
+    let cli_md = std::fs::read_to_string(&mails[0]).unwrap();
+    let rows = part_lines(&cli_md);
+    assert_eq!(rows.len(), 3, "{cli_md}");
+    let picture = cli.join("mail").join(picture_target(&cli_md));
+    assert_eq!(
+        std::fs::read(&picture).unwrap(),
+        PNG,
+        "{}",
+        picture.display()
+    );
+    let attachments = md_files(&cli.join("attachment"));
+    assert_eq!(attachments.len(), 1, "{attachments:?}");
+    let attachment = std::fs::read_to_string(&attachments[0]).unwrap();
+    assert!(
+        attachment.contains("The attached notes say pineapple."),
+        "{attachment}"
+    );
+    let key = attachments[0]
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        cli_md.contains(&format!("[[attachment/{key}]]")),
+        "{cli_md}"
+    );
+    let cli_files: Vec<String> = files_below(&cli)
+        .into_iter()
+        .filter(|f| f.starts_with("mail") || f.starts_with("attachment"))
+        .collect();
+    assert_eq!(cli_files.len(), 3, "{cli_files:?}");
+
+    let p = mail_pipeline();
+    for mode in ["run_path", "run_bytes"] {
+        let out = env.path(mode);
+        let req = rezzer_pipeline::Request {
+            output: rezzer_pipeline::OutputKind::Markdown,
+            output_dir: Some(out.clone()),
+            generated_at: Some("2026-12-07T10:00:00Z".into()),
+            ..rezzer_pipeline::Request::default()
+        };
+        if mode == "run_path" {
+            p.run_path(&src.join("notes.eml"), &req)
+        } else {
+            p.run_bytes("notes.eml", mail_with_picture(), None, &req)
+        };
+        assert_eq!(
+            files_below(&out),
+            ["notes.eml.assets/mail-2.png", "notes.eml.md"],
+            "{mode}"
+        );
+        let md = std::fs::read_to_string(out.join("notes.eml.md")).unwrap();
+        assert_eq!(part_lines(&md), rows, "{mode}");
+        assert_eq!(picture_target(&md), "notes.eml.assets/mail-2.png", "{mode}");
+        assert_eq!(
+            std::fs::read(out.join("notes.eml.assets/mail-2.png")).unwrap(),
+            PNG,
+            "{mode}"
+        );
+        assert!(!md.contains("[[attachment/"), "{mode}: {md}");
+        assert!(!md.contains("pineapple"), "{mode}: {md}");
+        assert!(
+            md.contains("1 part it holds is not read as a document of its own"),
+            "{mode}: {md}"
+        );
+    }
+}

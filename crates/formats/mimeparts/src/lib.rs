@@ -312,7 +312,9 @@ pub struct Part {
     pub multipart: Option<String>,
     /// True when the part's header block was cut by a cap ([`Problem::HeaderTooLarge`] or
     /// [`Problem::HeadersTotalCut`]): the fields past the cut are not read, so `media_type`
-    /// is only the RFC 2045 default and says nothing, and the part has no bytes.
+    /// is only the default type of its place (`text/plain` from RFC 2045, `message/rfc822`
+    /// for a direct part of a `multipart/digest` from RFC 2046 5.1.5) and says nothing, and
+    /// the part has no bytes.
     pub header_cut: bool,
     bytes: Option<Vec<u8>>,
 }
