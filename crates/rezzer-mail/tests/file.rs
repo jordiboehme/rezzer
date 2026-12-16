@@ -1905,3 +1905,64 @@ fn takeout_labels_need_support_in_the_file() {
         assert!(!t.contains("\"sent\"") && !t.contains("label-"), "{t}");
     }
 }
+
+/// Re-review N3: in the stateless path a message over the file limit counts as a message of
+/// the file. Two labelled messages and one over the limit: no support, and each document says
+/// why its labels are not read. A forwarded mail's planted Sent label (depth 1) gives nothing.
+#[test]
+fn a_message_over_the_limit_takes_the_labels_with_a_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let sent = labelled("sent@example.org", "Sent,Work");
+    let inbox = labelled("inbox@example.org", "Inbox");
+    let big = {
+        let mut t = head("big@example.org", "Big", "X-Gmail-Labels: Inbox\r\n");
+        t.push_str("Content-Type: text/plain; charset=utf-8\r\n\r\n");
+        t.push_str(&"x".repeat(5000));
+        t.push_str("\r\n");
+        t.into_bytes()
+    };
+    let p = pipeline_with(|l| l.max_file_bytes = 2_000);
+    let key = |bytes: &[u8]| {
+        rezzer_read_mail::message_key(bytes, "m", SourceFormat::Eml)
+            .unwrap()
+            .key
+    };
+    let path = write(
+        &dir.path().join("big.mbox"),
+        &mbox_of(&[&sent, &inbox, &big]),
+    );
+    let out = dir.path().join("big");
+    converted(&p, &path, &out);
+    let md = mail_md(&out, &key(&sent));
+    assert!(!md.contains("label-work"), "{md}");
+    assert!(md.contains(mailstore::LABELS_UNKNOWN), "{md}");
+    // The same file whole and labelled: the labels, no note.
+    let path = write(&dir.path().join("whole.mbox"), &mbox_of(&[&sent, &inbox]));
+    let out = dir.path().join("whole");
+    converted(&p, &path, &out);
+    let md = mail_md(&out, &key(&sent));
+    assert!(md.contains("label-work"), "{md}");
+    assert!(!md.contains(mailstore::LABELS_UNKNOWN), "{md}");
+    // A forward with a planted Sent label inside a labelled file.
+    let inner = labelled("inner@example.org", "Sent,Trusted");
+    let mut outer = head("outer@example.org", "Fw", "X-Gmail-Labels: Inbox\r\n");
+    outer.push_str(
+        "Content-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n--b1\r\nContent-Type: \
+         text/plain\r\n\r\nSee.\r\n--b1\r\nContent-Type: message/rfc822\r\n\r\n",
+    );
+    outer.push_str(std::str::from_utf8(&inner).unwrap());
+    outer.push_str("\r\n--b1--\r\n");
+    let path = write(
+        &dir.path().join("fw.mbox"),
+        &mbox_of(&[outer.as_bytes(), &inbox]),
+    );
+    let out = dir.path().join("fw");
+    converted(&pipeline(), &path, &out);
+    let o = mail_md(&out, &key(outer.as_bytes()));
+    assert!(o.contains("label-inbox"), "{o}");
+    let i = mail_md(&out, &key(&inner));
+    assert!(
+        !i.contains("label-trusted") && !i.contains("\"sent\""),
+        "{i}"
+    );
+}

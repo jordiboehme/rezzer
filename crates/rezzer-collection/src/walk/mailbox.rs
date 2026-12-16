@@ -406,10 +406,19 @@ fn units_by_key<T>(
 /// of its file is part of what its document depends on.
 pub(crate) const TAKEOUT_STAMP: &str = "+takeout";
 
-/// The hash of an mbox message stamp `m:<hash>` (with or without [`TAKEOUT_STAMP`]).
+/// What the stamp of a message ends with when its file's labels are not known
+/// ([`mailstore::labels_unknown`]): its document holds a note that depends on the file.
+pub(crate) const LABELS_UNKNOWN_STAMP: &str = "+labels-unknown";
+
+/// The hash of an mbox message stamp `m:<hash>` (with or without [`TAKEOUT_STAMP`] or
+/// [`LABELS_UNKNOWN_STAMP`]).
 pub(crate) fn mbox_stamp_hash(stamp: &str) -> Option<&str> {
     let rest = stamp.strip_prefix("m:")?;
-    Some(rest.strip_suffix(TAKEOUT_STAMP).unwrap_or(rest))
+    Some(
+        rest.strip_suffix(TAKEOUT_STAMP)
+            .or_else(|| rest.strip_suffix(LABELS_UNKNOWN_STAMP))
+            .unwrap_or(rest),
+    )
 }
 
 /// The mail item of a loose mail file of a plain folder with the mailbox path `path`, `format`
@@ -2655,12 +2664,28 @@ impl ContainerReader for MboxReader<'_> {
             && !walked.cancelled
             && met.len() as u64 == self.found.get()
             && mailstore::is_takeout(self.found.get(), labelled);
+        // Every message read and labelled, but not the whole file: the support is not known.
+        // Said in each document (no silent gap), and marked in the stamp, so a file whose
+        // support becomes known (or plainly absent) reads its messages again.
+        let unknown = self.account.is_none()
+            && !walked.cancelled
+            && !takeout
+            && mailstore::labels_unknown(self.found.get(), met.len() as u64, labelled, cut);
         for m in &mut met {
             m.item.settle_takeout(takeout);
+            if unknown {
+                m.item.notes.push(mailstore::LABELS_UNKNOWN.to_string());
+            }
         }
         // Every mbox item has its hash: its stamp; a message of a Takeout export carries the
         // mark too, so a file that gains or loses the support reads its messages again.
-        let mark = if takeout { TAKEOUT_STAMP } else { "" };
+        let mark = if takeout {
+            TAKEOUT_STAMP
+        } else if unknown {
+            LABELS_UNKNOWN_STAMP
+        } else {
+            ""
+        };
         let rel = &self.rel;
         let number = self.number;
         walked
@@ -2719,7 +2744,12 @@ mod tests {
         for n in [2usize, 3, 12] {
             let stamps: Vec<String> = (0..n).map(|i| format!("m:{i:064x}")).collect();
             let part = copies_part(stamps.iter().map(String::as_str));
-            for base in ["m:ab", "m:ab+takeout", "1700000000:12"] {
+            for base in [
+                "m:ab",
+                "m:ab+takeout",
+                "m:ab+labels-unknown",
+                "1700000000:12",
+            ] {
                 let stamp = format!("{base}{part}");
                 assert_eq!(crate::walk::stamp_copies(&stamp), n as u64, "{stamp}");
             }
@@ -2727,6 +2757,17 @@ mod tests {
         assert_eq!(copies_part(["m:ab"].into_iter()), "");
         assert_eq!(crate::walk::stamp_copies("m:ab"), 1);
         assert_eq!(crate::walk::stamp_copies("m:ab+takeout"), 1);
+    }
+
+    /// The hash of an mbox stamp is the same with either mark and without one, so a message
+    /// whose file gains or loses a mark is found by its hash (a journal line written before the
+    /// labels mark existed still reads).
+    #[test]
+    fn mbox_stamp_hash_drops_either_mark() {
+        for stamp in ["m:ab", "m:ab+takeout", "m:ab+labels-unknown"] {
+            assert_eq!(mbox_stamp_hash(stamp), Some("ab"), "{stamp}");
+        }
+        assert_eq!(mbox_stamp_hash("1700000000:12"), None);
     }
 
     #[cfg(unix)]

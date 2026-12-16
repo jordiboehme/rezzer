@@ -45,6 +45,7 @@ pub use mbox::{
 };
 pub use quotes::{OUTLOOK_LABEL_WINDOW, Segment, is_reply_header, segments};
 pub use roles::{
-    GmailLabel, MailboxRole, SENT_NAMES, TAKEOUT_MIN_MESSAGES, fold_tag, folder_tag, gmail_label,
-    is_sent_mailbox, is_takeout, mailbox_role, parse_gmail_labels,
+    GmailLabel, LABELS_UNKNOWN, MailboxRole, SENT_NAMES, TAKEOUT_MIN_MESSAGES, fold_tag,
+    folder_tag, gmail_label, is_sent_mailbox, is_takeout, labels_unknown, mailbox_role,
+    parse_gmail_labels,
 };

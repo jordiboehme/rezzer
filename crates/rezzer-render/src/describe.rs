@@ -61,12 +61,18 @@ fn mail_tags(mail: &MailFacts) -> Vec<String> {
         let path = mailstore::MailboxPath(folder.split('/').map(String::from).collect());
         out.extend(mailstore::folder_tag(&path));
     }
-    for label in &mail.labels {
-        out.extend(mailstore::fold_tag(label).map(|l| format!("label-{l}")));
-    }
+    out.extend(mail.labels.iter().filter_map(|l| label_tag(l)));
     // `folder_tag` keeps letters of any script; Crystalline takes ASCII only.
     out.retain(|t| fold_tag(t).as_deref() == Some(t.as_str()));
     out
+}
+
+/// The tag `label-<x>` of a mail label, or `None` when Crystalline would not take it as it is
+/// ([`fold_tag`]: ASCII letters, digits and `-` only, so a label in Japanese is none). Such a
+/// label is written under `mail_labels` instead.
+pub(crate) fn label_tag(label: &str) -> Option<String> {
+    let tag = format!("label-{}", mailstore::fold_tag(label)?);
+    (fold_tag(&tag).as_deref() == Some(tag.as_str())).then_some(tag)
 }
 
 /// A tag as Crystalline takes it: lowercase, every run of whitespace, `_` and `-` one `-`,

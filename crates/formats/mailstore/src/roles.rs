@@ -137,6 +137,22 @@ pub fn is_takeout(messages: u64, labelled: u64) -> bool {
     messages >= TAKEOUT_MIN_MESSAGES && labelled == messages
 }
 
+/// Whether an mbox file loses its labels only because not all of it was read: of its
+/// `messages` (at least [`TAKEOUT_MIN_MESSAGES`]), `read` were read, every one of them
+/// labelled, but a message was not read (`read < messages`) or the walk was `cut`. Such a file
+/// may be a Takeout export, but the support is not known ([`is_takeout`]), so its labels are
+/// not kept; the caller names that in each message's document instead of dropping them without
+/// a word.
+pub fn labels_unknown(messages: u64, read: u64, labelled: u64, cut: bool) -> bool {
+    messages >= TAKEOUT_MIN_MESSAGES && read > 0 && labelled == read && (cut || read < messages)
+}
+
+/// The note of a message whose file loses its labels ([`labels_unknown`]). No count is in it:
+/// the note stays the same while the file's support stays unknown.
+pub const LABELS_UNKNOWN: &str = "the X-Gmail-Labels of this mbox file are not read: not every \
+                                  message of the file was read, so it is not known to be a \
+                                  Google Takeout export";
+
 /// What one `X-Gmail-Labels` label gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GmailLabel {

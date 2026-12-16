@@ -33,7 +33,7 @@ Built on (versions as checked on 2026-12-16):
 
 - From, Sender, To, Cc, Bcc, Reply-To, Date, Subject, also in encoded words (for example ISO-2022-JP, GB18030 and Big5)
 - Message-ID, In-Reply-To and References
-- The folders a mail was found in and the Gmail labels of a Takeout export
+- The folders a mail was found in and the Gmail labels of a Takeout export. An mbox file counts as a Takeout export only when every mail in it was read and has labels. When some mails could not be read, the others say that their labels were not read
 - Sent or received
 
 ### Hidden logic
@@ -68,6 +68,7 @@ Each mail has these keys in the frontmatter, when the mail has the field:
 | `mail_from`, `mail_to`, `mail_cc`, `mail_bcc`, `mail_reply_to` | The addresses as written |
 | `mail_account` | The account folder of an Apple Mail store |
 | `mail_folders` | The folders the mail was found in |
+| `mail_labels` | Gmail labels that can't be a tag, for example in Japanese (a tag holds only ASCII letters, digits and `-`) |
 | `mail_in_reply_to`, `mail_references` | The Message-IDs it replies to and refers to |
 | `mail_attachments` | Name, type, size and link of each attachment |
 | `mail_copies`, `mail_copies_differ` | How many copies were found and if they differ |

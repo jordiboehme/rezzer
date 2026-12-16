@@ -9055,3 +9055,21 @@ fn attachment_names_key() {
     assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
     assert!(!render(&doc(), Completeness::Complete, &opts()).contains("attachment_names"));
 }
+
+/// A Gmail label the tag form cannot hold (a tag is ASCII letters, digits and `-`) is no tag:
+/// it is written under `mail_labels`, after `mail_folders`, so it is not lost without a word.
+/// Labels that are tags are not repeated there.
+#[test]
+fn labels_that_cannot_be_tags_are_listed_under_mail_labels() {
+    let mut m = full_mail();
+    m.labels = vec!["work".into(), "仕事".into(), "Café".into()];
+    let md = render(&mail_doc(m), Completeness::Complete, &unit_opts());
+    assert!(md.contains("label-work"), "{md}");
+    assert!(md.contains("label-cafe"), "{md}");
+    assert!(md.contains("mail_labels: [\"仕事\"]\n"), "{md}");
+    let pos = key_positions(&md, &["mail_folders", "mail_labels", "mail_account"]);
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}\n{md}");
+    // Only tag labels: no key.
+    let md = render(&mail_doc(full_mail()), Completeness::Complete, &unit_opts());
+    assert!(!md.contains("mail_labels"), "{md}");
+}

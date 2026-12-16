@@ -5394,3 +5394,131 @@ fn a_message_without_labels_turns_the_files_labels_off() {
     ];
     rerun_case(&|src, swap| takeout_file(src, swap, None), &steps);
 }
+
+/// Re-review N1: a Thunderbird Inbox where every message carries the field is still no Takeout
+/// export (the account rule, not the support, keeps the labels out). No note either: a
+/// Thunderbird mbox never has Gmail's filing.
+#[test]
+fn thunderbird_all_labelled_is_no_takeout() {
+    let (planted, _) = planted_pair();
+    let plain = msg(
+        "plain@example.org",
+        "evil@example.net",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "X-Gmail-Labels: Inbox\r\n",
+        "Hi again.",
+    );
+    for workers in [1, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        put(
+            &src,
+            "Mail/Local Folders/Inbox",
+            mbox_of(&[&planted, &plain]).as_bytes(),
+        );
+        put(&src, "Mail/Local Folders/Inbox.msf", b"placeholder\n");
+        let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        assert_eq!(r.summary.read, 2, "{r:?}");
+        planted_is_ignored(&r, &out, &planted, &plain);
+        let doc = doc_of(&out, &key_of(&plain));
+        assert!(label_tags(&doc).is_empty(), "{doc}");
+        assert!(!doc.contains(mailstore::LABELS_UNKNOWN), "{doc}");
+    }
+}
+
+/// Re-review N2: a walk cut by the entry limit sees part of the file: no support, even when
+/// every walked message is labelled. The documents say why their labels are not read.
+#[test]
+fn a_cut_walk_has_no_support_and_says_so() {
+    let sent = msg(
+        "c-sent@example.org",
+        "me@example.org",
+        "",
+        "X-Gmail-Labels: Sent,Work\r\n",
+        "Sent by me.",
+    );
+    let inbox = msg(
+        "c-inbox@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "X-Gmail-Labels: Inbox\r\n",
+        "From Anne.",
+    );
+    let bare = msg(
+        "c-bare@example.org",
+        "bert@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "Bare.",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    // At the run root: under `Takeout/Mail/` the folder levels reach the limit first.
+    put(
+        &src,
+        "All.mbox",
+        mbox_of(&[&sent, &inbox, &bare]).as_bytes(),
+    );
+    convert(&pipeline_with_entries(2), &opts(&src, &out, 1)).unwrap();
+    let d = doc_of(&out, &key_of(&sent));
+    assert!(label_tags(&d).is_empty(), "{d}");
+    assert!(!tag_list(&d).contains(&"sent".to_string()), "{d}");
+    assert!(d.contains(mailstore::LABELS_UNKNOWN), "{d}");
+    // The whole file walked: the unlabelled message takes the support away plainly, no note.
+    let out = dir.path().join("whole");
+    convert(&mail_pipeline(), &opts(&src, &out, 1)).unwrap();
+    let d = doc_of(&out, &key_of(&sent));
+    assert!(label_tags(&d).is_empty(), "{d}");
+    assert!(!d.contains(mailstore::LABELS_UNKNOWN), "{d}");
+}
+
+/// A message the walk cannot read takes the support away from its labelled file: the others
+/// say why, and a re-run where the file is whole and labelled reads them again with their
+/// labels (the note is part of the stamp), as a fresh run does.
+#[test]
+fn an_unread_message_takes_the_labels_with_a_note_and_a_rerun_follows() {
+    let m = |id: &str, extra: &str| {
+        msg(
+            id,
+            "anne@example.org",
+            "Tue, 2 Jan 2024 08:00:00 +0000",
+            extra,
+            "Body.",
+        )
+    };
+    let a = m("u-a@example.org", "X-Gmail-Labels: Inbox\r\n");
+    let b = m("u-b@example.org", "X-Gmail-Labels: Work\r\n");
+    let mut big = m("u-big@example.org", "X-Gmail-Labels: Inbox\r\n");
+    big.push_str(&"x".repeat(5_000));
+    big.push_str("\r\n");
+    let small = m("u-big@example.org", "X-Gmail-Labels: Inbox\r\n");
+    let p = pipeline_with_file_bytes(2_000);
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    put(&src, TAKEOUT, mbox_of(&[&a, &b, &big]).as_bytes());
+    convert(&p, &opts(&src, &out, 1)).unwrap();
+    let d = doc_of(&out, &key_of(&b));
+    assert!(label_tags(&d).is_empty(), "{d}");
+    assert!(d.contains(mailstore::LABELS_UNKNOWN), "{d}");
+    // The large message is now small: the file is whole and labelled.
+    put(&src, TAKEOUT, mbox_of(&[&a, &b, &small]).as_bytes());
+    convert(&p, &opts(&src, &out, 1)).unwrap();
+    let again = doc_of(&out, &key_of(&b));
+    assert_eq!(label_tags(&again), ["label-work"], "{again}");
+    assert!(!again.contains(mailstore::LABELS_UNKNOWN), "{again}");
+    let fresh = dir.path().join("fresh");
+    convert(&p, &opts(&src, &fresh, 4)).unwrap();
+    assert_eq!(doc_of(&fresh, &key_of(&b)), again);
+}
+
+fn pipeline_with_file_bytes(max: u64) -> Pipeline {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    registry.register(Box::new(rezzer_read_mail::MailReader));
+    let mut config = Config {
+        cache: false,
+        ..Config::default()
+    };
+    config.limits.max_file_bytes = max;
+    Pipeline::new(config, registry)
+}

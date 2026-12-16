@@ -374,7 +374,8 @@ pub(crate) fn render(doc: &Document, completeness: Completeness, opts: &RenderOp
 /// The keys of a mail, in this order: `mail_id`, `mail_key`, `mail_thread`, `mail_id_from`
 /// (only `content`), `mail_date` (RFC 3339) or `mail_date_written` when the date did not
 /// parse, the address lists ([`address_text`]), `mail_folders` (the mailbox paths as the
-/// model holds them, never an account), `mail_account` (the account folder the store layout
+/// model holds them, never an account), `mail_labels` (the labels no tag can hold),
+/// `mail_account` (the account folder the store layout
 /// shows, never an address), `mail_in_reply_to` and `mail_references` (the
 /// Message-IDs), `mail_attachments` (flow maps), `mail_copies` and `mail_copies_differ`.
 /// Every string comes from the mail and is quoted; empty values are left out.
@@ -415,6 +416,14 @@ fn mail_keys(m: &MailFacts, out: &mut String) {
         list(key, &items, out);
     }
     list("mail_folders", &m.folders, out);
+    // The labels no tag can hold (a tag is ASCII), so none is lost without a word.
+    let untagged: Vec<String> = m
+        .labels
+        .iter()
+        .filter(|l| crate::describe::label_tag(l).is_none())
+        .cloned()
+        .collect();
+    list("mail_labels", &untagged, out);
     if let Some(account) = m.account.as_deref().filter(|a| !a.is_empty()) {
         line("mail_account", account, out);
     }

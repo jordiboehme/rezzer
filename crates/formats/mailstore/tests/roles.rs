@@ -217,3 +217,22 @@ fn takeout_support_needs_two_labelled_messages() {
     assert!(!mailstore::is_takeout(2, 1));
     assert!(!mailstore::is_takeout(100, 99));
 }
+
+/// A file loses its labels without support only when every message read is labelled and some
+/// of the file was not read: then its documents say why. Each condition moves the answer.
+#[test]
+fn labels_are_unknown_only_when_a_labelled_file_was_not_read_whole() {
+    use mailstore::{TAKEOUT_MIN_MESSAGES as MIN, labels_unknown};
+    // One message of three not read, both read ones labelled.
+    assert!(labels_unknown(3, 2, 2, false));
+    // The walk was cut: unknown even when every found message was read.
+    assert!(labels_unknown(MIN, MIN, MIN, true));
+    // The whole file read: the support is known (yes or no), no note.
+    assert!(!labels_unknown(3, 3, 3, false));
+    // A read message without the field: no support, plainly.
+    assert!(!labels_unknown(3, 2, 1, false));
+    // Nothing read: nothing to note.
+    assert!(!labels_unknown(3, 0, 0, false));
+    // Fewer messages than a Takeout export has: never one.
+    assert!(!labels_unknown(MIN - 1, MIN - 1, MIN - 1, true));
+}

@@ -1275,8 +1275,21 @@ fn mbox_spans(file: &mut MailFile, max: u64) -> Result<Spans, String> {
     }
     let labelled = spans.iter().filter(|s| s.labelled).count() as u64;
     let messages = spans.len() as u64 + too_large;
+    let takeout = !cut && mailstore::is_takeout(messages, labelled);
+    // Every message read and labelled, but not the whole file: the support is not known, and
+    // each document says so (as the store walk does).
+    if !takeout && mailstore::labels_unknown(messages, spans.len() as u64, labelled, cut) {
+        for span in &mut spans {
+            span.notes.push(Loss {
+                location: "document".to_string(),
+                what: mailstore::LABELS_UNKNOWN.to_string(),
+                why: LossReason::Uncertain,
+                severity: Severity::Info,
+            });
+        }
+    }
     Ok(Spans {
-        takeout: !cut && mailstore::is_takeout(messages, labelled),
+        takeout,
         spans,
         losses: file_losses,
     })
