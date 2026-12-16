@@ -1790,6 +1790,7 @@ fn full_page() -> Page {
             browser_links: 3,
             templates: 1,
             layout_tables: 2,
+            figures: 3,
             frames: 1,
             tracking_pixels: 1,
             spacers: 2,
@@ -1969,4 +1970,163 @@ fn main_content_counts_apart_from_the_moved_chrome() {
     assert_eq!(mc.paragraphs, 1);
     // q and its form's hidden token, and the field outside any form; not the chrome's two.
     assert_eq!(main_content_fields(&doc), 3);
+}
+
+/// The structure of the main content: data tables, lists by kind and code blocks by language,
+/// none of the moved chrome's; a table with a role or a sheet region is no data table.
+#[test]
+fn main_content_counts_tables_lists_and_code_apart_from_the_moved_chrome() {
+    use rezzer_model::{Anchor, Block, Inline, Landmark, Page, main_content};
+    let text = |t: &str| Inline::Text {
+        text: t.into(),
+        emphasis: false,
+        strong: false,
+        strike: false,
+    };
+    let table = |role: Option<&str>| Block::Table {
+        caption: None,
+        header_rows: 0,
+        role: role.map(str::to_string),
+        rows: vec![vec![Cell::new(vec![text("x")])]],
+        alignments: Vec::new(),
+        anchor: None,
+        layout: None,
+    };
+    let list = |ordered: bool, items: Vec<Vec<Block>>| Block::List {
+        ordered,
+        start: None,
+        items,
+        anchor: None,
+    };
+    let code = |lang: Option<&str>| Block::Code {
+        lang: lang.map(str::to_string),
+        text: "x".into(),
+        anchor: None,
+    };
+    let mut doc = Document::new(src());
+    doc.body = vec![
+        table(None),
+        table(Some("summary")),
+        // A nested list is a list of its own.
+        list(
+            false,
+            vec![vec![list(true, vec![vec![code(Some("rust"))]])]],
+        ),
+        code(Some("rust")),
+        code(None),
+        code(Some("python")),
+        Block::Section {
+            kind: rezzer_model::SectionKind::Other,
+            title: None,
+            anchor: Some(Anchor("h:outside".into())),
+            blocks: vec![table(None), list(false, Vec::new()), code(Some("sh"))],
+        },
+    ];
+    // Without moved chrome the section is main content too.
+    let mc = main_content(&doc);
+    assert_eq!(mc.tables, 2);
+    assert_eq!(mc.lists, [2, 1]);
+    // By count, then by name; blocks without a language last.
+    assert_eq!(
+        mc.code,
+        [("rust", 2), ("python", 1), ("sh", 1), ("", 1)].to_vec()
+    );
+    doc.facets.page = Some(Page {
+        landmarks: vec![Landmark {
+            kind: "outside".into(),
+            moved: true,
+            section: Some(Anchor("h:outside".into())),
+            ..Landmark::default()
+        }],
+        ..Page::default()
+    });
+    let mc = main_content(&doc);
+    assert_eq!(mc.tables, 1);
+    assert_eq!(mc.lists, [1, 1]);
+    assert_eq!(mc.code, [("rust", 2), ("python", 1), ("", 1)].to_vec());
+}
+
+/// A web address is an absolute http(s) address with a host; anything else is not one.
+#[test]
+fn web_address_is_only_an_absolute_http_address() {
+    use rezzer_model::is_web_address;
+    for yes in [
+        "https://ex.org/a",
+        "http://ex.org",
+        "HTTPS://EX.ORG/a?x=1",
+        "https://ex.org:8080/#f",
+    ] {
+        assert!(is_web_address(yes), "{yes}");
+    }
+    for no in [
+        "",
+        "/a",
+        "a?x=1",
+        "//cdn.example/p",
+        "https:evil.example/x",
+        "https:///x",
+        "file:///Users/alice/fr.html",
+        "javascript:alert(1)",
+        "data:text/html,hi",
+        "ftp://ex.org/a",
+        "httpx://ex.org/a",
+        " https://ex.org/a",
+    ] {
+        assert!(!is_web_address(no), "{no}");
+    }
+}
+
+/// The fields of the main content as a list, the same ones [`main_content_fields`] counts.
+#[test]
+fn main_content_field_list_matches_the_count() {
+    use rezzer_model::{
+        Anchor, Inline, Landmark, Page, main_content_field_list, main_content_fields,
+    };
+    let mark = |a: &str| Block::Paragraph {
+        inlines: vec![Inline::AnchorMark {
+            anchor: Anchor(a.into()),
+        }],
+        role: None,
+        anchor: None,
+    };
+    let field = |a: &str| FormField {
+        anchor: Anchor(a.into()),
+        name: a.into(),
+        label: None,
+        kind: "text".into(),
+        value: None,
+        role: None,
+        format: None,
+        calc_order: None,
+        actions: Vec::new(),
+        flags: Vec::new(),
+        options: Vec::new(),
+        pages: Vec::new(),
+        group: None,
+    };
+    let mut doc = Document::new(src());
+    doc.body = vec![
+        mark("field:form1/q"),
+        Block::Section {
+            kind: rezzer_model::SectionKind::Other,
+            title: None,
+            anchor: Some(Anchor("h:outside".into())),
+            blocks: vec![mark("field:form2/s")],
+        },
+    ];
+    doc.facets.fields = vec![field("field:form1/q"), field("field:form2/s")];
+    assert_eq!(main_content_field_list(&doc).len(), 2);
+    doc.facets.page = Some(Page {
+        landmarks: vec![Landmark {
+            kind: "outside".into(),
+            moved: true,
+            section: Some(Anchor("h:outside".into())),
+            ..Landmark::default()
+        }],
+        ..Page::default()
+    });
+    let list = main_content_field_list(&doc);
+    assert_eq!(list.len(), main_content_fields(&doc));
+    assert_eq!(list[0].anchor.0, "field:form1/q");
+    assert_eq!(list.len(), 1);
 }

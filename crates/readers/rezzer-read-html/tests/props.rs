@@ -1045,3 +1045,77 @@ fn canonical_p10_file_link_with_web_base_gives_none() {
     assert_eq!((key, line), (None, None), "{md}");
     assert!(!md.contains("bob"), "{md}");
 }
+
+fn overview_line(md: &str, key: &str) -> Option<String> {
+    let prefix = format!("- {key}: ");
+    md.lines()
+        .find_map(|l| l.strip_prefix(prefix.as_str()))
+        .map(str::to_string)
+}
+
+/// Probe p14: the Alternates and Feeds lines list only web addresses; a `file:` path and a
+/// `javascript:` stub are left out, and so is a relative address without a web base.
+#[test]
+fn alternates_p14_and_feeds_list_only_web_addresses() {
+    let html = titled(
+        "<link rel=\"alternate\" hreflang=\"de\" href=\"https://ex.de/a\">\
+         <link rel=\"alternate\" hreflang=\"fr\" href=\"file:///Users/alice/fr.html\">\
+         <link rel=\"alternate\" hreflang=\"x-default|evil\" href=\"javascript:alert(1)\">\
+         <link rel=\"alternate\" hreflang=\"it\" href=\"/it\">\
+         <link rel=\"alternate\" type=\"application/rss+xml\" href=\"file:///Users/alice/f.xml\">\
+         <link rel=\"alternate\" type=\"application/rss+xml\" href=\"/rel.xml\">\
+         <link rel=\"alternate\" type=\"application/rss+xml\" href=\"https://ex.de/f.xml\">",
+    );
+    let (_, md) = json_and_markdown(&html);
+    assert_eq!(
+        overview_line(&md, "Alternates").as_deref(),
+        Some("de https://ex.de/a"),
+        "{md}"
+    );
+    assert_eq!(
+        overview_line(&md, "Feeds").as_deref(),
+        Some("https://ex.de/f.xml (application/rss+xml)"),
+        "{md}"
+    );
+    let overview = md.split("## Overview").nth(1).unwrap_or_default();
+    let overview = overview.split("\n## ").next().unwrap_or_default();
+    for bad in ["alice", "javascript", "rel.xml", "/it"] {
+        assert!(!overview.contains(bad), "{bad}: {md}");
+    }
+    // With a web base, relative ones resolve against it; a login is removed.
+    let html = "<!doctype html><html><head><base href=\"https://u:pw@ex.org/d/\">\
+                <link rel=\"alternate\" hreflang=\"it\" href=\"it\">\
+                <link rel=\"alternate\" type=\"application/atom+xml\" href=\"f.xml\">\
+                <title>T</title></head><body><p>x</p></body></html>";
+    let (_, md) = json_and_markdown(html);
+    assert_eq!(
+        overview_line(&md, "Alternates").as_deref(),
+        Some("it https://ex.org/d/it"),
+        "{md}"
+    );
+    assert_eq!(
+        overview_line(&md, "Feeds").as_deref(),
+        Some("https://ex.org/d/f.xml (application/atom+xml)"),
+        "{md}"
+    );
+    assert!(!md.contains("u:pw"), "{md}");
+}
+
+/// The figures of the page are counted in the page facet, a nested one too, and shown in the
+/// Overview with their scope; a page without one has no line.
+#[test]
+fn figures_are_counted_in_the_whole_page() {
+    let html = "<!doctype html><html><head><title>T</title></head><body><main>\
+                <figure><img src=\"a.png\" alt=\"A\"><figcaption>One</figcaption></figure>\
+                <figure><figure><p>Inner</p></figure><figcaption>Two</figcaption></figure>\
+                </main></body></html>";
+    assert_eq!(page(&read(html)).counts.figures, 3);
+    let (_, md) = json_and_markdown(html);
+    assert_eq!(
+        overview_line(&md, "Figures").as_deref(),
+        Some("3 in the whole page"),
+        "{md}"
+    );
+    let (_, md) = json_and_markdown(&titled(""));
+    assert_eq!(overview_line(&md, "Figures"), None, "{md}");
+}

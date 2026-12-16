@@ -35,18 +35,21 @@ language: "en"
 - Moved after it: 2 runs of other content, 3 navigation regions (286 characters)
 - Headings: 13 (h2 1, h3 2, h4 9, h5 1)
 - Tables: 2 data tables
+- Lists: 1 bulleted
+- Code blocks: 16 (rust 14, console 2)
 - Encoding: UTF-8 (meta)
 - Parser: html, doctype html
 - Links: 25 internal, 2 external
 - Top hosts: en.wikipedia.org 1, github.com 1
-- Pictures: 10 (10 inline SVG), 8 distinct
+- Pictures: 10 (10 inline SVG), 8 distinct; 8 extracted, 8 need vision
 - Scripts: 14, not run
 - Frames: 1
 - Templates: 5, not shown
 - Custom elements: 1 holds no content in the file (mdbook-sidebar-scrollbox); scripts would build it
 - Source comments: 39, not shown
+- Forms: 1
 - Form fields: 10 (0 in the main content)
-- Embedded: 13
+- Embedded: 12
 - Not read: 5
 
 ## [Data Types](#data-types)

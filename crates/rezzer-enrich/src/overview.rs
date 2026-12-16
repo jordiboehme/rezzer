@@ -402,7 +402,7 @@ fn workbook_facts(doc: &Document, out: &mut Vec<(String, String)>) {
 /// The facts in display order; counts that are zero are left out. A workbook gets its own
 /// counts first and no graph count (its one graph is the dependency graph in Logic).
 /// A web page's facts come first, in the order of [`crate::page_facts::facts`], and the counts they say
-/// (links, pictures, scripts, embedded entries, dates) are not repeated after them.
+/// (links, pictures, scripts, embedded entries, form fields, dates) are not repeated after them.
 fn facts(doc: &Document) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let workbook = is_workbook(doc);
@@ -456,15 +456,10 @@ fn facts(doc: &Document) -> Vec<(String, String)> {
     if !workbook {
         count("Annotations", doc.facets.annotations.len());
     }
+    // A web page's fields stand in its Forms facts, with the main content's share.
     let fields = doc.facets.fields.len();
-    if fields > 0 {
-        let main = page.map_or(fields, |_| rezzer_model::main_content_fields(doc));
-        let value = if main == fields {
-            fields.to_string()
-        } else {
-            format!("{fields} ({main} in the main content)")
-        };
-        out.push(("Form fields".into(), value));
+    if fields > 0 && page.is_none() {
+        out.push(("Form fields".into(), fields.to_string()));
     }
     let mut count = |label: &str, n: usize| {
         if n > 0 {
@@ -483,7 +478,7 @@ fn facts(doc: &Document) -> Vec<(String, String)> {
     }
     count("Signatures", doc.facets.signatures.len());
     count("Changes", doc.facets.timeline.len());
-    // Scripts have their own count; on a web page so do data blocks and frames.
+    // Scripts have their own count; on a web page so do data blocks, frames and forms.
     count(
         "Embedded",
         doc.facets
@@ -491,7 +486,8 @@ fn facts(doc: &Document) -> Vec<(String, String)> {
             .iter()
             .filter(|e| {
                 e.kind != "script"
-                    && (page.is_none() || !matches!(e.kind.as_str(), "data-block" | "iframe"))
+                    && (page.is_none()
+                        || !matches!(e.kind.as_str(), "data-block" | "iframe" | "form"))
             })
             .count(),
     );

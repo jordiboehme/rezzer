@@ -1372,6 +1372,65 @@ fn landmark(kind: &str, characters: u64, moved: bool) -> Landmark {
     }
 }
 
+fn list(ordered: bool, items: Vec<Vec<Block>>) -> Block {
+    Block::List {
+        ordered,
+        start: None,
+        items,
+        anchor: None,
+    }
+}
+
+fn code(lang: Option<&str>) -> Block {
+    Block::Code {
+        lang: lang.map(str::to_string),
+        text: "x".into(),
+        anchor: None,
+    }
+}
+
+fn data_table() -> Block {
+    Block::Table {
+        caption: None,
+        header_rows: 1,
+        role: None,
+        rows: vec![vec![Cell::new(vec![txt("x")])]],
+        alignments: vec![],
+        anchor: None,
+        layout: None,
+    }
+}
+
+fn image_asset(id: &str, needs_vision: bool) -> Asset {
+    Asset {
+        id: id.into(),
+        path: None,
+        sha256: "00".into(),
+        mime: "image/png".into(),
+        caption: None,
+        alt: None,
+        needs_vision,
+        codes: Vec::new(),
+        code_unread: false,
+        shows: None,
+    }
+}
+
+fn required(mut f: rezzer_model::FormField) -> rezzer_model::FormField {
+    f.flags.push("required".into());
+    f
+}
+
+fn form_entry(name: &str) -> rezzer_model::Embedded {
+    rezzer_model::Embedded {
+        text: None,
+        kind: "form".into(),
+        name: name.into(),
+        detail: None,
+        target: None,
+    }
+}
+
 /// A page with every fact of the Overview list: a main region of two paragraphs and a
 /// paragraph holding only a field mark, and the moved chrome with a search field.
 fn html_doc() -> Document {
@@ -1391,23 +1450,32 @@ fn html_doc() -> Document {
         heading(2),
         para("Two.", None),
         field_mark("field:form1/q"),
-        Block::Table {
-            caption: None,
-            header_rows: 1,
-            role: None,
-            rows: vec![vec![Cell::new(vec![txt("x")])]],
-            alignments: vec![],
-            anchor: None,
-            layout: None,
-        },
+        data_table(),
+        list(false, vec![vec![list(true, vec![Vec::new()])]]),
+        code(Some("rust")),
+        code(Some("rust")),
+        code(None),
         Block::Section {
             kind: SectionKind::Other,
             title: Some("Outside the main content".into()),
             anchor: Some(a("h:outside-the-main-content")),
-            blocks: vec![heading(3), para("Menu", None), field_mark("field:form2/s")],
+            blocks: vec![
+                heading(3),
+                para("Menu", None),
+                field_mark("field:form2/s"),
+                data_table(),
+                list(false, vec![vec![para("Home", None)]]),
+                code(Some("sh")),
+            ],
         },
     ];
-    d.facets.fields = vec![form_field("field:form1/q"), form_field("field:form2/s")];
+    d.facets.fields = vec![
+        required(form_field("field:form1/q")),
+        form_field("field:form1/n"),
+        required(form_field("field:form2/s")),
+    ];
+    d.facets.embedded = vec![form_entry("search"), form_entry("order")];
+    d.assets = vec![image_asset("p1", true), image_asset("p2", false)];
     let entity = |types: &[&str], props: Vec<EntityProperty>| Entity {
         types: types.iter().map(|t| (*t).to_string()).collect(),
         source: "json-ld".into(),
@@ -1460,21 +1528,21 @@ fn html_doc() -> Document {
                 name: Some("The Code".into()),
                 ..entity(
                     &["Article"],
-                    vec![
-                        prop("@context", "https://example.org/ctx"),
-                        EntityProperty {
-                            key: "publisher".into(),
-                            entity: Some(1),
-                            ..EntityProperty::default()
-                        },
-                    ],
+                    vec![EntityProperty {
+                        key: "publisher".into(),
+                        entity: Some(1),
+                        ..EntityProperty::default()
+                    }],
                 )
             },
             Entity {
                 name: Some("DfT".into()),
                 ..entity(&["Organization"], Vec::new())
             },
-            entity(&["Organization"], Vec::new()),
+            entity(
+                &["Organization"],
+                vec![prop("@context", "https://example.org/ctx")],
+            ),
         ],
         main_entity: Some(0),
         meta: vec![
@@ -1509,6 +1577,32 @@ fn html_doc() -> Document {
                 hreflang: Some("de".into()),
                 ..HeadLink::default()
             },
+            // No web address: a file path, a script stub, an unresolved path.
+            HeadLink {
+                rel: "alternate".into(),
+                href: "file:///Users/alice/feed.xml".into(),
+                media_type: Some("application/rss+xml".into()),
+                ..HeadLink::default()
+            },
+            HeadLink {
+                rel: "alternate".into(),
+                href: "file:///Users/alice/fr.html".into(),
+                hreflang: Some("fr".into()),
+                ..HeadLink::default()
+            },
+            HeadLink {
+                rel: "alternate".into(),
+                href: "javascript:alert(1)".into(),
+                hreflang: Some("x-default".into()),
+                ..HeadLink::default()
+            },
+            HeadLink {
+                rel: "alternate".into(),
+                href: "/en".into(),
+                resolved: Some("https://example.com/en".into()),
+                hreflang: Some("en".into()),
+                ..HeadLink::default()
+            },
         ],
         link_stats: LinkStats {
             internal: 40,
@@ -1539,6 +1633,7 @@ fn html_doc() -> Document {
             comments: 14,
             templates: 8,
             layout_tables: 1,
+            figures: 2,
             frames: 1,
             withheld: 2,
             custom_elements: vec![("app-root".into(), 1), ("cookie-consent".into(), 2)],
@@ -1573,6 +1668,9 @@ fn overview_html_facts_in_order() {
             "Moved after it",
             "Headings",
             "Tables",
+            "Lists",
+            "Figures",
+            "Code blocks",
             "Encoding",
             "Parser",
             "Site name",
@@ -1598,8 +1696,10 @@ fn overview_html_facts_in_order() {
             "Templates",
             "Custom elements",
             "Source comments",
-            "Withheld values",
+            "Forms",
             "Form fields",
+            "Required fields",
+            "Withheld values",
         ],
         "{facts:#?}"
     );
@@ -1615,15 +1715,25 @@ fn overview_html_facts_in_order() {
     );
     // Only the main content's headings, by level.
     assert_eq!(v("Headings"), "3 (h1 1, h2 2)");
+    // The main content's tables, lists and code blocks, as the headings; the chrome's
+    // are not counted. Layout tables and figures leave no block, so the reader counts them in
+    // the whole page, and the line says so.
     assert_eq!(
         v("Tables"),
-        "1 data table, 1 layout table (unwrapped, read as text)"
+        "1 data table, 1 layout table in the whole page (unwrapped, read as text)"
     );
+    assert_eq!(v("Lists"), "2 (1 bulleted, 1 numbered)");
+    assert_eq!(v("Figures"), "2 in the whole page");
+    assert_eq!(v("Code blocks"), "3 (rust 2, no language 1)");
     assert_eq!(v("Site name"), "Example");
     assert_eq!(v("Generator"), "Hugo 0.120");
     assert_eq!(v("Robots"), "noindex");
     assert_eq!(v("Main entity"), "Article: The Code, publisher DfT");
-    assert_eq!(v("Alternates"), "de https://example.de/a");
+    // Only web addresses: no file path, no script stub; a resolved one as resolved.
+    assert_eq!(
+        v("Alternates"),
+        "de https://example.de/a, en https://example.com/en"
+    );
     assert_eq!(v("Encoding"), "windows-1252 (meta)");
     assert_eq!(v("Parser"), "html, doctype html");
     assert_eq!(
@@ -1651,7 +1761,10 @@ fn overview_html_facts_in_order() {
         v("Feeds"),
         "https://example.com/feed.xml (application/rss+xml, \"News\")"
     );
-    assert_eq!(v("Pictures"), "2 (1 remote, 1 inline SVG); 1 decorative");
+    assert_eq!(
+        v("Pictures"),
+        "2 (1 remote, 1 inline SVG); 2 extracted, 1 needs vision; 1 decorative"
+    );
     assert_eq!(v("Scripts"), "7, not run; 3 event handler attributes");
     assert_eq!(
         v("Data blocks"),
@@ -1666,8 +1779,10 @@ fn overview_html_facts_in_order() {
     );
     assert_eq!(v("Source comments"), "14, not shown");
     assert_eq!(v("Withheld values"), "2, not shown");
-    // The facet counts every field; the main content holds one of them.
-    assert_eq!(v("Form fields"), "2 (1 in the main content)");
+    assert_eq!(v("Forms"), "2");
+    // The facet counts every field; the main content holds two of them (q and its form's n).
+    assert_eq!(v("Form fields"), "3 (2 in the main content)");
+    assert_eq!(v("Required fields"), "2 (1 in the main content)");
     // No generic line repeats a page fact.
     for gone in ["Images", "Embedded", "Last changed"] {
         assert_eq!(fact(&facts, gone), None, "{gone}");
@@ -1683,6 +1798,8 @@ fn overview_html_facts_leave_out_what_is_empty() {
     });
     d.body = vec![para("One.", None)];
     d.facets.fields.clear();
+    d.facets.embedded.clear();
+    d.assets.clear();
     enrich(&mut d, &only(&["language"]));
     let facts = facts_of(&d);
     assert_eq!(
@@ -1773,19 +1890,29 @@ fn overview_without_page_facet_has_no_page_facts() {
     enrich(&mut d, &only(&["language"]));
     let facts = facts_of(&d);
     assert_eq!(fact(&facts, "Main content"), None);
-    // Without the page the generic count stands, every field counted.
-    assert_eq!(fact(&facts, "Form fields"), Some("2"));
+    // Without the page the generic count stands, every field counted, and no page fact.
+    assert_eq!(fact(&facts, "Form fields"), Some("3"));
+    for gone in [
+        "Forms",
+        "Required fields",
+        "Lists",
+        "Code blocks",
+        "Figures",
+    ] {
+        assert_eq!(fact(&facts, gone), None, "{gone}");
+    }
 }
 
 /// The page facts' work grows linearly in each thing the page holds, one at a time so no
 /// part hides behind another: dates, entities (with contexts and references), hosts, form
-/// fields with their marks in the main content and the chrome, pictures, feeds and alternates,
-/// landmarks, custom elements, meta pairs. Steps are enrich's and the model's (the shared
+/// fields (required ones too) with their marks in the main content and the chrome, pictures,
+/// feeds and alternates, landmarks, structure (tables, lists, code blocks by language in the
+/// main content and the chrome), forms, extracted pictures, custom elements, meta pairs. Steps are enrich's and the model's (the shared
 /// main content walk), at two sizes.
 #[test]
 fn overview_page_facts_work_grows_linearly() {
     type Grow = fn(&mut Document, usize);
-    let grows: [(&str, Grow); 9] = [
+    let grows: [(&str, Grow); 12] = [
         ("dates", |d, n| {
             d.facets.page.as_mut().unwrap().dates = (0..n)
                 .map(|i| PageDate {
@@ -1839,8 +1966,8 @@ fn overview_page_facts_work_grows_linearly() {
             d.facets.fields = (0..n)
                 .flat_map(|i| {
                     [
-                        form_field(&format!("field:form1/m{i}")),
-                        form_field(&format!("field:form2/c{i}")),
+                        required(form_field(&format!("field:form1/m{i}"))),
+                        required(form_field(&format!("field:form2/c{i}"))),
                         form_field(&format!("field:form2/h{i}")),
                     ]
                 })
@@ -1874,6 +2001,35 @@ fn overview_page_facts_work_grows_linearly() {
         ("custom elements", |d, n| {
             d.facets.page.as_mut().unwrap().counts.custom_elements =
                 (0..n).map(|i| (format!("x-e{i}"), 1)).collect();
+        }),
+        ("structure", |d, n| {
+            let mut main: Vec<Block> = (0..n)
+                .flat_map(|i| {
+                    [
+                        data_table(),
+                        list(i % 2 == 0, vec![vec![list(true, Vec::new())]]),
+                        code(Some(&format!("lang{i}"))),
+                        code(None),
+                    ]
+                })
+                .collect();
+            main.push(Block::Section {
+                kind: SectionKind::Other,
+                title: None,
+                anchor: Some(a("h:outside-the-main-content")),
+                blocks: (0..n)
+                    .flat_map(|_| [data_table(), code(Some("sh"))])
+                    .collect(),
+            });
+            d.body = main;
+        }),
+        ("forms", |d, n| {
+            d.facets.embedded = (0..n).map(|i| form_entry(&format!("f{i}"))).collect();
+        }),
+        ("assets", |d, n| {
+            d.assets = (0..n)
+                .map(|i| image_asset(&format!("a{i}"), i % 2 == 0))
+                .collect();
         }),
         ("meta", |d, n| {
             let page = d.facets.page.as_mut().unwrap();
@@ -1987,14 +2143,14 @@ fn overview_pictures_say_how_many_are_distinct() {
     enrich(&mut d, &only(&["language"]));
     assert_eq!(
         fact(&facts_of(&d), "Pictures"),
-        Some("2 (1 remote, 1 inline SVG), 1 distinct; 1 decorative")
+        Some("2 (1 remote, 1 inline SVG), 1 distinct; 3 extracted, 1 needs vision; 1 decorative")
     );
     // Every place its own picture: no distinct count.
     let mut d = html_doc();
     enrich(&mut d, &only(&["language"]));
     assert_eq!(
         fact(&facts_of(&d), "Pictures"),
-        Some("2 (1 remote, 1 inline SVG); 1 decorative")
+        Some("2 (1 remote, 1 inline SVG); 2 extracted, 1 needs vision; 1 decorative")
     );
 }
 
@@ -2010,4 +2166,187 @@ fn overview_main_entity_only_when_the_page_names_one() {
     d.facets.page.as_mut().unwrap().main_entity = Some(99);
     enrich(&mut d, &only(&["language"]));
     assert_eq!(fact(&facts_of(&d), "Main entity"), None);
+}
+
+/// Feeds and alternates list only web addresses (an absolute http(s) address, or one the
+/// reader resolved against a web base): a file path names a folder on the machine that saved
+/// the page, and a script stub or an unresolved path goes nowhere. With none left, no line.
+#[test]
+fn overview_feeds_and_alternates_list_only_web_addresses() {
+    let link = |href: &str, resolved: Option<&str>, feed: bool, lang: Option<&str>| HeadLink {
+        rel: "alternate".into(),
+        href: href.into(),
+        resolved: resolved.map(str::to_string),
+        media_type: feed.then(|| "application/atom+xml".into()),
+        hreflang: lang.map(str::to_string),
+        ..HeadLink::default()
+    };
+    let not_web = |feed: bool, lang: Option<&str>| {
+        vec![
+            link("file:///Users/alice/x.xml", None, feed, lang),
+            link("javascript:alert(1)", None, feed, lang),
+            link("data:text/html,hi", None, feed, lang),
+            link("/unresolved", None, feed, lang),
+            link("//cdn.example/p", None, feed, lang),
+            link("https:evil.example/x", None, feed, lang),
+            // Resolved against a file base: still a file path.
+            link("x.xml", Some("file:///Users/alice/x.xml"), feed, lang),
+        ]
+    };
+    let mut d = html_doc();
+    let page = d.facets.page.as_mut().unwrap();
+    page.links = not_web(true, None);
+    page.links.extend(not_web(false, Some("fr")));
+    page.links
+        .push(link("https://ok.example/f.xml", None, true, None));
+    page.links.push(link(
+        "f2.xml",
+        Some("https://ok.example/d/f2.xml"),
+        true,
+        None,
+    ));
+    page.links
+        .push(link("https://ok.example/de", None, false, Some("de")));
+    enrich(&mut d, &only(&["language"]));
+    let facts = facts_of(&d);
+    assert_eq!(
+        fact(&facts, "Feeds"),
+        Some(
+            "https://ok.example/f.xml (application/atom+xml), https://ok.example/d/f2.xml \
+             (application/atom+xml)"
+        )
+    );
+    assert_eq!(fact(&facts, "Alternates"), Some("de https://ok.example/de"));
+    for (_, v) in &facts {
+        for bad in ["alice", "javascript", "data:", "unresolved", "evil", "cdn"] {
+            assert!(!v.contains(bad), "{bad} in {v}");
+        }
+    }
+    // Only addresses that are no web address: no line at all.
+    let mut d = html_doc();
+    let page = d.facets.page.as_mut().unwrap();
+    page.links = not_web(true, None);
+    page.links.extend(not_web(false, Some("fr")));
+    enrich(&mut d, &only(&["language"]));
+    let facts = facts_of(&d);
+    assert_eq!(fact(&facts, "Feeds"), None);
+    assert_eq!(fact(&facts, "Alternates"), None);
+}
+
+/// The main entity's author and publisher come only from schema.org keys: a full schema.org
+/// address (any case, http or https), or a bare key of a schema.org entity (microdata of a
+/// schema.org type, JSON-LD without a context of another vocabulary). Another vocabulary's
+/// `author` is not schema.org's.
+#[test]
+fn overview_main_entity_names_only_schema_org_author_and_publisher() {
+    let named = |name: &str| Entity {
+        types: vec!["Person".into()],
+        name: Some(name.into()),
+        source: "json-ld".into(),
+        ..Entity::default()
+    };
+    let refers = |key: &str, to: u32| EntityProperty {
+        key: key.into(),
+        entity: Some(to),
+        ..EntityProperty::default()
+    };
+    let main = |source: &str, props: Vec<EntityProperty>| Entity {
+        types: vec!["Article".into()],
+        type_addresses: if source == "microdata" {
+            vec!["https://schema.org/Article".into()]
+        } else {
+            Vec::new()
+        },
+        name: Some("A".into()),
+        source: source.into(),
+        properties: props,
+        ..Entity::default()
+    };
+    let line = |main_entity: Entity| {
+        let mut d = html_doc();
+        let page = d.facets.page.as_mut().unwrap();
+        page.entities = vec![main_entity, named("Ann"), named("Pub")];
+        page.main_entity = Some(0);
+        enrich(&mut d, &only(&["language"]));
+        fact(&facts_of(&d), "Main entity").map(str::to_string)
+    };
+    // Full schema.org addresses, any case.
+    assert_eq!(
+        line(main(
+            "json-ld",
+            vec![
+                refers("https://schema.org/author", 1),
+                refers("HTTP://Schema.org/publisher", 2),
+            ]
+        ))
+        .as_deref(),
+        Some("Article: A, author Ann, publisher Pub")
+    );
+    // Another vocabulary's address with the same last part names no author.
+    assert_eq!(
+        line(main(
+            "json-ld",
+            vec![
+                refers("https://example.org/vocab/author", 1),
+                refers("https://schema.org.evil/publisher", 2),
+            ]
+        ))
+        .as_deref(),
+        Some("Article: A")
+    );
+    // A bare key of a JSON-LD entity whose context is another vocabulary.
+    let mut other = main("json-ld", vec![refers("author", 1)]);
+    other.properties.insert(
+        0,
+        EntityProperty {
+            key: "@context".into(),
+            value: "https://example.org/vocab".into(),
+            ..EntityProperty::default()
+        },
+    );
+    assert_eq!(line(other).as_deref(), Some("Article: A"));
+    // Bare keys of a schema.org JSON-LD entity and of a schema.org microdata item.
+    assert_eq!(
+        line(main("json-ld", vec![refers("author", 1)])).as_deref(),
+        Some("Article: A, author Ann")
+    );
+    assert_eq!(
+        line(main("microdata", vec![refers("publisher", 2)])).as_deref(),
+        Some("Article: A, publisher Pub")
+    );
+    // A microdata item of another vocabulary.
+    let mut foreign = main("microdata", vec![refers("author", 1)]);
+    foreign.type_addresses = vec!["https://example.org/vocab/Article".into()];
+    assert_eq!(line(foreign).as_deref(), Some("Article: A"));
+}
+
+/// The structure counts stop at what holds something: a page without lists, figures or code
+/// blocks has no such line, and a page of only bulleted lists says so without a breakdown.
+#[test]
+fn overview_structure_lines_only_when_there_is_something() {
+    let mut d = html_doc();
+    d.body = vec![para("One.", None), list(false, vec![Vec::new()])];
+    d.facets.page.as_mut().unwrap().counts.figures = 0;
+    d.facets.page.as_mut().unwrap().counts.layout_tables = 0;
+    enrich(&mut d, &only(&["language"]));
+    let facts = facts_of(&d);
+    assert_eq!(fact(&facts, "Lists"), Some("1 bulleted"));
+    for gone in ["Tables", "Figures", "Code blocks", "Headings"] {
+        assert_eq!(fact(&facts, gone), None, "{gone}");
+    }
+    // Forms without fields, and fields none of which is required.
+    let mut d = html_doc();
+    d.facets.fields.iter_mut().for_each(|f| f.flags.clear());
+    enrich(&mut d, &only(&["language"]));
+    let facts = facts_of(&d);
+    assert_eq!(fact(&facts, "Required fields"), None);
+    assert_eq!(fact(&facts, "Forms"), Some("2"));
+    // Pictures extracted but none listed in the facet: still said.
+    let mut d = html_doc();
+    d.facets.page.as_mut().unwrap().pictures.clear();
+    enrich(&mut d, &only(&["language"]));
+    assert_eq!(
+        fact(&facts_of(&d), "Pictures"),
+        Some("2 extracted, 1 needs vision")
+    );
 }

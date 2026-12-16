@@ -36,7 +36,7 @@ pub use facet::{
     Annotation, Edge, Embedded, Entity, EntityProperty, Event, Facets, FieldAction, FileFacts,
     FormField, Formula, FormulaKind, Graph, HeadLink, Landmark, LinkStats, MhtmlFacts, Node,
     OutlineEntry, Page, PageCounts, PageDate, PageLink, Parameter, PictureNote, Refresh, Role,
-    Rule, SavedBy, Signature, SourceUrl, TableNote,
+    Rule, SavedBy, Signature, SourceUrl, TableNote, is_web_address,
 };
 pub use format::{Completeness, FormatId};
 pub use geometry::{BoxKind, Geometry, MAX_BOXES, MAX_BOXES_PER_PAGE, PageGeometry, PlacedBox};
@@ -51,7 +51,8 @@ pub use loss::{
     LossReason, MARKED_IN_JSON_ONLY, SIDE_FOUND_BY, STALE_RESULTS, STRIP_FOUND_BY, Severity,
 };
 pub use main_content::{
-    MainContent, field_form, is_moved_chrome, main_content, main_content_fields, only_field_marks,
+    MainContent, field_form, is_data_table, is_moved_chrome, main_content, main_content_field_list,
+    main_content_fields, only_field_marks,
 };
 pub use reader::{Blob, Bytes, ReadOptions, ReadOutcome, Reader, Source, source_info};
 pub use region::{RegionAlternative, RegionKind, RegionNote};

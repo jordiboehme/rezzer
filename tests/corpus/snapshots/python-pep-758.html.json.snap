@@ -911,6 +911,14 @@ source: crates/rezzer/tests/corpus.rs
         "13 (h1 1, h2 12)"
       ],
       [
+        "Lists",
+        "5 (2 bulleted, 3 numbered)"
+      ],
+      [
+        "Code blocks",
+        "9 (no language 9)"
+      ],
+      [
         "Encoding",
         "UTF-8 (meta)"
       ],
@@ -938,15 +946,7 @@ source: crates/rezzer/tests/corpus.rs
         "Feeds",
         "https://peps.python.org/peps.rss (application/rss+xml, \"Latest PEPs\")"
       ],
-      [
-        "Scripts",
-        "6, not run; 1 event handler attribute"
-      ],
-      [
-        "Custom elements",
-        "2 hold no content in the file (pagefind-searchbox); scripts would build it"
-      ],
-      "<3 more items>"
+      "<5 more items>"
     ],
     "parts": [
       {

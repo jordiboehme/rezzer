@@ -547,6 +547,33 @@ pub struct HeadLink {
     pub title: Option<String>,
 }
 
+impl HeadLink {
+    /// The link's web address: the resolved form, else the address as written, whichever is
+    /// an absolute http(s) address ([`is_web_address`]). `None` for a `file:` path, a
+    /// `javascript:` or `data:` address, or a relative one with no web base to resolve it.
+    pub fn web_address(&self) -> Option<&str> {
+        self.resolved
+            .as_deref()
+            .filter(|r| is_web_address(r))
+            .or_else(|| Some(self.href.as_str()).filter(|h| is_web_address(h)))
+    }
+}
+
+/// True for an absolute http(s) address with a host (`https://ex.org/a`, any case): the only
+/// addresses that name a place on the web. A `file:` path names a folder on a machine, a
+/// `javascript:` or `data:` address goes nowhere, and a relative or scheme-relative one
+/// (`/a`, `//cdn.example/p`) or a scheme without `//` (`https:ex.org`) is no absolute address.
+pub fn is_web_address(address: &str) -> bool {
+    let Some((scheme, rest)) = address.split_once(':') else {
+        return false;
+    };
+    let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    web && rest
+        .strip_prefix("//")
+        .and_then(|r| r.chars().next())
+        .is_some_and(|c| !matches!(c, '/' | '?' | '#' | '\\'))
+}
+
 /// A date the page states about itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -807,6 +834,10 @@ pub struct PageCounts {
     /// Tables used for page layout: unwrapped, their cells read as text (spec 9.2).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub layout_tables: u64,
+    /// `figure` elements of the whole page, nested ones too. A figure leaves no block of its
+    /// own (its pictures and caption stand in the flow), so the reader counts them.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub figures: u64,
     /// Frames (`iframe`, `frame`).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub frames: u64,

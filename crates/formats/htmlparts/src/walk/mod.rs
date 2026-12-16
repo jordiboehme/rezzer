@@ -278,6 +278,9 @@ pub struct WalkFacts {
     /// mark and only one row or one column. Their content is read as flow. Tables with
     /// `role="presentation"` or `"none"` are unwrapped too but not counted: the page says so.
     pub layout_tables: u32,
+    /// `figure` elements given as [`HBlock::Figure`], nested ones too: a consumer that
+    /// flattens a figure into its pictures and caption keeps the count.
+    pub figures: u32,
     /// Data tables inside a cell of a data table, flattened into that cell (cells joined
     /// with " / ", rows with "; ").
     pub nested_tables: u32,
@@ -835,6 +838,8 @@ struct Walker<'a> {
     layout_tables: u32,
     nested_tables: u32,
     table_facts_left_out: u32,
+    /// [`WalkFacts::figures`].
+    figures: u32,
     /// Marked `data` values written into cells, and those their tables took.
     values_made: u32,
     values_taken: u32,
@@ -1024,6 +1029,7 @@ pub fn walk(
         layout_tables: 0,
         nested_tables: 0,
         table_facts_left_out: 0,
+        figures: 0,
         values_made: 0,
         values_taken: 0,
         inls: Inls::default(),
@@ -1345,6 +1351,7 @@ pub fn walk(
             table_model_errors: w.table_model_errors,
             table_stray_text: w.table_stray,
             layout_tables: w.layout_tables,
+            figures: w.figures,
             nested_tables: w.nested_tables,
             table_facts_left_out: w.table_facts_left_out,
             landmarks_in_place: w.landmarks_in_place,
@@ -2554,6 +2561,13 @@ impl Walker<'_> {
             && blocks.is_empty()
         {
             self.empty_mains = self.empty_mains.saturating_add(1);
+        }
+        // A figure that gives a block ([`WalkFacts::figures`]), counted before the parent is
+        // borrowed.
+        if let Kind::Figure { caption, .. } = &kind
+            && (!blocks.is_empty() || caption.as_ref().is_some_and(|c| !c.is_empty()))
+        {
+            self.figures = self.figures.saturating_add(1);
         }
         let parent = self.top();
         match kind {

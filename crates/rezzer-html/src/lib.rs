@@ -689,6 +689,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     out.page.counts.handlers = u64::from(walked.facts.handlers);
     out.page.counts.templates = u64::from(walked.facts.templates);
     out.page.counts.layout_tables = u64::from(walked.facts.layout_tables);
+    out.page.counts.figures = u64::from(walked.facts.figures);
     // Each name is an entry of the facet: charged as an element (at most
     // `htmlparts::MAX_CUSTOM_NAMES` of them); past the limit the loss still counts them.
     for (name, n) in &walked.facts.custom_empty {

@@ -121,14 +121,10 @@ pub(crate) fn js_date(s: &str) -> Option<String> {
     ))
 }
 
-/// True for an absolute `http` or `https` address (`https://...`).
+/// True for an absolute `http` or `https` address with a host: the model's one rule, which
+/// the Overview's feeds and alternates use too.
 fn is_web(address: &str) -> bool {
-    match htmlparts::scheme(address).as_deref() {
-        Some(sc @ ("http" | "https")) => address
-            .get(sc.len() + 1..)
-            .is_some_and(|rest| rest.starts_with("//")),
-        _ => false,
-    }
+    rezzer_model::is_web_address(address)
 }
 
 /// The page's own claim of its web address (`link rel=canonical` or `og:url`, spec 6.2) as

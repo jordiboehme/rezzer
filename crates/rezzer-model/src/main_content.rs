@@ -10,9 +10,9 @@
 //! A paragraph that holds only form field marks is the place of a control, no text of the page
 //! ([`only_field_marks`]). The walk uses a stack: a hostile file can nest blocks deeply.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use crate::{Block, Document, Inline, Page};
+use crate::{Block, Document, FormField, Inline, LayoutKind, Page};
 
 /// The prefix of a form field's anchor (`field:<name>`).
 const FIELD: &str = "field:";
@@ -27,6 +27,14 @@ impl Page {
             .and_then(|l| l.section.as_ref())
             .map(|a| a.0.as_str())
     }
+}
+
+/// True for a table of the document's data: no role (a reader's own table, a summary, has
+/// one) and no layout region other than a table (a sheet region read as text or a form is
+/// none).
+pub fn is_data_table(block: &Block) -> bool {
+    matches!(block, Block::Table { role: None, layout, .. }
+        if layout.as_ref().is_none_or(|l| l.kind == LayoutKind::Table))
 }
 
 /// True when `block` is the section of the moved chrome named `chrome`.
@@ -66,6 +74,13 @@ pub struct MainContent<'d> {
     pub headings: [usize; 6],
     /// Paragraphs, without those that hold only field marks.
     pub paragraphs: usize,
+    /// Data tables ([`is_data_table`]).
+    pub tables: usize,
+    /// Lists, a nested one too: `[bulleted, numbered]`.
+    pub lists: [usize; 2],
+    /// Code blocks by language (`""` for none): by count, then by language, those without a
+    /// language last.
+    pub code: Vec<(&'d str, usize)>,
     /// The field anchors marked in the main content.
     pub main_marks: HashSet<&'d str>,
     /// The field anchors marked in the moved chrome.
@@ -88,6 +103,7 @@ pub fn main_content(doc: &Document) -> MainContent<'_> {
         .as_ref()
         .and_then(Page::moved_chrome_section);
     let mut out = MainContent::default();
+    let mut code: HashMap<&str, usize> = HashMap::new();
     for top in &doc.body {
         let in_chrome = is_moved_chrome(top, chrome);
         let mut stack: Vec<&Block> = vec![top];
@@ -111,16 +127,35 @@ pub fn main_content(doc: &Document) -> MainContent<'_> {
                 Block::Section { blocks, .. }
                 | Block::Quote { blocks, .. }
                 | Block::Callout { blocks, .. } => stack.extend(blocks),
-                Block::List { items, .. } => stack.extend(items.iter().flatten()),
+                Block::List { items, ordered, .. } => {
+                    if !in_chrome {
+                        out.lists[usize::from(*ordered)] += 1;
+                    }
+                    stack.extend(items.iter().flatten());
+                }
                 Block::Table { rows, .. } => {
+                    if !in_chrome && is_data_table(b) {
+                        out.tables += 1;
+                    }
                     for cell in rows.iter().flatten() {
                         marks(&cell.inlines, in_chrome, &mut out);
                     }
+                }
+                Block::Code { lang, .. } if !in_chrome => {
+                    *code.entry(lang.as_deref().unwrap_or("")).or_default() += 1;
                 }
                 _ => {}
             }
         }
     }
+    crate::work::add(code.len() as u64);
+    out.code = code.into_iter().collect();
+    // A fixed order, never the hash map's: by count, then by language, none last.
+    out.code.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.is_empty().cmp(&b.0.is_empty()))
+            .then_with(|| a.0.cmp(b.0))
+    });
     out
 }
 
@@ -144,6 +179,12 @@ fn marks<'d>(list: &'d [Inline], in_chrome: bool, out: &mut MainContent<'d>) {
 /// in the chrome is left out, and so is a field without a mark (a hidden input) whose form has
 /// marks only in the chrome. Any other document counts every field.
 pub fn main_content_fields(doc: &Document) -> usize {
+    main_content_field_list(doc).len()
+}
+
+/// The form fields of the main content, in the facet's order: the ones
+/// [`main_content_fields`] counts.
+pub fn main_content_field_list(doc: &Document) -> Vec<&FormField> {
     let fields = &doc.facets.fields;
     let moved = doc
         .facets
@@ -152,7 +193,7 @@ pub fn main_content_fields(doc: &Document) -> usize {
         .and_then(Page::moved_chrome_section)
         .is_some();
     if fields.is_empty() || !moved {
-        return fields.len();
+        return fields.iter().collect();
     }
     let mc = main_content(doc);
     let main_forms: HashSet<&str> = mc.main_marks.iter().filter_map(|a| field_form(a)).collect();
@@ -172,5 +213,5 @@ pub fn main_content_fields(doc: &Document) -> usize {
             }
             mc.main_marks.contains(a) || field_form(a).is_none_or(|k| !chrome_forms.contains(k))
         })
-        .count()
+        .collect()
 }

@@ -646,6 +646,8 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         table_model_errors,
         table_stray_text,
         layout_tables,
+        // Counted in the page facet (`PageCounts::figures`): a figure's content is read.
+        figures: _,
         nested_tables,
         table_facts_left_out,
         landmarks_in_place,
@@ -874,6 +876,7 @@ mod tests {
             table_model_errors: 1,
             table_stray_text: 1,
             layout_tables: 1,
+            figures: 1,
             nested_tables: 1,
             table_facts_left_out: 1,
             landmarks_in_place: 1,

@@ -891,6 +891,7 @@ source: crates/rezzer/tests/corpus.rs
             1
           ]
         ],
+        "figures": 1,
         "frames": 4,
         "scripts": 7
       },
@@ -1302,6 +1303,18 @@ source: crates/rezzer/tests/corpus.rs
         "2 data tables"
       ],
       [
+        "Lists",
+        "4 bulleted"
+      ],
+      [
+        "Figures",
+        "1 in the whole page"
+      ],
+      [
+        "Code blocks",
+        "8 (no language 8)"
+      ],
+      [
         "Encoding",
         "UTF-8 (meta)"
       ],
@@ -1321,19 +1334,7 @@ source: crates/rezzer/tests/corpus.rs
         "Links",
         "434 internal, 19 external"
       ],
-      [
-        "Top hosts",
-        "github.com 6, www.mozilla.org 6, bsky.app 1, hacks.mozilla.org 1, html.spec.whatwg.org 1, mastodon.social 1, scrimba.com 1, support.mozilla.org 1, x.com 1"
-      ],
-      [
-        "Feeds",
-        "https://developer.mozilla.org/en-US/blog/rss.xml (application/rss+xml, \"MDN Blog RSS Feed\")"
-      ],
-      [
-        "Pictures",
-        "11 (11 inline SVG), 10 distinct"
-      ],
-      "<7 more items>"
+      "<10 more items>"
     ],
     "parts": [
       {

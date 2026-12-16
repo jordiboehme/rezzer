@@ -8,9 +8,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rezzer_model::{Block, Document, LayoutKind, MainContent, Page};
+use rezzer_model::{Document, MainContent, Page};
 
-use crate::{walk, work};
+use crate::work;
 
 /// Names shown in one Overview line of a page (top hosts, custom elements, feeds, entity
 /// types, JSON-LD contexts, broken links); the rest are counted. Reason: spec 11.3 shows the
@@ -33,11 +33,12 @@ const FEED_TYPES: [&str; 3] = [
 
 /// Adds the page's facts to `out` in the brief's order, with the further facts of spec 19.2
 /// (call 44) placed next to their neighbours in the spec: Main content, Moved after it,
-/// Headings, Tables, Encoding, Parser, Site name, Source address, Canonical address, Saved,
-/// Generator, Robots, Redirect, Published, Modified, Entities, Main entity, JSON-LD context,
-/// Links, Top hosts, Feeds, Alternates, Pictures, Scripts, Data blocks, Frames, Templates,
-/// Custom elements, Source comments, Withheld values. Every value from the file goes into the
-/// Overview as text; the renderer escapes it.
+/// Headings, Tables, Lists, Figures, Code blocks, Encoding, Parser, Site name, Source address,
+/// Canonical address, Saved, Generator, Robots, Redirect, Published, Modified, Entities, Main
+/// entity, JSON-LD context, Links, Top hosts, Feeds, Alternates, Pictures, Scripts, Data
+/// blocks, Frames, Templates, Custom elements, Source comments, Forms, Form fields, Required
+/// fields, Withheld values (the spec's Forms bullet: count, fields, required fields, withheld
+/// values). Every value from the file goes into the Overview as text; the renderer escapes it.
 pub(crate) fn facts(doc: &Document, page: &Page, out: &mut Vec<(String, String)>) {
     let mut put = |label: &str, value: String| {
         if !value.trim().is_empty() {
@@ -48,7 +49,13 @@ pub(crate) fn facts(doc: &Document, page: &Page, out: &mut Vec<(String, String)>
     put("Main content", main_region(page, &mc));
     put("Moved after it", moved(page));
     put("Headings", headings(&mc));
-    put("Tables", tables(doc, page));
+    put("Tables", tables(&mc, page));
+    put("Lists", lists(&mc));
+    put(
+        "Figures",
+        nonzero(page.counts.figures, || " in the whole page".into()),
+    );
+    put("Code blocks", code_blocks(&mc));
     put("Encoding", encoding(doc, page));
     put("Parser", parser(page));
     put("Site name", first(&page.open_graph, "og:site_name"));
@@ -94,6 +101,10 @@ pub(crate) fn facts(doc: &Document, page: &Page, out: &mut Vec<(String, String)>
         "Source comments",
         nonzero(c.comments, || ", not shown".into()),
     );
+    let (forms, fields, required) = forms(doc);
+    put("Forms", forms);
+    put("Form fields", fields);
+    put("Required fields", required);
     put(
         "Withheld values",
         nonzero(c.withheld, || ", not shown".into()),
@@ -177,31 +188,109 @@ fn headings(mc: &MainContent<'_>) -> String {
     format!("{} ({})", grouped(total as u64), each.join(", "))
 }
 
-/// The data tables of the body (the tables a description counts: no role, no layout region
-/// other than a table) and the layout tables the reader unwrapped (spec 9.2).
-fn tables(doc: &Document, page: &Page) -> String {
-    let mut data = 0u64;
-    walk::blocks(&doc.body, |b| {
-        if let Block::Table { role, layout, .. } = b
-            && role.is_none()
-            && layout.as_ref().is_none_or(|l| l.kind == LayoutKind::Table)
-        {
-            data += 1;
-        }
-        true
-    });
+/// The data tables of the main content, as the headings beside them
+/// ([`rezzer_model::is_data_table`]), and the layout tables the reader unwrapped (spec 9.2).
+/// An unwrapped table leaves no block, so the reader counts those in the whole page, and the
+/// line says so.
+fn tables(mc: &MainContent<'_>, page: &Page) -> String {
     let mut parts = Vec::new();
-    if data > 0 {
-        parts.push(counted(data, "data table", "data tables"));
+    if mc.tables > 0 {
+        parts.push(counted(mc.tables as u64, "data table", "data tables"));
     }
     let layout = page.counts.layout_tables;
     if layout > 0 {
         parts.push(format!(
-            "{} (unwrapped, read as text)",
+            "{} in the whole page (unwrapped, read as text)",
             counted(layout, "layout table", "layout tables")
         ));
     }
     parts.join(", ")
+}
+
+/// The lists of the main content, a nested one too: bulleted and numbered.
+fn lists(mc: &MainContent<'_>) -> String {
+    let [bulleted, numbered] = mc.lists.map(|n| n as u64);
+    match (bulleted, numbered) {
+        (0, 0) => String::new(),
+        (b, 0) => format!("{} bulleted", grouped(b)),
+        (0, n) => format!("{} numbered", grouped(n)),
+        (b, n) => format!(
+            "{} ({} bulleted, {} numbered)",
+            grouped(b + n),
+            grouped(b),
+            grouped(n)
+        ),
+    }
+}
+
+/// The code blocks of the main content by language: by count, then by language, those
+/// without one last; at most [`LINE_NAMES`] languages, the rest counted.
+fn code_blocks(mc: &MainContent<'_>) -> String {
+    if mc.code.is_empty() {
+        return String::new();
+    }
+    let total: usize = mc.code.iter().map(|(_, n)| n).sum();
+    let each = mc.code.iter().map(|(lang, n)| {
+        if lang.is_empty() {
+            format!("no language {n}")
+        } else {
+            format!("{lang} {n}")
+        }
+    });
+    format!(
+        "{} ({})",
+        grouped(total as u64),
+        capped(each, mc.code.len())
+    )
+}
+
+/// The spec's Forms bullet: the forms the page lists (its `form` entries), the fields with
+/// how many of them the main content holds, and the required ones the same way.
+fn forms(doc: &Document) -> (String, String, String) {
+    let forms = doc
+        .facets
+        .embedded
+        .iter()
+        .filter(|e| {
+            work::add(1);
+            e.kind == "form"
+        })
+        .count();
+    let fields = &doc.facets.fields;
+    if fields.is_empty() {
+        return (
+            nonzero(forms as u64, String::new),
+            String::new(),
+            String::new(),
+        );
+    }
+    let main = rezzer_model::main_content_field_list(doc);
+    let is_required = |f: &&rezzer_model::FormField| {
+        work::add(1);
+        f.flags.iter().any(|x| x == "required")
+    };
+    let with_main = |all: usize, main: usize| {
+        if all == main {
+            grouped(all as u64)
+        } else {
+            format!(
+                "{} ({} in the main content)",
+                grouped(all as u64),
+                grouped(main as u64)
+            )
+        }
+    };
+    let required = fields.iter().filter(is_required).count();
+    let required_main = main.iter().filter(|f| is_required(f)).count();
+    (
+        nonzero(forms as u64, String::new),
+        with_main(fields.len(), main.len()),
+        if required == 0 {
+            String::new()
+        } else {
+            with_main(required, required_main)
+        },
+    )
 }
 
 /// The first value of a `meta` name or an Open Graph property, any case.
@@ -227,12 +316,13 @@ fn main_entity(page: &Page) -> String {
     };
     let mut out = entity_label(e);
     let mut refs: Vec<String> = Vec::new();
+    let bare = bare_keys_are_schema_org(e);
     for p in &e.properties {
         work::add(1);
-        let key = p.key.rsplit('/').next().unwrap_or(&p.key);
-        if !matches!(key, "author" | "publisher") {
+        let Some(key) = schema_term(&p.key, bare).filter(|k| matches!(*k, "author" | "publisher"))
+        else {
             continue;
-        }
+        };
         if let Some(t) = p
             .entity
             .and_then(|j| page.entities.get(usize::try_from(j).ok()?))
@@ -250,6 +340,40 @@ fn main_entity(page: &Page) -> String {
         out.push_str(&format!(", {}", capped(refs, total)));
     }
     out
+}
+
+/// The schema.org addresses a term may be written under (any case).
+const SCHEMA_ORG: [&str; 2] = ["https://schema.org/", "http://schema.org/"];
+
+/// The schema.org term of a property key: the key without a schema.org address in front, or
+/// a bare key (no `:` or `/`) when the entity's bare keys are schema.org's (`bare`). `None`
+/// for a key of another vocabulary (`https://example.org/vocab/author`).
+fn schema_term(key: &str, bare: bool) -> Option<&str> {
+    for prefix in SCHEMA_ORG {
+        if key
+            .get(..prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        {
+            return Some(&key[prefix.len()..]);
+        }
+    }
+    (bare && !key.contains([':', '/'])).then_some(key)
+}
+
+/// True when an entity's bare keys are schema.org terms: a microdata item whose types are all
+/// schema.org addresses, or a JSON-LD entity without a context of another vocabulary (the
+/// reader keeps such a context as an `@context` property; a schema.org context is not kept).
+fn bare_keys_are_schema_org(e: &rezzer_model::Entity) -> bool {
+    if e.source == "microdata" {
+        return !e.type_addresses.is_empty()
+            && e.type_addresses
+                .iter()
+                .all(|a| schema_term(a, false).is_some());
+    }
+    !e.properties.iter().any(|p| {
+        work::add(1);
+        p.key == "@context"
+    })
 }
 
 /// A name, with the cut mark when the reader cut it.
@@ -273,7 +397,10 @@ fn entity_label(e: &rezzer_model::Entity) -> String {
 }
 
 /// The alternate versions the head names with a language (`link rel=alternate hreflang`,
-/// spec 19.2), in document order.
+/// spec 19.2), in document order: only those with a web address ([`HeadLink::web_address`]:
+/// an absolute http(s) address, or one the reader resolved against a web base).
+///
+/// [`HeadLink::web_address`]: rezzer_model::HeadLink::web_address
 fn alternates(page: &Page) -> String {
     let mut list: Vec<String> = Vec::new();
     let mut total = 0usize;
@@ -289,9 +416,12 @@ fn alternates(page: &Page) -> String {
         if !alternate {
             continue;
         }
+        // Only a web address: a file path or a script stub is no version of the page.
+        let Some(address) = l.web_address() else {
+            continue;
+        };
         total += 1;
         if list.len() < LINE_NAMES {
-            let address = l.resolved.as_deref().unwrap_or(&l.href);
             list.push(format!("{} {address}", lang.trim()));
         }
     }
@@ -523,7 +653,8 @@ fn top_hosts(page: &Page) -> String {
         .join(", ")
 }
 
-/// The feeds the head names (`link rel=alternate` of a feed type), in document order.
+/// The feeds the head names (`link rel=alternate` of a feed type) with a web address, in
+/// document order.
 fn feeds(page: &Page) -> String {
     let list: Vec<String> = page
         .links
@@ -540,7 +671,8 @@ fn feeds(page: &Page) -> String {
             if !(alternate && feed) {
                 return None;
             }
-            let address = l.resolved.as_deref().unwrap_or(&l.href);
+            // Only a web address, as for the alternates.
+            let address = l.web_address()?;
             Some(match l.title.as_deref().filter(|t| !t.trim().is_empty()) {
                 Some(t) => format!("{address} ({base}, \"{t}\")"),
                 None => format!("{address} ({base})"),
@@ -551,7 +683,8 @@ fn feeds(page: &Page) -> String {
 }
 
 /// The pictures by how they are stored, how many distinct pictures the body shows when one
-/// stands at several places, then the decorative ones, tracking pixels and spacers.
+/// stands at several places, the pictures extracted to files and those of them that need
+/// vision (spec 19.2), then the decorative ones, tracking pixels and spacers.
 fn pictures(doc: &Document, page: &Page) -> String {
     // The stored kinds in a fixed order, each with its words.
     const KINDS: [(&str, &str); 6] = [
@@ -593,6 +726,25 @@ fn pictures(doc: &Document, page: &Page) -> String {
         let (places, distinct) = crate::overview::images(doc);
         if distinct > 0 && distinct < places {
             line.push_str(&format!(", {} distinct", grouped(distinct as u64)));
+        }
+        parts.push(line);
+    }
+    // A picture of the file's own, not a picture of a block of the text.
+    let (mut extracted, mut vision) = (0u64, 0u64);
+    for a in doc.assets.iter().filter(|a| a.shows.is_none()) {
+        work::add(1);
+        if a.mime.starts_with("image/") {
+            extracted += 1;
+            if a.needs_vision {
+                vision += 1;
+            }
+        }
+    }
+    if extracted > 0 {
+        let mut line = format!("{} extracted", grouped(extracted));
+        if vision > 0 {
+            let verb = if vision == 1 { "needs" } else { "need" };
+            line.push_str(&format!(", {} {verb} vision", grouped(vision)));
         }
         parts.push(line);
     }

@@ -725,6 +725,14 @@ source: crates/rezzer/tests/corpus.rs
         "2 data tables"
       ],
       [
+        "Lists",
+        "1 bulleted"
+      ],
+      [
+        "Code blocks",
+        "16 (rust 14, console 2)"
+      ],
+      [
         "Encoding",
         "UTF-8 (meta)"
       ],
@@ -742,21 +750,13 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Pictures",
-        "10 (10 inline SVG), 8 distinct"
+        "10 (10 inline SVG), 8 distinct; 8 extracted, 8 need vision"
       ],
       [
         "Scripts",
         "14, not run"
       ],
-      [
-        "Frames",
-        "1"
-      ],
-      [
-        "Templates",
-        "5, not shown"
-      ],
-      "<5 more items>"
+      "<8 more items>"
     ],
     "parts": [
       {
