@@ -61,6 +61,8 @@ struct Layout {
     colon: bool,
     top: f32,
     reversed: bool,
+    /// The size of the body text over the rows; `None` for the size of the rows.
+    body: Option<f32>,
 }
 
 /// As the form sets it: four rows of 11 points, a row every 22 points, the box 170 points
@@ -76,6 +78,7 @@ const FORM: Layout = Layout {
     colon: true,
     top: 600.0,
     reversed: false,
+    body: None,
 };
 
 /// The layouts the tests read: the form's; a wider and a narrower row pitch; the box nearer to
@@ -185,7 +188,8 @@ fn rows_page_at(l: Layout, rows: &[Row]) -> (Sheet, Vec<(f32, f32)>) {
     ];
     let mut para = String::new();
     for (k, line) in body.iter().enumerate() {
-        para += &text(size, 72.0, 710.0 - 1.3 * size * k as f32, line);
+        let b = l.body.unwrap_or(size);
+        para += &text(b, 72.0, 710.0 - 1.3 * b * k as f32, line);
     }
     s.tags.push(("P", para));
     let first = s.tags.len();
@@ -301,11 +305,51 @@ fn tagged_form_rows_pair_labels_with_widget_values() {
             .collect();
         let empty_paired = found.iter().any(|(k, _)| empty.contains(k));
         let empty_lost = empty.iter().any(|e| !rows_text(&md).contains(e.as_str()));
-        if !missing.is_empty() || empty_paired || empty_lost {
+        // The rows read top to bottom, whatever order the file draws and tags them in.
+        let want = want_pairs(l, l.rows);
+        let order: Vec<&(String, String)> = found.iter().filter(|p| want.contains(p)).collect();
+        let in_order = order.iter().copied().eq(want.iter());
+        // A check box among the rows is written once with its state. Its label stands as far
+        // from it as the text fields' labels: the check box reader takes no label that far,
+        // on a page with tags or without (see `a_tagged_and_an_untagged_copy_read_the_same_rows`).
+        let boxed = !l.check || rows_text(&md).matches("[x]").count() == 1;
+        if !missing.is_empty() || empty_paired || empty_lost || !in_order || !boxed {
             fails.push(format!(
                 "{name}: {missing:?} not in {found:?}\n{}",
                 rows_text(&md)
             ));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// Rows set larger than the body text over them (11 points over 8): the labels are near the
+/// size of a heading against the body. The tags change nothing: the page reads as the same
+/// page without tags, and every value is written once.
+#[test]
+fn rows_over_smaller_body_text_read_the_same_tagged_and_untagged() {
+    let mut fails = Vec::new();
+    for (name, l) in layouts().into_iter().filter(|(_, l)| l.size >= ROW) {
+        let l = Layout {
+            body: Some(8.0),
+            ..l
+        };
+        let read_as = |tagged: bool| {
+            let out = read(&sheets_tagged(&[rows_page(l, l.rows)], tagged));
+            let md = common::markdown(&out);
+            let mut found = pairs(&out);
+            found.sort();
+            (found, not_once(&md, l.rows), rows_text(&md).to_string())
+        };
+        let (tagged, plain) = (read_as(true), read_as(false));
+        if tagged.0 != plain.0 || !tagged.1.is_empty() || !plain.1.is_empty() {
+            fails.push(format!(
+                "{name}:\n-- tagged {:?} {:?}\n{}-- untagged {:?} {:?}\n{}",
+                tagged.0, tagged.1, tagged.2, plain.0, plain.1, plain.2
+            ));
+        }
+        if name == "form" {
+            println!("form over an 8 point body, tagged pairs: {:?}", tagged.0);
         }
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
@@ -349,11 +393,18 @@ fn a_tagged_and_an_untagged_copy_read_the_same_rows() {
                 let md = common::markdown(&out);
                 let mut found = pairs(&out);
                 found.sort();
-                let counts: Vec<usize> = l.rows.iter().map(|(_, _, v)| written(&md, v)).collect();
-                (found, counts, rows_text(&md).to_string())
+                let mut counts: Vec<usize> =
+                    l.rows.iter().map(|(_, _, v)| written(&md, v)).collect();
+                // The check box, with its state and what stands on its line.
+                let boxes: Vec<&str> = rows_text(&md)
+                    .lines()
+                    .filter(|line| line.contains("[x]"))
+                    .collect();
+                counts.push(boxes.len());
+                (found, counts, rows_text(&md).to_string(), boxes.join("\n"))
             };
             let (tagged, plain) = (read_as(true), read_as(false));
-            if tagged.0 != plain.0 || tagged.1 != plain.1 {
+            if tagged.0 != plain.0 || tagged.1 != plain.1 || tagged.3 != plain.3 {
                 fails.push(format!(
                     "{name} colon {colon}:\n-- tagged {:?} {:?}\n{}-- untagged {:?} {:?}\n{}",
                     tagged.0, tagged.1, tagged.2, plain.0, plain.1, plain.2
@@ -440,6 +491,12 @@ fn a_label_that_shares_its_element_stays_in_it() {
 #[test]
 #[ignore = "a trace, run by hand"]
 fn trace_tagged_form_rows() {
+    for (name, l) in layouts() {
+        for tagged in [true, false] {
+            let md = common::markdown(&read(&sheets_tagged(&[rows_page(l, l.rows)], tagged)));
+            println!("== {name} tagged {tagged}\n{}", rows_text(&md));
+        }
+    }
     for tagged in [true, false] {
         let bytes = sheets_tagged(&[rows_page(FORM, &ROWS)], tagged);
         let (out, pages) = common::read_engine_pages(&bytes);
