@@ -1352,7 +1352,7 @@ fn line_pair<R: LineRun>(
                 && runs
                     .get(cut.run + 1)
                     .filter(|_| cut.run + 1 < one.end)
-                    .is_some_and(|r| crate::extract::pairs::raised(r, &runs[cut.run]))
+                    .is_some_and(|r| marker_after(r, &runs[cut.run]))
             {
                 return None;
             }
@@ -1374,11 +1374,10 @@ fn line_pair<R: LineRun>(
                 run: b.start,
                 byte: 0,
             };
-            // A value that opens with a raised marker of the label's last run is the label's
-            // footnote number, never a value: the line stays a line.
-            if b.start > a.start
-                && crate::extract::pairs::raised(&runs[b.start], &runs[b.start - 1])
-            {
+            // A value that opens with a raised marker right where the label's last run ends
+            // is the label's footnote number, never a value: the line stays a line. A small
+            // value set higher a gap after the label is a value.
+            if b.start > a.start && marker_after(&runs[b.start], &runs[b.start - 1]) {
                 return None;
             }
             let mut chance = false;
@@ -1424,6 +1423,17 @@ fn line_pair<R: LineRun>(
         }
         _ => None,
     }
+}
+
+/// Whether `r` is a raised marker (see [`crate::extract::pairs::raised`]) that starts where
+/// the ink of `left` ends or before: no more than a space after it
+/// ([`crate::line::TOUCH`] of the size of `left`), so the footnote number of the text before
+/// it, not a value after a gap. A marker that starts inside `left` (a run that holds a colon
+/// set after the marker, `Tally¹:`) is a marker too: no value starts before its label ends.
+fn marker_after<R: LineRun>(r: &R, left: &R) -> bool {
+    crate::extract::pairs::raised(r, left)
+        && r.x() > left.x()
+        && r.x() - (left.x() + left.w()) <= crate::line::TOUCH * left.size()
 }
 
 /// Where the runs `range` of `runs` part after their first colon that ends a word with a word
@@ -3077,8 +3087,8 @@ mod tests {
     }
 
     /// A raised marker right after a label's colon is no value of the label: the line parts
-    /// nowhere, in one piece (the marker touches the colon) and in two (it stands a gap
-    /// after it). The same number on the label's baseline in the label's size is a value.
+    /// nowhere. A small raised value a gap after the label, and the same number on the
+    /// label's baseline in the label's size, are values.
     #[test]
     fn a_raised_marker_after_a_colon_is_no_value() {
         let raised = |text: &str, x: f32| TextRun {
@@ -3087,15 +3097,28 @@ mod tests {
             w: 3.0,
             ..on_line(text, x)
         };
+        // `on_line` makes `Tally:` 30 points wide: its ink ends at 70.
         let label = on_line("Tally:", 40.0);
+        let touch = crate::line::TOUCH * 10.0;
         for line in [
             [label.clone(), raised("1", 70.0)],
-            [label.clone(), raised("12", 75.0)],
-            [label.clone(), raised("1", 110.0)],
+            [label.clone(), raised("12", 70.0 + touch - 0.5)],
+            [label.clone(), raised("1", 70.0 - touch + 0.5)],
+            // Inside the label: a run that holds the colon after the marker.
+            [label.clone(), raised("1", 62.0)],
         ] {
             for lone in [true, false] {
                 assert_eq!(line_pair_cut(&line, lone), None, "{line:?}");
             }
+        }
+        // The touch both ways: a small value set higher a gap after the label is a value.
+        for x in [70.0 + touch + 0.5, 110.0] {
+            let line = [label.clone(), raised("1", x)];
+            assert_eq!(
+                line_pair_cut(&line, true),
+                Some(PairCut { run: 1, byte: 0 }),
+                "{x}"
+            );
         }
         assert_eq!(
             line_pair_cut(&[label.clone(), on_line(" 1", 70.0)], true),

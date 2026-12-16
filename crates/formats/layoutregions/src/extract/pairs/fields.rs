@@ -145,21 +145,28 @@ fn phrase(pieces: &[Piece], t: usize) -> Vec<usize> {
             marks.push(m);
         }
     }
-    work::add((top - lo) as u64);
+    work::add(((top - lo) * out.len()) as u64);
     out.extend(marks);
     out.sort_unstable();
     out
 }
 
+/// How far under its baseline a piece's lower edge stands, as a share of its size: the readers
+/// make the lower edge of a label piece a fifth of the size under the baseline (the descent
+/// of a common face). A piece that is laid out otherwise only moves the raised test by the
+/// difference of the two descents.
+pub const DESCENT: f32 = 0.2;
+
 /// Whether the piece `m` is a raised marker right after the piece `w`: one word of one or two
-/// characters, raised against `w` by the engine's test (see [`super::raised_place`]; the lower
-/// edges of the two stand for their baselines, which a piece does not carry: a smaller piece's
-/// lower edge rises with its baseline at least as much), and it starts where `w` ends, closer
-/// than a space (see [`crate::line::TOUCH`]).
+/// characters, raised against `w` by the engine's test (see [`super::raised_place`]), and it
+/// starts where `w` ends, closer than a space (see [`crate::line::TOUCH`]). A piece carries no
+/// baseline: its lower edge stands [`DESCENT`] of its size under it (as the readers make the
+/// pieces), so the baseline is taken back from the lower edge.
 fn mark_after(m: &Piece, w: &Piece) -> bool {
+    let base = |p: &Piece| p.b.y0 + DESCENT * p.size;
     m.words == 1
         && (1..=2).contains(&m.chars)
-        && super::raised_place(m.size, m.b.y0, w.size, w.b.y0)
+        && super::raised_place(m.size, base(m), w.size, base(w))
         && m.b.x0 > w.b.x0
         && (m.b.x0 - w.b.x1).abs() <= crate::line::TOUCH * w.size
 }
@@ -634,19 +641,18 @@ mod tests {
     }
 
     /// The marker's shares both ways ([`super::super::MARK_SIZE`] and
-    /// [`super::super::MARK_RISE`], by the lower edges): a number as large as the label is no
-    /// marker of it, and neither is a small number on the label's baseline.
+    /// [`super::super::MARK_RISE`], by the baselines taken back from the lower edges, see
+    /// [`DESCENT`]): a number as large as the label is no marker of it, and neither is a small
+    /// number raised by less than the share.
     #[test]
     fn a_number_as_large_as_the_label_is_no_marker() {
         let p = marked_label(0.6, 0.35);
         assert!(mark_after(&p[1], &p[0]));
         let p = marked_label(super::super::MARK_SIZE + 0.05, 0.35);
         assert!(!mark_after(&p[1], &p[0]));
-        // Raised just over the share by its lower edge, then just under it.
+        // Raised just over the share by its baseline, then just under it.
         let edge = |rise: f32| {
-            let mut p = marked_label(0.6, 0.0);
-            let shift = p[0].b.y0 + rise * 7.0 - p[1].b.y0;
-            (p[1].b.y0, p[1].b.y1) = (p[1].b.y0 + shift, p[1].b.y1 + shift);
+            let p = marked_label(0.6, rise);
             mark_after(&p[1], &p[0])
         };
         assert!(edge(super::super::MARK_RISE + 0.02));
