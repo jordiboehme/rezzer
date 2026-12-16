@@ -654,7 +654,7 @@ fn a_tagged_footnote_number_after_a_heading_stays_in_it() {
 /// own. Just within the touch, the number joins the heading.
 #[test]
 fn a_tagged_number_that_is_no_marker_keeps_its_element() {
-    let touch = 0.2;
+    let touch = layoutregions::line::TOUCH;
     let apart = [
         Mark {
             gap: touch + 0.15,
@@ -675,6 +675,12 @@ fn a_tagged_number_that_is_no_marker_keeps_its_element() {
             tagged.contains("## Bins of the yard\n"),
             "{mark:?}:\n{tagged}"
         );
+        // The number is kept: twice on the page, once for the heading and once for the label.
+        let ones = tagged
+            .split_whitespace()
+            .filter(|w| w.trim_matches('*') == "1")
+            .count();
+        assert_eq!(ones, 2, "{mark:?}:\n{tagged}");
     }
     let near = Mark {
         gap: touch - 0.05,
@@ -682,4 +688,27 @@ fn a_tagged_number_that_is_no_marker_keeps_its_element() {
     };
     let tagged = page_text(&form_heading_page(true, near, 12.0));
     assert!(tagged.contains("## Bins of the yard 1\n"), "{tagged}");
+    // A value the file tags as a paragraph of one run, set a gap after a label on its
+    // baseline in its size, stays a value: its own element, never glued to the label as its
+    // marker. Gaps just past the touch, a space and a wide gap.
+    for gap in [touch + 0.15, 0.3, 3.0] {
+        let label = "Tally of carts:";
+        let end = 72.0 + common::font_width("FL", label, 9.0);
+        let elems = [
+            Elem {
+                tag: "P",
+                under: None,
+                parts: vec![show("F1", 9.0, 72.0, 640.0, label)],
+            },
+            Elem {
+                tag: "P",
+                under: None,
+                parts: vec![show("F1", 9.0, end + gap * 9.0, 640.0, "3")],
+            },
+        ];
+        let tagged = page_text(&tagged_page(&elems, true));
+        let glued = tagged.contains("carts:3") || tagged.contains("carts: 3\n");
+        let threes = tagged.split_whitespace().filter(|w| *w == "3").count();
+        assert!(!glued && threes == 1, "gap {gap}:\n{tagged}");
+    }
 }

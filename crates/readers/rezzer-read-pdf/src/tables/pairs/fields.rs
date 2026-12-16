@@ -17,7 +17,7 @@
 //! form.
 
 use layoutregions::extract::pairs::fields::{
-    ACROSS_SHARE, FieldBox as EngineBox, Piece, Side, Went, field_labels_owned,
+    ACROSS_SHARE, DESCENT, FieldBox as EngineBox, Piece, Side, Went, field_labels_owned,
 };
 use layoutregions::file::HEADING_RATIO;
 use layoutregions::segment::ticks::LABEL_REACH;
@@ -318,7 +318,7 @@ pub(crate) fn field_values(
                 Piece {
                     b: layoutregions::Bounds {
                         x0: r.x,
-                        y0: r.y - 0.2 * r.size,
+                        y0: r.y - DESCENT * r.size,
                         x1: r.x + r.w.max(0.0),
                         y1: r.y + crate::ticks::CAP * r.size,
                     },
@@ -342,7 +342,7 @@ pub(crate) fn field_values(
                         let r = &flow.runs[i];
                         [
                             r.x,
-                            r.y - 0.2 * r.size,
+                            r.y - DESCENT * r.size,
                             r.x + r.w.max(0.0),
                             r.y + crate::ticks::CAP * r.size,
                         ]
