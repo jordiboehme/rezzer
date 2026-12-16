@@ -2155,6 +2155,48 @@ fn overview_pictures_say_how_many_are_distinct() {
     );
 }
 
+/// Pictures from parts are named by what holds the parts: an archive for MHTML, the mail for
+/// a mail, never an archive for a mail.
+#[test]
+fn overview_part_pictures_name_what_holds_them() {
+    let said = |format: FormatId| {
+        let mut d = html_doc();
+        d.source.format = format;
+        let page = d.facets.page.as_mut().unwrap();
+        page.pictures = vec![
+            PictureNote {
+                target: "cid:a".into(),
+                kind: "part".into(),
+                ..PictureNote::default()
+            },
+            PictureNote {
+                target: "cid:b".into(),
+                kind: "part-missing".into(),
+                ..PictureNote::default()
+            },
+        ];
+        enrich(&mut d, &only(&["language"]));
+        fact(&facts_of(&d), "Pictures").map(str::to_string)
+    };
+    assert_eq!(
+        said(FormatId::Mhtml).as_deref(),
+        Some("2 (1 from the archive, 1 missing from the archive); 2 extracted, 1 needs vision")
+    );
+    for mail in [FormatId::Eml, FormatId::Mbox] {
+        assert_eq!(
+            said(mail).as_deref(),
+            Some("2 (1 from the mail, 1 missing from the mail); 2 extracted, 1 needs vision"),
+            "{mail:?}"
+        );
+    }
+    // A page read on its own names no archive and no mail.
+    let html = said(FormatId::Html).unwrap();
+    assert!(
+        html.starts_with("2 (1 from the file that holds the page, "),
+        "{html}"
+    );
+}
+
 /// The main entity is named by its types and name; without the index there is no line.
 #[test]
 fn overview_main_entity_only_when_the_page_names_one() {

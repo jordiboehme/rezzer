@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rezzer_model::{Document, MainContent, Page};
+use rezzer_model::{Document, FormatId, MainContent, Page};
 
 use crate::work;
 
@@ -697,16 +697,25 @@ fn feeds(page: &Page) -> String {
 /// stands at several places, the pictures extracted to files and those of them that need
 /// vision (spec 19.2), then the decorative ones, tracking pixels and spacers.
 fn pictures(doc: &Document, page: &Page) -> String {
-    // The stored kinds in a fixed order, each with its words.
+    // The stored kinds in a fixed order, each with its words. A part comes from what holds
+    // the page: an archive for MHTML, the mail for a mail, never an archive for a mail.
     const KINDS: [(&str, &str); 6] = [
         ("data", "inline"),
-        ("part", "from the archive"),
-        ("part-missing", "missing from the archive"),
+        ("part", "from the {}"),
+        ("part-missing", "missing from the {}"),
         ("local", "local"),
         ("remote", "remote"),
         ("svg", "inline SVG"),
     ];
-    let mut by: Vec<(String, u64)> = KINDS.iter().map(|(_, w)| ((*w).to_string(), 0)).collect();
+    let holder = match doc.source.format {
+        FormatId::Mhtml => "archive",
+        FormatId::Eml | FormatId::Mbox => "mail",
+        _ => "file that holds the page",
+    };
+    let mut by: Vec<(String, u64)> = KINDS
+        .iter()
+        .map(|(_, w)| (w.replace("{}", holder), 0))
+        .collect();
     let mut decorative = 0u64;
     for p in &page.pictures {
         work::add(1);
