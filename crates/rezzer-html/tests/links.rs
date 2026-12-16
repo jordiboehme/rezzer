@@ -1048,6 +1048,19 @@ fn a_target_in_a_section_without_a_heading_does_not_take_the_heading_of_another_
         text.contains("Dedication") && text.contains("Epigraph"),
         "{text}"
     );
+    // One such link is said in the singular.
+    let one = read(
+        "<section id=\"introduction\"><h2>Introduction</h2><p>c</p></section>\
+         <section id=\"dedication\"><p>To the memory of</p></section>\
+         <nav><p><a href=\"#dedication\">Dedication</a></p></nav>",
+    );
+    assert_eq!(
+        astray_losses(&one),
+        [
+            "1 in-page link points at a place whose section has no heading of its own; its \
+             text is kept"
+        ]
+    );
 }
 
 #[test]

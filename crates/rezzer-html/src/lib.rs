@@ -1403,8 +1403,10 @@ fn read_tree(
         l.info(
             losses::LINKS,
             format!(
-                "{} at places whose section has no heading of its own; their text is kept",
+                "{} {} whose section has no heading of its own; {} text is kept",
                 count(facts.astray, "in-page link points", "in-page links point"),
+                pick(facts.astray, "at a place", "at places"),
+                its(facts.astray),
             ),
             LossReason::Uncertain,
         );
