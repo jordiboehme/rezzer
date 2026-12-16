@@ -46,6 +46,14 @@ pub const CLEAR_SHARE: f32 = 0.5;
 /// own (an instruction, a sentence), not the label of the box.
 pub const WIDE_SHARE: f32 = 1.5;
 
+/// Two rows of a form stand in one column when their label edges, their box edges and the
+/// rise of the label against its box each differ by less than this share of the text's size:
+/// half a size, the slack of hand-placed boxes and of labels set in one face. Up to the
+/// [`TIE_SHARE`] a difference is no difference; from there to this share it lowers the support
+/// of the row step by step (a soft ramp), so a row a little out of line counts as part of a
+/// row; see [`column_support`].
+pub const ALIGN_SHARE: f32 = 0.5;
+
 /// One piece of text that may be a label: the ink box of a run that stands in no field's box,
 /// its size, and what its text holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,6 +94,9 @@ pub enum Side {
     Under,
     Over,
     Left,
+    /// Right of its box on its line: only by the support of its column (see
+    /// [`column_support`]).
+    Right,
 }
 
 /// A field's box: what the page shows of it. Its edges are the ones the page draws (a box
@@ -212,6 +223,7 @@ fn gap(b: &Bounds, t: &Bounds, side: Side) -> Option<f32> {
         Side::Under => (my < b.y0, b.y0 - t.y1),
         Side::Over => (my > b.y1, t.y0 - b.y1),
         Side::Left => (mx < b.x0 && t.x1 <= b.x0 + 0.5 * (t.y1 - t.y0), b.x0 - t.x1),
+        Side::Right => (mx > b.x1 && t.x0 >= b.x1 - 0.5 * (t.y1 - t.y0), t.x0 - b.x1),
     };
     beyond.then_some(d.max(0.0))
 }
@@ -310,28 +322,16 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
             bold,
         });
     }
-    // The boxes a phrase may name, each with the side and the distance.
-    let reaches = |p: &Phrase, k: usize, side: Side| -> Option<f32> {
+    // No other box stands between the phrase and box `k` on that side, at the gap `d`, and the
+    // phrase reaches over no other box.
+    let clear = |p: &Phrase, k: usize, side: Side, d: f32| -> bool {
         let b = &fields[k].b;
-        let d = gap(b, &p.b, side)?;
-        let reach = LABEL_REACH * p.size;
-        let ok = match side {
-            Side::Left => on_line(&p.b, b) && (d <= reach || p.colon),
-            _ => {
-                d <= reach
-                    && across(b, &p.b) >= ACROSS_SHARE
-                    && p.b.x1 - p.b.x0 < WIDE_SHARE * (b.x1 - b.x0)
-            }
-        };
-        if !ok {
-            return None;
-        }
         // Another box nearer on that side, across the text, stands between.
         let between = fields.iter().enumerate().any(|(o, f)| {
             o != k
                 && gap(b, &f.b, side).is_some_and(|e| e < d)
                 && match side {
-                    Side::Left => overlap(f.b.y0, f.b.y1, p.b.y0, p.b.y1) > 0.0,
+                    Side::Left | Side::Right => overlap(f.b.y0, f.b.y1, p.b.y0, p.b.y1) > 0.0,
                     _ => overlap(f.b.x0, f.b.x1, p.b.x0, p.b.x1) > 0.0,
                 }
         });
@@ -341,15 +341,34 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
                 && overlap(f.b.x0, f.b.x1, p.b.x0, p.b.x1) > 0.0
                 && overlap(f.b.y0, f.b.y1, p.b.y0, p.b.y1) > 0.0
         });
-        (!between && !over_box).then_some(d)
+        !between && !over_box
+    };
+    // The boxes a phrase may name, each with the side and the distance.
+    let reaches = |p: &Phrase, k: usize, side: Side| -> Option<f32> {
+        let b = &fields[k].b;
+        let d = gap(b, &p.b, side)?;
+        let reach = LABEL_REACH * p.size;
+        let ok = match side {
+            Side::Left => on_line(&p.b, b) && (d <= reach || p.colon),
+            // Only by its column (see `column_support`).
+            Side::Right => false,
+            _ => {
+                d <= reach
+                    && across(b, &p.b) >= ACROSS_SHARE
+                    && p.b.x1 - p.b.x0 < WIDE_SHARE * (b.x1 - b.x0)
+            }
+        };
+        (ok && clear(p, k, side, d)).then_some(d)
     };
     // What each box owns: on each side, the nearest phrase and its distance.
     let mut owns: Vec<[Option<(usize, f32)>; 3]> = vec![[None; 3]; fields.len()];
     let slot = |side: Side| match side {
         Side::Under => 0,
         Side::Over => 1,
-        Side::Left => 2,
+        Side::Left | Side::Right => 2,
     };
+    // The side of the text each box owns beside it.
+    let mut beside: Vec<Side> = vec![Side::Left; fields.len()];
     let reach_max = phrases.iter().map(|p| p.size).fold(0.0f32, f32::max) * LABEL_REACH;
     // The boxes by their lower edge, and the highest box: the boxes whose height meets the
     // band `lo..hi` are found among those whose lower edge is in `lo - tallest..hi`.
@@ -419,8 +438,16 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
                 None => near.push((d, k, Side::Left)),
             }
         }
-        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         nears.push(near);
+    }
+    // The labels beside their boxes beyond the reach, without a colon: by their columns.
+    for (n, c) in column_labels(fields, &sorted, &phrases, &meets, &clear) {
+        if !nears[n].iter().any(|e| e.1 == c.1) {
+            nears[n].push(c);
+        }
+    }
+    for near in &mut nears {
+        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     }
     // A support count: where more of the texts near the boxes are set regular than bold, the
     // page sets its labels regular, and a bold one is a title of a part of the form.
@@ -441,7 +468,7 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
         let Some(&(d, k, side)) = near.first() else {
             continue;
         };
-        if !may(p) || fields[k].mark || side == Side::Left {
+        if !may(p) || fields[k].mark || matches!(side, Side::Left | Side::Right) {
             continue;
         }
         let other = near.iter().find(|c| c.1 != k);
@@ -484,6 +511,9 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
         let s = &mut owns[k][slot(side)];
         if s.is_none_or(|(_, e)| d < e) {
             *s = Some((n, d));
+            if slot(side) == 2 {
+                beside[k] = side;
+            }
         }
     }
     // A title not aligned with its box (neither its left edge nor its middle within reach), or
@@ -525,12 +555,182 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
                         })
                     }
                 },
-                (None, None) => o[2].map(|l| (Side::Left, l.0)),
+                (None, None) => o[2].map(|l| (beside[k], l.0)),
             };
             pick.map(|(side, n)| (side, phrases[n].ids.iter().map(|&i| order[i]).collect()))
         })
         .collect();
     (found, owner)
+}
+
+/// One label beside its box that only its column can make one (see [`column_labels`]).
+struct Beside {
+    n: usize,
+    k: usize,
+    side: Side,
+    d: f32,
+    size: f32,
+    /// The left and right edges of the label and of its box.
+    label: (f32, f32),
+    boxed: (f32, f32),
+    /// The middle of the label's height, and how far it stands over the middle of its box.
+    y: f32,
+    rise: f32,
+}
+
+/// How much row `o` supports row `c` as a row of its column, from 0 to 1: their label edges
+/// (the left ones, or with `right_edges` the right ones), their box edges (the nearer pair)
+/// and the rise of the label against its box each within [`ALIGN_SHARE`] of the size; a
+/// difference up to the [`TIE_SHARE`] takes nothing off, one between the two shares takes off
+/// its part of the way (a soft ramp). Two rows of one label or one box are no column.
+fn column_weight(c: &Beside, o: &Beside, right_edges: bool) -> f32 {
+    if o.n == c.n || o.k == c.k || o.side != c.side {
+        return 0.0;
+    }
+    let size = c.size.max(o.size).max(f32::EPSILON);
+    let ramp = |x: f32| {
+        ((ALIGN_SHARE * size - x.abs()) / ((ALIGN_SHARE - TIE_SHARE) * size)).clamp(0.0, 1.0)
+    };
+    let label = if right_edges {
+        c.label.1 - o.label.1
+    } else {
+        c.label.0 - o.label.0
+    };
+    let boxed = (c.boxed.0 - o.boxed.0)
+        .abs()
+        .min((c.boxed.1 - o.boxed.1).abs());
+    ramp(label) * ramp(boxed) * ramp(c.rise - o.rise)
+}
+
+/// The support of each row of `rows` from the other rows of its column (see [`column_weight`]):
+/// the larger of the sums by left label edges and by right label edges. A sum is taken only
+/// as far as 1, the weight of one other row in line: a row with that much support stands in a
+/// column of two rows or more. The rows near in each edge are found by a binary search, so a
+/// page of many rows costs about its rows.
+fn column_support(rows: &[Beside]) -> Vec<f32> {
+    let mut out = vec![0.0f32; rows.len()];
+    for right_edges in [false, true] {
+        let edge = |r: &Beside| if right_edges { r.label.1 } else { r.label.0 };
+        let mut by: Vec<usize> = (0..rows.len()).collect();
+        by.sort_by(|&a, &b| edge(&rows[a]).total_cmp(&edge(&rows[b])).then(a.cmp(&b)));
+        work::add(rows.len() as u64 * (usize::BITS - rows.len().leading_zeros()) as u64);
+        let largest = rows.iter().map(|r| r.size).fold(0.0f32, f32::max);
+        for (c, row) in rows.iter().enumerate() {
+            let tol = ALIGN_SHARE * row.size.max(largest);
+            let from = by.partition_point(|&o| edge(&rows[o]) < edge(row) - tol);
+            let mut sum = 0.0f32;
+            for &o in &by[from..] {
+                if edge(&rows[o]) > edge(row) + tol || sum >= 1.0 {
+                    break;
+                }
+                work::add(1);
+                sum += column_weight(row, &rows[o], right_edges);
+            }
+            out[c] = out[c].max(sum.min(1.0));
+        }
+    }
+    out
+}
+
+/// The labels beside their boxes that only their columns make labels: a phrase on the line of
+/// a box, left of it beyond the label reach with no colon, or right of it, with no other box
+/// or text between, and no bold (a bold text beside a box is a title). One row alone says
+/// nothing: the row is a label only when the rows of its column support it
+/// ([`column_support`] of 1, at least one other row in line), and only when its column holds
+/// no text between it and the next supporting row that stands on the line of no box (a
+/// paragraph beside a column of fields: its lines come at the text's leading, closer than the
+/// rows of the fields). Each phrase with the nearest box on each side, its gap and side.
+fn column_labels(
+    fields: &[FieldBox],
+    pieces: &[Piece],
+    phrases: &[Phrase],
+    meets: &dyn Fn(f32, f32) -> Vec<usize>,
+    clear: &dyn Fn(&Phrase, usize, Side, f32) -> bool,
+) -> Vec<(usize, (f32, usize, Side))> {
+    let mid = |b: &Bounds| (b.y0 + b.y1) / 2.0;
+    // The pieces on the band `lo..hi` (`pieces` are sorted by their lower edge).
+    let tallest = pieces
+        .iter()
+        .map(|q| q.b.y1 - q.b.y0)
+        .fold(0.0f32, f32::max);
+    let band = |lo: f32, hi: f32| {
+        let from = pieces.partition_point(|q| q.b.y0 < lo - tallest);
+        let to = pieces.partition_point(|q| q.b.y0 <= hi);
+        work::add((to.max(from) - from) as u64);
+        &pieces[from..to.max(from)]
+    };
+    let mut rows: Vec<Beside> = Vec::new();
+    for (n, p) in phrases.iter().enumerate() {
+        if p.bold {
+            continue;
+        }
+        let reach = LABEL_REACH * p.size;
+        for side in [Side::Left, Side::Right] {
+            let best = meets(p.b.y0, p.b.y1)
+                .into_iter()
+                .filter(|&k| on_line(&p.b, &fields[k].b))
+                .filter_map(|k| Some((gap(&fields[k].b, &p.b, side)?, k)))
+                .filter(|&(d, _)| side == Side::Right || (d > reach && !p.colon))
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let Some((d, k)) = best else {
+                continue;
+            };
+            let b = &fields[k].b;
+            let (lo, hi) = match side {
+                Side::Left => (p.b.x1, b.x0),
+                _ => (b.x1, p.b.x0),
+            };
+            let between = band(p.b.y0, p.b.y1).iter().any(|q| {
+                let qm = (q.b.x0 + q.b.x1) / 2.0;
+                on_line(&q.b, &p.b) && qm > lo && qm < hi
+            });
+            if between || !clear(p, k, side, d) {
+                continue;
+            }
+            rows.push(Beside {
+                n,
+                k,
+                side,
+                d,
+                size: p.size,
+                label: (p.b.x0, p.b.x1),
+                boxed: (b.x0, b.x1),
+                y: mid(&p.b),
+                rise: mid(&p.b) - mid(b),
+            });
+        }
+    }
+    let support = column_support(&rows);
+    let on_a_box = |q: &Piece| {
+        meets(q.b.y0, q.b.y1)
+            .into_iter()
+            .any(|k| on_line(&q.b, &fields[k].b))
+    };
+    let mut out = Vec::new();
+    for (c, row) in rows.iter().enumerate() {
+        if support[c] < 1.0 {
+            continue;
+        }
+        // The pitch of the column at this row: the nearest row in line with it.
+        let pitch = rows
+            .iter()
+            .filter(|o| column_weight(row, o, false) > 0.0 || column_weight(row, o, true) > 0.0)
+            .map(|o| (o.y - row.y).abs())
+            .fold(f32::INFINITY, f32::min);
+        work::add(rows.len() as u64);
+        let p = &phrases[row.n];
+        let tol = ALIGN_SHARE * row.size;
+        let text_between = band(row.y - pitch, row.y + pitch).iter().any(|q| {
+            (mid(&q.b) - row.y).abs() < pitch
+                && !on_line(&q.b, &p.b)
+                && ((q.b.x0 - p.b.x0).abs() < tol || (q.b.x1 - p.b.x1).abs() < tol)
+                && !on_a_box(q)
+        });
+        if !text_between {
+            out.push((row.n, (row.d, row.k, row.side)));
+        }
+    }
+    out
 }
 
 /// What the text fields that own a text beyond doubt show about the page: for each such field,
@@ -866,6 +1066,87 @@ mod tests {
             Some((Side::Left, vec![0]))
         );
     }
+    /// `rows` labels of 7 points from x 40 to 80 without colons, one every `pitch` points from
+    /// 693 down, each on the line of a box from 200 (moved right by `shift` for each row after
+    /// the first) to 400; with `right`, the boxes stand left (40 to 200) and the labels right
+    /// of them from 260.
+    fn column(rows: usize, pitch: f32, shift: f32, right: bool) -> (Vec<FieldBox>, Vec<Piece>) {
+        let mut fields = Vec::new();
+        let mut pieces = Vec::new();
+        for r in 0..rows {
+            let y = 693.0 - pitch * r as f32;
+            let dx = if r == 0 { 0.0 } else { shift };
+            if right {
+                fields.push(field(40.0 + dx, y - 3.0, 200.0 + dx, y + 8.0));
+                pieces.push(label(260.0, 300.0, y, 7.0));
+            } else {
+                fields.push(field(200.0 + dx, y - 3.0, 400.0 + dx, y + 8.0));
+                pieces.push(label(40.0, 80.0, y, 7.0));
+            }
+        }
+        (fields, pieces)
+    }
+
+    /// Labels without a colon far left of their boxes, or right of them, pair when their
+    /// column supports them: two rows or more with the label column and the box column in
+    /// line. One row alone pairs with nothing.
+    #[test]
+    fn labels_beside_far_boxes_pair_by_their_column() {
+        for right in [false, true] {
+            let side = if right { Side::Right } else { Side::Left };
+            for rows in [2, 3, 7] {
+                let (fields, pieces) = column(rows, 20.0, 0.0, right);
+                let found = field_labels(&fields, &pieces);
+                for (k, f) in found.iter().enumerate() {
+                    assert_eq!(f, &Some((side, vec![k])), "{right} {rows}");
+                }
+            }
+            let (fields, pieces) = column(1, 20.0, 0.0, right);
+            assert_eq!(field_labels(&fields, &pieces), vec![None], "{right}");
+        }
+    }
+
+    /// [`ALIGN_SHARE`] both ways, with the flat part up to [`TIE_SHARE`]: boxes out of line
+    /// by less than the tie share are in line; by more than the align share they are no
+    /// column; in between a row supports its column by a part, so two rows are not enough and
+    /// more rows are (a support count on a soft ramp).
+    #[test]
+    fn a_column_holds_within_the_align_share() {
+        let all = |rows: usize, shift: f32| {
+            let (fields, pieces) = column(rows, 20.0, shift * 7.0, false);
+            field_labels(&fields, &pieces).iter().all(Option::is_some)
+        };
+        assert!(all(2, TIE_SHARE - 0.05));
+        assert!(!all(2, ALIGN_SHARE + 0.05));
+        let part = (TIE_SHARE + ALIGN_SHARE) / 2.0;
+        assert!(!all(2, part));
+        assert!(all(5, part));
+    }
+
+    /// A bold text is a title, never a label by its column; and the lines of a paragraph
+    /// beside a column of boxes are no labels: its lines stand closer than the rows of the
+    /// boxes, and the lines between them stand on the line of no box.
+    #[test]
+    fn titles_and_paragraph_lines_are_no_column_labels() {
+        let (fields, mut pieces) = column(3, 20.0, 0.0, false);
+        for p in &mut pieces {
+            p.bold = true;
+        }
+        assert!(field_labels(&fields, &pieces).iter().all(Option::is_none));
+        // A paragraph of lines 8.4 points apart from 693, boxes every 25.2 points: every
+        // third line meets a box.
+        let fields: Vec<FieldBox> = (0..3)
+            .map(|r| {
+                let y = 693.0 - 25.2 * r as f32;
+                field(200.0, y - 3.0, 400.0, y + 8.0)
+            })
+            .collect();
+        let pieces: Vec<Piece> = (0..9)
+            .map(|r| label(40.0, 80.0, 693.0 - 8.4 * r as f32, 7.0))
+            .collect();
+        assert!(field_labels(&fields, &pieces).iter().all(Option::is_none));
+    }
+
     /// Two boxes far to the right, each with a text over it at `gap`: the page prints its
     /// labels over the boxes. And, with `under`, as many boxes with a text under them.
     fn support(over: usize, under: usize, gap: f32) -> (Vec<FieldBox>, Vec<Piece>) {

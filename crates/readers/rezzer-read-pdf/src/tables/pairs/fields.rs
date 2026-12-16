@@ -427,7 +427,7 @@ pub(crate) fn field_values(
         .map(|(k, f)| {
             !f.drawn
                 || found[k].as_ref().is_some_and(|(side, l)| {
-                    *side != Side::Left
+                    matches!(side, Side::Under | Side::Over)
                         && !value[k].is_empty()
                         && one_line(&value[k])
                         && size_of(&value[k]) >= HEADING_RATIO * size_of(l)

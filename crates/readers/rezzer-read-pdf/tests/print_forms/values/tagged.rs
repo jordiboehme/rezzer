@@ -491,6 +491,24 @@ fn a_label_that_shares_its_element_stays_in_it() {
 #[test]
 #[ignore = "a trace, run by hand"]
 fn trace_tagged_form_rows() {
+    if let Ok(name) = std::env::var("ROWS_TRACE") {
+        let (_, l) = layouts()
+            .into_iter()
+            .find(|(n, _)| *n == name)
+            .expect("a layout");
+        let bytes = sheets_tagged(&[rows_page(l, l.rows)], false);
+        let (out, pages) = common::read_engine_pages(&bytes);
+        println!("{}", rows_text(&common::markdown(&out)));
+        for p in &pages {
+            for (i, t) in p.input.texts.iter().enumerate() {
+                println!(
+                    "run {i}: {:?} x {} y {} w {} line {}",
+                    t.text, t.x, t.y, t.w, t.line
+                );
+            }
+        }
+        return;
+    }
     for (name, l) in layouts() {
         for tagged in [true, false] {
             let md = common::markdown(&read(&sheets_tagged(&[rows_page(l, l.rows)], tagged)));
@@ -526,4 +544,208 @@ fn trace_tagged_form_rows() {
             }
         }
     }
+}
+
+/// The layouts whose labels carry no colon and stand beside their boxes, each with another
+/// pitch, offset, size or count of rows: the label column and the box column support each
+/// other row by row.
+fn columns() -> Vec<(&'static str, Layout)> {
+    layouts()
+        .into_iter()
+        .filter(|(_, l)| !l.under && !l.check && l.top > 300.0)
+        .map(|(name, l)| (name, Layout { colon: false, ..l }))
+        .collect()
+}
+
+/// Labels without a colon beside their boxes pair with the values when the page supports it:
+/// two or more rows share the label column and the box column, each label on its box's line.
+/// The labels left of their boxes and right of them, tagged and untagged, at every pitch,
+/// offset, size and count of rows of [`columns`]; the rows read top to bottom.
+#[test]
+fn rows_without_colons_pair_by_their_columns() {
+    let mut fails = Vec::new();
+    for (name, l) in columns() {
+        for tagged in [true, false] {
+            let out = read(&sheets_tagged(&[rows_page(l, l.rows)], tagged));
+            let md = common::markdown(&out);
+            let found = pairs(&out);
+            let want = want_pairs(l, l.rows);
+            let order: Vec<&(String, String)> = found.iter().filter(|p| want.contains(p)).collect();
+            if !order.iter().copied().eq(want.iter()) || !not_once(&md, l.rows).is_empty() {
+                fails.push(format!(
+                    "{name} tagged {tagged}: {want:?} against {found:?}\n{}",
+                    rows_text(&md)
+                ));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// One row with no colon and nothing to support it stays unpaired, its label and its value
+/// written as text: one row is no column. Beside the box, left and right, tagged and not.
+#[test]
+fn a_lone_row_without_a_colon_stays_unpaired() {
+    let mut fails = Vec::new();
+    let one: &'static [Row] = &[("Gate of the yard", "Text1", "Quill Lane 4")];
+    for right in [false, true] {
+        for tagged in [true, false] {
+            let l = Layout {
+                rows: one,
+                colon: false,
+                right,
+                ..FORM
+            };
+            let out = read(&sheets_tagged(&[rows_page(l, l.rows)], tagged));
+            let md = common::markdown(&out);
+            let paired = !pairs(&out).is_empty();
+            if paired || !not_once(&md, one).is_empty() || !md.contains("Gate of the yard") {
+                fails.push(format!(
+                    "right {right} tagged {tagged}:\n{}",
+                    rows_text(&md)
+                ));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// A column of check boxes far right of their labels (no colons): each box is written with
+/// its state on its label's line, tagged and untagged, at two offsets (the check box reader
+/// reads such a column already, and the column rule of the labels keeps it so).
+#[test]
+fn a_check_box_column_far_right_takes_its_labels() {
+    let mut fails = Vec::new();
+    let rows = [
+        ("Send by post", "Check1", true),
+        ("Send by mail", "Check2", false),
+        ("Keep a copy", "Check3", true),
+    ];
+    for offset in [170.0, 260.0] {
+        for tagged in [true, false] {
+            let mut s = rows_page(Layout { rows: &[], ..FORM }, &[]);
+            for (k, (label, name, on)) in rows.iter().enumerate() {
+                let y = 600.0 - 22.0 * k as f32;
+                s.tags.push(("P", text(ROW, 72.0, y, label)));
+                let x0 = 72.0 + offset;
+                let state = if *on { "/Yes" } else { "/Off" };
+                s.widgets.push(Widget {
+                    name,
+                    kind: "Btn",
+                    value: Some(state.into()),
+                    rect: [x0, y - 1.0, x0 + 9.0, y + 8.0],
+                    shows: Some("q 0 g BT /ZaDb 8 Tf 1 1 Td (4) Tj ET Q".into()),
+                    extra: format!("/AS {state}"),
+                    da: None,
+                });
+            }
+            let md = common::markdown(&read(&sheets_tagged(&[s], tagged)));
+            for (label, _, on) in rows {
+                let mark = if on { "[x]" } else { "[ ]" };
+                let together = rows_text(&md)
+                    .lines()
+                    .filter(|line| line.contains(label) && line.contains(mark))
+                    .count();
+                if together != 1 {
+                    fails.push(format!(
+                        "offset {offset} tagged {tagged}: {label} {mark}\n{}",
+                        rows_text(&md)
+                    ));
+                }
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// What never becomes a label by its column: a column of short bold headings, each on the
+/// line of a box of a column of boxes, and a paragraph of short lines beside a column of
+/// fields (its lines at the text's leading, the fields at their own pitch). Neither pairs,
+/// tagged or untagged, and every value is still written once.
+#[test]
+fn headings_and_prose_beside_boxes_do_not_pair() {
+    let mut fails = Vec::new();
+    let heads: &'static [Row] = &[
+        ("Yard", "Text1", "Quill Lane 4"),
+        ("Gate", "Text2", "Vorn Ash"),
+        ("Shed", "Text3", "3"),
+    ];
+    let prose = [
+        "The yard keeps its bins",
+        "until the end of the term,",
+        "and the carts stand in",
+        "the shed by the gate when",
+        "the farms bring in plums.",
+        "Each bin is counted once.",
+        "No cart leaves the yard",
+        "before the count is done.",
+    ];
+    for tagged in [true, false] {
+        // The headings: bold, in the size of the rows, in their own column.
+        let l = FORM;
+        let mut s = rows_page(Layout { rows: &[], ..l }, &[]);
+        for (k, (head, name, value)) in heads.iter().enumerate() {
+            let y = 600.0 - 22.0 * k as f32;
+            s.tags.push(("H3", common::show("F2", ROW, 72.0, y, head)));
+            let x0 = 72.0 + l.offset;
+            s.widgets.push(Widget {
+                name,
+                kind: "Tx",
+                value: Some(format!("({value})")),
+                rect: [x0, y - 0.371 * ROW, x0 + 277.0, y + 0.629 * ROW],
+                shows: Some(appearance(value, ROW, 277.0, ROW)),
+                extra: "/Ff 1".into(),
+                da: None,
+            });
+        }
+        let out = read(&sheets_tagged(&[s], tagged));
+        let md = common::markdown(&out);
+        let wrong: Vec<_> = pairs(&out)
+            .into_iter()
+            .filter(|(k, _)| heads.iter().any(|(h, _, _)| k.contains(h)))
+            .collect();
+        if !wrong.is_empty() || !not_once(&md, heads).is_empty() {
+            fails.push(format!(
+                "headings tagged {tagged}: {wrong:?}\n{}",
+                rows_text(&md)
+            ));
+        }
+        // The prose: one paragraph of short lines at 1.2 of the size, the fields at 22.
+        let mut s = rows_page(Layout { rows: &[], ..l }, &[]);
+        let mut para = String::new();
+        for (k, line) in prose.iter().enumerate() {
+            para += &text(ROW, 72.0, 600.0 - 1.2 * ROW * k as f32, line);
+        }
+        s.tags.push(("P", para));
+        for (k, (_, name, value)) in ROWS.iter().enumerate() {
+            let y = 600.0 - 22.0 * k as f32;
+            let x0 = 72.0 + 200.0;
+            s.widgets.push(Widget {
+                name,
+                kind: "Tx",
+                value: Some(format!("({value})")),
+                rect: [x0, y - 0.371 * ROW, x0 + 277.0, y + 0.629 * ROW],
+                shows: Some(appearance(value, ROW, 277.0, ROW)),
+                extra: "/Ff 1".into(),
+                da: None,
+            });
+        }
+        let out = read(&sheets_tagged(&[s], tagged));
+        let md = common::markdown(&out);
+        let wrong: Vec<_> = pairs(&out)
+            .into_iter()
+            .filter(|(k, _)| {
+                prose
+                    .iter()
+                    .any(|p| k.contains(p.trim_end_matches([',', '.'])))
+            })
+            .collect();
+        if !wrong.is_empty() || !not_once(&md, &ROWS).is_empty() {
+            fails.push(format!(
+                "prose tagged {tagged}: {wrong:?}\n{}",
+                rows_text(&md)
+            ));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
