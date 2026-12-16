@@ -5,8 +5,9 @@
 //! The overview of a collection level and the not-read pages: counted facts only.
 
 use rezzer_render::{
-    ChildRef, LABEL_NOT_FINISHED, LABEL_NOT_READ_THIS_RUN, LABELS, LevelFacts, NotReadLine,
-    OVERVIEW_ITEMS, ROW_REMOVED_NOT_MOVED, estimate_tokens, render_level_overview, render_not_read,
+    ChildRef, LABEL_NOT_FINISHED, LABEL_NOT_READ_THIS_RUN, LABELS, LIST_CAP, LevelFacts, MailChild,
+    MailLevelFacts, NotReadLine, OVERVIEW_ITEMS, ROW_REMOVED_NOT_MOVED, estimate_tokens,
+    render_level_overview, render_not_read,
 };
 
 const AT: &str = "2026-01-01T00:00:00Z";
@@ -19,6 +20,7 @@ fn unit(name: &str, size: u64) -> ChildRef {
         size,
         date: Some("2024-05-06".to_string()),
         losses: 1,
+        mail: None,
     }
 }
 
@@ -51,6 +53,7 @@ fn facts() -> LevelFacts {
                 size: 200,
                 date: Some("2020-01-02".to_string()),
                 losses: 0,
+                mail: None,
             },
             unit("notes.txt", 100),
             unit("pump.pdf", 300),
@@ -59,6 +62,7 @@ fn facts() -> LevelFacts {
         pages: 1,
         removed: 0,
         contents_unknown: false,
+        mail: None,
     }
 }
 
@@ -294,15 +298,17 @@ fn an_unfinished_overview_starts_with_its_label() {
     assert!(md.contains("\nrun_finished: true\n"), "{md}");
 }
 
-#[test]
-fn a_worst_case_overview_fits_the_part_size() {
-    // Names of 120 bytes with characters the escapers expand.
-    let name = |i: usize| {
-        let base = format!("{i:03}_(x)%[y]");
-        let mut n = format!("{base}{}", "a_".repeat(60));
-        n.truncate(120);
-        n
-    };
+/// Names of 120 bytes with characters the escapers expand.
+fn worst_name(i: usize) -> String {
+    let base = format!("{i:03}_(x)%[y]");
+    let mut n = format!("{base}{}", "a_".repeat(60));
+    n.truncate(120);
+    n
+}
+
+/// The overview at its largest: every count long, every list full, names of 120 bytes.
+fn worst_case() -> LevelFacts {
+    let name = worst_name;
     let deep = |i: usize| format!("{}/{}/{}", name(i), name(i + 1), name(i + 2));
     let child = |n: String| ChildRef {
         href: format!("{n}.md"),
@@ -311,8 +317,9 @@ fn a_worst_case_overview_fits_the_part_size() {
         size: 123_456_789_012,
         date: Some("2024-05-06".to_string()),
         losses: 12_345,
+        mail: None,
     };
-    let f = LevelFacts {
+    LevelFacts {
         address: format!("src/{}", name(999)),
         title: name(999),
         resource: format!("src/{}", name(999)),
@@ -335,7 +342,13 @@ fn a_worst_case_overview_fits_the_part_size() {
         pages: 10_000,
         removed: 1_000_000,
         contents_unknown: true,
-    };
+        mail: None,
+    }
+}
+
+#[test]
+fn a_worst_case_overview_fits_the_part_size() {
+    let f = worst_case();
     assert!(f.children.iter().all(|c| c.name.len() == 120));
     assert!(f.largest.iter().all(|c| c.href.len() > 360));
     let md = render_level_overview(&f, false, AT, "0.2.0");
@@ -485,4 +498,234 @@ fn an_overview_of_an_unread_folder_says_its_counts_are_old() {
     let md = render_level_overview(&facts(), true, AT, "0.2.0");
     assert!(!md.contains(LABEL_NOT_READ_THIS_RUN));
     assert!(md.contains("\ncontents_read: true\n"), "{md}");
+}
+
+/// The mail facts of a mailbox: invented addresses only.
+fn mail_facts() -> MailLevelFacts {
+    MailLevelFacts {
+        run: "src".to_string(),
+        mails: 30,
+        threads: 12,
+        copies: 4,
+        first_date: Some("2023-12-31T23:30:00-02:00".to_string()),
+        last_date: Some("2024-01-02T08:00:00+01:00".to_string()),
+        top_senders: (0..LIST_CAP)
+            .map(|i| (format!("s{i:02}@example.org"), 30 - i as u64))
+            .collect(),
+        senders: 25,
+        top_recipients: vec![
+            ("bert@example.org".to_string(), 7),
+            ("carl@example.net".to_string(), 2),
+        ],
+        recipients: 2,
+        attachments_by_type: vec![
+            ("application/pdf".to_string(), 3),
+            ("image/png".to_string(), 1),
+        ],
+        attachments: 4,
+    }
+}
+
+fn mailbox() -> LevelFacts {
+    let mut f = facts();
+    f.address = "src/INBOX".to_string();
+    f.title = "INBOX".to_string();
+    f.mail = Some(mail_facts());
+    f
+}
+
+/// The rows of the table after the heading `## <section>`.
+fn section_rows<'a>(md: &'a str, section: &str) -> Vec<&'a str> {
+    let head = format!("\n## {section}\n");
+    let Some(at) = md.find(&head) else {
+        return Vec::new();
+    };
+    md[at + head.len()..]
+        .lines()
+        .skip_while(|l| l.is_empty())
+        .take_while(|l| l.starts_with('|'))
+        .skip(2)
+        .collect()
+}
+
+#[test]
+fn mailbox_overview_counts() {
+    let md = render_level_overview(&mailbox(), true, AT, "0.2.0");
+    assert_eq!(
+        section_rows(&md, "Mail"),
+        [
+            "| Mails | 30 |",
+            "| Threads | 12 |",
+            "| Copies | 4 |",
+            "| Attachments | 4 |",
+            "| Senders | 25 |",
+            "| Recipients | 2 |",
+        ],
+        "{md}"
+    );
+    assert_eq!(
+        section_rows(&md, "Mail time range"),
+        ["| 2023-12-31T23:30:00-02:00 | 2024-01-02T08:00:00+01:00 |"],
+        "{md}"
+    );
+    let senders = section_rows(&md, "Top senders");
+    assert_eq!(senders.len(), LIST_CAP, "{md}");
+    assert_eq!(senders[0], "| s00@example.org | 30 |");
+    // 25 senders, 20 shown.
+    let after = &md[md.find("\n## Top senders\n").unwrap()..];
+    let after = &after[..after.find("\n## Top recipients\n").unwrap()];
+    assert!(after.lines().any(|l| l == "and 5 more"), "{md}");
+    assert_eq!(
+        section_rows(&md, "Top recipients"),
+        ["| bert@example.org | 7 |", "| carl@example.net | 2 |"],
+        "{md}"
+    );
+    assert_eq!(
+        section_rows(&md, "Attachment types"),
+        ["| application/pdf | 3 |", "| image/png | 1 |"],
+        "{md}"
+    );
+    for key in ["mails: 30", "threads: 12", "copies: 4", "attachments: 4"] {
+        assert!(md.contains(&format!("\n{key}\n")), "{key}: {md}");
+    }
+    // A mailbox with no mail facts to list says so.
+    let mut f = mailbox();
+    let m = f.mail.as_mut().unwrap();
+    (m.first_date, m.last_date) = (None, None);
+    m.top_senders.clear();
+    m.senders = 0;
+    m.attachments_by_type.clear();
+    let md = render_level_overview(&f, true, AT, "0.2.0");
+    for section in ["Mail time range", "Top senders", "Attachment types"] {
+        let head = format!("\n## {section}\n\nNone.\n");
+        assert!(md.contains(&head), "{section}: {md}");
+    }
+}
+
+#[test]
+fn overview_links_mails_by_wikilink() {
+    let mut f = mailbox();
+    let mail = |key: &str, subject: Option<&str>| ChildRef {
+        name: format!("{key}.eml"),
+        href: format!("../../mail/{key}.md"),
+        kind: "unit",
+        size: 10,
+        date: Some("2024-01-02".to_string()),
+        losses: 0,
+        mail: Some(MailChild {
+            key: key.to_string(),
+            subject: subject.map(str::to_string),
+        }),
+    };
+    f.children = vec![
+        mail("k1", Some("The plan")),
+        mail("k2", None),
+        // Brackets, a bar and a line break would end the link or the cell.
+        mail("k3", Some("Re: [x] a|b ]] c\nd")),
+        mail("k4", Some(" [|] ")),
+        // Mail is untrusted: HTML and Markdown in a subject are escaped as in any cell.
+        mail("k5", Some("<img src=x> *c* $d$ `e` _f_ & (g)")),
+    ];
+    let md = render_level_overview(&f, true, AT, "0.2.0");
+    let rows = section_rows(&md, "Contents");
+    assert_eq!(
+        rows,
+        [
+            "| [[mail/k1|The plan]] | unit | 10 | 2024-01-02 | 0 |",
+            "| [[mail/k2]] | unit | 10 | 2024-01-02 | 0 |",
+            "| [[mail/k3|Re:  x  a b    c d]] | unit | 10 | 2024-01-02 | 0 |",
+            "| [[mail/k4]] | unit | 10 | 2024-01-02 | 0 |",
+            "| [[mail/k5|\\<img src=x> \\*c\\* \\$d\\$ \\`e\\` \\_f\\_ \\& \\(g\\)]] | unit | 10 | \
+             2024-01-02 | 0 |",
+        ],
+        "{md}"
+    );
+    // The other lists keep their relative links.
+    assert!(md.contains("[pump.pdf](pump.pdf.md)"), "{md}");
+}
+
+#[test]
+fn mail_overview_says_which_run_it_counts() {
+    let md = render_level_overview(&mailbox(), true, AT, "0.2.0");
+    let b = body(&md);
+    let heading = b.find("\n# Overview of INBOX\n").unwrap();
+    assert!(
+        b[heading..].contains("\n# Overview of INBOX\n\nCounted in run src.\n"),
+        "{md}"
+    );
+    assert!(md.contains("\nrun: \"src\"\n"), "{md}");
+    // A run name from the source is escaped.
+    let mut f = mailbox();
+    f.mail.as_mut().unwrap().run = "a*b".to_string();
+    let md = render_level_overview(&f, true, AT, "0.2.0");
+    assert!(md.contains("\nCounted in run a\\*b.\n"), "{md}");
+    // A folder without mail names no run.
+    let md = render_level_overview(&facts(), true, AT, "0.2.0");
+    assert!(!md.contains("Counted in run"), "{md}");
+    assert!(!md.contains("\nrun: "), "{md}");
+}
+
+#[test]
+fn folder_overview_without_mail_is_unchanged() {
+    // The snapshot was taken from the renderer before mail facts were added.
+    let md = render_level_overview(&facts(), true, AT, "0.2.0");
+    insta::assert_snapshot!("folder_overview", md);
+}
+
+#[test]
+fn a_mail_overview_is_not_prose() {
+    for finished in [true, false] {
+        check_not_prose(body(&render_level_overview(
+            &mailbox(),
+            finished,
+            AT,
+            "0.2.0",
+        )));
+    }
+    let mut f = mailbox();
+    let m = f.mail.as_mut().unwrap();
+    m.top_senders.clear();
+    m.top_recipients.clear();
+    m.attachments_by_type.clear();
+    (m.first_date, m.last_date) = (None, None);
+    check_not_prose(body(&render_level_overview(&f, true, AT, "0.2.0")));
+}
+
+#[test]
+fn a_worst_case_mail_overview_fits_the_part_size() {
+    // Every list full with long values, and the first OVERVIEW_ITEMS children mails with
+    // subjects of 120 bytes.
+    let address = |i: usize| {
+        let mut a = format!("{i:03}{}", "x_".repeat(60));
+        a.truncate(110);
+        format!("{a}@example.org")
+    };
+    let mut f = worst_case();
+    f.mail = Some(MailLevelFacts {
+        run: worst_name(998),
+        mails: 1_000_000,
+        threads: 1_000_000,
+        copies: 1_000_000,
+        first_date: Some("2000-01-01T00:00:00+00:00".to_string()),
+        last_date: Some("2026-01-01T00:00:00+00:00".to_string()),
+        top_senders: (0..LIST_CAP).map(|i| (address(i), 1_000_000)).collect(),
+        senders: 1_000_000,
+        top_recipients: (0..LIST_CAP)
+            .map(|i| (address(i + 50), 1_000_000))
+            .collect(),
+        recipients: 1_000_000,
+        attachments_by_type: (0..25)
+            .map(|i| (format!("application/x-type-{i:02}"), 1_000_000))
+            .collect(),
+        attachments: 1_000_000,
+    });
+    for (i, c) in f.children.iter_mut().enumerate() {
+        c.mail = Some(MailChild {
+            key: format!("{i:024}"),
+            subject: Some(worst_name(i)),
+        });
+    }
+    let md = render_level_overview(&f, false, AT, "0.2.0");
+    let tokens = estimate_tokens(&md);
+    assert!(tokens < 10_000, "{tokens}");
 }

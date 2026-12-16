@@ -50,7 +50,7 @@ use crate::journal::{
 use crate::names::{
     RESERVED_AT_OUTPUT_ROOT, Sibling, SiblingKind, keys, plan_names, settle_run_leaf,
 };
-use crate::overview::{OVERVIEW_FILE, Pages, is_removed_marker};
+use crate::overview::{self, OVERVIEW_FILE, Pages, is_removed_marker};
 use crate::pool::{self, Feed};
 use crate::progress::ProgressCell;
 use crate::state::{
@@ -1768,28 +1768,18 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
 
 /// Sets the mail counts of `summary` from `entries`, the journal as the run leaves it: what the
 /// run folder holds, not what this run read, so a re-run and a fresh run of the same source
-/// count the same (see [`Summary::mails`]). A mail unit's line counts one mail unless it is a
-/// copy line (`same_as`), which counts one copy; a line whose mailbox holds more copies of its
-/// mail (the copies part of its stamp) counts each further one as a copy. Attachments are the
+/// count the same (see [`Summary::mails`]). Each line counts as [`overview::mail_count`] says,
+/// the rule the overviews count by, so the run root's overview agrees. Attachments are the
 /// `attachment/` parts the mail lines name, each once.
 fn count_mail(entries: &BTreeMap<String, Entry>, summary: &mut Summary) {
     let mut attachments: BTreeSet<&str> = BTreeSet::new();
     let (mut mails, mut copies) = (0u64, 0u64);
-    for e in entries.values() {
-        let Some(mail) = e.mail.as_ref().filter(|_| e.kind == JournalKind::Unit) else {
-            continue;
-        };
-        let folded = crate::walk::stamp_copies(&e.stamp).saturating_sub(1);
-        if mail.same_as.is_some() {
-            copies += 1 + folded;
-            continue;
-        }
-        mails += 1;
+    for (read, folded) in entries.values().filter_map(overview::mail_count) {
         copies += folded;
-        attachments.extend(mail.parts.iter().map(|p| p.id.as_str()).filter(|id| {
-            id.strip_prefix(rezzer_pipeline::ATTACHMENT_DIR)
-                .is_some_and(|rest| rest.starts_with('/'))
-        }));
+        if let Some(mail) = read {
+            mails += 1;
+            attachments.extend(overview::attachment_parts(mail).map(|p| p.id.as_str()));
+        }
     }
     summary.mails = mails;
     summary.attachments = attachments.len() as u64;

@@ -36,6 +36,9 @@ pub const LABEL_NOT_READ_THIS_RUN: &str =
     "Folder not read in this run: counts are from an earlier run.";
 /// The line that says which not-read page this is.
 pub const LABEL_PAGE: &str = "Page {n} of {m}";
+/// The line after the heading of an overview whose level holds mail: the mail facts are those
+/// of the run `{address}` only, never of mails other runs saw (spec section 7).
+pub const LABEL_COUNTED_IN_RUN: &str = "Counted in run {address}.";
 /// The link text to the next not-read page.
 pub const LABEL_NEXT_PAGE: &str = "Next page";
 /// The link text to the previous not-read page.
@@ -50,6 +53,7 @@ pub const LABELS: &[&str] = &[
     LABEL_CONTENTS_MORE,
     LABEL_PAGE,
     LABEL_NOT_READ_THIS_RUN,
+    LABEL_COUNTED_IN_RUN,
 ];
 
 /// The heading of an overview, before the level's title.
@@ -58,6 +62,12 @@ pub const HEADING_OVERVIEW: &str = "Overview of ";
 pub const HEADING_NOT_READ_IN: &str = "Not read in ";
 /// The section headings of an overview, in order.
 pub const SECTION_COUNTS: &str = "Counts";
+/// The mail sections, after [`SECTION_COUNTS`], only in an overview whose level holds mail.
+pub const SECTION_MAIL: &str = "Mail";
+pub const SECTION_MAIL_TIME_RANGE: &str = "Mail time range";
+pub const SECTION_TOP_SENDERS: &str = "Top senders";
+pub const SECTION_TOP_RECIPIENTS: &str = "Top recipients";
+pub const SECTION_ATTACHMENT_TYPES: &str = "Attachment types";
 pub const SECTION_FORMATS: &str = "Formats";
 pub const SECTION_TIME_RANGE: &str = "Time range";
 pub const SECTION_LARGEST: &str = "Largest";
@@ -84,6 +94,9 @@ pub const COL_ADDRESS: &str = "Address";
 pub const COL_SOURCE: &str = "Source";
 pub const COL_WHAT: &str = "What";
 pub const COL_WHY: &str = "Why";
+pub const COL_MAILS: &str = "Mails";
+pub const COL_TYPE: &str = "Type";
+pub const COL_ATTACHMENTS: &str = "Attachments";
 pub const ROW_UNITS: &str = "Units";
 pub const ROW_LEVELS: &str = "Levels";
 pub const ROW_TOTAL_SIZE: &str = "Total size (bytes)";
@@ -94,6 +107,12 @@ pub const ROW_NOT_READ: &str = "Not read";
 pub const ROW_REMOVED_NOT_MOVED: &str = "Removed, not moved yet";
 pub const ROW_NEWEST: &str = "Newest";
 pub const ROW_OLDEST: &str = "Oldest";
+pub const ROW_MAILS: &str = "Mails";
+pub const ROW_THREADS: &str = "Threads";
+pub const ROW_COPIES: &str = "Copies";
+pub const ROW_ATTACHMENTS: &str = "Attachments";
+pub const ROW_SENDERS: &str = "Senders";
+pub const ROW_RECIPIENTS: &str = "Recipients";
 
 /// How many entries a list in an overview shows before [`LABEL_AND_MORE`] (spec section 6).
 pub const LIST_CAP: usize = 20;
@@ -129,6 +148,50 @@ pub struct ChildRef {
     pub date: Option<String>,
     /// The unit's losses, or a level's total.
     pub losses: u64,
+    /// The mail a mail unit stands for, when its document is in place: the contents link it
+    /// by wikilink, so the link resolves on import whatever folder the run is in.
+    pub mail: Option<MailChild>,
+}
+
+/// The mail of a child (see [`ChildRef::mail`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailChild {
+    /// The mail's key: its document is `mail/<key>.md`.
+    pub key: String,
+    /// The mail's subject, the link's text.
+    pub subject: Option<String>,
+}
+
+/// What Rezzer counted of the mail at and below a level, from the run's journal (spec
+/// section 7). Counted as the run's summary counts them, so the run root's overview and the
+/// summary agree.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MailLevelFacts {
+    /// The run whose journal this counts ([`LABEL_COUNTED_IN_RUN`]).
+    pub run: String,
+    /// Mails read from one copy each (copy lines are not counted).
+    pub mails: u64,
+    /// Distinct thread keys of those mails.
+    pub threads: u64,
+    /// The copies met beside the one read.
+    pub copies: u64,
+    /// The earliest and the latest `Date` by instant, each as the mail writes it.
+    pub first_date: Option<String>,
+    pub last_date: Option<String>,
+    /// The `From` addresses with the number of mails each sent, count descending, then
+    /// address bytes; at most [`LIST_CAP`].
+    pub top_senders: Vec<(String, u64)>,
+    /// How many distinct `From` addresses there are, so the list says how many it leaves out.
+    pub senders: u64,
+    /// The `To` and `Cc` addresses as `top_senders`.
+    pub top_recipients: Vec<(String, u64)>,
+    /// How many distinct `To` and `Cc` addresses there are.
+    pub recipients: u64,
+    /// Attachments per media type, count descending, then type bytes (all types; the
+    /// overview shows [`LIST_CAP`]).
+    pub attachments_by_type: Vec<(String, u64)>,
+    /// Distinct attachment documents those mails name, at any depth.
+    pub attachments: u64,
 }
 
 /// What Rezzer counted for one level: the whole subtree, except `children`, which is the first
@@ -165,6 +228,8 @@ pub struct LevelFacts {
     /// The level is at or under a folder this run could not read
     /// ([`LABEL_NOT_READ_THIS_RUN`]).
     pub contents_unknown: bool,
+    /// The mail at and below the level, when it holds any mail unit.
+    pub mail: Option<MailLevelFacts>,
 }
 
 /// A line of the not-read pages.
@@ -268,6 +333,98 @@ fn child_link(c: &ChildRef) -> String {
     link(&c.name, &c.href)
 }
 
+/// The link to a child in the contents: `[[mail/<key>|<subject>]]` for a mail, so it resolves
+/// on import, else a relative link. A bracket, a bar or a backslash would end the link or move
+/// its target, so each becomes a space, as does a control character; the rest of the subject
+/// is escaped as any text from a file (`label`), which Crystalline reads with the target
+/// intact. A subject with nothing else is left out.
+fn contents_link(c: &ChildRef) -> String {
+    let Some(mail) = &c.mail else {
+        return child_link(c);
+    };
+    let text: String = mail
+        .subject
+        .as_deref()
+        .unwrap_or_default()
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '[' | ']' | '|' | '\\') || ch.is_control() {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let text = text.trim();
+    if text.is_empty() {
+        format!("[[mail/{}]]", mail.key)
+    } else {
+        format!("[[mail/{}|{}]]", mail.key, label(text, false))
+    }
+}
+
+/// A table of names with counts, at most [`LIST_CAP`] rows, then how many of `total` are left
+/// out; [`LABEL_NONE`] when empty.
+fn counted_list(out: &mut String, head: &[&str], list: &[(String, u64)], total: u64) {
+    if list.is_empty() {
+        none(out);
+        return;
+    }
+    let rows: Vec<Vec<String>> = list
+        .iter()
+        .take(LIST_CAP)
+        .map(|(name, n)| vec![cell(name), n.to_string()])
+        .collect();
+    table(out, head, &rows);
+    more(out, total.max(list.len() as u64) - rows.len() as u64);
+}
+
+/// The mail sections of an overview.
+fn mail_sections(out: &mut String, m: &MailLevelFacts) {
+    section(out, SECTION_MAIL);
+    table(
+        out,
+        &[COL_FACT, COL_COUNT],
+        &[
+            vec![ROW_MAILS.into(), m.mails.to_string()],
+            vec![ROW_THREADS.into(), m.threads.to_string()],
+            vec![ROW_COPIES.into(), m.copies.to_string()],
+            vec![ROW_ATTACHMENTS.into(), m.attachments.to_string()],
+            vec![ROW_SENDERS.into(), m.senders.to_string()],
+            vec![ROW_RECIPIENTS.into(), m.recipients.to_string()],
+        ],
+    );
+    section(out, SECTION_MAIL_TIME_RANGE);
+    match (&m.first_date, &m.last_date) {
+        (None, None) => none(out),
+        (first, last) => table(
+            out,
+            &[COL_FIRST_DATE, COL_LAST_DATE],
+            &[vec![
+                cell(first.as_deref().unwrap_or_default()),
+                cell(last.as_deref().unwrap_or_default()),
+            ]],
+        ),
+    }
+    section(out, SECTION_TOP_SENDERS);
+    counted_list(out, &[COL_ADDRESS, COL_MAILS], &m.top_senders, m.senders);
+    section(out, SECTION_TOP_RECIPIENTS);
+    counted_list(
+        out,
+        &[COL_ADDRESS, COL_MAILS],
+        &m.top_recipients,
+        m.recipients,
+    );
+    section(out, SECTION_ATTACHMENT_TYPES);
+    let types = m.attachments_by_type.len() as u64;
+    counted_list(
+        out,
+        &[COL_TYPE, COL_ATTACHMENTS],
+        &m.attachments_by_type,
+        types,
+    );
+}
+
 /// The overview of one level: frontmatter, then the fixed sections of counted facts. With
 /// `finished == false`, [`LABEL_NOT_FINISHED`] is the first body line.
 pub fn render_level_overview(
@@ -303,6 +460,13 @@ pub fn render_level_overview(
     out.push_str(&format!("pages: {}\n", f.pages));
     out.push_str(&format!("run_finished: {finished}\n"));
     out.push_str(&format!("contents_read: {}\n", !f.contents_unknown));
+    if let Some(m) = &f.mail {
+        out.push_str(&format!("run: {}\n", quote(&m.run)));
+        out.push_str(&format!("mails: {}\n", m.mails));
+        out.push_str(&format!("threads: {}\n", m.threads));
+        out.push_str(&format!("copies: {}\n", m.copies));
+        out.push_str(&format!("attachments: {}\n", m.attachments));
+    }
     out.push_str("---\n\n");
     if !finished {
         out.push_str(LABEL_NOT_FINISHED);
@@ -314,6 +478,14 @@ pub fn render_level_overview(
     }
     out.push_str(&heading_line(1, &label(&title, false)));
     out.push('\n');
+    if let Some(m) = &f.mail {
+        out.push('\n');
+        out.push_str(&label_with(
+            LABEL_COUNTED_IN_RUN,
+            &[("{address}", &label(&m.run, false))],
+        ));
+        out.push('\n');
+    }
 
     section(&mut out, SECTION_COUNTS);
     // The counts checked on the not-read pages link there. The subtree totals stay plain,
@@ -335,6 +507,9 @@ pub fn render_level_overview(
             vec![ROW_REMOVED_NOT_MOVED.into(), checked(f.removed)],
         ],
     );
+    if let Some(m) = &f.mail {
+        mail_sections(&mut out, m);
+    }
 
     section(&mut out, SECTION_FORMATS);
     if f.by_format.is_empty() {
@@ -407,7 +582,7 @@ pub fn render_level_overview(
             .take(OVERVIEW_ITEMS)
             .map(|c| {
                 vec![
-                    child_link(c),
+                    contents_link(c),
                     c.kind.to_string(),
                     c.size.to_string(),
                     cell(c.date.as_deref().unwrap_or_default()),

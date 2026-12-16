@@ -18,18 +18,18 @@
 //! its `generated:` line keeps its old bytes and time. The run root's overview and the not-read
 //! pages are outputs of the run root's level line, every other overview of its own level line.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::io::{self, Read};
 
-use rezzer_pipeline::{Folder, MAIL_DIR, WriteMode, Written};
+use rezzer_pipeline::{ATTACHMENT_DIR, Folder, MAIL_DIR, WriteMode, Written};
 use rezzer_render::{
-    ChildRef, LevelFacts, NotReadLine, format_name, not_read_file, not_read_row,
-    render_level_overview, render_not_read,
+    ChildRef, LevelFacts, MailChild, MailLevelFacts, NotReadLine, format_name, not_read_file,
+    not_read_row, render_level_overview, render_not_read,
 };
 use sha2::{Digest, Sha256};
 
-use crate::journal::{Entry, JournalKind, Output};
+use crate::journal::{Entry, JournalKind, LinePart, MailLine, Output, PartRank};
 
 pub use rezzer_render::LIST_CAP;
 
@@ -61,6 +61,29 @@ const UNKNOWN_FORMAT: &str = "unknown";
 /// many characters takes the place of this many, so the page borders do not move when only
 /// the time changes (an RFC 3339 time with fractions and an offset has 35).
 const GENERATED_RESERVE: usize = 64;
+
+/// How the line `e` counts in the mail counts of a run, its summary and its overviews alike:
+/// `None` for a line that is no mail unit; else the mail read from it (`None` for a copy line,
+/// `same_as`, whose mail is counted where it was read) and how many copies it stands for (a
+/// copy line one, and each further copy folded into the line of its mailbox, the copies part
+/// of its stamp).
+pub(crate) fn mail_count(e: &Entry) -> Option<(Option<&MailLine>, u64)> {
+    let mail = e.mail.as_ref().filter(|_| e.kind == JournalKind::Unit)?;
+    let folded = crate::walk::stamp_copies(&e.stamp).saturating_sub(1);
+    Some(if mail.same_as.is_some() {
+        (None, 1 + folded)
+    } else {
+        (Some(mail), folded)
+    })
+}
+
+/// The attachment documents (`attachment/<key>`) a read mail names, at any depth.
+pub(crate) fn attachment_parts(mail: &MailLine) -> impl Iterator<Item = &LinePart> {
+    mail.parts.iter().filter(|p| {
+        p.id.strip_prefix(ATTACHMENT_DIR)
+            .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
 
 /// Whether `e` is the line of a removed unit or level that waits for its outputs to move.
 pub(crate) fn is_removed_marker(e: &Entry) -> bool {
@@ -119,6 +142,103 @@ fn size_key(e: &Entry) -> (std::cmp::Reverse<u64>, &str) {
     (std::cmp::Reverse(e.size), e.address.as_str())
 }
 
+/// The mail counts of one level's subtree (see [`mail_count`]).
+#[derive(Default)]
+struct MailAgg<'a> {
+    /// Mail unit lines counted, copy lines too: the level holds mail when this is not 0.
+    lines: u64,
+    mails: u64,
+    copies: u64,
+    threads: BTreeSet<&'a str>,
+    /// The first and the last dated mail by instant, then address: (seconds, address, date).
+    first: Option<(i64, &'a str, &'a str)>,
+    last: Option<(i64, &'a str, &'a str)>,
+    senders: BTreeMap<&'a str, u64>,
+    recipients: BTreeMap<&'a str, u64>,
+    /// Each attachment document once, with the smallest rank any mail here gives it, so its
+    /// type does not depend on the order of the lines.
+    attachments: BTreeMap<&'a str, &'a PartRank>,
+}
+
+impl<'a> MailAgg<'a> {
+    fn add(&mut self, e: &'a Entry, read: Option<&'a MailLine>, copies: u64) {
+        self.lines += 1;
+        self.copies += copies;
+        let Some(mail) = read else {
+            return;
+        };
+        self.mails += 1;
+        if let Some(thread) = mail.thread.as_deref() {
+            self.threads.insert(thread);
+        }
+        if let (Some(at), Some(date)) = (mail.utc_seconds, mail.date.as_deref()) {
+            let this = (at, e.address.as_str(), date);
+            // Ties go to the smaller address, so the pick does not depend on the line order.
+            if self.first.is_none_or(|f| (at, this.1) < (f.0, f.1)) {
+                self.first = Some(this);
+            }
+            if self
+                .last
+                .is_none_or(|l| at > l.0 || (at == l.0 && this.1 < l.1))
+            {
+                self.last = Some(this);
+            }
+        }
+        // Each address once per mail.
+        let once = |list: &'a [String]| list.iter().map(String::as_str).collect::<BTreeSet<_>>();
+        for address in once(&mail.from) {
+            *self.senders.entry(address).or_default() += 1;
+        }
+        for address in once(&mail.to) {
+            *self.recipients.entry(address).or_default() += 1;
+        }
+        for p in attachment_parts(mail) {
+            let rank = self.attachments.entry(p.id.as_str()).or_insert(&p.rank);
+            if p.rank < **rank {
+                *rank = &p.rank;
+            }
+        }
+    }
+
+    /// The facts, counted in the run `run`; `None` when the level holds no mail.
+    fn facts(&self, run: &str) -> Option<MailLevelFacts> {
+        if self.lines == 0 {
+            return None;
+        }
+        let mut types: BTreeMap<&str, u64> = BTreeMap::new();
+        for rank in self.attachments.values() {
+            *types.entry(rank.mime.as_str()).or_default() += 1;
+        }
+        Some(MailLevelFacts {
+            run: run.to_string(),
+            mails: self.mails,
+            threads: self.threads.len() as u64,
+            copies: self.copies,
+            first_date: self.first.map(|f| f.2.to_string()),
+            last_date: self.last.map(|l| l.2.to_string()),
+            top_senders: top(&self.senders, LIST_CAP),
+            senders: self.senders.len() as u64,
+            top_recipients: top(&self.recipients, LIST_CAP),
+            recipients: self.recipients.len() as u64,
+            attachments_by_type: top(&types, usize::MAX),
+            attachments: self.attachments.len() as u64,
+        })
+    }
+}
+
+/// The first `cap` names of `counts`, count descending, then name bytes.
+fn top(counts: &BTreeMap<&str, u64>, cap: usize) -> Vec<(String, u64)> {
+    let mut list: Vec<(&str, u64)> = counts.iter().map(|(k, n)| (*k, *n)).collect();
+    list.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.as_bytes().cmp(b.0.as_bytes()))
+    });
+    list.into_iter()
+        .take(cap)
+        .map(|(k, n)| (k.to_string(), n))
+        .collect()
+}
+
 /// The counts of one level's subtree.
 #[derive(Default)]
 struct Agg<'a> {
@@ -136,6 +256,7 @@ struct Agg<'a> {
     largest: Vec<&'a Entry>,
     newest: Option<&'a Entry>,
     oldest: Option<&'a Entry>,
+    mail: MailAgg<'a>,
 }
 
 impl<'a> Agg<'a> {
@@ -174,6 +295,9 @@ impl<'a> Agg<'a> {
             self.largest.insert(at, e);
             self.largest.truncate(LIST_CAP);
         }
+        if let Some((read, copies)) = mail_count(e) {
+            self.mail.add(e, read, copies);
+        }
     }
 }
 
@@ -189,6 +313,9 @@ struct Index<'a> {
     line_page: HashMap<&'a str, usize>,
     /// Levels whose contents this run could not read.
     unknown: Vec<String>,
+    /// The mail unit lines that were read (not copy lines), by address: the subject a copy
+    /// line's link shows is its read copy's.
+    read_mails: HashMap<&'a str, &'a Entry>,
 }
 
 impl<'a> Index<'a> {
@@ -201,6 +328,7 @@ impl<'a> Index<'a> {
             .map(|e| (e.address.as_str(), (e, Agg::default())))
             .collect();
         let mut children: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
+        let mut read_mails: HashMap<&str, &Entry> = HashMap::new();
         for &e in entries {
             match e.kind {
                 JournalKind::Level if levels.contains_key(e.address.as_str()) => {
@@ -223,6 +351,9 @@ impl<'a> Index<'a> {
                 JournalKind::Level => {}
                 JournalKind::Unit => {
                     children.entry(e.parent.as_str()).or_default().push(e);
+                    if let Some((Some(_), _)) = mail_count(e) {
+                        read_mails.insert(e.address.as_str(), e);
+                    }
                     for up in ancestors(&e.parent) {
                         if let Some((_, agg)) = levels.get_mut(up) {
                             agg.add_unit(e);
@@ -248,6 +379,7 @@ impl<'a> Index<'a> {
             first_page: HashMap::new(),
             line_page: HashMap::new(),
             unknown: Vec::new(),
+            read_mails,
         }
     }
 
@@ -276,9 +408,14 @@ impl<'a> Index<'a> {
             .map(|m| (format!("{MAIL_DIR}/{}.md", m.key), m.same_as.is_some()))
             .filter(|(path, copy)| *copy || e.outputs.iter().any(|o| o.path == *path))
             .map(|(path, _)| path);
+        let mut linked = None;
         let href = if e.outputs.iter().any(|o| o.path == main) {
             format!("{rel}.md")
         } else if let Some(path) = mail {
+            linked = e.mail.as_ref().map(|m| MailChild {
+                key: m.key.clone(),
+                subject: self.subject(e),
+            });
             format!("{}{path}", "../".repeat(level.split('/').count()))
         } else {
             // No file of its own: it is checked on the not-read page that holds its line.
@@ -292,6 +429,16 @@ impl<'a> Index<'a> {
             size: e.size,
             date: e.date.clone(),
             losses: e.losses,
+            mail: linked,
+        }
+    }
+
+    /// The subject of the mail of the unit `e`: its title, or for a copy line the title of the
+    /// line of the copy that was read.
+    fn subject(&self, e: &Entry) -> Option<String> {
+        match e.mail.as_ref().and_then(|m| m.same_as.as_deref()) {
+            Some(read) => self.read_mails.get(read).and_then(|r| r.title.clone()),
+            None => e.title.clone(),
         }
     }
 
@@ -347,6 +494,7 @@ impl<'a> Index<'a> {
             pages: all.len().div_ceil(page_items) as u64,
             removed: agg.removed,
             contents_unknown: self.unknown.iter().any(|u| at_or_under(level, u)),
+            mail: agg.mail.facts(ancestors(level).last().unwrap_or(level)),
         }
     }
 
@@ -363,6 +511,7 @@ impl<'a> Index<'a> {
             size: agg.map_or(0, |a| a.size),
             date: agg.and_then(|a| a.last).map(str::to_string),
             losses: agg.map_or(0, |a| a.losses),
+            mail: None,
         }
     }
 }

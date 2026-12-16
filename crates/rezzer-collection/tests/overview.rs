@@ -15,12 +15,14 @@ use std::time::SystemTime;
 use common::{counting_pipeline, counting_pipeline_with};
 use rezzer_collection::overview::{LIST_CAP, PAGE_ITEMS, facts, write_overviews};
 use rezzer_collection::{
-    ConvertOptions, ConvertSource, Entry, JournalKind, Output, ProgressCell, RunStatus, TestHooks,
-    convert, load,
+    ConvertOptions, ConvertSource, Entry, JournalKind, LinePart, MailLine, Output, PartRank,
+    ProgressCell, RunStatus, TestHooks, convert, load,
 };
 use rezzer_model::FormatId;
 use rezzer_pipeline::{Config, Folder, Request};
-use rezzer_render::{LABEL_NOT_FINISHED, OVERVIEW_ITEMS, estimate_tokens};
+use rezzer_render::{
+    LABEL_NOT_FINISHED, MailChild, MailLevelFacts, OVERVIEW_ITEMS, estimate_tokens,
+};
 use sha2::{Digest, Sha256};
 
 const AT: &str = "2026-01-01T00:00:00Z";
@@ -917,5 +919,518 @@ fn a_stuck_removal_rewrites_no_journal_on_later_runs() {
         after.remove(Path::new(".rezzer/run.json"));
         // Every file, the journal too, keeps its bytes and its time.
         assert_eq!(before, after);
+    }
+}
+
+/// A part of a mail line: `id` held at `depth` with the media type `mime`.
+fn part(id: &str, depth: u32, mime: &str) -> LinePart {
+    LinePart {
+        id: id.to_string(),
+        names: Vec::new(),
+        rank: PartRank {
+            depth,
+            mime: mime.to_string(),
+            ..PartRank::default()
+        },
+    }
+}
+
+/// The line of a mail unit at `address`, read: its document `mail/<key>.md` is its output.
+fn mail_unit(address: &str, subject: Option<&str>, line: MailLine) -> Entry {
+    let mut e = unit(address, 10, FormatId::Eml, line.date.as_deref());
+    e.losses = 0;
+    e.title = subject.map(str::to_string);
+    e.outputs = vec![Output {
+        path: format!("mail/{}.md", line.key),
+        sha256: "0".repeat(64),
+    }];
+    e.mail = Some(line);
+    e
+}
+
+fn mail_line(key: &str, thread: &str, from: &[&str], to: &[&str]) -> MailLine {
+    MailLine {
+        key: key.to_string(),
+        thread: Some(thread.to_string()),
+        from: from.iter().map(|a| a.to_string()).collect(),
+        to: to.iter().map(|a| a.to_string()).collect(),
+        ..MailLine::default()
+    }
+}
+
+fn dated(mut line: MailLine, date: &str, utc_seconds: i64) -> MailLine {
+    line.date = Some(date.to_string());
+    line.utc_seconds = Some(utc_seconds);
+    line
+}
+
+/// A run `src` with a store `Mail` of two mailboxes and a folder `docs` without mail.
+/// Addresses are invented.
+///
+/// - INBOX: k1 and k2 (thread t1, k2 has two more copies in its mailbox), k3 (thread t2, no
+///   date) and a copy of k4. The text order of k1's and k2's dates is not their instant order.
+///   Attachments a1 (named by k1 as a PDF and by k2 deeper down as another type) and a2.
+/// - Sent: k4 (thread t3), with a1.
+fn mail_journal() -> BTreeMap<String, Entry> {
+    let anne = "anne@example.org";
+    let bert = "bert@example.org";
+    let mut k1 = dated(
+        mail_line("k1", "t1", &[anne], &[bert, "carl@example.net"]),
+        "2024-01-01T10:00:00+02:00",
+        1_704_096_000,
+    );
+    k1.parts = vec![
+        part("attachment/a1", 0, "application/pdf"),
+        part("attachment/a2", 0, "image/png"),
+    ];
+    let mut k2 = dated(
+        mail_line("k2", "t1", &[bert], &[anne]),
+        "2024-01-01T09:00:00+00:00",
+        1_704_099_600,
+    );
+    k2.parts = vec![
+        part("attachment/a1", 1, "application/octet-stream"),
+        part("mail/f1", 0, "message/rfc822"),
+    ];
+    let k3 = mail_line("k3", "t2", &["dora@example.org"], &[]);
+    let copy = MailLine {
+        key: "k4".to_string(),
+        same_as: Some("src/Mail/Sent/4.eml".to_string()),
+        from: vec![anne.to_string()],
+        ..MailLine::default()
+    };
+    let mut k4 = dated(
+        mail_line("k4", "t3", &[anne], &["erik@example.org"]),
+        "2023-12-31T23:30:00-02:00",
+        1_704_072_600,
+    );
+    k4.parts = vec![part("attachment/a1", 0, "application/pdf")];
+    let mut two = mail_unit("src/Mail/INBOX/2.eml", Some("Re: The plan"), k2);
+    two.stamp = "m:1:1|c3:abc".to_string();
+    let mut copy = mail_unit("src/Mail/INBOX/4.eml", None, copy);
+    copy.outputs.clear();
+    map(vec![
+        level("src", ""),
+        level("src/Mail", "src"),
+        level("src/Mail/INBOX", "src/Mail"),
+        level("src/Mail/Sent", "src/Mail"),
+        level("src/docs", "src"),
+        mail_unit("src/Mail/INBOX/1.eml", Some("The plan"), k1),
+        two,
+        mail_unit("src/Mail/INBOX/3.eml", None, k3),
+        copy,
+        mail_unit("src/Mail/Sent/4.eml", Some("Sent one"), k4),
+        unit("src/docs/a.txt", 5, FormatId::Text, None),
+    ])
+}
+
+fn counted(list: &[(&str, u64)]) -> Vec<(String, u64)> {
+    list.iter().map(|(a, n)| (a.to_string(), *n)).collect()
+}
+
+#[test]
+fn mailbox_overview_counts() {
+    let entries = mail_journal();
+    let inbox = facts(&entries, "src/Mail/INBOX", PAGE_ITEMS).mail.unwrap();
+    assert_eq!(
+        inbox,
+        MailLevelFacts {
+            run: "src".to_string(),
+            mails: 3,
+            threads: 2,
+            // Two more copies of k2 in its mailbox, and the copy line of k4.
+            copies: 3,
+            // By instant: 08:00Z before 09:00Z, though the text sorts the other way.
+            first_date: Some("2024-01-01T10:00:00+02:00".to_string()),
+            last_date: Some("2024-01-01T09:00:00+00:00".to_string()),
+            // A copy line's From is not counted: its mail is counted where it was read.
+            top_senders: counted(&[
+                ("anne@example.org", 1),
+                ("bert@example.org", 1),
+                ("dora@example.org", 1),
+            ]),
+            senders: 3,
+            top_recipients: counted(&[
+                ("anne@example.org", 1),
+                ("bert@example.org", 1),
+                ("carl@example.net", 1),
+            ]),
+            recipients: 3,
+            // a1 once, by its best holder's type; the forward is no attachment.
+            attachments_by_type: counted(&[("application/pdf", 1), ("image/png", 1)]),
+            attachments: 2,
+        }
+    );
+    // A folder without mail has no mail facts.
+    assert_eq!(facts(&entries, "src/docs", PAGE_ITEMS).mail, None);
+}
+
+#[test]
+fn mailbox_senders_are_capped_by_count_then_address() {
+    let mut list = vec![level("src", ""), level("src/box", "src")];
+    for i in 0..25 {
+        let line = mail_line(
+            &format!("k{i:02}"),
+            "t",
+            &[&format!("s{i:02}@example.org")],
+            &[],
+        );
+        list.push(mail_unit(&format!("src/box/{i:02}.eml"), None, line));
+    }
+    // One sender with two mails comes first; an address is counted once per mail.
+    let line = mail_line(
+        "kz",
+        "t",
+        &["zed@example.org", "zed@example.org"],
+        &["s03@example.org"],
+    );
+    list.push(mail_unit("src/box/z1.eml", None, line));
+    let line = mail_line("ky", "t", &["zed@example.org"], &[]);
+    list.push(mail_unit("src/box/z2.eml", None, line));
+    let m = facts(&map(list), "src/box", PAGE_ITEMS).mail.unwrap();
+    assert_eq!(m.senders, 26);
+    assert_eq!(m.top_senders.len(), LIST_CAP);
+    assert_eq!(m.top_senders[0], ("zed@example.org".to_string(), 2));
+    assert_eq!(m.top_senders[1], ("s00@example.org".to_string(), 1));
+    assert_eq!(m.top_senders[19], ("s18@example.org".to_string(), 1));
+    assert_eq!(m.top_recipients, counted(&[("s03@example.org", 1)]));
+    assert_eq!((m.mails, m.threads), (27, 1));
+}
+
+#[test]
+fn store_overview_sums_its_mailboxes() {
+    let entries = mail_journal();
+    let sent = facts(&entries, "src/Mail/Sent", PAGE_ITEMS).mail.unwrap();
+    assert_eq!(
+        (sent.mails, sent.threads, sent.copies, sent.attachments),
+        (1, 1, 0, 1)
+    );
+    let store = facts(&entries, "src/Mail", PAGE_ITEMS).mail.unwrap();
+    assert_eq!(
+        store,
+        MailLevelFacts {
+            run: "src".to_string(),
+            mails: 4,
+            threads: 3,
+            copies: 3,
+            first_date: Some("2023-12-31T23:30:00-02:00".to_string()),
+            last_date: Some("2024-01-01T09:00:00+00:00".to_string()),
+            top_senders: counted(&[
+                ("anne@example.org", 2),
+                ("bert@example.org", 1),
+                ("dora@example.org", 1),
+            ]),
+            senders: 3,
+            top_recipients: counted(&[
+                ("anne@example.org", 1),
+                ("bert@example.org", 1),
+                ("carl@example.net", 1),
+                ("erik@example.org", 1),
+            ]),
+            recipients: 4,
+            // a1 is named in both mailboxes: one attachment.
+            attachments_by_type: counted(&[("application/pdf", 1), ("image/png", 1)]),
+            attachments: 2,
+        }
+    );
+    // The run root counts the same mail as the store.
+    assert_eq!(facts(&entries, "src", PAGE_ITEMS).mail, Some(store));
+}
+
+#[test]
+fn overview_links_mails_by_wikilink() {
+    let mut entries = mail_journal();
+    // A mail whose read failed has no document to link: its line is checked on the not-read
+    // page.
+    let mut failed = mail_unit(
+        "src/Mail/INBOX/5.eml",
+        Some("Lost"),
+        mail_line("k5", "t5", &[], &[]),
+    );
+    failed.outputs.clear();
+    failed.completeness = Some("failed".to_string());
+    entries.insert(failed.address.clone(), failed);
+    let f = facts(&entries, "src/Mail/INBOX", PAGE_ITEMS);
+    let mails: Vec<(String, Option<MailChild>)> = f
+        .children
+        .iter()
+        .map(|c| (c.name.clone(), c.mail.clone()))
+        .collect();
+    let child = |key: &str, subject: Option<&str>| {
+        Some(MailChild {
+            key: key.to_string(),
+            subject: subject.map(str::to_string),
+        })
+    };
+    assert_eq!(
+        mails,
+        [
+            ("1.eml".to_string(), child("k1", Some("The plan"))),
+            ("2.eml".to_string(), child("k2", Some("Re: The plan"))),
+            ("3.eml".to_string(), child("k3", None)),
+            // A copy that was not read links its mail with the subject of the copy read.
+            ("4.eml".to_string(), child("k4", Some("Sent one"))),
+            ("5.eml".to_string(), None),
+        ]
+    );
+    let md = rezzer_render::render_level_overview(&f, true, AT, "0.2.0");
+    assert!(md.contains("| [[mail/k1|The plan]] | unit |"), "{md}");
+    assert!(md.contains("| [[mail/k4|Sent one]] | unit |"), "{md}");
+    // Other units keep their relative links.
+    let docs = facts(&entries, "src/docs", PAGE_ITEMS);
+    assert_eq!(docs.children[0].mail, None);
+}
+
+#[test]
+fn mail_overview_says_which_run_it_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("out")).unwrap();
+    let entries = mail_journal();
+    write_overviews(&out, "src", &entries, 10_000, AT, true).unwrap();
+    for level in ["src", "src/Mail", "src/Mail/INBOX", "src/Mail/Sent"] {
+        let md = read(&dir.path().join("out").join(level).join("_overview.md"));
+        assert!(md.contains("\nCounted in run src.\n"), "{level}: {md}");
+        assert!(md.contains("\nrun: \"src\"\n"), "{level}: {md}");
+    }
+    let md = read(&dir.path().join("out/src/docs/_overview.md"));
+    assert!(!md.contains("Counted in run"), "{md}");
+    assert!(!md.contains("\nrun: "), "{md}");
+    assert!(!md.contains("\nmails: "), "{md}");
+}
+
+/// The root overview of a real store counts the mails as the run's summary does, at 1 and 4
+/// workers, fresh, after a run that adds to an earlier one and after one over a store that lost
+/// mails, and every overview is the bytes of a fresh run of the same store (built with the
+/// `mail` feature).
+#[cfg(feature = "mail")]
+mod mail_runs {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use rezzer_collection::{
+        ConvertOptions, ConvertSource, ProgressCell, RunReport, TestHooks, convert,
+    };
+    use rezzer_model::Registry;
+    use rezzer_pipeline::{Config, Pipeline, Request};
+
+    /// A mail with the Message-ID `id` from `from`, delivered at `received`, with the body
+    /// `body`; with `attachment` a text attachment of that name whose bytes are the same in
+    /// every mail.
+    fn mail(id: &str, from: &str, received: &str, body: &str, attachment: Option<&str>) -> String {
+        let head = format!(
+            "Received: from mx.example.org by mail.example.org; {received}\n\
+             From: Someone <{from}>\n\
+             To: bert@example.org\n\
+             Subject: Notes {id}\n\
+             Date: Mon, 1 Jan 2024 10:00:00 +0200\n\
+             Message-ID: <{id}>\n"
+        );
+        match attachment {
+            None => format!("{head}Content-Type: text/plain; charset=utf-8\n\n{body}\n"),
+            Some(name) => format!(
+                "{head}MIME-Version: 1.0\n\
+                 Content-Type: multipart/mixed; boundary=\"b\"\n\n\
+                 --b\n\
+                 Content-Type: text/plain; charset=utf-8\n\n\
+                 {body}\n\
+                 --b\n\
+                 Content-Type: text/plain; name=\"{name}\"\n\
+                 Content-Disposition: attachment; filename=\"{name}\"\n\n\
+                 The shared notes.\n\
+                 --b--\n"
+            ),
+        }
+    }
+
+    fn in_mbox(message: &str) -> String {
+        format!("From anne@example.org Mon Jan  1 10:00:00 2024\n{message}\n")
+    }
+
+    fn put(root: &Path, rel: &str, bytes: &[u8]) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn maildir(root: &Path, rel: &str) {
+        for sub in ["cur", "new", "tmp"] {
+            std::fs::create_dir_all(root.join(rel).join(sub)).unwrap();
+        }
+    }
+
+    /// A Maildir with INBOX and `.Sent` and an mbox `Archive`: a mail with a sent copy in
+    /// another mailbox, two mails with an attachment of the same bytes, a mail twice in the
+    /// mbox (folded into one line) and one more. Without `whole`, the copies and one of the
+    /// attachment mails are left out.
+    fn store(src: &Path, whole: bool) {
+        maildir(src, "Mail");
+        maildir(src, "Mail/.Sent");
+        let at = |hour: u32| format!("Tue, 2 Jan 2024 {hour:02}:00:00 +0000");
+        let anne = "anne@example.org";
+        put(
+            src,
+            "Mail/cur/1.host:2,S",
+            mail("plan@example.org", anne, &at(8), "The plan.", None).as_bytes(),
+        );
+        put(
+            src,
+            "Mail/cur/2.host:2,S",
+            mail(
+                "one@example.org",
+                "carl@example.net",
+                &at(8),
+                "One.",
+                Some("one.txt"),
+            )
+            .as_bytes(),
+        );
+        let old = |hour, body| mail("old@example.org", "dora@example.org", &at(hour), body, None);
+        let mut archive = in_mbox(&old(6, "Old."));
+        if whole {
+            put(
+                src,
+                "Mail/.Sent/cur/3.host:2,S",
+                mail("plan@example.org", anne, &at(7), "The plan, sent.", None).as_bytes(),
+            );
+            put(
+                src,
+                "Mail/cur/4.host:2,S",
+                mail("two@example.org", anne, &at(9), "Two.", Some("two.txt")).as_bytes(),
+            );
+            archive.push_str(&in_mbox(&old(7, "Old again.")));
+        }
+        archive.push_str(&in_mbox(&mail(
+            "last@example.org",
+            anne,
+            &at(10),
+            "Last.",
+            None,
+        )));
+        put(src, "Archive", archive.as_bytes());
+    }
+
+    fn run(src: &Path, out: &Path, workers: usize) -> RunReport {
+        let mut registry = Registry::new();
+        registry.register(Box::new(rezzer_read_text::TextReader));
+        registry.register(Box::new(rezzer_read_mail::MailReader));
+        let pipeline = Pipeline::new(
+            Config {
+                cache: false,
+                ..Config::default()
+            },
+            registry,
+        );
+        let opts = ConvertOptions {
+            source: ConvertSource::Path(src.to_path_buf()),
+            output: out.to_path_buf(),
+            request: Request {
+                generated_at: Some("2026-12-07T10:00:00Z".to_string()),
+                ..Request::default()
+            },
+            workers,
+            include_hidden: false,
+            progress: Arc::new(ProgressCell::new()),
+            hooks: TestHooks::default(),
+        };
+        convert(&pipeline, &opts).unwrap()
+    }
+
+    /// Every overview of the run, by relative path.
+    fn overviews(run_dir: &Path) -> BTreeMap<String, String> {
+        super::overviews(run_dir).into_iter().collect()
+    }
+
+    /// The value of the frontmatter key `key` of `md`.
+    fn key(md: &str, key: &str) -> u64 {
+        let line = md
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{key}: ")))
+            .unwrap_or_else(|| panic!("no {key}: {md}"));
+        line.parse().unwrap()
+    }
+
+    fn agrees(r: &RunReport) {
+        let root = std::fs::read_to_string(r.run_dir.join("_overview.md")).unwrap();
+        assert_eq!(
+            (
+                key(&root, "mails"),
+                key(&root, "attachments"),
+                key(&root, "copies")
+            ),
+            (r.summary.mails, r.summary.attachments, r.summary.copies),
+            "{root}"
+        );
+    }
+
+    #[test]
+    fn root_overview_agrees_with_the_summary() {
+        let mut fresh_overviews: Option<BTreeMap<String, String>> = None;
+        for workers in [1, 4] {
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            store(&src, true);
+            let fresh = run(&src, &out, workers);
+            assert_eq!(
+                (
+                    fresh.summary.mails,
+                    fresh.summary.attachments,
+                    fresh.summary.copies
+                ),
+                (5, 1, 2),
+                "{workers}: {fresh:?}"
+            );
+            agrees(&fresh);
+            let pages = overviews(&fresh.run_dir);
+            assert!(pages.len() > 1, "{pages:?}");
+            match &fresh_overviews {
+                None => fresh_overviews = Some(pages.clone()),
+                Some(first) => assert_eq!(first, &pages, "{workers} workers"),
+            }
+            let again = run(&src, &out, workers);
+            assert_eq!(again.summary.read, 0, "{workers}: {again:?}");
+            agrees(&again);
+            assert_eq!(overviews(&again.run_dir), pages, "{workers}: re-run");
+
+            // A run that adds to an earlier one gives the overviews of a fresh run.
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            store(&src, false);
+            let first = run(&src, &out, workers);
+            agrees(&first);
+            store(&src, true);
+            let added = run(&src, &out, workers);
+            assert!(added.summary.unchanged > 0, "{workers}: {added:?}");
+            agrees(&added);
+            assert_eq!(overviews(&added.run_dir), pages, "{workers}: added");
+
+            // A run over a store that lost mails gives the overviews of a fresh run of what is
+            // left: the lines of removed files count nowhere.
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            store(&src, false);
+            let small = run(&src, &out, workers);
+            let small_pages = overviews(&small.run_dir);
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            store(&src, true);
+            run(&src, &out, workers);
+            std::fs::remove_file(src.join("Mail/.Sent/cur/3.host:2,S")).unwrap();
+            std::fs::remove_file(src.join("Mail/cur/4.host:2,S")).unwrap();
+            // The mbox without the second copy of its old mail.
+            store(&src, false);
+            let shrunk = run(&src, &out, workers);
+            assert_eq!(
+                (
+                    shrunk.summary.mails,
+                    shrunk.summary.attachments,
+                    shrunk.summary.copies
+                ),
+                (4, 1, 0),
+                "{workers}: {shrunk:?}"
+            );
+            agrees(&shrunk);
+            assert_eq!(overviews(&shrunk.run_dir), small_pages, "{workers}: shrunk");
+        }
     }
 }
