@@ -618,3 +618,54 @@ fn contexts_cost_linear_work_and_ask_the_clock() {
     // One reading for the block, one for the entity, and one per 4,096 values.
     assert!(asked >= 6, "{asked}");
 }
+
+/// A block of `tops` top entities in a graph and `contexts` distinct contexts.
+fn tops_and_contexts(tops: usize, contexts: usize) -> String {
+    let list: Vec<String> = (0..contexts)
+        .map(|i| format!("\"https://example.org/ctx/{i}\""))
+        .collect();
+    let things = vec![r#"{"@type": "T"}"#; tops].join(",");
+    format!(
+        r##"{{"@context": [{}], "@graph": [{things}]}}"##,
+        list.join(",")
+    )
+}
+
+#[test]
+fn contexts_on_many_tops_cost_linear_work_once_the_total_is_spent() {
+    // The total holds the types and a few contexts: the rest of every top's contexts must be
+    // counted in one step, not one by one.
+    let caps = Caps {
+        max_entity_bytes: 4_096,
+        ..Caps::default()
+    };
+    let steps = |tops: usize, contexts: usize| -> Option<u64> {
+        let block = tops_and_contexts(tops, contexts);
+        let before = work_steps()?;
+        let ld = read_caps(&[&block], &caps);
+        assert_eq!(ld.entities.len(), tops);
+        let counted: u64 = ld
+            .entities
+            .iter()
+            .map(|e| e.properties.len() as u64 + u64::from(e.more_properties))
+            .sum();
+        assert_eq!(counted, (tops * contexts) as u64);
+        assert!(has_cap(&ld, "entity_bytes"));
+        Some(work_steps()? - before)
+    };
+    if let (Some(small), Some(large)) = (steps(1_000, 2_000), steps(2_000, 4_000)) {
+        assert!(
+            large < small * 3,
+            "{small} steps for 1,000 x 2,000, {large} for 2,000 x 4,000"
+        );
+    }
+    // The clock is asked once per top entity at the end of the block, so a stop there ends it.
+    let block = tops_and_contexts(10, 3);
+    let mut asked = 0;
+    json_ld(&[block], &caps, &mut || {
+        asked += 1;
+        true
+    });
+    // One for the block, one per entity while it is read, one per entity for its contexts.
+    assert_eq!(asked, 1 + 10 + 10);
+}

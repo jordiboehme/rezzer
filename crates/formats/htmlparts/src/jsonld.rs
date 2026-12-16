@@ -440,47 +440,66 @@ impl Reader<'_> {
         }
         let contexts = std::mem::take(&mut self.block_contexts);
         work::add(contexts.iter().map(|c| 1 + c.len() as u64).sum());
-        self.contexts.extend(contexts.iter().cloned());
-        for &top in &self.tops {
-            let max = self.caps.max_properties;
-            let b = &mut self.built[top];
-            // The contexts go to the front, in order, at the place after the ones already put
-            // there; once the entity holds the cap, the rest are counted in one step.
-            let mut put = 0;
-            for (i, c) in contexts.iter().enumerate() {
-                work::add(1);
-                if put >= max {
-                    let rest = u32::try_from(contexts.len() - i).unwrap_or(u32::MAX);
-                    b.more_properties = b.more_properties.saturating_add(rest);
-                    let asked = (b.properties.len() as u64) + u64::from(b.more_properties);
-                    record(&mut self.cut, "properties", asked, max as u64);
-                    break;
+        let tops = std::mem::take(&mut self.tops);
+        if !contexts.is_empty() {
+            for &top in &tops {
+                // One reading per top entity: a block of many tops and many contexts ends on
+                // time.
+                if let Err(stop) = self.check() {
+                    self.built.truncate(start);
+                    self.inline_contexts = inline_before;
+                    return Err(stop);
                 }
-                let cost = "@context".len() + c.len() + 2 * STORED_COST;
-                if self.stored.saturating_add(cost) > self.caps.max_entity_bytes {
+                self.put_contexts(top, &contexts);
+            }
+        }
+        self.tops = tops;
+        // Counted for the page only when the block was read whole.
+        self.contexts.extend(contexts.iter().cloned());
+        self.block_contexts = contexts;
+        Ok(())
+    }
+
+    /// Puts the contexts of its block at the front of a top entity, in order. Once the entity
+    /// cannot take the next one (it holds the property cap, or the page's total of entity bytes
+    /// has no room for it), that one and the rest are counted in one step, so the work per
+    /// entity is at most the cap, never the number of contexts.
+    fn put_contexts(&mut self, top: usize, contexts: &[String]) {
+        let max = self.caps.max_properties;
+        for (put, c) in contexts.iter().enumerate() {
+            work::add(1);
+            let cost = "@context".len() + c.len() + 2 * STORED_COST;
+            let fits = self.stored.saturating_add(cost) <= self.caps.max_entity_bytes;
+            if put >= max || !fits {
+                // At the property cap the property cap is the reason, as before the byte total.
+                if put < max {
                     record(
                         &mut self.cut,
                         "entity_bytes",
                         self.stored.saturating_add(cost) as u64,
                         self.caps.max_entity_bytes as u64,
                     );
-                    b.more_properties = b.more_properties.saturating_add(1);
-                    continue;
                 }
-                self.stored += cost;
-                b.properties
-                    .insert(put, ("@context".to_owned(), Pend::Text(c.clone())));
-                put += 1;
-                if b.properties.len() > max {
-                    b.properties.pop();
-                    b.more_properties = b.more_properties.saturating_add(1);
+                let b = &mut self.built[top];
+                let rest = u32::try_from(contexts.len() - put).unwrap_or(u32::MAX);
+                b.more_properties = b.more_properties.saturating_add(rest);
+                if put >= max {
                     let asked = (b.properties.len() as u64) + u64::from(b.more_properties);
                     record(&mut self.cut, "properties", asked, max as u64);
                 }
+                return;
+            }
+            self.stored += cost;
+            let b = &mut self.built[top];
+            b.properties
+                .insert(put, ("@context".to_owned(), Pend::Text(c.clone())));
+            if b.properties.len() > max {
+                b.properties.pop();
+                b.more_properties = b.more_properties.saturating_add(1);
+                let asked = (b.properties.len() as u64) + u64::from(b.more_properties);
+                record(&mut self.cut, "properties", asked, max as u64);
             }
         }
-        self.block_contexts = contexts;
-        Ok(())
     }
 
     /// A value, with the entity and key that hold it when there is one.
