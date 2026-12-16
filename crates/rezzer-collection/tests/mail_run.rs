@@ -6560,3 +6560,95 @@ fn msg_key_of_mbox_mail(id: &str) -> String {
         "Message-ID: <{id}>\r\nFrom: a@example.com\r\n\r\nx\r\n"
     ))
 }
+
+/// `opts` with the account addresses `addresses` given (`--account-address`).
+fn opts_with_account(src: &Path, out: &Path, workers: usize, addresses: &[&str]) -> ConvertOptions {
+    let mut o = opts(src, out, workers);
+    o.request.account_addresses = Some(addresses.iter().map(|a| (*a).to_string()).collect());
+    o
+}
+
+/// A Maildir with Alice's mail in INBOX and a copy of it filed into Sent, and the account's
+/// own mail in INBOX (cc to self) and in Sent.
+fn filed_store(src: &Path) -> (String, String) {
+    maildir(src, "Mail");
+    maildir(src, "Mail/.Sent");
+    let filed = msg(
+        "filed@example.org",
+        "alice@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "From Alice.",
+    );
+    let own = msg("own@example.org", "me@example.org", "", "", "From me.");
+    put(src, "Mail/cur/1.host:2,S", filed.as_bytes());
+    put(src, "Mail/.Sent/cur/2.host:2,S", filed.as_bytes());
+    put(src, "Mail/cur/3.host:2,S", own.as_bytes());
+    put(src, "Mail/.Sent/cur/4.host:2,S", own.as_bytes());
+    (filed, own)
+}
+
+/// Re-review N-1: with the account's addresses given, a Sent copy makes a mail sent only when
+/// its From is one of them. Alice's mail filed into Sent gets no `sent`; the account's own mail
+/// with a Sent copy does. At 1 and 4 workers.
+#[test]
+fn with_account_addresses_a_sent_copy_counts_only_for_an_own_from() {
+    for workers in [1, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        let (filed, own) = filed_store(&src);
+        let o = opts_with_account(&src, &out, workers, &["Me@Example.org"]);
+        let r = convert(&mail_pipeline(), &o).unwrap();
+        let doc = doc_of(&out, &key_of(&filed));
+        assert!(!tags_of(&doc).contains("\"sent\""), "{workers}: {doc}");
+        let doc = doc_of(&out, &key_of(&own));
+        assert!(tags_of(&doc).contains("\"sent\""), "{workers}: {doc}");
+        one_owner(&r, &out);
+    }
+}
+
+/// N-1 without the flag: the any-Sent-copy rule stays (the Gmail layout needs it), so the
+/// filed mail is sent.
+#[test]
+fn without_account_addresses_any_sent_copy_makes_the_mail_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let (filed, _) = filed_store(&src);
+    convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    assert!(tags_of(&doc_of(&out, &key_of(&filed))).contains("\"sent\""));
+}
+
+/// N-1, incremental equals fresh: the flag is added to a store read without it, then Alice's
+/// Sent copy leaves and comes back. Each run gives what a fresh run with the flag gives.
+#[test]
+fn account_addresses_and_sent_copies_changing_give_the_fresh_direction() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let (filed, own) = filed_store(&src);
+    convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    let o = opts_with_account(&src, &out, 2, &["me@example.org"]);
+    let fresh = |key: &str| {
+        let d = tempfile::tempdir().unwrap();
+        let fresh_out = d.path().join("fresh");
+        convert(
+            &mail_pipeline(),
+            &opts_with_account(&src, &fresh_out, 1, &["me@example.org"]),
+        )
+        .unwrap();
+        doc_of(&fresh_out, key)
+    };
+    for step in 0..3 {
+        match step {
+            1 => std::fs::remove_file(src.join("Mail/.Sent/cur/2.host:2,S")).unwrap(),
+            2 => put(&src, "Mail/.Sent/cur/2.host:2,S", filed.as_bytes()),
+            _ => {}
+        }
+        let r = convert(&mail_pipeline(), &o).unwrap();
+        for key in [key_of(&filed), key_of(&own)] {
+            assert_eq!(doc_of(&out, &key), fresh(&key), "step {step}");
+        }
+        assert!(!tags_of(&doc_of(&out, &key_of(&filed))).contains("\"sent\""));
+        assert!(tags_of(&doc_of(&out, &key_of(&own))).contains("\"sent\""));
+        one_owner(&r, &out);
+    }
+}

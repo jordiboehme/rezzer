@@ -1457,6 +1457,9 @@ impl Run<'_> {
         // The account's addresses: the setting, the Sent copies of carried lines, and (in
         // `plan_mail`) every Sent copy of the walk.
         let mut setting = ctx.pipeline.account_addresses(&ctx.request);
+        // The addresses the user gave (`--account-address`, the config), lowercased: with
+        // them, only a Sent copy from one of them makes its mail sent (re-review ruling N-1).
+        let given = setting.clone();
         for k in &carried.keys {
             if let Some(m) = self.entries.get(k).and_then(|e| e.mail.as_ref())
                 && m.in_sent
@@ -1537,8 +1540,31 @@ impl Run<'_> {
                 b.iter().map(String::as_str).eq(sent_now.iter().copied())
             });
             // Whole-branch ruling I-1: a copy in Sent, walked or carried, makes the mail sent,
-            // whichever copy is read.
-            let sent_copy = !sent_now.is_empty();
+            // whichever copy is read. Ruling N-1: when the account's addresses are given, only
+            // a Sent copy whose From is one of them does (a mail of someone else filed into
+            // Sent stays as it is); without them any Sent copy does (Gmail's All Mail layout).
+            let sent_copy = !sent_now.is_empty()
+                && (given.is_empty() || {
+                    let walked_froms = m
+                        .walked
+                        .iter()
+                        .filter_map(|i| walked.units[*i].mail.as_deref())
+                        .flat_map(|x| {
+                            std::iter::once(x)
+                                .chain(x.others.iter().map(|c| &c.item))
+                                .filter(|c| c.role == MailboxRole::Sent)
+                                .flat_map(|c| c.head_from.iter())
+                        });
+                    let carried_froms = m
+                        .carried
+                        .iter()
+                        .filter_map(|a| self.entries.get(a).and_then(|e| e.mail.as_ref()))
+                        .filter(|l| l.in_sent)
+                        .flat_map(|l| l.from.iter());
+                    walked_froms
+                        .chain(carried_froms)
+                        .any(|f| given.binary_search(&f.to_lowercase()).is_ok())
+                });
             let known = old
                 .filter(|e| e.settings == ctx.settings && same_sent)
                 .and_then(|e| e.mail.as_ref())
