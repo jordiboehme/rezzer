@@ -4004,3 +4004,49 @@ fn flag_change_case(old_lines: bool) {
     // A message changed in place with its size and time kept is no flag change Rezzer can
     // see without a hash: as for any file, the size and the time are its stamp.
 }
+
+/// Final wave B: the same with a mail in two Apple Mail mailboxes (one read copy, one copy
+/// line): a flag change on both copies hashes them once, and a later walk of both mailboxes
+/// hashes neither again.
+#[test]
+fn a_flag_change_on_a_copy_hashes_it_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    apple_mailbox(&src, "A.mbox");
+    apple_mailbox(&src, "B.mbox");
+    let shared = mail(Some("flag-copy@example.org"), "Flag copy");
+    let own = |b: &str| mail(Some(&format!("flag-own-{b}@example.org")), "Flag own");
+    for (n, b) in ["A", "B"].iter().enumerate() {
+        let rel = format!("{b}.mbox/Messages/1.emlx");
+        put(&src, &rel, &emlx(&shared, 1));
+        touch(&src, &rel, n as u64);
+        let rel = format!("{b}.mbox/Messages/2.emlx");
+        put(&src, &rel, &emlx(&own(b), 1));
+        touch(&src, &rel, 10 + n as u64);
+    }
+    let opts = convert_opts(&src, &out);
+    convert(&mail_pipeline(), &opts).unwrap();
+    let docs = mail_tree(&out);
+    let flag = |name: &str, flags: u64, secs: u64| {
+        for b in ["A", "B"] {
+            let rel = format!("{b}.mbox/Messages/{name}.emlx");
+            let m = if name == "1" { shared.clone() } else { own(b) };
+            put(&src, &rel, &emlx(&m, flags));
+            touch(&src, &rel, secs);
+        }
+    };
+    // Both copies of the shared mail change their flags: each is hashed once.
+    flag("1", 12345, 100);
+    let hashed = rezzer_collection::messages_hashed().unwrap();
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(r.summary.read, 0, "{r:?}");
+    assert_eq!(rezzer_collection::messages_hashed().unwrap() - hashed, 2);
+    // The other mails change theirs: both mailboxes are walked, and only those are hashed.
+    flag("2", 54321, 200);
+    let hashed = rezzer_collection::messages_hashed().unwrap();
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(r.summary.read, 0, "{r:?}");
+    assert_eq!(rezzer_collection::messages_hashed().unwrap() - hashed, 2);
+    assert_eq!(mail_tree(&out), docs);
+}

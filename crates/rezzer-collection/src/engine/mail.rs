@@ -355,6 +355,24 @@ pub(super) fn seen_of(mail: &MailItem) -> Option<crate::journal::SeenFile> {
     })
 }
 
+/// The mail line `e` of `item` with the file stamp the walk saw now (see [`Entry::seen`]),
+/// when the line holds at the item's stamp and recorded another file stamp: a standing line
+/// is not journalled again otherwise, and the next walk would hash the file again.
+pub(super) fn seen_again(e: Option<&Entry>, item: &UnitItem) -> Option<Entry> {
+    let e = e?;
+    let seen = item.mail.as_deref().and_then(seen_of)?;
+    if e.kind != JournalKind::Unit
+        || e.mail.is_none()
+        || e.stamp != item.stamp
+        || e.seen.as_ref() == Some(&seen)
+    {
+        return None;
+    }
+    let mut line = e.clone();
+    line.seen = Some(seen);
+    Some(line)
+}
+
 /// The mail item a standing line `m` (read as `f`) gives a loose file or archive member at
 /// `place` in the folder `path`: its key and From addresses, nothing read (`from_line`).
 fn line_item(m: &MailLine, f: FormatId, path: &MailboxPath, place: &str) -> MailItem {

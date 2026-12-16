@@ -3717,6 +3717,10 @@ impl Run<'_> {
         let mut seen_again: Vec<Entry> = Vec::new();
         for item in &walked.units {
             if copies.skip.contains(&item.address) {
+                // A copy line of a group that stands is not journalled again: its file stamp
+                // is kept up to date all the same.
+                #[cfg(feature = "mail")]
+                seen_again.extend(mail::seen_again(self.entries.get(&item.address), item));
                 continue;
             }
             // The walk detected this file (it was new, changed, or a text unit read again) as
@@ -3751,15 +3755,7 @@ impl Run<'_> {
                 self.summary.unchanged += 1;
                 ctx.opts.progress.advance(1, &self.summary);
                 #[cfg(feature = "mail")]
-                if let Some(e) = entry
-                    && e.mail.is_some()
-                    && let Some(seen) = item.mail.as_deref().and_then(mail::seen_of)
-                    && e.seen.as_ref() != Some(&seen)
-                {
-                    let mut line = e.clone();
-                    line.seen = Some(seen);
-                    seen_again.push(line);
-                }
+                seen_again.extend(mail::seen_again(entry, item));
             } else {
                 // A forwarder read again only because a forward changed hands.
                 #[cfg(feature = "mail")]
