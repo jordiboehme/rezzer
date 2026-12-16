@@ -87,6 +87,21 @@ pub(crate) fn is_body_part(part: &Part) -> bool {
         )
 }
 
+/// Whether `part` is a picture sent as an attachment: an image part of the mail itself, with
+/// its bytes, outside any `multipart/encrypted`, that is not shown in the body
+/// (`MediaBody`) and that has a file name or the disposition `attachment`. It is shown in the
+/// body in part order as an asset that needs vision, as an inline picture is (`crate::body`),
+/// so the calling agent can look at it on every path (a read writes no attachment documents);
+/// it is no document of its own. The pipeline types the written file by its bytes.
+pub(crate) fn is_attached_picture(part: &Part) -> bool {
+    in_scope(part)
+        && part.role != PartRole::MediaBody
+        && part.multipart.as_deref() != Some("multipart/encrypted")
+        && part.media_type.starts_with("image/")
+        && part.bytes().is_some()
+        && (part.filename.is_some() || part.disposition.as_deref() == Some("attachment"))
+}
+
 /// Whether `part` is HTML.
 pub(crate) fn is_html(part: &Part) -> bool {
     part.media_type == "text/html"
@@ -698,6 +713,18 @@ pub(crate) fn read_parts(
             // An HTML body is the body's (Task 25 reads it in place), never a document of its
             // own.
             Kind::Encrypted | Kind::MaybeEncrypted | Kind::Signature | Kind::HtmlBody => {}
+            // In the facts with its hash, but no key: it is no document of its own.
+            Kind::Attachment if is_attached_picture(part) => {
+                out.attachments.push(MailAttachment {
+                    name: part.filename.clone(),
+                    mime: part.media_type.clone(),
+                    size: bytes.len() as u64,
+                    sha256: sha256_hex(bytes),
+                    key: String::new(),
+                    part: part.id.clone(),
+                    inline: false,
+                });
+            }
             Kind::Attachment => attachment(part, bytes, &mut out),
             Kind::Inline | Kind::NotShown | Kind::Other => {
                 if (ctx.reads)(bytes, &part.media_type) {

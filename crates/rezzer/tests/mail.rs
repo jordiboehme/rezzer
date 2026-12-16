@@ -434,3 +434,126 @@ fn cli_convert_run_path_and_run_bytes_agree_on_parts_and_files() {
         );
     }
 }
+
+/// The first frame of a GIF of one pixel: real picture bytes.
+const GIF: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+
+/// A mail with a text body and a GIF sent as an attachment (the shape of CPython's msg07).
+fn mail_with_attached_gif() -> Vec<u8> {
+    let gif = base64_of(GIF);
+    format!(
+        "From: Anne <anne@example.org>\r\n\
+         To: Bert <bert@example.org>\r\n\
+         Subject: The fish\r\n\
+         Date: Mon, 07 Dec 2026 09:30:00 +0100\r\n\
+         Message-ID: <fish@example.org>\r\n\
+         MIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"b1\"\r\n\
+         \r\n\
+         --b1\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\
+         \r\n\
+         Here is the fish.\r\n\
+         --b1\r\n\
+         Content-Type: image/gif; name=\"fish.gif\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\
+         Content-Disposition: attachment; filename=\"fish.gif\"\r\n\
+         \r\n\
+         {gif}\r\n\
+         --b1--\r\n"
+    )
+    .into_bytes()
+}
+
+/// The vision row of `md` for the attached picture: its file target, which must name a file
+/// written next to `md`.
+fn vision_target(md: &str) -> String {
+    let row = md
+        .lines()
+        .skip_while(|l| *l != "### Pictures that need vision")
+        .find(|l| l.starts_with("| mail-2 |"))
+        .unwrap_or_else(|| panic!("no vision row: {md}"));
+    let at = row
+        .find("](")
+        .unwrap_or_else(|| panic!("no file link: {row}"))
+        + 2;
+    row[at..at + row[at..].find(')').unwrap()]
+        .trim_matches(['<', '>'])
+        .to_string()
+}
+
+/// A picture sent as an attachment is written as a file, shown where it stands and listed
+/// under "Pictures that need vision" on every path: CLI convert and read -o (the mail
+/// layout), `run_path` and `run_bytes` (MCP `rez` with a path or with data, the plain file
+/// read) and a read without an output folder. No path writes an attachment document for it
+/// or says that Rezzer does not know its format.
+#[test]
+fn an_attached_picture_is_written_and_listed_for_vision_on_every_path() {
+    let env = Env::new();
+    let src = env.path("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("fish.eml"), mail_with_attached_gif()).unwrap();
+    let check = |md: &str, dir: &Path, what: &str| {
+        assert!(md.contains("Here is the fish."), "{what}: {md}");
+        assert!(md.contains("![fish.gif]("), "{what}: {md}");
+        let file = dir.join(vision_target(md));
+        assert_eq!(
+            std::fs::read(&file).unwrap_or_else(|e| panic!("{what}: {}: {e}", file.display())),
+            GIF,
+            "{what}"
+        );
+        assert!(file.extension().is_some_and(|e| e == "gif"), "{what}");
+        assert!(!md.contains("doesn't know"), "{what}: {md}");
+        assert!(!md.contains("no reader for its format"), "{what}: {md}");
+        assert!(!md.contains("[[attachment/"), "{what}: {md}");
+        assert!(md.contains("| 2 | image/gif | fish.gif |"), "{what}: {md}");
+    };
+    for cmd in ["convert", "read"] {
+        let out = env.path(cmd);
+        let mut run = env.cmd();
+        run.arg(cmd);
+        if cmd == "convert" {
+            run.arg(&src).arg("--quiet");
+        } else {
+            run.arg(src.join("fish.eml"));
+        }
+        run.arg("-o").arg(&out).assert().success();
+        let mails = md_files(&out.join("mail"));
+        assert_eq!(mails.len(), 1, "{cmd}: {mails:?}");
+        let md = std::fs::read_to_string(&mails[0]).unwrap();
+        check(&md, &out.join("mail"), cmd);
+        assert!(!out.join("attachment").exists(), "{cmd}");
+    }
+    let p = mail_pipeline();
+    for mode in ["run_path", "run_bytes"] {
+        let out = env.path(mode);
+        let req = rezzer_pipeline::Request {
+            output: rezzer_pipeline::OutputKind::Markdown,
+            output_dir: Some(out.clone()),
+            generated_at: Some("2026-12-07T10:00:00Z".into()),
+            ..rezzer_pipeline::Request::default()
+        };
+        if mode == "run_path" {
+            p.run_path(&src.join("fish.eml"), &req)
+        } else {
+            p.run_bytes("fish.eml", mail_with_attached_gif(), None, &req)
+        };
+        let md = std::fs::read_to_string(out.join("fish.eml.md")).unwrap();
+        check(&md, &out, mode);
+        assert!(
+            !md.contains("not read as a document of its own"),
+            "{mode}: {md}"
+        );
+    }
+    // A read without an output folder extracts nothing, but lists the picture for vision.
+    let read = env
+        .cmd()
+        .arg("read")
+        .arg(src.join("fish.eml"))
+        .assert()
+        .success();
+    let md = String::from_utf8(read.get_output().stdout.clone()).unwrap();
+    assert!(md.contains("### Pictures that need vision"), "{md}");
+    assert!(md.contains("| mail-2 |"), "{md}");
+    assert!(!md.contains("no reader for its format"), "{md}");
+}

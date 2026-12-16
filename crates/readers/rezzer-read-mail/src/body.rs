@@ -35,7 +35,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::MessageContext;
 use crate::envelope::loss;
-use crate::parts::{holder, is_body_part, is_body_text, is_html, sha256_hex};
+use crate::parts::{holder, is_attached_picture, is_body_part, is_body_text, is_html, sha256_hex};
 
 /// The loss of an HTML version next to the text that is read (plan, "Branch base").
 pub(crate) const HTML_VERSION: &str = "HTML version not read: the HTML reader is not in this build";
@@ -351,7 +351,8 @@ fn is_inline_picture(part: &Part) -> bool {
         && part.bytes().is_some()
 }
 
-/// The body of the mail: the text parts and the inline pictures in part order, with the losses
+/// The body of the mail: the text parts, the inline pictures and the pictures sent as
+/// attachments ([`is_attached_picture`]) in part order, with the losses
 /// of the body choice, the charsets and the limits. `cite` is the target every outermost quote
 /// names (`mail/<key>` of In-Reply-To), `extract` whether picture bytes go to the blobs.
 pub(crate) fn read(
@@ -375,7 +376,7 @@ pub(crate) fn read(
             } else {
                 missing.push(part);
             }
-        } else if is_inline_picture(part) {
+        } else if is_inline_picture(part) || is_attached_picture(part) {
             placed.push(part);
         }
     }

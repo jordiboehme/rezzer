@@ -15,7 +15,7 @@ format: eml
 detected_by: "mail header block with From, Date, Subject"
 reader: "mail/0.1.1"
 completeness: complete
-losses: 2
+losses: 1
 mail_key: "dd8d6d4fdedbafa555cb77b5"
 mail_thread: "dd8d6d4fdedbafa555cb77b5"
 mail_id_from: "content"
@@ -23,14 +23,15 @@ mail_date: "2001-04-20T19:35:02-04:00"
 mail_from: ["Barry <barry@digicool.com>"]
 mail_to: ["Dingus Lovers <cravindogs@cravindogs.com>"]
 mail_attachments:
-  - { name: "dingusfish.gif", type: "image/gif", size: 3512, link: "attachment/354288075c6cd6c6a99180ef" }
+  - { name: "dingusfish.gif", type: "image/gif", size: 3512 }
 ---
 
 # Here is your dingus fish
 
 ## Overview
 
-- Not read: 2
+- Images: 1
+- Not read: 1
 
 | Field | Value |
 | --- | --- |
@@ -43,17 +44,22 @@ Hi there,
 
 This is the dingus fish.
 
+Picture mail-2 (image/gif) is not extracted. *dingusfish.gif* :status[Needs vision]{yellow}
+
 | Part | Type | Name | Size | Role |
 | --- | --- | --- | --- | --- |
 | 2 | image/gif | dingusfish.gif | 3512 | attachment |
+
+## Embedded
+
+### Pictures that need vision
+
+| Picture | File | Caption | Note |
+| --- | --- | --- | --- |
+| mail-2 | not extracted | dingusfish.gif |  |
 
 ## Not read
 
 | Where | What | Why | Severity |
 | --- | --- | --- | --- |
 | header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |
-| attachment dingusfish.gif | Rezzer has no reader for its format (unknown): listed with the mail's parts, not read | unsupported | info |
-
-## Relations
-
-- has_attachment [[attachment/354288075c6cd6c6a99180ef]]

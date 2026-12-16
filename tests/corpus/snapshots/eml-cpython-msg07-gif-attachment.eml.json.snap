@@ -2,6 +2,15 @@
 source: crates/rezzer/tests/corpus.rs
 ---
 {
+  "assets": [
+    {
+      "caption": "dingusfish.gif",
+      "id": "mail-2",
+      "mime": "image/gif",
+      "needs_vision": true,
+      "sha256": "354288075c6cd6c6a99180ef60b99f599b4e3d6c28bd67c29adc736079e52a84"
+    }
+  ],
   "body": [
     {
       "header_rows": 1,
@@ -139,6 +148,10 @@ source: crates/rezzer/tests/corpus.rs
       "type": "paragraph"
     },
     {
+      "asset": "mail-2",
+      "type": "media"
+    },
+    {
       "header_rows": 1,
       "role": "parts",
       "rows": [
@@ -251,16 +264,9 @@ source: crates/rezzer/tests/corpus.rs
     }
   ],
   "facets": {
-    "links": [
-      {
-        "kind": "has_attachment",
-        "target": "attachment/354288075c6cd6c6a99180ef"
-      }
-    ],
     "mail": {
       "attachments": [
         {
-          "key": "354288075c6cd6c6a99180ef",
           "mime": "image/gif",
           "name": "dingusfish.gif",
           "part": "2",
@@ -300,6 +306,10 @@ source: crates/rezzer/tests/corpus.rs
   "model_version": 1,
   "overview": {
     "facts": [
+      [
+        "Images",
+        "1"
+      ],
       [
         "Not read",
         "1"

@@ -182,7 +182,10 @@ fn base64_lines(bytes: &[u8]) -> String {
 /// The decoded size of `dingusfish.gif` in CPython's `msg_07`.
 const DINGUS_BYTES: usize = 3512;
 
-/// The shape of CPython's `msg_07.txt`: a text part and `dingusfish.gif`.
+/// The shape of CPython's `msg_07.txt`: a text part and `dingusfish.gif`, here declared
+/// `application/octet-stream` so it stays a plain attachment (a picture declared `image/*` is
+/// shown in the body for vision, as `a_picture_sent_as_an_attachment_is_shown_for_vision_not_derived`
+/// tests).
 fn msg_07(gif: &[u8]) -> Vec<u8> {
     crlf(&format!(
         "MIME-Version: 1.0
@@ -202,7 +205,7 @@ Hi there,
 This is the dingus fish.
 
 --BOUNDARY
-Content-Type: image/gif; name=\"dingusfish.gif\"
+Content-Type: application/octet-stream; name=\"dingusfish.gif\"
 Content-Transfer-Encoding: base64
 content-disposition: attachment; filename=\"dingusfish.gif\"
 
@@ -279,7 +282,7 @@ fn attachments_are_derived_with_keys() {
     assert_eq!(d.kind, DerivedKind::Attachment);
     assert_eq!(d.part, "2");
     assert_eq!(d.name.as_deref(), Some("dingusfish.gif"));
-    assert_eq!(d.mime, "image/gif");
+    assert_eq!(d.mime, "application/octet-stream");
     assert_eq!(d.bytes.len(), DINGUS_BYTES);
     assert_eq!(d.bytes, gif);
     assert_eq!(d.sha256, sha);
@@ -289,7 +292,7 @@ fn attachments_are_derived_with_keys() {
         facts(&r).attachments,
         vec![MailAttachment {
             name: Some("dingusfish.gif".into()),
-            mime: "image/gif".into(),
+            mime: "application/octet-stream".into(),
             size: DINGUS_BYTES as u64,
             sha256: sha.clone(),
             key: key.clone(),
@@ -309,7 +312,13 @@ fn attachments_are_derived_with_keys() {
         parts_table(&r),
         vec![
             vec!["Part", "Type", "Name", "Size", "Role"],
-            vec!["2", "image/gif", "dingusfish.gif", "3512", "attachment"],
+            vec![
+                "2",
+                "application/octet-stream",
+                "dingusfish.gif",
+                "3512",
+                "attachment"
+            ],
         ]
     );
     assert_eq!(r.outcome.completeness, Completeness::Complete);
@@ -347,7 +356,13 @@ fn the_part_size_cap_is_the_per_unit_limit_and_moves_both_ways() {
     // Listed without bytes, with the size the part has.
     assert_eq!(
         parts_table(&r)[1],
-        vec!["2", "image/gif", "dingusfish.gif", "3512", "attachment"]
+        vec![
+            "2",
+            "application/octet-stream",
+            "dingusfish.gif",
+            "3512",
+            "attachment"
+        ]
     );
     assert_eq!(r.outcome.completeness, Completeness::Partial);
 }
@@ -958,7 +973,7 @@ fn same_bytes_twice_are_one_derived_part_and_one_link() {
     let part = |name: &str| {
         format!(
             "--B
-Content-Type: image/gif
+Content-Type: application/octet-stream
 Content-Disposition: attachment; filename=\"{name}\"
 Content-Transfer-Encoding: base64
 
@@ -1411,4 +1426,77 @@ Words.
     }
     let r = read(&mail(" \n\t\n"));
     assert_eq!(outside(&r), vec![], "white space is no loss");
+}
+
+#[test]
+fn a_picture_sent_as_an_attachment_is_shown_for_vision_not_derived() {
+    let mail = crlf(
+        "From: a@example.com
+Subject: fish
+Message-ID: <fish@example.com>
+Content-Type: multipart/mixed; boundary=\"b\"
+
+--b
+Content-Type: text/plain
+
+Here is the fish.
+--b
+Content-Type: image/gif; name=\"fish.gif\"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename=\"fish.gif\"
+
+R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==
+--b
+Content-Type: image/png
+Content-Disposition: attachment
+
+iVBORw0KGgo=
+--b
+Content-Type: application/pdf
+Content-Disposition: attachment; filename=\"a.pdf\"
+
+%PDF-1.4
+--b--
+",
+    );
+    // Reads with assets extracted, as a write does.
+    let opts = ReadOptions {
+        extract_assets: true,
+        ..ReadOptions::default()
+    };
+    let r = read_message(
+        &source(&mail),
+        &MessageContext::alone(SourceFormat::Eml),
+        &opts,
+        &Budget::new(Limits::default()),
+    );
+    let doc = &r.outcome.document;
+    let ids: Vec<(&str, bool, Option<&str>)> = doc
+        .assets
+        .iter()
+        .map(|a| (a.id.as_str(), a.needs_vision, a.caption.as_deref()))
+        .collect();
+    assert_eq!(
+        ids,
+        vec![("mail-2", true, Some("fish.gif")), ("mail-3", true, None)]
+    );
+    let blobs: Vec<&str> = r.outcome.blobs.iter().map(|b| b.asset.as_str()).collect();
+    assert_eq!(blobs, ["mail-2", "mail-3"]);
+    assert!(
+        doc.body
+            .iter()
+            .any(|b| matches!(b, Block::Media { asset, .. } if asset == "mail-2")),
+        "{:?}",
+        doc.body
+    );
+    // Only the PDF is a document of its own; the pictures keep their facts without a key.
+    let derived: Vec<&str> = r.derived.iter().map(|d| d.part.as_str()).collect();
+    assert_eq!(derived, ["4"]);
+    let keys: Vec<(&str, bool)> = facts(&r)
+        .attachments
+        .iter()
+        .map(|a| (a.part.as_str(), a.key.is_empty()))
+        .collect();
+    assert_eq!(keys, vec![("2", true), ("3", true), ("4", false)]);
+    assert_eq!(doc.facets.links.len(), 1, "{:?}", doc.facets.links);
 }

@@ -27,10 +27,11 @@ Built on (versions as checked on 2026-12-16):
 - The text body of each message, with quoted lines kept as quotes
 - The tree of parts, also forwarded mails. A forwarded mail becomes a mail document of its own
 - Attachments. Each one goes back through Rezzer's own readers and becomes its own document
+- Pictures sent as attachments. A picture is shown in the mail where it stands, written as a file and listed as a picture that needs vision, so the calling agent can look at it. It is not a document of its own
 
 ### Metadata
 
-- From, To, Cc, Bcc, Reply-To, Date, Subject, also in encoded words (for example ISO-2022-JP, GB18030 and Big5)
+- From, Sender, To, Cc, Bcc, Reply-To, Date, Subject, also in encoded words (for example ISO-2022-JP, GB18030 and Big5)
 - Message-ID, In-Reply-To and References
 - The folders a mail was found in and the Gmail labels of a Takeout export
 - Sent or received
@@ -48,7 +49,7 @@ Built on (versions as checked on 2026-12-16):
 `rezzer convert <store> -o <dir>` reads a folder, a ZIP archive or an mbox file. `rezzer read <mbox file> -o <dir>` writes all mails of an mbox file too, but without the overviews and the run state. The output folder holds:
 
 - `mail/<key>.md`: one document per mail
-- `attachment/<key>.md`: one document per attachment
+- `attachment/<key>.md`: one document per attachment that is not a picture
 - `<source>/_overview.md`: counts of mails, threads, copies and attachments, the time range and the top senders and recipients. Each mailbox folder below it has an `_overview.md` of its own
 - `<source>/_threads/<thread>.md`: one overview per thread, with its mails in date order, the participants and a Mermaid reply graph
 - `<source>/_not-read.md`: files Rezzer did not read, with the reason (for example a Thunderbird `.msf` index)
@@ -77,7 +78,7 @@ Replies, references, attachments and forwards are wikilinks in a `Relations` sec
 
 ## Example
 
-Real output of `rezzer convert -o out mbox-derived-rfc5322-thread.mbox` from the test corpus. The mbox holds the thread of RFC 5322 Appendix A.2. This is the reply, `out/mail/63c1c5cac3b6357c9d08e272.md`:
+Real output of `rezzer convert -o out mbox-derived-rfc5322-thread.mbox` from the test corpus. The mbox holds the three mails of the thread of RFC 5322 Appendix A.2 and a fourth mail in a thread of its own. This is the reply, `out/mail/63c1c5cac3b6357c9d08e272.md`:
 
 ```markdown
 ---
@@ -185,7 +186,7 @@ Give pipeline output its own output folder. A store run into the same folder can
 - Threads come only from Message-ID, In-Reply-To and References. Mails are never joined into a thread by subject: a wrong link is worse than a missing one
 - `attachment_names` lists the names an attachment has in the mails of one run. Two runs into their own output folders each list only their own names
 - Rezzer shows only the parts that are really in the mail. It never makes up a text or HTML body
-- Attachments in a format Rezzer can't read yet (pictures, for example) get a short document that says so
+- Attachments in a format Rezzer can't read yet get a short document that says so. Pictures are written as files for the calling agent to look at
 - Flags (seen, flagged, answered) are not written: they change after the read
 - Gaps are named in the output with the mail and the reason: a part in an unknown charset (read with replacement characters), a broken MIME structure, an Apple Mail attachment whose file is missing, a list cut by a limit, a forward nested deeper than 3 levels
 
@@ -196,7 +197,7 @@ The corpus has 8 EML files and 1 mbox file from the CPython test suite, from mai
 Extreme cases the test suite holds (the figures are the bounds the tests check):
 
 - 10,000 References: the first 1,000 are kept, the rest is named as not written
-- 100,000 addresses in To or a header block of 300 KiB: the header block is cut at 256 KiB and the fields after that are named as not read
+- 100,000 addresses in To or a header block of 300 KiB: the header block is cut at 256 KiB and the fields after that are named as not read. The body is still read when no `Content-` field lies after the cut
 - Forwards nested 50 deep: the mails down to 3 levels are written, the next forward is named as not read
 - 1,000 attachments with the same bytes: one attachment document, every part listed
 - An mbox of 64 MiB without a second `From ` line: one mail, split in one pass over the file and read whole

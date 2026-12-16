@@ -161,7 +161,7 @@ Content-Transfer-Encoding: 7bit
 See the picture.
 
 --BOUNDARY
-Content-Type: image/gif; name=\"big.gif\"
+Content-Type: application/octet-stream; name=\"big.gif\"
 Content-Transfer-Encoding: base64
 Content-Disposition: attachment; filename=\"big.gif\"
 X-Apple-Content-Length: 57
@@ -468,7 +468,7 @@ fn partial_bytes_are_compared_in_their_stored_encoding() {
 
 fn two_partial_parts() -> Vec<u8> {
     let text = String::from_utf8(partial_message()).unwrap();
-    let extra = "--BOUNDARY\r\nContent-Type: image/gif; name=\"two.gif\"\r\n\
+    let extra = "--BOUNDARY\r\nContent-Type: application/octet-stream; name=\"two.gif\"\r\n\
         Content-Transfer-Encoding: base64\r\n\
         Content-Disposition: attachment; filename=\"two.gif\"\r\n\
         X-Apple-Content-Length: 57\r\n\r\n\r\n--BOUNDARY--";
@@ -514,7 +514,7 @@ fn parts_of_a_forwarded_mail_are_not_asked_for() {
         Message-ID: <inner@example.com>\r\nMIME-Version: 1.0\r\n\
         Content-Type: multipart/mixed; boundary=\"IN\"\r\n\r\n\
         --IN\r\nContent-Type: text/plain\r\n\r\nInner text.\r\n\
-        --IN\r\nContent-Type: image/gif; name=\"in.gif\"\r\n\
+        --IN\r\nContent-Type: application/octet-stream; name=\"in.gif\"\r\n\
         Content-Transfer-Encoding: base64\r\n\
         Content-Disposition: attachment; filename=\"in.gif\"\r\n\
         X-Apple-Content-Length: 57\r\n\r\n\r\n--IN--\r\n";
@@ -631,7 +631,7 @@ fn bytes_over_the_asked_limit_are_dropped() {
 #[test]
 fn an_used_up_budget_stops_asking_the_files() {
     let mut text = String::from_utf8(two_partial_parts()).unwrap();
-    let extra = "--BOUNDARY\r\nContent-Type: image/gif; name=\"three.gif\"\r\n\
+    let extra = "--BOUNDARY\r\nContent-Type: application/octet-stream; name=\"three.gif\"\r\n\
         Content-Transfer-Encoding: base64\r\n\
         Content-Disposition: attachment; filename=\"three.gif\"\r\n\
         X-Apple-Content-Length: 57\r\n\r\n\r\n";
