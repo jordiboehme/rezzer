@@ -1681,6 +1681,55 @@ fn kept_line_case(
     assert_eq!(doc, fresh_with(pipeline, &src, &key), "{case}");
 }
 
+/// Final wave B: the settings change in the run in which an archive that holds a copy of a mail
+/// is cut in half. The copy in the archive is the read copy or a copy line. The folder copy is
+/// read once with the new settings; the kept line names it and owns nothing, so the next run
+/// with the same settings reads nothing (a kept copy line keeps the settings of the run that
+/// wrote it, and it is not read while its level stays unreadable).
+#[test]
+fn a_kept_copy_line_does_not_read_its_group_again_after_a_settings_change() {
+    let (inbox, _, list) = review_copies("kept-settings@example.org");
+    let key = key_of(&inbox);
+    for (zipped, loose) in [(&inbox, &list), (&list, &inbox)] {
+        let good = zip_stored(&[("m.eml", zipped.as_bytes()), ("t.txt", b"text\n")]);
+        for (zip_name, folder) in [("z.zip", "A"), ("a.zip", "Z")] {
+            for workers in [1, 4] {
+                let footer = zipped.contains("LIST FOOTER");
+                let case = format!("list zipped {footer} {zip_name} {folder} workers {workers}");
+                let dir = tempfile::tempdir().unwrap();
+                let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+                put(&src, zip_name, &good);
+                put(&src, &format!("{folder}/m.eml"), loose.as_bytes());
+                let mut o = opts(&src, &out, workers);
+                convert(&mail_pipeline(), &o).unwrap();
+                put(&src, zip_name, &good[..good.len() / 2]);
+                o.request.part_size = Some(123_456);
+                let r = convert(&mail_pipeline(), &o).unwrap();
+                assert_eq!(r.summary.read, 1, "{case}: {r:?}");
+                one_owner(&r, &out);
+                let r = convert(&mail_pipeline(), &o).unwrap();
+                assert_eq!(r.summary.read, 0, "{case}: {r:?}");
+                one_owner(&r, &out);
+                let lines = final_lines(&r.run_dir);
+                let kept = &lines[&format!("src/{zip_name}/m.eml")];
+                let copy = format!("src/{folder}/m.eml");
+                assert_eq!(
+                    kept.mail.as_ref().unwrap().same_as.as_deref(),
+                    Some(copy.as_str()),
+                    "{case}"
+                );
+                let fresh = dir.path().join("fresh");
+                let mut f = opts(&src, &fresh, 1);
+                f.request.part_size = o.request.part_size;
+                convert(&mail_pipeline(), &f).unwrap();
+                let doc =
+                    |root: &Path| std::fs::read_to_string(root.join(format!("mail/{key}.md")));
+                assert_eq!(doc(&out).unwrap(), doc(&fresh).unwrap(), "{case}");
+            }
+        }
+    }
+}
+
 /// N1: the archive of the read copy is cut in half (no longer a ZIP archive).
 #[test]
 fn a_mail_kept_in_a_truncated_zip_joins_the_copy_choice() {

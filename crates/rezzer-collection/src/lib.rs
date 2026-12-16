@@ -44,7 +44,8 @@ mod walk;
 #[cfg(feature = "mail")]
 pub use engine::mail::{derived_reads, mails_read_again};
 pub use engine::{
-    ConvertOptions, ConvertSource, RunReport, TestHooks, convert, mbox_handles_most, plan_run,
+    ConvertOptions, ConvertSource, RunReport, TestHooks, convert, mbox_handles_most, output_looks,
+    plan_run,
 };
 
 pub use error::ConvertError;

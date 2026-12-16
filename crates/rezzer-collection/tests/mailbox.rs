@@ -3454,6 +3454,13 @@ fn a_text_unit_from_a_failed_split_is_read_again_when_its_reader_changed() {
     text_unit_edited("reader");
 }
 
+/// A password stopped its last read and the request has a password (the same in every run,
+/// so the settings stay).
+#[test]
+fn a_text_unit_from_a_failed_split_is_read_again_for_a_password() {
+    text_unit_edited("password");
+}
+
 fn text_unit_edited(case: &str) {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("src");
@@ -3463,12 +3470,16 @@ fn text_unit_edited(case: &str) {
         "notes",
         b"From the desk of Anne\nSubject: notes\n\nHello world.\n",
     );
-    let opts = convert_opts(&src, &out);
+    let mut opts = convert_opts(&src, &out);
+    if case == "password" {
+        opts.request.password = Some("not-the-password".to_string());
+    }
     let r = convert(&mail_pipeline(), &opts).unwrap();
     assert_eq!(counts(&r), (1, 0, 0), "{case}: {r:?}");
     let first = std::fs::read_to_string(out.join("src/notes.md")).unwrap();
     edit_line(&r.run_dir, "src/notes", |line| match case {
         "time_cut" => line["time_cut"] = serde_json::Value::Bool(true),
+        "password" => line["encrypted"] = serde_json::Value::Bool(true),
         _ => line["reader"] = serde_json::Value::String("text@0.0.0-old".to_string()),
     });
     let r = convert(&mail_pipeline(), &opts).unwrap();
@@ -3887,4 +3898,34 @@ fn a_wide_count_line_is_no_count_line_for_walk_and_read() {
         }
     }
     assert!(results.windows(2).all(|w| w[0] == w[1]), "{results:#?}");
+}
+
+/// A text unit whose line stands, in a run that reads mail, is looked at once for its outputs:
+/// the walk's check whether a text unit is read again through the split and the read decision
+/// share that look.
+#[test]
+fn an_unchanged_text_unit_looks_at_its_outputs_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    put(
+        &src,
+        "notes",
+        b"From the desk of Anne\nSubject: notes\n\nHello world.\n",
+    );
+    put(&src, "a.txt", b"Plain text a.\n");
+    put(&src, "b.txt", b"Plain text b.\n");
+    let opts = convert_opts(&src, &out);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (3, 0, 0), "{r:?}");
+    let before = rezzer_collection::output_looks().expect("counted in a debug build");
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (0, 3, 0), "{r:?}");
+    let looks = rezzer_collection::output_looks().unwrap() - before;
+    assert_eq!(looks, 3, "one look per unchanged unit");
+    // A deleted output is still found: the unit is read again and its output written back.
+    std::fs::remove_file(out.join("src/notes.md")).unwrap();
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (1, 2, 0), "{r:?}");
+    assert!(out.join("src/notes.md").exists());
 }

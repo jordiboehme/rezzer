@@ -1713,7 +1713,16 @@ impl Run<'_> {
         for a in &addresses {
             let e = self.entries.get(*a)?;
             let line = e.mail.as_ref()?;
-            if e.kind != JournalKind::Unit || line.key != key || e.settings != ctx.settings {
+            // A kept copy line (it names the read copy) owns no output and cannot be read in
+            // this run: the settings of the run that wrote it change no value of the mail's
+            // document, which the read copy's line holds. Its facts are the header facts of its
+            // copy. So it stands with other settings too; else the readable copy would be read
+            // again on every run while its level stays unreadable.
+            let kept_copy = line.same_as.is_some() && m.kept.iter().any(|k| k == a);
+            if e.kind != JournalKind::Unit
+                || line.key != key
+                || (e.settings != ctx.settings && !kept_copy)
+            {
                 return None;
             }
             if line.same_as.is_none() {
@@ -2664,15 +2673,12 @@ impl Run<'_> {
         let registry = ctx.pipeline.registry();
         let password = ctx.request.password.is_some();
         let mut standing: HashSet<&str> = carried.keys.iter().map(String::as_str).collect();
+        // Only a mail line can name a document: a unit without one is not looked at here.
         for u in &walked.units {
-            if super::unchanged(
-                self.entries.get(&u.address),
-                u,
-                &ctx.settings,
-                registry,
-                password,
-                &ctx.out_root,
-            ) {
+            let e = self.entries.get(&u.address).filter(|e| e.mail.is_some());
+            if e.is_some()
+                && super::unchanged(e, u, &ctx.settings, registry, password, &ctx.out_root)
+            {
                 standing.insert(u.address.as_str());
             }
         }

@@ -765,6 +765,7 @@ fn line_stands(
 /// unit stays as it is: a read would not write there either, and the removal step says so.
 /// The work is one look per output of each unchanged unit.
 fn outputs_there(out_root: &Folder, e: &Entry) -> bool {
+    count_output_look();
     e.outputs.iter().all(|o| {
         let parts: Vec<&str> = o.path.split('/').collect();
         let Some((name, dirs)) = parts.split_last() else {
@@ -785,23 +786,69 @@ fn outputs_there(out_root: &Folder, e: &Entry) -> bool {
     })
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    static OUTPUT_LOOKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one look of [`outputs_there`] on this thread.
+fn count_output_look() {
+    #[cfg(debug_assertions)]
+    OUTPUT_LOOKS.with(|n| n.set(n.get().saturating_add(1)));
+}
+
+/// How many unit lines the runs of this thread looked at for their outputs so far (one look
+/// per line, whatever its outputs), the work an unchanged unit costs; `None` in a release
+/// build, which does not count them. A test reads it before and after a run.
+pub fn output_looks() -> Option<u64> {
+    #[cfg(debug_assertions)]
+    {
+        Some(OUTPUT_LOOKS.with(std::cell::Cell::get))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
+}
+
+/// What the walk makes of the unit line of a file whose stamp stayed (see [`text_line`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextLine {
+    /// No text unit of a run that reads mail: nothing was looked at.
+    Other,
+    /// Read again through the same detect and split as a new file.
+    ReadAgain,
+    /// A text unit whose line stands ([`line_stands`], looked at here).
+    Stands,
+}
+
 /// Whether the text unit line `e` of a file is read again although its file stayed (its line
 /// no longer stands, see [`line_stands`]): it may be a file whose mbox split found no message,
 /// so it goes through the same detect and split as a new one. A unit line with format mbox (a
 /// run without the mail reader wrote it) is always looked at again when `mail_on`: with mail
-/// an mbox is a level or text, never such a unit. Never when the run reads no mail.
-fn text_read_again(ctx: &Ctx<'_>, e: &Entry, mail_on: bool) -> bool {
-    mail_on
-        && e.kind == JournalKind::Unit
-        && (e.format == Some(FormatId::Mbox)
-            || e.format == Some(FormatId::Text)
-                && !line_stands(
-                    e,
-                    &ctx.settings,
-                    ctx.pipeline.registry(),
-                    ctx.request.password.is_some(),
-                    &ctx.out_root,
-                ))
+/// an mbox is a level or text, never such a unit. Never when the run reads no mail. The one
+/// check is [`line_stands`], the one [`unchanged`] makes: a text line that stands here is
+/// taken by the read decision as it is ([`Run::text_stood`]).
+fn text_line(ctx: &Ctx<'_>, e: &Entry, mail_on: bool) -> TextLine {
+    if !mail_on || e.kind != JournalKind::Unit {
+        return TextLine::Other;
+    }
+    match e.format {
+        Some(FormatId::Mbox) => TextLine::ReadAgain,
+        Some(FormatId::Text)
+            if line_stands(
+                e,
+                &ctx.settings,
+                ctx.pipeline.registry(),
+                ctx.request.password.is_some(),
+                &ctx.out_root,
+            ) =>
+        {
+            TextLine::Stands
+        }
+        Some(FormatId::Text) => TextLine::ReadAgain,
+        _ => TextLine::Other,
+    }
 }
 
 /// Whether the unit line `e` is read again although its source and the settings stayed: the
@@ -965,6 +1012,9 @@ struct Run<'a> {
     /// The detections the walk made of files that are no archive, by source path, with the
     /// stamp of the file they were made of: each read takes its own, so a file is detected once.
     detected: HashMap<String, (String, (FormatId, Detection))>,
+    /// The text unit lines the walk found standing ([`TextLine::Stands`]) at the stamp it saw:
+    /// the read decision takes them as they are, so their outputs are looked at once per run.
+    text_stood: HashSet<String>,
     /// The files in the shared folders this run kept and counted in `shared_kept`: the end of a
     /// run may run the removal twice, and a file counts once.
     shared_counted: BTreeSet<String>,
@@ -1699,6 +1749,7 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         text_notes: HashMap::new(),
         spills: 0,
         detected: HashMap::new(),
+        text_stood: HashSet::new(),
         shared_counted: BTreeSet::new(),
         demote: HashMap::new(),
         #[cfg(feature = "mail")]
@@ -2537,7 +2588,8 @@ impl Run<'_> {
                 let hidden = walk_opts.include_hidden;
                 // An mbox file is a mailbox level only when the run reads mail.
                 let mail_on = cfg!(feature = "mail") && !walk_opts.mail_as_files;
-                let text_read_again = |e: &Entry| text_read_again(ctx, e, mail_on);
+                // The text unit lines that stand at their stamp, for the read decision.
+                let mut stood: HashSet<String> = HashSet::new();
                 let mut detected: HashMap<String, (String, (FormatId, Detection))> = HashMap::new();
                 // The container files that are mbox files, by source path.
                 let mut mboxes: HashSet<String> = HashSet::new();
@@ -2569,8 +2621,15 @@ impl Run<'_> {
                             } else {
                                 now
                             };
-                            if stamp == now && !entry.is_some_and(text_read_again) {
-                                return level;
+                            if stamp == now {
+                                match entry.map(|e| (e, text_line(ctx, e, mail_on))) {
+                                    Some((_, TextLine::ReadAgain)) => {}
+                                    Some((e, TextLine::Stands)) => {
+                                        stood.insert(e.address.clone());
+                                        return level;
+                                    }
+                                    _ => return level,
+                                }
                             }
                         }
                         // A file that cannot be read now stays what it was: an archive whose
@@ -2629,6 +2688,7 @@ impl Run<'_> {
                 drop(classify);
                 drop(check);
                 drop(lines);
+                self.text_stood = stood;
                 if walked.cancelled {
                     return Ok((walked, Carried::default()));
                 }
@@ -2878,7 +2938,7 @@ impl Run<'_> {
                 && e.source == rel
                 && e.stamp == item.stamp
                 && e.format == Some(FormatId::Text)
-                && !text_read_again(ctx, e, true)
+                && text_line(ctx, e, true) != TextLine::ReadAgain
         });
         if known_text {
             walked.units.push(item);
@@ -3646,15 +3706,21 @@ impl Run<'_> {
                 ctx.opts.progress.advance(1, &self.summary);
                 continue;
             }
+            let entry = self.entries.get(&item.address);
+            // A text line the walk found standing at this stamp was looked at in this run
+            // already (its outputs too): nothing changed it since.
+            let stood = self.text_stood.contains(&item.address)
+                && entry.is_some_and(|e| e.kind == JournalKind::Unit && e.stamp == item.stamp);
             let stands = !redetected
-                && unchanged(
-                    self.entries.get(&item.address),
-                    item,
-                    &ctx.settings,
-                    registry,
-                    ctx.request.password.is_some(),
-                    &ctx.out_root,
-                );
+                && (stood
+                    || unchanged(
+                        entry,
+                        item,
+                        &ctx.settings,
+                        registry,
+                        ctx.request.password.is_some(),
+                        &ctx.out_root,
+                    ));
             if stands && !copies.reread.contains(&item.address) {
                 self.summary.unchanged += 1;
                 ctx.opts.progress.advance(1, &self.summary);
