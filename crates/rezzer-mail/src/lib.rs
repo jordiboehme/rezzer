@@ -486,17 +486,29 @@ fn derived_read(
     let max_file = p.config().limits.max_file_bytes;
     let shown = all.first().cloned().unwrap_or_else(|| d.key.clone());
     let from_spill = matches!(d.bytes, DerivedBytes::Spilled { .. });
+    // A part over the file limit by its own recorded size is a fact of the part: a fresh run
+    // meets it too. Its spill file is not read.
+    if from_spill && d.size > max_file {
+        let what = match d.kind {
+            DerivedKind::Forward => "the forwarded mail",
+            _ => "attachment",
+        };
+        return Err(Unread {
+            message: format!(
+                "{what} {} of {} bytes is larger than the file limit of {max_file} bytes: not \
+                 read",
+                d.key, d.size
+            ),
+            why: LossReason::Limit,
+        });
+    }
     let bytes = match d.bytes {
         DerivedBytes::Memory(bytes) => bytes,
+        // A spill file over the limit for a part within it grew since the run wrote it: a fault
+        // of the run, as a spill file that is gone or cannot be read.
         DerivedBytes::Spilled { folder, name } => match spilled(&folder, &name, max_file) {
             Ok(bytes) => bytes,
-            Err(SpillError::Fault(message)) => return Ok(spill_fault(message)),
-            Err(SpillError::TooLarge(message)) => {
-                return Err(Unread {
-                    message,
-                    why: LossReason::Limit,
-                });
-            }
+            Err(message) => return Ok(spill_fault(message)),
         },
     };
     if d.kind == DerivedKind::Forward {
@@ -1554,36 +1566,25 @@ fn clear_file_facts(source: &mut SourceInfo) {
     source.file_tags = Vec::new();
 }
 
-/// Why the bytes of a spill file were not read.
-enum SpillError {
-    /// The run's own file failed: it is gone or cannot be read (see [`spill_fault`]).
-    Fault(String),
-    /// It holds more than the file limit: a fact of the part, which a fresh run meets too.
-    TooLarge(String),
-}
-
-/// The bytes of the spill file `name` in `folder`, at most `max` of them.
-fn spilled(folder: &Folder, name: &str, max: u64) -> Result<Vec<u8>, SpillError> {
+/// The bytes of the spill file `name` in `folder`, at most `max` of them. Every error is a
+/// fault of the run (see [`spill_fault`]): the file is gone, cannot be read, or holds more than
+/// `max` bytes (the caller asks only for a part within the limit).
+fn spilled(folder: &Folder, name: &str, max: u64) -> Result<Vec<u8>, String> {
     let shown = || folder.path().join(name).display().to_string();
     let file = match folder.open_file(OsStr::new(name)) {
         Ok(Some(file)) => file,
-        Ok(None) => {
-            return Err(SpillError::Fault(format!(
-                "cannot read {}: it is gone",
-                shown()
-            )));
-        }
-        Err(e) => return Err(SpillError::Fault(format!("cannot read {}: {e}", shown()))),
+        Ok(None) => return Err(format!("cannot read {}: it is gone", shown())),
+        Err(e) => return Err(format!("cannot read {}: {e}", shown())),
     };
     let mut bytes = Vec::new();
     file.take(max.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|e| SpillError::Fault(format!("cannot read {}: {e}", shown())))?;
+        .map_err(|e| format!("cannot read {}: {e}", shown()))?;
     if bytes.len() as u64 > max {
-        return Err(SpillError::TooLarge(format!(
-            "{} is larger than the file limit of {max} bytes: not read",
+        return Err(format!(
+            "{} holds more than the file limit of {max} bytes",
             shown()
-        )));
+        ));
     }
     Ok(bytes)
 }

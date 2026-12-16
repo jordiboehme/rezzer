@@ -1966,3 +1966,66 @@ fn a_message_over_the_limit_takes_the_labels_with_a_note() {
         "{i}"
     );
 }
+
+/// Final wave B fix round 2: a spill file over the file limit. When the part itself is over
+/// the limit (its recorded size), that is a fact of the part: a failed document at its key that
+/// names the limit, the same on every read. When the part is within the limit, the spill file
+/// grew: a fault of the run, no document is written and the result's write error says so.
+#[test]
+fn a_spill_over_the_limit_is_a_limit_only_when_the_part_is() {
+    let max = 4096u64;
+    let p = pipeline_with(|l| l.max_file_bytes = max);
+    let reads = reads_for(&p);
+    let mut ctx = MessageContext::alone(SourceFormat::Eml);
+    ctx.reads = &reads;
+    let big = vec![b'x'; max as usize + 100];
+    // `size` is the part's recorded size; the spill file holds `big` either way.
+    let read = |size: u64| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Folder::create(dir.path()).unwrap();
+        let spills = Folder::create(&dir.path().join("spills")).unwrap();
+        let out = MailOut {
+            root: &root,
+            tmp: None,
+            include_hidden: false,
+        };
+        let message = mail("spill-limit@example.org", &[("notes.txt", "Q4 went well.")]);
+        let mut done = read_mail(&p, "s.eml", message, &ctx, &request(), Some(&out));
+        let mut d = done.derived.remove(0);
+        std::fs::write(dir.path().join("spills").join(&d.sha256), &big).unwrap();
+        d.size = size;
+        d.bytes = DerivedBytes::Spilled {
+            name: d.sha256.clone(),
+            folder: spills,
+        };
+        let key = d.key.clone();
+        let got = read_derived(&p, d, &[], &request(), &out);
+        let stub = std::fs::read(dir.path().join(ATTACHMENT_DIR).join(format!("{key}.md"))).ok();
+        (got.result, stub)
+    };
+    // The part is over the limit: a Limit document, the same bytes on a second read.
+    let (result, stub) = read(max + 100);
+    assert_eq!(result.write_error, None);
+    assert_eq!(result.completeness, Completeness::Failed);
+    let doc = result.document.as_ref().unwrap();
+    assert!(
+        doc.losses
+            .iter()
+            .any(|l| l.why == rezzer_model::LossReason::Limit),
+        "{:?}",
+        doc.losses
+    );
+    let stub = stub.expect("a failed document at the part's key");
+    assert!(String::from_utf8_lossy(&stub).contains("larger than the file limit"));
+    assert_eq!(read(max + 100).1, Some(stub));
+    // The part is within the limit, its spill file grew: a fault of the run.
+    let (result, stub) = read(13);
+    assert!(
+        result
+            .write_error
+            .as_deref()
+            .is_some_and(|e| e.contains("a fault of the run")),
+        "{result:?}"
+    );
+    assert_eq!(stub, None);
+}

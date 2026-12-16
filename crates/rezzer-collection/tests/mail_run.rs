@@ -5965,3 +5965,92 @@ fn a_broken_attachment_in_the_mail_keeps_its_damaged_document() {
     }
     assert_no_failures(fails);
 }
+
+/// Final wave B fix round 2: a spill file that grows past the file limit while its part is
+/// within it is a fault of the run, as a changed spill is: run 1 does not end done and writes
+/// no failed document for it, and run 2 equals a fresh run with the same limit, then a run with
+/// nothing changed reads nothing.
+#[test]
+fn a_spill_grown_past_the_limit_is_a_run_fault() {
+    const MAX: u64 = 64 << 10;
+    let pipeline = || {
+        let mut registry = Registry::new();
+        registry.register(Box::new(rezzer_read_text::TextReader));
+        registry.register(Box::new(rezzer_read_mail::MailReader));
+        let mut config = Config {
+            cache: false,
+            ..Config::default()
+        };
+        config.limits.max_file_bytes = MAX;
+        Pipeline::new(config, registry)
+    };
+    let mut fails = Vec::new();
+    for (workers, swap) in [(1, false), (4, true)] {
+        let tag = format!("w{workers} swap {swap}");
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        let inner = fw_mail("grow-in@example.org", "gib", "Inner.", &[], &[]);
+        let m = fw_mail(
+            "grow@example.org",
+            "gb",
+            "Grow.",
+            &[("notes.txt", "Grow notes.")],
+            &[&inner],
+        );
+        sw_put(&src, swap, "Box/a.eml", m.as_bytes());
+        let mut o = opts(&src, &out, workers);
+        let spills = out.join("src/.rezzer/tmp/derived");
+        let met = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let met = met.clone();
+            o.hooks.events = Some(Arc::new(move |w: &str| {
+                if !w.starts_with("derived ") {
+                    return;
+                }
+                for e in std::fs::read_dir(&spills).into_iter().flatten() {
+                    let path = e.unwrap().path();
+                    std::fs::write(&path, vec![b'x'; MAX as usize + 1]).unwrap();
+                    met.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }));
+        }
+        let r = convert(&pipeline(), &o).unwrap();
+        if !met.load(std::sync::atomic::Ordering::SeqCst) {
+            fails.push(format!("{tag}: no spill was met"));
+            continue;
+        }
+        if r.status == RunStatus::Done {
+            fails.push(format!("{tag}: run 1 ended done: {:?}", r.summary));
+        }
+        let limit_docs: Vec<String> = files_under(&out)
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|x| x == "md"))
+            .filter(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains("file limit")))
+            .map(|p| p.display().to_string())
+            .collect();
+        if !limit_docs.is_empty() {
+            fails.push(format!("{tag}: run 1 wrote limit documents {limit_docs:?}"));
+        }
+        let r = convert(&pipeline(), &opts(&src, &out, workers)).unwrap();
+        if r.status != RunStatus::Done {
+            fails.push(format!("{tag}: run 2 {:?}", r.status));
+        }
+        if let Err(e) = owned_check(&r, &out) {
+            fails.push(format!("{tag}: run 2: {e}"));
+        }
+        let fresh = tempfile::tempdir().unwrap();
+        let f = convert(&pipeline(), &opts(&src, fresh.path(), 1)).unwrap();
+        if f.status != RunStatus::Done {
+            fails.push(format!("{tag}: fresh {:?}", f.status));
+        }
+        let d = tree_diff(&shared_tree(&out), &shared_tree(fresh.path()));
+        if !d.is_empty() {
+            fails.push(format!("{tag}: run 2 differs from fresh:\n{}", short(&d)));
+        }
+        let r = convert(&pipeline(), &opts(&src, &out, workers)).unwrap();
+        if r.summary.read != 0 {
+            fails.push(format!("{tag}: run 3 read {:?}", r.summary));
+        }
+    }
+    assert_no_failures(fails);
+}
