@@ -166,10 +166,10 @@ fn flags(c: &HControl) -> Vec<String> {
     c.flags.iter().filter(|f| *f != "result").cloned().collect()
 }
 
-/// The anchors given so far in one body.
+/// The anchors given so far in the document: in other bodies, and in this one.
 struct Anchors<'p> {
     prefix: &'p str,
-    used: BTreeSet<String>,
+    used: &'p mut BTreeSet<String>,
     /// For each base anchor: the repeat number to try next. A repeat number is never tried
     /// twice for one base, so `n` controls of one name cost `n` tries, plus one for each
     /// anchor a literal name (`a#2`) took on the way.
@@ -274,19 +274,21 @@ fn join_radio(f: &mut FormField, secret: &mut bool, c: &HControl, bases: &Bases<
         .sort_by_key(|x| order.iter().position(|o| o == x).unwrap_or(order.len()));
 }
 
-/// Maps the forms and controls of a page into fields and form entries.
+/// Maps the forms and controls of a page into fields and form entries. `taken` holds the
+/// anchors other bodies of the document gave; the field anchors are added to it.
 /// `tick` is asked before each control; false stops the writing there: the controls after it
 /// are no fields and leave no mark ([`FormsOut::stopped`]).
 pub(crate) fn fields(
     forms: &Forms,
     prefix: &str,
+    taken: &mut BTreeSet<String>,
     bases: &Bases<'_>,
     tick: &mut dyn FnMut() -> bool,
 ) -> FormsOut {
     let mut out = FormsOut::default();
     let mut anchors = Anchors {
         prefix,
-        used: BTreeSet::new(),
+        used: taken,
         next: std::collections::BTreeMap::new(),
     };
     // The field of each radio group: (form, name) -> field index.

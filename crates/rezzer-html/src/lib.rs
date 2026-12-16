@@ -65,6 +65,14 @@ pub struct BodyState {
     /// Scripts, data blocks and frames met so far, by entry kind (`script <n>`, `data block
     /// <n>`, `iframe <n>` ...).
     pub listed: std::collections::BTreeMap<&'static str, u32>,
+    /// The `id:`, `field:` and `table:` anchors handed out so far, with their prefixes: no
+    /// later body takes one of them.
+    pub anchors: std::collections::BTreeSet<String>,
+    /// The footnote labels taken so far, each as `<anchor_prefix><label>` with ASCII letters
+    /// lowercased (Markdown compares labels with their case folded): no later body gives one of
+    /// them to a note. A caller whose document has footnotes of its own (a Markdown file)
+    /// adds their labels before the first read.
+    pub note_labels: std::collections::BTreeSet<String>,
 }
 
 /// What happens to the page chrome (navigation, header, footer, sidebars).
@@ -307,36 +315,10 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     out.page.encoding_from = sniffed.from.name().to_string();
     out.page.declared_encoding = sniffed.declared.clone();
     page::provenance(&htmlparts::provenance(input.bytes), &mut out.page);
-    // The input's base goes through the same guard as a `base href`.
-    // An input base cut for its length leaves the page's address unknown, as a `base href`
-    // cut for its length does: an address that needs it gets no target.
-    let mut input_unknown = None;
-    let input_base = match input.base.map(|b| page::guarded_base(None, b, caps)) {
-        Some(Ok(b)) => b,
-        Some(Err(why)) => {
-            losses::base_dropped(&why, "the input base address", caps, &mut l);
-            if let page::BaseDrop::TooLong { scheme } = why {
-                input_unknown = Some(scheme);
-            }
-            None
-        }
-        None => None,
-    };
-    out.page.base = input_base
-        .as_ref()
-        .map(|b| htmlparts::stored_href(b.as_str()));
+    let bases = input_base(input.base, caps, &mut out, &mut l);
 
     // Checked before decoding, so an oversized page is never copied as text.
-    let max = budget.limits().max_markup_bytes;
-    let size = input.bytes.len() as u64;
-    if size > max {
-        losses::encoding(&sniffed, None, &mut l);
-        l.cut(
-            losses::MARKUP,
-            format!(
-                "the page has {size} bytes of markup, more than the limit of {max}; it was not read"
-            ),
-        );
+    if over_markup(input.bytes.len(), budget, &mut l, Some(&sniffed)) {
         return done(out, l);
     }
     let decoded = htmlparts::decode(input.bytes, &sniffed);
@@ -358,9 +340,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     };
     let (parsed, used) = htmlparts::parse_page(&decoded.text, xml, caps, &mut tick);
     drop(decoded);
-    let tree = &parsed.tree;
     out.page.parser = used.name().to_string();
-    out.page.counts.comments = u64::from(parsed.facts.comments);
     if let htmlparts::ParserUsed::XmlThenHtml { errors } = used {
         l.info(
             losses::MARKUP,
@@ -378,6 +358,160 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             LossReason::Damaged,
         );
     }
+    read_tree(input, &parsed, bases, &stop, (out, l), state, budget, false)
+}
+
+/// The input of [`read_fragment`] (R35): a piece of HTML in a larger document, read with the
+/// chrome left in place and no anchor, asset or loss prefix.
+#[derive(Clone, Copy)]
+pub struct FragmentInput<'a> {
+    pub html: &'a str,
+    /// The document's base address, else `None`: relative addresses stay relative.
+    pub base: Option<&'a str>,
+    pub caps: &'a htmlparts::Caps,
+    pub extract_assets: bool,
+}
+
+/// Reads a fragment of HTML (an HTML block of a Markdown file, spec 23) as [`read_body`]
+/// reads a page: parsed with `body` as its context ([`htmlparts::parse_fragment`]), with no
+/// encoding to sniff, no prolog and no resolver (nothing outside the text is read). `state`
+/// is the document's: its heading slugs, picture numbers, anchors and footnote labels go on
+/// across fragments. A link whose fragment names no element of the text is left as written
+/// (the document around it may hold its target).
+///
+/// `None` when the text does not close every element it opens ([`htmlparts::ParseFacts::
+/// balanced`]), when a cap or a stop cut its parse, or when it is over
+/// [`rezzer_limits::Limits::max_markup_bytes`]: the caller keeps the source as it is.
+pub fn read_fragment(
+    input: &FragmentInput<'_>,
+    state: &mut BodyState,
+    budget: &Budget,
+) -> Option<Body> {
+    let caps = input.caps;
+    if input.html.len() as u64 > budget.limits().max_markup_bytes {
+        return None;
+    }
+    let mut out = Body {
+        encoding: "UTF-8".into(),
+        ..Body::default()
+    };
+    out.page.encoding_from = "utf-8".into();
+    out.page.parser = htmlparts::ParserUsed::Html.name().into();
+    let mut l = Losses::new("");
+    let bases = input_base(input.base, caps, &mut out, &mut l);
+    let stop: Cell<Option<&'static str>> = Cell::new(None);
+    let mut tick = || match budget.check_time() {
+        Ok(()) => true,
+        Err(hit) => {
+            stop.set(Some(hit.limit));
+            false
+        }
+    };
+    let parsed = htmlparts::parse_fragment(input.html, caps, &mut tick);
+    if parsed.facts.balanced != Some(true) {
+        return None;
+    }
+    let body = BodyInput {
+        bytes: input.html.as_bytes(),
+        name: "",
+        transport_charset: None,
+        declared_mime: None,
+        base: input.base,
+        resolver: None,
+        container: "file",
+        anchor_prefix: "",
+        asset_prefix: "",
+        loss_prefix: "",
+        chrome: Chrome::Off,
+        extract_assets: input.extract_assets,
+        caps,
+    };
+    Some(read_tree(
+        &body,
+        &parsed,
+        bases,
+        &stop,
+        (out, l),
+        state,
+        budget,
+        true,
+    ))
+}
+
+/// The input's base address after the guard of a `base href`, and the scheme of one cut for
+/// its length (the page's address is then unknown: an address that needs it gets no target).
+fn input_base(
+    base: Option<&str>,
+    caps: &htmlparts::Caps,
+    out: &mut Body,
+    l: &mut Losses,
+) -> (Option<htmlparts::Base>, Option<String>) {
+    let mut input_unknown = None;
+    let input_base = match base.map(|b| page::guarded_base(None, b, caps)) {
+        Some(Ok(b)) => b,
+        Some(Err(why)) => {
+            losses::base_dropped(&why, "the input base address", caps, l);
+            if let page::BaseDrop::TooLong { scheme } = why {
+                input_unknown = Some(scheme);
+            }
+            None
+        }
+        None => None,
+    };
+    out.page.base = input_base
+        .as_ref()
+        .map(|b| htmlparts::stored_href(b.as_str()));
+    (input_base, input_unknown)
+}
+
+/// True, with a Limit Warning and a cut, when `size` bytes of markup are over the limit: they
+/// are not decoded or parsed.
+fn over_markup(
+    size: usize,
+    budget: &Budget,
+    l: &mut Losses,
+    sniffed: Option<&htmlparts::Sniffed>,
+) -> bool {
+    let max = budget.limits().max_markup_bytes;
+    let size = size as u64;
+    if size <= max {
+        return false;
+    }
+    if let Some(sniffed) = sniffed {
+        losses::encoding(sniffed, None, l);
+    }
+    l.cut(
+        losses::MARKUP,
+        format!(
+            "the page has {size} bytes of markup, more than the limit of {max}; it was not read"
+        ),
+    );
+    true
+}
+
+/// Everything after the parse: the head facts, the hidden check, the walk, the mapping and the
+/// final pass. `stop` keeps the budget limit that stopped a step.
+#[allow(clippy::too_many_arguments)]
+fn read_tree(
+    input: &BodyInput<'_>,
+    parsed: &htmlparts::Parsed,
+    (input_base, input_unknown): (Option<htmlparts::Base>, Option<String>),
+    stop: &Cell<Option<&'static str>>,
+    (mut out, mut l): (Body, Losses),
+    state: &mut BodyState,
+    budget: &Budget,
+    fragment: bool,
+) -> Body {
+    let caps = input.caps;
+    let mut tick = || match budget.check_time() {
+        Ok(()) => true,
+        Err(hit) => {
+            stop.set(Some(hit.limit));
+            false
+        }
+    };
+    let tree = &parsed.tree;
+    out.page.counts.comments = u64::from(parsed.facts.comments);
     for hit in &parsed.facts.cut {
         losses::parse_cap(hit, &mut l);
     }
@@ -519,6 +653,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     let form_out = forms::fields(
         &forms,
         input.anchor_prefix,
+        &mut state.anchors,
         &forms::Bases {
             base: scan.base.as_ref(),
             unknown: scan.unknown_base.as_deref(),
@@ -602,6 +737,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         std::mem::take(&mut scan.present),
         input.anchor_prefix,
     );
+    targets.reserve(std::mem::take(&mut state.anchors));
     // The notes that become footnotes: a reference may point forward, so all are found first.
     let note_plan = notes::plan(
         &walked.blocks,
@@ -609,10 +745,19 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         scan.base.as_ref(),
         scan.unknown_base.as_deref(),
         &targets,
+        &state.note_labels,
+        input.anchor_prefix,
         // Always on the clock, a late read too: each lookup may copy the base. A late read
         // then stops at the first reference and labels nothing.
         &mut tick,
     );
+    for label in note_plan.labels.values() {
+        state.note_labels.insert(format!(
+            "{}{}",
+            input.anchor_prefix,
+            label.to_ascii_lowercase()
+        ));
+    }
     if note_plan.stopped {
         if budget.is_cancelled() {
             l.note_stop("cancelled");
@@ -1086,8 +1231,10 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         max_internal: caps.max_internal_links,
         want: book.fragments.iter().map(|(_, f)| f.clone()).collect(),
         chrome_moved,
+        outside: fragment,
     };
     let facts = finish(&mut blocks, &targets, state, input.anchor_prefix, &plan);
+    state.anchors = targets.take_used();
     finish::unplaced_fields(&mut blocks, &out.fields, &placeable, &mut l);
     for m in &mut out.page.landmarks {
         if let Some(slug) = m.anchor.as_ref().and_then(|a| facts.sections.get(&a.0)) {

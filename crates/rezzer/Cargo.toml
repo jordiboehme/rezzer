@@ -19,7 +19,7 @@ fmt-csv = ["dep:rezzer-read-csv"]
 fmt-xlsx = ["dep:rezzer-read-sheet", "rezzer-read-sheet/xlsx"]
 fmt-ods = ["dep:rezzer-read-sheet", "rezzer-read-sheet/ods"]
 fmt-pdf = ["dep:rezzer-read-pdf"]
-fmt-html = ["dep:rezzer-read-html"]
+fmt-html = ["dep:rezzer-read-html", "rezzer-read-markdown?/html"]
 
 [dependencies]
 rezzer-limits = { path = "../rezzer-limits" }

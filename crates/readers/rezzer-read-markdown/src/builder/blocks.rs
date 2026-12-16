@@ -156,6 +156,11 @@ impl<'b> Builder<'b> {
         if !self.charge() {
             return;
         }
+        self.place_block(block);
+    }
+
+    /// Puts a block that is already charged in the open container.
+    pub(super) fn place_block(&mut self, block: Block) {
         match self.stack.last_mut() {
             Some(
                 Frame::Root { blocks }

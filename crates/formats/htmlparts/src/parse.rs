@@ -7,13 +7,14 @@
 use std::cell::{Cell, RefCell};
 
 use html5ever::buffer_queue::BufferQueue;
+use html5ever::interface::{ElementFlags, TreeSink};
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::states::RawKind;
 use html5ever::tokenizer::{
     EndTag, StartTag, Tag, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
 };
 use html5ever::tree_builder::{TreeBuilder, TreeBuilderOpts};
-use html5ever::{LocalName, TokenizerResult};
+use html5ever::{LocalName, QualName, TokenizerResult, local_name, ns};
 
 use crate::scan::{Scan, Stop, Switch};
 use crate::sink::{COPY_STEPS_PER_BYTE, Handle, Sink};
@@ -37,6 +38,9 @@ pub struct ParseFacts {
     pub subset_dropped: bool,
     /// The caps that were reached, each once.
     pub cut: Vec<CapHit>,
+    /// For a fragment ([`parse_fragment`]): whether the text closes every element it opens.
+    /// `None` for a page.
+    pub balanced: Option<bool>,
 }
 
 /// A parsed page.
@@ -340,30 +344,198 @@ const SWITCHES: [&str; 9] = [
 /// tag with k attributes would cost k * k / 2 steps that no check between tokens could stop.
 /// Memory: the attribute bytes in the tree are at most 1/8 of the count; text is copied once.
 pub fn parse_html(text: &str, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> Parsed {
-    parse_html_within(text, caps, tick, u64::MAX, true).0
+    parse_html_within(text, caps, tick, u64::MAX, Mode::Page { noframes: true }).0
+}
+
+/// Parses `text` as a fragment whose context is a `body` element, as the HTML fragment parsing
+/// algorithm does (scripting off): an HTML block of a Markdown file (spec 23). The tree's
+/// document holds one `html` root with the fragment's nodes straight under it (no `head`, no
+/// `body`). The gate, the caps and the work bound are those of [`parse_html`]; a frameset's
+/// `noframes` content is not read again.
+///
+/// [`ParseFacts::balanced`] says whether the text closes every element it opens, counted on
+/// the tags as written, before the tree builder (which closes and reopens elements on its
+/// own):
+/// - a void element (`br`, `img` ...) and a self-closing tag inside `svg` or `math` open
+///   nothing; HTML ignores the slash on any other tag, so `<div/>` opens a `div`
+/// - an end tag closes the element it names. Elements whose end tag HTML lets a writer leave
+///   out (`p`, `li`, `dt`, `dd`, `tr`, `td`, `th`, the table sections, `option`, `optgroup`
+///   and the ruby parts) are closed on the way by an end tag of an element around them, and by
+///   a start tag of their own kind (`<li>a<li>b</ul>`). Any other element still open there, or
+///   an end tag that names no open element (`</details>` alone), makes the text unbalanced
+/// - an element still open at the end of the text makes it unbalanced, whatever its kind:
+///   that is the opening half of a block that Markdown split (`<details>`, a blank line,
+///   Markdown, `</details>`)
+/// - more open elements than [`Caps::max_open_elements`], any cap reached ([`ParseFacts::cut`])
+///   or a stop of `tick` make it unbalanced: the tree is not the whole text, and the caller's
+///   fallback (the source as code) is
+pub fn parse_fragment(text: &str, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> Parsed {
+    let (mut parsed, _) = parse_html_within(text, caps, tick, u64::MAX, Mode::Fragment);
+    if parsed.stopped || !parsed.facts.cut.is_empty() {
+        parsed.facts.balanced = Some(false);
+    }
+    parsed
+}
+
+/// What [`parse_html_within`] parses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// A page; with `noframes`, a frameset page's `noframes` content is read as HTML.
+    Page { noframes: bool },
+    /// A fragment with a `body` element as its context.
+    Fragment,
+}
+
+/// Elements whose end tag HTML lets a writer leave out, by kind: a start tag of the same kind
+/// closes an open one (see [`parse_fragment`]).
+fn optional_end(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "p" => "p",
+        "li" => "li",
+        "dt" | "dd" => "dt",
+        "tr" => "tr",
+        "td" | "th" => "td",
+        "thead" | "tbody" | "tfoot" => "tbody",
+        "option" => "option",
+        "optgroup" => "optgroup",
+        "rb" | "rt" | "rtc" | "rp" => "rt",
+        _ => return None,
+    })
+}
+
+/// The tags of a fragment as written, for [`ParseFacts::balanced`] (see [`parse_fragment`]).
+#[derive(Debug, Default)]
+struct Balance {
+    /// The elements open, innermost last.
+    open: Vec<LocalName>,
+    /// Open `svg` and `math` elements: inside them a self-closing tag opens nothing.
+    foreign: u32,
+    /// An end tag named no open element, or the open elements passed the cap.
+    broken: bool,
+    /// [`Caps::max_open_elements`].
+    max: usize,
+}
+
+impl Balance {
+    /// Takes one token. Constant work per token over the text: every element is pushed once
+    /// and popped at most once, and a run of open elements of the optional-end kinds holds at
+    /// most one element per kind.
+    fn token(&mut self, token: &Token) {
+        let Token::TagToken(tag) = token else {
+            return;
+        };
+        if self.broken {
+            return;
+        }
+        let name = &*tag.name;
+        if tag.kind == StartTag {
+            if VOID.contains(&name) {
+                return;
+            }
+            let foreign = matches!(name, "svg" | "math");
+            if tag.self_closing && (self.foreign > 0 || foreign) {
+                return;
+            }
+            if let Some(kind) = optional_end(name) {
+                // An open element of the same kind in the run of optional-end elements on top
+                // is closed, with what stands above it.
+                let run = self
+                    .open
+                    .iter()
+                    .rev()
+                    .take_while(|n| optional_end(n).is_some())
+                    .position(|n| optional_end(n) == Some(kind));
+                if let Some(k) = run {
+                    for _ in 0..=k {
+                        self.pop();
+                    }
+                }
+            }
+            if self.open.len() >= self.max {
+                self.broken = true;
+                return;
+            }
+            if foreign {
+                self.foreign += 1;
+            }
+            self.open.push(tag.name.clone());
+            return;
+        }
+        while let Some(top) = self.open.last() {
+            if *top == tag.name {
+                self.pop();
+                return;
+            }
+            if optional_end(top).is_none() {
+                break;
+            }
+            self.pop();
+        }
+        self.broken = true;
+    }
+
+    fn pop(&mut self) {
+        if let Some(n) = self.open.pop()
+            && matches!(&*n, "svg" | "math")
+        {
+            self.foreign -= 1;
+        }
+    }
+
+    /// True when every element opened was closed.
+    fn whole(&self) -> bool {
+        !self.broken && self.open.is_empty()
+    }
 }
 
 /// [`parse_html`] with a ceiling on the work of the whole parse on top of the per-byte
 /// allowance: the work allowed after `b` bytes is the smaller of `max_work_per_byte * b +`
 /// [`WORK_ALLOWANCE`] and `ceiling`. The fallback after an XML read passes what the page's
-/// allowance has left, so both parses together stay within one allowance. With `noframes`,
-/// a frameset page's `noframes` content is read as HTML ([`read_noframes`]) within what the
-/// page's allowance has left. Returns the parse and the work it spent (counted as the gate
+/// allowance has left, so both parses together stay within one allowance. A page parse with
+/// `noframes` reads a frameset page's `noframes` content as HTML ([`read_noframes`]) within
+/// what the page's allowance has left; a fragment parse never does. Returns the parse and the work it spent (counted as the gate
 /// counts it, the `noframes` content included).
 fn parse_html_within(
     text: &str,
     caps: &Caps,
     tick: &mut dyn FnMut() -> bool,
     ceiling: u64,
-    noframes: bool,
+    mode: Mode,
 ) -> (Parsed, u64) {
     let opts = TreeBuilderOpts {
         scripting_enabled: false,
         iframe_srcdoc: false,
         ..TreeBuilderOpts::default()
     };
+    let sink = Sink::new(caps);
+    let builder = match mode {
+        Mode::Page { .. } => TreeBuilder::new(sink, opts),
+        Mode::Fragment => {
+            // The context element is made in the tree but never put in it: the walk starts at
+            // the document, whose one child is the fragment's `html` root.
+            let context = sink.create_element(
+                QualName::new(None, ns!(html), local_name!("body")),
+                Vec::new(),
+                ElementFlags::default(),
+            );
+            TreeBuilder::new_for_fragment(sink, context, None, opts)
+        }
+    };
+    let tokenizer_opts = match mode {
+        Mode::Fragment => TokenizerOpts {
+            initial_state: Some(builder.tokenizer_state_for_context_elem(false)),
+            ..TokenizerOpts::default()
+        },
+        Mode::Page { .. } => TokenizerOpts::default(),
+    };
     let gate = Gate {
-        builder: TreeBuilder::new(Sink::new(caps), opts),
+        builder,
+        balance: (mode == Mode::Fragment).then(|| {
+            RefCell::new(Balance {
+                max: caps.max_open_elements,
+                ..Balance::default()
+            })
+        }),
         parser_start: html5ever::work_steps(),
         allowed: Cell::new(WORK_ALLOWANCE.min(ceiling)),
         closed: Cell::new(false),
@@ -378,7 +550,7 @@ fn parse_html_within(
         skip: Cell::new(None),
         tables: RefCell::new(Vec::new()),
     };
-    let tokenizer = Tokenizer::new(gate, TokenizerOpts::default());
+    let tokenizer = Tokenizer::new(gate, tokenizer_opts);
     let bytes = text.as_bytes();
     let mut scan = Scan::new(caps.max_tag_attrs as u64);
     let step = caps.chunk_bytes.clamp(1, MAX_PIECE);
@@ -438,7 +610,13 @@ fn parse_html_within(
         .saturating_add(WORK_ALLOWANCE)
         .min(ceiling);
     let mut used = tokenizer.sink.spent();
-    let (tree, facts) = tokenizer.sink.builder.sink.finish_with(|tree, facts| {
+    let balanced = tokenizer
+        .sink
+        .balance
+        .as_ref()
+        .map(|b| b.borrow().whole() && !tokenizer.sink.closed.get());
+    let noframes = mode == Mode::Page { noframes: true };
+    let (tree, mut facts) = tokenizer.sink.builder.sink.finish_with(|tree, facts| {
         if noframes {
             let mut read = NoframesRead {
                 caps,
@@ -452,6 +630,7 @@ fn parse_html_within(
             }
         }
     });
+    facts.balanced = balanced;
     (
         Parsed {
             tree,
@@ -502,6 +681,8 @@ struct TokenStart {
 /// the attributes of formatting tags.
 struct Gate {
     builder: TreeBuilder<Handle, Sink>,
+    /// The tags as written, for a fragment ([`parse_fragment`]).
+    balance: Option<RefCell<Balance>>,
     /// html5ever's work counter when this parse began (it counts per thread).
     parser_start: u64,
     /// The work allowed for the bytes fed so far.
@@ -898,6 +1079,10 @@ impl TokenSink for Gate {
         if self.closed.get() {
             return TokenSinkResult::Continue;
         }
+        // The tags as written, before the gate drops any.
+        if let Some(b) = &self.balance {
+            b.borrow_mut().token(&token);
+        }
         // The token began where the one before it ended.
         let at = self.token_end.get();
         self.token_end.set(self.offset());
@@ -1059,7 +1244,13 @@ fn read_noframes(tree: &mut Tree, facts: &mut ParseFacts, r: &mut NoframesRead<'
         };
         let before = *r.used;
         let ceiling = r.allowance.saturating_sub(before);
-        let (sub, spent) = parse_html_within(&text, &sub_caps, &mut *r.tick, ceiling, false);
+        let (sub, spent) = parse_html_within(
+            &text,
+            &sub_caps,
+            &mut *r.tick,
+            ceiling,
+            Mode::Page { noframes: false },
+        );
         *r.used = before.saturating_add(spent);
         stopped |= sub.stopped;
         facts.comments = facts.comments.saturating_add(sub.facts.comments);
@@ -1163,7 +1354,13 @@ pub fn parse_page(
         .max_work_per_byte
         .saturating_mul(text.len() as u64)
         .saturating_add(WORK_ALLOWANCE);
-    let (mut parsed, _) = parse_html_within(text, caps, tick, page.saturating_sub(run.spent), true);
+    let (mut parsed, _) = parse_html_within(
+        text,
+        caps,
+        tick,
+        page.saturating_sub(run.spent),
+        Mode::Page { noframes: true },
+    );
     parsed.facts.subset_dropped = dropped;
     if let Some(hit) = run.prefix_hit {
         crate::record_at(

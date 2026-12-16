@@ -314,7 +314,7 @@ pub(crate) struct IdTargets {
     prefix: String,
     /// Id as written -> its anchor, for the first element with that id.
     by_id: BTreeMap<String, Anchor>,
-    /// Anchor names given.
+    /// Anchor names given, in this body and before it in the document ([`Self::reserve`]).
     used: BTreeSet<String>,
     /// The next number per anchor name that clashed or was cut, so numbering never probes a
     /// name twice.
@@ -333,6 +333,27 @@ impl IdTargets {
             prefix: prefix.to_string(),
             ..IdTargets::default()
         }
+    }
+
+    /// Takes the anchor names other bodies of the document gave (the caller's
+    /// [`crate::BodyState::anchors`]): no anchor of this body takes one of them.
+    pub(crate) fn reserve(&mut self, taken: BTreeSet<String>) {
+        self.used.extend(taken);
+    }
+
+    /// True when the anchor name is given, in this body or before it.
+    pub(crate) fn is_used(&self, name: &str) -> bool {
+        self.used.contains(name)
+    }
+
+    /// Notes an anchor name given outside the id claims (a table's `table:<n>`).
+    pub(crate) fn mark_used(&mut self, name: String) {
+        self.used.insert(name);
+    }
+
+    /// Gives back every anchor name given, for the caller's [`crate::BodyState::anchors`].
+    pub(crate) fn take_used(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.used)
     }
 
     /// The anchor of the element with this id, when a link points at it and no element

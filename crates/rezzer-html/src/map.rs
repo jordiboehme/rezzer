@@ -714,10 +714,16 @@ impl<'a> Mapper<'a> {
             && let Some(note) = self.tables.last_mut()
         {
             if anchor.is_none() {
-                *anchor = Some(Anchor(format!(
-                    "table:{}{}",
-                    self.anchor_prefix, self.noted_no
-                )));
+                // Another body of the document may have numbered its tables from 1 too.
+                let mut name = format!("table:{}{}", self.anchor_prefix, self.noted_no);
+                let mut n = self.noted_no;
+                while self.targets.is_used(&name) {
+                    crate::work::add(1);
+                    n = n.saturating_add(1);
+                    name = format!("table:{}{n}", self.anchor_prefix);
+                }
+                self.targets.mark_used(name.clone());
+                *anchor = Some(Anchor(name));
             }
             note.anchor = anchor.clone();
         }

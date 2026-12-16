@@ -138,16 +138,22 @@ fn valid_label(id: &str) -> bool {
 }
 
 /// Finds the notes and the references of the walk's blocks, and labels each note a reference
-/// names (see the module). `tick` is read at the first reference and every
-/// [`LINK_TIME_EVERY`] after it, as the link pass reads it.
+/// names (see the module). No label is one of `taken` (the caller's
+/// [`crate::BodyState::note_labels`]: `<anchor_prefix><label>`, case folded), so two bodies or
+/// a body and the footnotes around it never share a label. `tick` is read at the first
+/// reference and every [`LINK_TIME_EVERY`] after it, as the link pass reads it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn plan(
     blocks: &[HBlock],
     tree: &Tree,
     base: Option<&Base>,
     unknown_base: Option<&str>,
     targets: &IdTargets,
+    taken: &BTreeSet<String>,
+    prefix: &str,
     tick: &mut dyn FnMut() -> bool,
 ) -> Plan {
+    let free = |folded: &str| taken.is_empty() || !taken.contains(&format!("{prefix}{folded}"));
     let mut out = Plan::default();
     // The notes in page order, and the set of them for the lookups.
     let mut notes: Vec<NodeId> = Vec::new();
@@ -258,6 +264,7 @@ pub(crate) fn plan(
         work::add(1);
         if let Some(id) = tree.attr(*node, "id")
             && valid_label(id)
+            && free(&id.to_ascii_lowercase())
             && used.insert(id.to_ascii_lowercase())
         {
             out.labels.insert(*node, id.to_string());
@@ -272,7 +279,7 @@ pub(crate) fn plan(
         loop {
             work::add(1);
             let name = format!("note-{n}");
-            if used.insert(name.clone()) {
+            if free(&name) && used.insert(name.clone()) {
                 out.labels.insert(*node, name);
                 break;
             }

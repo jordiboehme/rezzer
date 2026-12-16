@@ -67,6 +67,11 @@ pub(crate) struct Plan {
     /// The chrome was moved after the main content: no heading or section from the first
     /// chrome section on is the top of the page.
     pub(crate) chrome_moved: bool,
+    /// The body is a fragment of a larger document (an HTML block of a Markdown file): the
+    /// document around it may hold what a link names. A link whose fragment names no element
+    /// of the body, `#`, `#top`, and a link to an element before the body's first heading are
+    /// left as written, as the document's own links are, never counted as broken.
+    pub(crate) outside: bool,
 }
 
 /// The next thing a frame gives.
@@ -234,7 +239,16 @@ struct Places {
 /// stands directly before a heading (no content between them) lands on that heading. This is
 /// how an `a name` before a heading (`<a name="x"></a><h2>`) and an ancestor id of a heading
 /// (`<section id="x"><h2>`, whose id the walk puts before the heading) are read.
-fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str, chrome_moved: bool) -> Places {
+///
+/// In a fragment (`outside`) the reader's own `Footnotes` section gets no slug and no anchor:
+/// the caller moves its definitions into the document's footnotes.
+fn slugs(
+    blocks: &mut [Block],
+    state: &mut BodyState,
+    ids: &str,
+    chrome_moved: bool,
+    outside: bool,
+) -> Places {
     let mut places = Places::default();
     // Once a moved chrome section is met, everything after it is chrome (the trailing section).
     let mut in_chrome = false;
@@ -272,6 +286,12 @@ fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str, chrome_moved: b
                     let slug = state.slugs.unique(t);
                     *anchor = Some(Anchor(format!("h:{slug}")));
                     Some(slug)
+                }
+                (Some(_), Some(_))
+                    if outside && reserved.as_deref() == Some(notes::SECTION_ANCHOR) =>
+                {
+                    *anchor = None;
+                    None
                 }
                 (Some(t), Some(_)) if reserved.is_some() => {
                     let slug = state.slugs.unique(t);
@@ -357,6 +377,7 @@ impl Resolver<'_> {
         {
             return match self.places.at.get(&anchor.0) {
                 Some(Some(slug)) => Some(slug.clone()),
+                Some(None) if self.plan.outside => Some(fragment.to_string()),
                 Some(None) => self.places.first.clone(),
                 // Claimed, but the element limit dropped its mark.
                 None => {
@@ -372,6 +393,9 @@ impl Resolver<'_> {
             let n = facts.left_at.entry(node).or_insert(0);
             *n = n.saturating_add(1);
             return None;
+        }
+        if self.plan.outside {
+            return Some(fragment.to_string());
         }
         let directive = element.len() != fragment.len();
         if element.is_empty() || directive || element.eq_ignore_ascii_case("top") {
@@ -447,7 +471,7 @@ pub(crate) fn finish(
     plan: &Plan,
 ) -> LinkFacts {
     let ids = format!("id:{anchor_prefix}");
-    let places = slugs(blocks, state, &ids, plan.chrome_moved);
+    let places = slugs(blocks, state, &ids, plan.chrome_moved, plan.outside);
     let resolver = Resolver {
         targets,
         places: &places,
