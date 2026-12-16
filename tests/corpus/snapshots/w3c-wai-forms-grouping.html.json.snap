@@ -931,7 +931,7 @@ source: crates/rezzer/tests/corpus.rs
     {
       "location": "style sheets",
       "severity": "info",
-      "what": "1 style sheet in the folder next to the page was not read; its hiding rules are not applied; its address is listed",
+      "what": "1 style sheet at an address from the root of the site or disk the page came from (starting with \"/\") was not read; its hiding rules are not applied; its address is listed",
       "why": "not_implemented"
     },
     {
@@ -949,7 +949,7 @@ source: crates/rezzer/tests/corpus.rs
     {
       "location": "picture 3",
       "severity": "info",
-      "what": "11 pictures in files next to the page or on the machine that saved it are not read; 11 addresses are listed as written",
+      "what": "11 pictures at addresses from the root of the site or disk the page came from (starting with \"/\") are not read; 11 addresses are listed as written",
       "why": "not_implemented"
     },
     {

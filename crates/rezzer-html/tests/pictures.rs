@@ -1175,3 +1175,40 @@ fn a_cut_of_one_kind_is_said_only_in_its_own_loss() {
     let l = one_loss(&body, "next to the page", LossReason::NotImplemented);
     assert!(l.what.contains("left out"), "{}", l.what);
 }
+
+/// An address from a root (`/w/x.png`) names a path from the root of the site or disk the
+/// page came from, not a file next to the page: the loss says so apart. A relative address
+/// keeps the next-to-the-page reason; a scheme relative `//host` address is remote.
+#[test]
+fn a_local_address_from_the_root_has_its_own_reason() {
+    let l = |html: &str| {
+        let body = read(html);
+        one_loss(&body, "not read;", LossReason::NotImplemented)
+            .what
+            .clone()
+    };
+    let near = l("<p><img src=\"Page_files/x.png\" alt=\"X\"></p>");
+    assert!(
+        near.starts_with("1 picture in files next to the page"),
+        "{near}"
+    );
+    assert!(!near.contains("root"), "{near}");
+    let root = l("<p><img src=\"/w/x.png\" alt=\"X\"><img src=\"/w/y.png\" alt=\"Y\"></p>");
+    assert!(
+        root.starts_with(
+            "2 pictures at addresses from the root of the site or disk the page came from \
+             (starting with \"/\") are not read"
+        ),
+        "{root}"
+    );
+    let both = l("<p><img src=\"a.png\" alt=\"A\"><img src=\"/b.png\" alt=\"B\"></p>");
+    assert!(
+        both.starts_with(
+            "2 pictures (1 in files next to the page or on the machine that saved it, 1 at an \
+             address from the root"
+        ),
+        "{both}"
+    );
+    let body = read("<p><img src=\"//cdn.example/b.png\" alt=\"B\"></p>");
+    assert!(losses_with(&body, "root").is_empty(), "{:?}", body.losses);
+}

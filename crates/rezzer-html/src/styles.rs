@@ -492,6 +492,12 @@ impl Styles {
             }
         };
         let mut what = Vec::new();
+        let root = self
+            .listed
+            .iter()
+            .filter(|(rem, a)| !*rem && crate::assets::from_root(a))
+            .count();
+        let root = u32::try_from(root).unwrap_or(u32::MAX);
         let (all_remote, all_local) =
             self.listed.iter().fold(
                 (0u32, 0u32),
@@ -508,8 +514,16 @@ impl Styles {
         }
         if all_local > 0 {
             what.push(format!(
-                "{} in the folder next to the page {} not read",
-                sheets(all_local),
+                "{} {} not read",
+                crate::assets::local_where(
+                    all_local,
+                    root,
+                    ("style sheet", "style sheets"),
+                    (
+                        "in the folder next to the page",
+                        "in the folder next to the page"
+                    )
+                ),
                 was(all_local)
             ));
         }

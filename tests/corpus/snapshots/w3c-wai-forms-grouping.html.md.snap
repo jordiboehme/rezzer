@@ -572,10 +572,10 @@ flowchart LR
 | Where | What | Why | Severity |
 | --- | --- | --- | --- |
 | markup | the page is marked up with RDFa (vocab or prefix on 1 element); RDFa is not read, only the Open Graph meta tags | not implemented | info |
-| style sheets | 1 style sheet in the folder next to the page was not read; its hiding rules are not applied; its address is listed | not implemented | info |
+| style sheets | 1 style sheet at an address from the root of the site or disk the page came from (starting with "/") was not read; its hiding rules are not applied; its address is listed | not implemented | info |
 | body | the page has 5 scripts; content they build when the page is shown is not here | not implemented | info |
 | picture 5 | 1 picture at a remote address was not fetched; 1 address is listed | not implemented | info |
-| picture 3 | 11 pictures in files next to the page or on the machine that saved it are not read; 11 addresses are listed as written | not implemented | info |
+| picture 3 | 11 pictures at addresses from the root of the site or disk the page came from (starting with "/") are not read; 11 addresses are listed as written | not implemented | info |
 | picture 1 | pictures of a kind not scanned for codes: 2 SVG pictures (pictures 1, 2); only PNG and JPEG pictures are read for barcodes and QR codes | unsupported | info |
 | pictures | 28 parts of the SVG pictures that Rezzer does not write into a picture file (style sheets, style and class attributes, url() values naming other files, unknown elements and attributes) were left out; the drawing may look different | not implemented | info |
 | pictures | 8 inline SVG pictures draw nothing the page holds (they are empty, or hold only references to shapes outside them); no asset was made, their alt text and drawn text are kept | not implemented | info |

@@ -430,6 +430,52 @@ pub(crate) fn elsewhere(src: &str, resolved: &str) -> (Outcome, &'static str, St
     }
 }
 
+/// Whether a local address as written starts at a root: one `/` (or `\`) and no host
+/// (`/w/load.php`). It names a path from the root of the site the page came from, or, for a
+/// page saved to disk, from the root of that disk; neither is next to the page. A scheme
+/// relative `//host` address is remote and never local.
+pub(crate) fn from_root(address: &str) -> bool {
+    let s = address.trim_start_matches(|c: char| c <= ' ');
+    let mut c = s.chars();
+    matches!(c.next(), Some('/' | '\\')) && !matches!(c.next(), Some('/' | '\\'))
+}
+
+/// Where local files are, for a loss: `n` of them, `root` of those at an address from a
+/// root ([`from_root`]), `near` what the others are (one, many: "in a file next to the
+/// page"). "3 pictures in files next to the page", "1 picture at an address from the root of
+/// the site or disk the page came from (starting with "/")", or both parts.
+pub(crate) fn local_where(
+    n: u32,
+    root: u32,
+    (one, many): (&str, &str),
+    near: (&str, &str),
+) -> String {
+    let root = root.min(n);
+    let near_n = n - root;
+    let near_says = |k: u32| pick(k, near.0, near.1).to_string();
+    let root_says = |k: u32, inner: bool| {
+        let from = format!(
+            "at {} from the root of the site or disk the page came from",
+            pick(k, "an address", "addresses")
+        );
+        if inner {
+            format!("{from}, starting with \"/\"")
+        } else {
+            format!("{from} (starting with \"/\")")
+        }
+    };
+    match (near_n, root) {
+        (_, 0) => format!("{} {}", count(n, one, many), near_says(n)),
+        (0, _) => format!("{} {}", count(n, one, many), root_says(n, false)),
+        _ => format!(
+            "{} ({near_n} {}, {root} {})",
+            count(n, one, many),
+            near_says(near_n),
+            root_says(root, true)
+        ),
+    }
+}
+
 fn sha256(bytes: &[u8]) -> String {
     crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
     rezzer_model::text::hex(&Sha256::digest(bytes))
@@ -689,6 +735,8 @@ pub(crate) struct Pictures<'a> {
     /// Places of remote and of local pictures (tracking pixels not among them).
     remote: u32,
     local: u32,
+    /// Of `local`: the places whose address starts at a root ([`from_root`]).
+    local_root: u32,
     /// Pictures with no address, under a base that was not used, and with an address that
     /// cannot be used.
     no_address: u32,
@@ -767,6 +815,7 @@ impl<'a> Pictures<'a> {
             tracking: 0,
             remote: 0,
             local: 0,
+            local_root: 0,
             no_address: 0,
             no_base: 0,
             unusable: 0,
@@ -851,6 +900,7 @@ impl<'a> Pictures<'a> {
             None
         };
         self.count(outcome);
+        self.count_root(outcome, &target);
         self.joined(outcome, p);
         Some(Found {
             outcome,
@@ -903,6 +953,7 @@ impl<'a> Pictures<'a> {
             Err(Unresolved::Unusable) => (Outcome::Unusable, "", String::new()),
         };
         self.count(outcome);
+        self.count_root(outcome, &target);
         if !matches!(outcome, Outcome::Remote | Outcome::Local) || target.is_empty() {
             return None;
         }
@@ -1108,6 +1159,14 @@ impl<'a> Pictures<'a> {
             Ok(r) => elsewhere(src, &r),
             Err(Unresolved::NoBase) => (Outcome::NoBase, "", String::new()),
             Err(Unresolved::Unusable) => (Outcome::Unusable, "", String::new()),
+        }
+    }
+
+    /// Counts a local place whose address (as written) starts at a root, besides
+    /// [`Pictures::count`].
+    fn count_root(&mut self, outcome: Outcome, target: &str) {
+        if outcome == Outcome::Local && from_root(target) {
+            self.local_root = self.local_root.saturating_add(1);
         }
     }
 
@@ -1906,9 +1965,16 @@ impl<'a> Pictures<'a> {
             l.info(
                 &self.place(7),
                 format!(
-                    "{} in files next to the page or on the machine that saved it {} not \
-                     read; {}",
-                    count(self.local, "picture", "pictures"),
+                    "{} {} not read; {}",
+                    local_where(
+                        self.local,
+                        self.local_root,
+                        ("picture", "pictures"),
+                        (
+                            "in files next to the page or on the machine that saved it",
+                            "in files next to the page or on the machine that saved it"
+                        )
+                    ),
                     is(self.local),
                     listed_says(listed.local, listed.local_cut, " as written")
                 ),

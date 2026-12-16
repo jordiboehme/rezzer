@@ -714,3 +714,39 @@ fn quirks_mode_needs_the_page_origin() {
     );
     assert_eq!(text(&body), "KEPT");
 }
+
+/// A style sheet at an address from a root (`/w/load.php`) is not in the folder next to the
+/// page: its loss names the root instead.
+#[test]
+fn a_style_sheet_from_the_root_has_its_own_reason() {
+    let what = |html: &str| {
+        let body = read(html);
+        loss(&body, LossReason::NotImplemented, "style sheet")
+            .expect("a loss")
+            .what
+            .clone()
+    };
+    let w = what("<link rel=stylesheet href=\"/w/load.php?x=1\"><p>KEPT</p>");
+    assert!(
+        w.starts_with(
+            "1 style sheet at an address from the root of the site or disk the page came from \
+             (starting with \"/\") was not read"
+        ),
+        "{w}"
+    );
+    let w = what(
+        "<link rel=stylesheet href=\"/a.css\"><link rel=stylesheet href=\"b.css\">\
+         <link rel=stylesheet href=\"/c.css\"><p>KEPT</p>",
+    );
+    assert!(
+        w.starts_with(
+            "3 style sheets (1 in the folder next to the page, 2 at addresses from the root"
+        ),
+        "{w}"
+    );
+    let w = what("<link rel=stylesheet href=\"b.css\"><p>KEPT</p>");
+    assert!(
+        w.starts_with("1 style sheet in the folder next to the page was not read"),
+        "{w}"
+    );
+}

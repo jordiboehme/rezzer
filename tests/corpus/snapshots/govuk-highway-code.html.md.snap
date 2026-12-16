@@ -428,7 +428,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | page | 4 values were withheld: 2 form values (password, hidden and other secret form fields are listed without their values) and 2 meta values (CSRF token and set-cookie meta tags are listed without their values) | unsupported | info |
 | body | 10 hidden parts of the page were left out; the first with text: "Cookies on GOV.UK We use some essential cookies to make this website work. We’d ..." | unsupported | info |
-| style sheets | 2 style sheets in the folder next to the page were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
+| style sheets | 2 style sheets at addresses from the root of the site or disk the page came from (starting with "/") were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
 | body | the page has 7 scripts; content they build when the page is shown is not here | not implemented | info |
 | picture 1 | pictures of a kind not scanned for codes: 4 SVG pictures (pictures 1, 2, 4, 5); only PNG and JPEG pictures are read for barcodes and QR codes | unsupported | info |
 | pictures | 17 parts of the SVG pictures that Rezzer does not write into a picture file (style sheets, style and class attributes, url() values naming other files, unknown elements and attributes) were left out; the drawing may look different | not implemented | info |

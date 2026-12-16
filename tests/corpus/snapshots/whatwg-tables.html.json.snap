@@ -1046,7 +1046,7 @@ source: crates/rezzer/tests/corpus.rs
     {
       "location": "picture 2",
       "severity": "info",
-      "what": "1 picture in files next to the page or on the machine that saved it is not read; 1 address is listed as written",
+      "what": "1 picture at an address from the root of the site or disk the page came from (starting with \"/\") is not read; 1 address is listed as written",
       "why": "not_implemented"
     }
   ],

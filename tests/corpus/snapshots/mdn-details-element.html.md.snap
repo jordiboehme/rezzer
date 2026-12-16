@@ -955,7 +955,7 @@ Portions of this content are ©1998–2026 by individual mozilla.org contributor
 | style sheets | 13 hiding rules of the page's style sheets were not applied (selectors or conditions Rezzer does not read, or rules that would hide the whole page); content they may hide is kept | uncertain | info |
 | style sheets | 3 rules of the page's style sheets position elements (absolute or fixed); they are read in document order | uncertain | info |
 | body | 6 hidden parts of the page were left out; the first with text: "Toggle sidebar" | unsupported | info |
-| style sheets | 18 style sheets in the folder next to the page were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
+| style sheets | 18 style sheets at addresses from the root of the site or disk the page came from (starting with "/") were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
 | body | the page has 7 scripts; content they build when the page is shown is not here | not implemented | info |
 | body | 4 frames are not loaded; their addresses are listed | not implemented | info |
 | body | 8 custom elements hold no content in the file (interactive-example, mdn-collection-save-button, mdn-placement-bottom, mdn-placement-sidebar, mdn-placement-top, mdn-search-modal, mdn-survey, mdn-user-menu); scripts would build it | not implemented | info |
