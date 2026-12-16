@@ -618,3 +618,32 @@ fn decode_charset_keeps_the_labelled_charset_over_a_bom() {
     let (text, _) = mimeparts::decode_charset("gbk", b"\xef\xbb\xbfab").expect("known");
     assert_ne!(text, "ab");
 }
+
+/// RFC 2046 5.1.5: in a `multipart/digest` a part without a `Content-Type` is a
+/// `message/rfc822`, not `text/plain`; a part with its own type keeps it. Outside a digest the
+/// RFC 2045 default `text/plain` holds.
+#[test]
+fn digest_parts_default_to_a_mail() {
+    let m = b"From: a@example.com\r\nSubject: Digest\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\n\r\nIntro\r\n--M\r\n\
+Content-Type: multipart/digest; boundary=\"D\"\r\n\r\n--D\r\n\r\n\
+From: b@example.com\r\nSubject: one\r\n\r\nfirst body\r\n--D\r\n\
+Content-Type: text/plain\r\n\r\nnot a mail\r\n--D\r\n\r\n\
+From: c@example.com\r\nSubject: two\r\n\r\nsecond body\r\n--D--\r\n--M--\r\n";
+    let message = parse(m, &Caps::default()).expect("parses");
+    let outer: Vec<(&str, &str)> = message
+        .parts
+        .iter()
+        .filter(|p| p.in_message.is_none())
+        .map(|p| (p.id.as_str(), p.media_type.as_str()))
+        .collect();
+    assert_eq!(
+        outer,
+        [
+            ("1", "text/plain"),
+            ("2.1", "message/rfc822"),
+            ("2.2", "text/plain"),
+            ("2.3", "message/rfc822"),
+        ]
+    );
+}

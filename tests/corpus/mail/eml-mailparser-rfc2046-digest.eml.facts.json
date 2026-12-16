@@ -9,5 +9,15 @@
   },
   {
     "contains": "...Introductory text or table of contents..."
+  },
+  {
+    "pointer": "/facets/mail/forwards",
+    "len": 2
+  },
+  {
+    "contains": "| 2.1 | message/rfc822 |"
+  },
+  {
+    "contains": "| 2.2 | message/rfc822 |"
   }
 ]

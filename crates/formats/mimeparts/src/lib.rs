@@ -274,7 +274,8 @@ pub struct Part {
     pub id: String,
     /// The containers above the part, below the message's own body.
     pub depth: u32,
-    /// `type/subtype`, lowercase; `text/plain` when the part has no `Content-Type`.
+    /// `type/subtype`, lowercase; when the part has no `Content-Type`: `message/rfc822` in a
+    /// `multipart/digest`, else `text/plain`.
     pub media_type: String,
     /// The `Content-Type` parameters in order, names lowercase, RFC 2231 continuations
     /// joined.
@@ -794,8 +795,15 @@ impl Walk<'_> {
     fn leaf(&mut self, part: MessagePart<'_>, id: String, depth: u32, in_message: Option<&str>) {
         let flags = part.flags();
         let content_type = part.content_type();
+        // RFC 2045 5.2: a part without a type is `text/plain`; RFC 2046 5.1.5: in a
+        // `multipart/digest` it is `message/rfc822` (mail-parser reads it as a message too).
+        let default_type = if self.multipart.as_deref() == Some("multipart/digest") {
+            "message/rfc822"
+        } else {
+            "text/plain"
+        };
         let media_type = content_type.map_or_else(
-            || "text/plain".to_string(),
+            || default_type.to_string(),
             |ct| match ct.subtype() {
                 Some(subtype) => format!("{}/{}", ct.ctype(), subtype),
                 None => ct.ctype().to_string(),
