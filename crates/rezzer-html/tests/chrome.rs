@@ -1123,22 +1123,32 @@ fn headings_in_moved_chrome_nest_below_their_section() {
 #[test]
 fn a_chrome_heading_does_not_take_the_sections_after_it_in_markdown() {
     // The rendered outline: every heading of the banner lies below its section's title, and
-    // the footer section stays a sibling of the banner section.
-    let page = "<!DOCTYPE html><html><head><title>T</title></head><body>\
-        <header><h1>Site</h1><p>x</p></header>\
-        <main><h2>Topic</h2><p>Body</p></main><footer><p>y</p></footer></body></html>";
-    let md = rezzer_render::render(
-        &doc(read(page).blocks),
-        rezzer_model::Completeness::Complete,
-        &split_opts(),
-    );
-    let heads: Vec<&str> = md.lines().filter(|l| l.starts_with('#')).collect();
-    let at = |s: &str| heads.iter().position(|h| h.ends_with(s)).unwrap();
-    let level = |s: &str| heads[at(s)].chars().take_while(|c| *c == '#').count();
-    assert!(level("Site") > level("Banner"), "{heads:#?}");
-    assert_eq!(level("Footer"), level("Banner"), "{heads:#?}");
-    assert!(
-        level("Banner") > level("Outside the main content"),
-        "{heads:#?}"
-    );
+    // the footer section stays a sibling of the banner section. The main content starts at
+    // h2, at h3 or holds no heading at all (then the renderer's offset comes from the
+    // chrome's own headings).
+    for main in [
+        "<h2>Topic</h2><p>Body</p>",
+        "<h3>Topic</h3><p>Body</p>",
+        "<p>Body</p>",
+    ] {
+        let page = format!(
+            "<!DOCTYPE html><html><head><title>T</title></head><body>\
+             <header><h1>Site</h1><p>x</p></header>\
+             <main>{main}</main><footer><p>y</p></footer></body></html>"
+        );
+        let md = rezzer_render::render(
+            &doc(read(&page).blocks),
+            rezzer_model::Completeness::Complete,
+            &split_opts(),
+        );
+        let heads: Vec<&str> = md.lines().filter(|l| l.starts_with('#')).collect();
+        let at = |s: &str| heads.iter().position(|h| h.ends_with(s)).unwrap();
+        let level = |s: &str| heads[at(s)].chars().take_while(|c| *c == '#').count();
+        assert!(level("Site") > level("Banner"), "{main}: {heads:#?}");
+        assert_eq!(level("Footer"), level("Banner"), "{main}: {heads:#?}");
+        assert!(
+            level("Banner") > level("Outside the main content"),
+            "{main}: {heads:#?}"
+        );
+    }
 }
