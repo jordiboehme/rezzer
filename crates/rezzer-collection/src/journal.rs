@@ -392,6 +392,29 @@ fn parse(line: &str) -> Result<Entry, String> {
     Ok(e)
 }
 
+/// What a journal line that does not read as an [`Entry`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TornOrNot {
+    /// Cut by a crash while it was written: no newline, and no complete JSON value. Only the
+    /// last line can be torn.
+    Torn,
+    /// A complete JSON object that is no entry this Rezzer knows (a kind, a shape or a version
+    /// of a newer Rezzer): whole, so it is refused, never dropped.
+    Unknown,
+    /// Anything else whole that does not read (damaged bytes, not an object).
+    Damaged,
+}
+
+/// What the line `raw` (without its newline; `ended` says it had one) that did not read is.
+fn torn_or_not(raw: &[u8], ended: bool) -> TornOrNot {
+    match serde_json::from_slice::<serde_json::Value>(raw) {
+        Ok(serde_json::Value::Object(_)) => TornOrNot::Unknown,
+        Ok(_) => TornOrNot::Damaged,
+        Err(_) if ended => TornOrNot::Damaged,
+        Err(_) => TornOrNot::Torn,
+    }
+}
+
 /// The journal read back with a bound on its lines (see [`load_bounded`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BoundedLoad {
@@ -408,9 +431,12 @@ pub struct BoundedLoad {
     pub cut: bool,
 }
 
-/// Reads the journal: the last line per address wins. An unparsable last line is dropped and
-/// sets `torn`; so does a last line without its newline. An unparsable line elsewhere is
-/// [`ConvertError::State`] naming the line.
+/// Reads the journal: the last line per address wins. A torn last line (a crash while it was
+/// written: no newline, and no complete JSON value) is dropped and sets `torn`; a last line
+/// without its newline that reads sets `torn` too. Any other line that does not read, the last
+/// one included, is [`ConvertError::State`] naming the line: a whole line of a kind, shape or
+/// version this Rezzer does not know was written by a newer one, and dropping it would lose
+/// the outputs it names (see [`TornOrNot`]).
 pub fn load(state: &Folder) -> Result<Loaded, ConvertError> {
     load_inner(state, u64::MAX, usize::MAX).map(|b| b.loaded)
 }
@@ -492,7 +518,16 @@ fn load_inner(
             Ok(entry) => {
                 out.loaded.entries.insert(entry.address.clone(), entry);
             }
-            Err(_) if last => out.loaded.torn = true,
+            Err(_) if last && torn_or_not(raw, ended) == TornOrNot::Torn => {
+                out.loaded.torn = true;
+            }
+            Err(why) if torn_or_not(raw, ended) == TornOrNot::Unknown => {
+                return Err(state_err(format!(
+                    "line {index}: {why}. The line is whole, but this Rezzer does not know it: \
+                     a newer Rezzer wrote it, so update Rezzer and run again. The journal \
+                     stays as it is"
+                )));
+            }
             Err(why) => {
                 return Err(state_err(format!(
                     "line {index}: {why}. The journal cannot be read past this line. Deleting \

@@ -919,13 +919,14 @@ fn reply_edges_only_between_shown_mails() {
 #[test]
 fn mermaid_labels_are_escaped() {
     let mut f = rfc5322_a2();
-    f.mails[0].subject = Some("Re: \"50% off\" <b>#1</b> `x` $$a$$\nnext".to_string());
+    f.mails[0].subject =
+        Some("Re: \"50% off\" <b>#1</b> `x` $$a$$\nnext\u{2028}line\u{2029}end".to_string());
     f.mails[0].from = Some("a\"]-->x@example.org".to_string());
     let md = render_thread_overview(&f, true, AT, "0.2.0");
     let graph = mermaid(&md);
     assert_eq!(
         graph[1],
-        "  m0[\"Re: #quot;50#37; off#quot; #lt;b#gt;#35;1#lt;/b#gt; #96;x#96; #36;#36;a#36;#36; next | a#quot;]--#gt;x@example.org\"]",
+        "  m0[\"Re: #quot;50#37; off#quot; #lt;b#gt;#35;1#lt;/b#gt; #96;x#96; #36;#36;a#36;#36; next line end | a#quot;]--#gt;x@example.org\"]",
         "{md}"
     );
     // The fence holds no line that could end it or start another node.

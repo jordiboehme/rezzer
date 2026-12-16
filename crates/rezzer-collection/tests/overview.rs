@@ -1436,6 +1436,28 @@ fn a_thread_key_that_is_no_safe_file_name_gets_no_page() {
         .map(|t| t.key)
         .collect();
     assert_eq!(keys, ["t3"]);
+
+    // A mail key or a reply key that could break a wikilink is never written into one.
+    let mut entries = mail_journal();
+    for (address, key, replies_to) in [
+        ("src/Mail/INBOX/1.eml", "k1|x", None),
+        ("src/Mail/INBOX/2.eml", "k2", Some("k1]]")),
+    ] {
+        let line = entries
+            .get_mut(address)
+            .and_then(|e| e.mail.as_mut())
+            .unwrap();
+        line.key = key.to_string();
+        line.replies_to = replies_to.map(str::to_string);
+    }
+    let t1 = thread_facts(&entries, "src").remove(0);
+    assert_eq!(t1.key, "t1");
+    let mails: Vec<(&str, Option<&str>)> = t1
+        .mails
+        .iter()
+        .map(|m| (m.key.as_str(), m.replies_to.as_deref()))
+        .collect();
+    assert_eq!(mails, [("k2", None)]);
 }
 
 #[test]
@@ -1824,6 +1846,90 @@ mod mail_runs {
             assert_eq!(e.outputs.len(), 1, "{e:?}");
             assert_eq!(e.outputs[0].path, format!("src/{path}"));
         }
+    }
+
+    /// An mbox `Archive` of the mails `(id, replies to)`, in that order.
+    fn chain(src: &Path, mails: &[(&str, Option<&str>)]) {
+        let mut text = String::new();
+        for (i, (id, parent)) in mails.iter().enumerate() {
+            let reply = parent.map_or_else(String::new, |p| {
+                format!("In-Reply-To: <{p}>\nReferences: <{p}>\n")
+            });
+            text.push_str(&in_mbox(&format!(
+                "From: Anne <anne@example.org>\n\
+                 To: bert@example.org\n\
+                 Subject: Topic {id}\n\
+                 Date: Mon, 1 Jan 2024 10:0{i}:00 +0000\n\
+                 Message-ID: <{id}>\n\
+                 {reply}Content-Type: text/plain; charset=utf-8\n\n\
+                 Body {i}.\n"
+            )));
+        }
+        put(src, "Archive", text.as_bytes());
+    }
+
+    #[test]
+    fn a_reply_added_later_gives_the_thread_page_of_a_fresh_run() {
+        let whole = [
+            ("a@example.org", None),
+            ("b@example.org", Some("a@example.org")),
+        ];
+        for workers in [1, 4] {
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            chain(&src, &whole);
+            let fresh = threads(&run(&src, &out, workers).run_dir);
+            assert_eq!(fresh.len(), 1, "{fresh:?}");
+            let page = fresh.values().next().unwrap();
+            assert!(page.contains("\nmails: 2\n"), "{page}");
+            assert!(page.contains("  m1 -->|in-reply-to| m0\n"), "{page}");
+
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            chain(&src, &whole[..1]);
+            let first = threads(&run(&src, &out, workers).run_dir);
+            assert_eq!(
+                first.keys().collect::<Vec<_>>(),
+                fresh.keys().collect::<Vec<_>>()
+            );
+            assert_ne!(first, fresh);
+            chain(&src, &whole);
+            let added = run(&src, &out, workers);
+            assert_eq!(threads(&added.run_dir), fresh, "{workers} workers");
+        }
+    }
+
+    #[test]
+    fn a_thread_page_that_cannot_be_written_leaves_the_others() {
+        let all = [
+            ("a@example.org", None),
+            ("b@example.org", None),
+            ("c@example.org", None),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        chain(&src, &all[..1]);
+        let first = run(&src, &out, 1);
+        let old = threads(&first.run_dir);
+        let fresh_dir = tempfile::tempdir().unwrap();
+        let (fresh_src, fresh_out) = (fresh_dir.path().join("src"), fresh_dir.path().join("out"));
+        chain(&fresh_src, &all);
+        let fresh = threads(&run(&fresh_src, &fresh_out, 1).run_dir);
+        let new: Vec<&String> = fresh.keys().filter(|k| !old.contains_key(*k)).collect();
+        assert_eq!(new.len(), 2, "{fresh:?}");
+        // A folder where one new page goes: that page cannot be written.
+        std::fs::create_dir_all(first.run_dir.join(new[0]).join("x")).unwrap();
+        chain(&src, &all);
+        let r = run(&src, &out, 1);
+        let message = r.message.clone().unwrap_or_default();
+        assert!(message.contains("could not be written"), "{r:?}");
+        // The other new page is in place and named by its line.
+        let page = r.run_dir.join(new[1]);
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), fresh[new[1]]);
+        let entries = super::entries(&r.run_dir);
+        let line = &entries[&format!("src/{}", new[1].strip_suffix(".md").unwrap())];
+        assert_eq!(line.outputs.len(), 1, "{line:?}");
+        assert!(line.pending.is_empty(), "{line:?}");
     }
 
     #[test]

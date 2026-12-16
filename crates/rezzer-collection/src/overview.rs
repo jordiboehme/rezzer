@@ -55,9 +55,10 @@ pub const THREADS_DIR: &str = "_threads";
 /// Rezzer made.
 const THREAD_KEY_MAX: usize = 64;
 
-/// Whether `key` may name a thread page: a key as Rezzer makes it, lower case ASCII letters
-/// and digits only, so it is one plain path component that no file system folds onto another.
-/// A thread line of a journal edited by hand gets no page.
+/// Whether `key` may name a thread page or stand in a wikilink of one: a key as Rezzer makes
+/// it, lower case ASCII letters and digits only, so it is one plain path component that no file
+/// system folds onto another and holds no `|` or `]]`. A thread line of a journal edited by
+/// hand gets no page, and a mail key of one is in no thread.
 fn is_thread_key(key: &str) -> bool {
     !key.is_empty()
         && key.len() <= THREAD_KEY_MAX
@@ -659,7 +660,7 @@ impl ThreadAgg<'_> {
                     date: mail.date.clone(),
                     from: mail.from.first().cloned(),
                     subject: e.title.clone(),
-                    replies_to: mail.replies_to.clone(),
+                    replies_to: mail.replies_to.clone().filter(|r| is_thread_key(r)),
                 })
             })
             .collect();
@@ -690,6 +691,9 @@ fn threads<'a>(entries: &[&'a Entry]) -> BTreeMap<&'a str, ThreadAgg<'a>> {
         let Some(thread) = mail.thread.as_deref().filter(|t| is_thread_key(t)) else {
             continue;
         };
+        if !is_thread_key(&mail.key) {
+            continue;
+        }
         // Lines come in key order: the first read line of a key is the one listed.
         threads
             .entry(thread)
@@ -1058,7 +1062,20 @@ impl Pages<'_> {
         let mut outputs: BTreeMap<String, Vec<Output>> = BTreeMap::new();
         let mut failed: Vec<String> = Vec::new();
         let mut any = false;
+        let threads_at = threads_address(self.run_leaf);
         for (address, files) in &prepared.files {
+            if *address == threads_at {
+                // Each thread overview is its own line's output: one that cannot be written
+                // leaves the others named.
+                let (mut list, wrote, mut bad) = self.put_each(address, files);
+                any |= wrote;
+                failed.append(&mut bad);
+                if !list.is_empty() {
+                    list.sort_by(|a, b| a.path.cmp(&b.path));
+                    outputs.insert(address.clone(), list);
+                }
+                continue;
+            }
             match self.put(address, files) {
                 Ok((mut list, wrote)) => {
                     any |= wrote;
@@ -1078,6 +1095,38 @@ impl Pages<'_> {
             return (BTreeMap::new(), failed);
         }
         (outputs, failed)
+    }
+
+    /// As [`Pages::put`], but a file that cannot be written does not stop the others: gives
+    /// the outputs written, whether one was written, and what could not be written
+    /// (`<path>: <error>`). The folder is synced once.
+    fn put_each(
+        &self,
+        address: &str,
+        files: &[(String, String)],
+    ) -> (Vec<Output>, bool, Vec<String>) {
+        let mut failed = Vec::new();
+        let folder = match level_folder(self.out_root, address) {
+            Ok(folder) => folder,
+            Err(e) => {
+                let first = files.first().map(|(n, _)| n.as_str()).unwrap_or_default();
+                return (Vec::new(), false, vec![format!("{address}/{first}: {e}")]);
+            }
+        };
+        let mut wrote = false;
+        let mut list = Vec::new();
+        for (name, md) in files {
+            match place(&folder, self.tmp, address, name, md.as_bytes(), &mut wrote) {
+                Ok(out) => list.push(out),
+                Err(e) => failed.push(format!("{address}/{name}: {e}")),
+            }
+        }
+        if wrote && let Err(e) = folder.sync() {
+            // The names may not survive a crash: the lines keep them pending.
+            failed.push(format!("{address}: {e}"));
+            return (Vec::new(), false, failed);
+        }
+        (list, wrote, failed)
     }
 
     /// Writes `files` (name, Markdown) into the folder of `address` and syncs it when one was

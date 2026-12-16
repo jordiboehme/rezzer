@@ -1597,3 +1597,36 @@ fn without_the_mail_feature_an_mbox_is_no_source_and_an_eml_is_a_file() {
     assert!(line.mail.is_none(), "{line:?}");
     assert!(!out.join("mail").exists());
 }
+
+#[test]
+fn a_journal_with_a_line_of_an_unknown_kind_refuses_the_run_and_stays() {
+    // The last line sorts last (`_`) and is whole: a later Rezzer wrote it. The run stops with
+    // a message and changes no byte of the journal.
+    let (_dir, src, out) = tree();
+    let (p, _reads) = counting_pipeline("1");
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    let path = journal_path(&r.run_dir);
+    let mut text = read(&path);
+    text.push_str(
+        &serde_json::json!({
+            "v": 1,
+            "kind": "future",
+            "address": "src/_future/x",
+            "parent": "src/_future",
+            "source": "",
+            "size": 0,
+            "stamp": "",
+            "settings": "s",
+            "losses": 0,
+            "outputs": [{ "path": "src/_future/x.md", "sha256": "" }],
+        })
+        .to_string(),
+    );
+    text.push('\n');
+    std::fs::write(&path, &text).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let err = convert(&p, &opts(&src, &out)).unwrap_err();
+    let message = err.to_string();
+    assert!(message.contains("newer Rezzer"), "{message}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}

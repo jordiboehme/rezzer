@@ -116,6 +116,76 @@ fn a_whole_journal_is_not_torn_and_a_missing_one_is_empty() {
     assert!(!loaded.torn);
 }
 
+/// The line of `entry` as a later Rezzer might write it: a kind this one does not know.
+fn future_line(entry: &Entry) -> Vec<u8> {
+    let text = String::from_utf8(serde_json::to_vec(entry).unwrap()).unwrap();
+    let text = text.replace("\"kind\":\"unit\"", "\"kind\":\"future\"");
+    assert!(text.contains("\"kind\":\"future\""), "{text}");
+    text.into_bytes()
+}
+
+#[test]
+fn a_cut_last_line_of_any_kind_is_still_torn() {
+    let (_dir, state) = state();
+    let mut bytes = lines_of(&[e("a"), e("b")]);
+    let line = future_line(&e("c"));
+    bytes.extend_from_slice(&line[..line.len() - 5]);
+    std::fs::write(state.path().join("journal.jsonl"), &bytes).unwrap();
+    let loaded = load(&state).unwrap();
+    assert_eq!(loaded.entries.len(), 2);
+    assert!(loaded.torn);
+}
+
+#[test]
+fn a_whole_last_line_of_an_unknown_kind_is_refused() {
+    // Written whole (with its newline, or a complete JSON value without it): a line a newer
+    // Rezzer wrote, never a torn write. Dropping it would lose the outputs it names.
+    for newline in [true, false] {
+        let (_dir, state) = state();
+        let mut bytes = lines_of(&[e("a"), e("b")]);
+        bytes.extend(future_line(&e("c")));
+        if newline {
+            bytes.push(b'\n');
+        }
+        std::fs::write(state.path().join("journal.jsonl"), &bytes).unwrap();
+        let err = load(&state).unwrap_err();
+        assert!(matches!(err, ConvertError::State(_)), "{err}");
+        let text = err.to_string();
+        assert!(text.contains("line 3"), "{text}");
+        assert!(text.contains("newer Rezzer"), "{text}");
+        assert!(text.contains("update Rezzer"), "{text}");
+        let bounded = load_bounded(&state, u64::MAX, usize::MAX).unwrap_err();
+        assert!(bounded.to_string().contains("newer Rezzer"), "{bounded}");
+        assert_eq!(journal_bytes(&state), bytes, "newline {newline}");
+    }
+}
+
+#[test]
+fn a_whole_last_line_of_a_newer_version_is_refused() {
+    let (_dir, state) = state();
+    let mut newer = e("b");
+    newer.v = 99;
+    let bytes = lines_of(&[e("a"), newer]);
+    std::fs::write(state.path().join("journal.jsonl"), &bytes).unwrap();
+    let err = load(&state).unwrap_err();
+    assert!(err.to_string().contains("newer Rezzer"), "{err}");
+    assert_eq!(journal_bytes(&state), bytes);
+}
+
+#[test]
+fn a_middle_line_of_an_unknown_kind_is_refused() {
+    let (_dir, state) = state();
+    let mut bytes = lines_of(&[e("a")]);
+    bytes.extend(future_line(&e("b")));
+    bytes.push(b'\n');
+    bytes.extend(lines_of(&[e("c")]));
+    std::fs::write(state.path().join("journal.jsonl"), &bytes).unwrap();
+    let err = load(&state).unwrap_err();
+    assert!(err.to_string().contains("line 2"), "{err}");
+    assert!(err.to_string().contains("newer Rezzer"), "{err}");
+    assert_eq!(journal_bytes(&state), bytes);
+}
+
 #[test]
 fn a_bad_middle_line_names_its_line() {
     let (_dir, state) = state();
