@@ -5721,3 +5721,90 @@ fn a_dropped_name_with_the_holder_in_a_nested_carried_archive() {
         ],
     );
 }
+
+/// A forwarder in a carried archive: the forwarded mail comes as a unit of its own (the
+/// forwarder is read again and drops the forward), then goes (the forward comes back).
+#[test]
+fn a_forward_changes_hands_with_its_forwarder_in_a_carried_archive() {
+    let (inner, wrap) = forward_pair();
+    rerun_case(
+        &Box::new(move |src: &Path, swap: bool| {
+            sw_put(
+                src,
+                swap,
+                "Arch.zip",
+                &zip_stored(&[("w.eml", wrap.as_bytes())]),
+            );
+        }),
+        &[
+            Box::new(move |src: &Path, swap: bool| {
+                sw_put(src, swap, "Inbox/i.eml", inner.as_bytes());
+            }),
+            Box::new(|src: &Path, swap: bool| sw_rm(src, swap, "Inbox/i.eml")),
+        ],
+    );
+}
+
+/// Concern 4 with w1 in an archive carried whole, both byte orders.
+#[test]
+fn a_forward_with_other_bytes_in_a_carried_archive_keeps_the_fresh_copy() {
+    for (one, two) in [
+        (forward_x as fn() -> String, forward_y as fn() -> String),
+        (forward_y, forward_x),
+    ] {
+        rerun_case(
+            &Box::new(move |src: &Path, swap: bool| {
+                let w1 = fw_mail("w1@example.org", "w1b", "W1.", &[], &[&one()]);
+                let inner = zip_stored(&[("w1.eml", w1.as_bytes())]);
+                sw_put(src, swap, "Arch.zip", &zip_stored(&[("inner.zip", &inner)]));
+                let w2 = fw_mail("w2@example.org", "w2b", "W2.", &[], &[&two()]);
+                sw_put(src, swap, "Box/w2.eml", w2.as_bytes());
+            }),
+            &[Box::new(move |src: &Path, swap: bool| {
+                let w2 = fw_mail("w2@example.org", "w2b", "W2 changed.", &[], &[&two()]);
+                sw_put(src, swap, "Box/w2.eml", w2.as_bytes());
+            })],
+        );
+    }
+}
+
+/// Concern 4 at other depths: the shallow loose holder goes, the deeper one sits in an
+/// archive carried whole.
+#[test]
+fn a_gone_shallow_forward_holder_reads_the_deeper_one_in_a_carried_archive() {
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            let w1 = fw_mail("w1@example.org", "w1b", "W1.", &[], &[&forward_f()]);
+            sw_put(src, swap, "Box/w1.eml", w1.as_bytes());
+            let w2 = fw_mail("w2@example.org", "w2b", "W2.", &[], &[&forward_g()]);
+            sw_put(
+                src,
+                swap,
+                "Arch.zip",
+                &zip_stored(&[("w2.eml", w2.as_bytes())]),
+            );
+        }),
+        &[Box::new(|src: &Path, swap: bool| {
+            sw_rm(src, swap, "Box/w1.eml")
+        })],
+    );
+}
+
+/// A stop at every event of the derived phase while the donor sits in a carried archive
+/// resumes to a fresh run.
+#[test]
+fn a_stop_with_the_holder_in_a_carried_archive_resumes_to_a_fresh_run() {
+    stop_case(
+        &|src: &Path, swap: bool| {
+            sw_put(
+                src,
+                swap,
+                "Box/a.eml",
+                mail_ab("a@example.org", "a.txt").as_bytes(),
+            );
+            let b = mail_ab("b@example.org", "b.txt");
+            sw_put(src, swap, "Arch.zip", &archive_with_mail(&b));
+        },
+        &[Box::new(a_drops_its_attachment)],
+    );
+}
