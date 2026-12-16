@@ -1187,6 +1187,9 @@ impl<'a> Mapper<'a> {
                         inlines,
                     });
                 }
+                // A form control's place: written as a mark of its form field (C2b); until
+                // then the forms loss counts the controls.
+                HInline::Control(_) => {}
                 HInline::Id(v) => {
                     if let Some(anchor) = self.targets.claim(&v)
                         && self.charge()

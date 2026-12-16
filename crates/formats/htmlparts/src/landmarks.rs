@@ -342,7 +342,8 @@ fn target_text(tree: &Tree, id: NodeId, flat: &mut crate::walk::Flat) -> (String
     let mut f = Fold::new();
     let mut budget = LABEL_READ;
     // Scripts, styles and raw text are never label text.
-    let mut guard = crate::tree::TextGuard::default();
+    // The options of a `select` are form values, never name text.
+    let mut guard = crate::tree::TextGuard::for_names();
     // The children as a browser renders them: a host's shadow tree with its slots filled.
     flat.prime(tree, id);
     // Each entry: the rendered children of a node being read, the next one to read, and
@@ -411,12 +412,111 @@ pub struct Landmarks<'a> {
     hidden: HiddenBy<'a>,
     /// For a node: the flags of the node and its ancestors.
     within: BTreeMap<NodeId, u8>,
-    /// The page's ids, read at the first `aria-labelledby` (or given by the walk).
+    /// The labels read so far.
+    names: Names<'a>,
+}
+
+/// Reads accessible names (accname 1.2) for the elements of one page: the text of the
+/// `aria-labelledby` targets, `aria-label`, and the text of a `label` element. Shared by the
+/// landmarks, the links of the walk and the form controls. Bounded: the page's ids are read
+/// once into an index, at most [`LABEL_TARGETS`] targets of one attribute are looked up, the
+/// text of each element is read once (at most [`LABEL_READ`] units of work) and remembered,
+/// and a name is cut at [`LABEL_CHARS`] characters. A target's own `aria-labelledby` is never
+/// followed, so a reference to the element itself or a cycle of references cannot loop.
+pub(crate) struct Names<'a> {
+    tree: &'a Tree,
+    /// The page's ids, read at the first `aria-labelledby` (or given by the caller).
     ids: Option<Rc<PageIds>>,
-    /// The folded text of each label target read so far, and whether it was cut.
+    /// The folded text of each element read so far, and whether it was cut.
     texts: BTreeMap<NodeId, (String, bool)>,
     /// The flat tree label targets are read in, each host assigned once.
     flat: crate::walk::Flat,
+}
+
+impl<'a> Names<'a> {
+    pub(crate) fn new(tree: &'a Tree) -> Self {
+        Self {
+            tree,
+            ids: None,
+            texts: BTreeMap::new(),
+            flat: crate::walk::Flat::shared(),
+        }
+    }
+
+    /// Uses the page's ids the caller already read, unless it has its own.
+    pub(crate) fn share_ids(&mut self, ids: &Rc<PageIds>) {
+        if self.ids.is_none() {
+            self.ids = Some(Rc::clone(ids));
+        }
+    }
+
+    /// The page's ids, read at the first call.
+    pub(crate) fn ids(&mut self) -> Rc<PageIds> {
+        let tree = self.tree;
+        Rc::clone(self.ids.get_or_insert_with(|| Rc::new(PageIds::new(tree))))
+    }
+
+    /// The text of the `aria-labelledby` targets of `id`, white space folded, joined with a
+    /// space; `None` when it has none or they hold no text. An id with no element gives
+    /// nothing, never a guess; the first element with an id in the element's tree is its
+    /// target.
+    pub(crate) fn labelledby(&mut self, id: NodeId) -> Option<String> {
+        let tree = self.tree;
+        let refs = tree.attr(id, "aria-labelledby")?;
+        let ids = self.ids();
+        // An id names an element of the tree the labelled element is in.
+        let root = tree.tree_root(id);
+        let mut l = Fold::new();
+        for r in refs.split_ascii_whitespace().take(LABEL_TARGETS) {
+            work::add(1);
+            let Some(target) = ids.get(root, r) else {
+                continue;
+            };
+            let flat = &mut self.flat;
+            let (text, cut) = self
+                .texts
+                .entry(target)
+                .or_insert_with(|| target_text(tree, target, flat));
+            if text.is_empty() && !*cut {
+                continue;
+            }
+            l.space = !l.out.is_empty();
+            l.add(text, usize::MAX);
+            l.cut |= *cut;
+            if l.cut {
+                break;
+            }
+        }
+        l.finish()
+    }
+
+    /// The `aria-label` of `id`, white space folded and cut; `None` when it holds no text.
+    pub(crate) fn aria_label(&self, id: NodeId) -> Option<String> {
+        self.attr_text(id, "aria-label")
+    }
+
+    /// An attribute read as a name (`aria-label`, `placeholder`, `title`): white space
+    /// folded, cut at [`LABEL_CHARS`]; `None` when it holds no text.
+    pub(crate) fn attr_text(&self, id: NodeId, name: &str) -> Option<String> {
+        let mut l = Fold::new();
+        l.add(self.tree.attr(id, name)?, LABEL_READ);
+        l.finish()
+    }
+
+    /// The text of an element (a `label`, a `legend`, a button), read as a label target is:
+    /// what never shows as text is left out, white space folded, cut at [`LABEL_CHARS`].
+    pub(crate) fn text(&mut self, id: NodeId) -> Option<String> {
+        let tree = self.tree;
+        let flat = &mut self.flat;
+        let (text, cut) = self
+            .texts
+            .entry(id)
+            .or_insert_with(|| target_text(tree, id, flat));
+        let mut l = Fold::new();
+        l.add(text, usize::MAX);
+        l.cut |= *cut;
+        l.finish()
+    }
 }
 
 impl<'a> Landmarks<'a> {
@@ -431,17 +531,13 @@ impl<'a> Landmarks<'a> {
             tree,
             hidden,
             within: BTreeMap::new(),
-            ids: None,
-            texts: BTreeMap::new(),
-            flat: crate::walk::Flat::shared(),
+            names: Names::new(tree),
         }
     }
 
     /// Uses the page's ids the caller already read, unless it has its own.
     pub(crate) fn share_ids(&mut self, ids: &Rc<PageIds>) {
-        if self.ids.is_none() {
-            self.ids = Some(Rc::clone(ids));
-        }
+        self.names.share_ids(ids);
     }
 
     /// The flags of `id` and its ancestors, remembered for each of them.
@@ -537,39 +633,9 @@ impl<'a> Landmarks<'a> {
     /// `aria-labelledby` targets, else `aria-label`. White space is folded; an id with no
     /// element gives nothing, never a guess; the first element with an id is its target.
     pub(crate) fn label(&mut self, id: NodeId) -> Option<String> {
-        let tree = self.tree;
-        if let Some(refs) = tree.attr(id, "aria-labelledby") {
-            let ids = Rc::clone(self.ids.get_or_insert_with(|| Rc::new(PageIds::new(tree))));
-            // An id names an element of the tree the labelled element is in.
-            let root = tree.tree_root(id);
-            let mut l = Fold::new();
-            for r in refs.split_ascii_whitespace().take(LABEL_TARGETS) {
-                work::add(1);
-                let Some(target) = ids.get(root, r) else {
-                    continue;
-                };
-                let flat = &mut self.flat;
-                let (text, cut) = self
-                    .texts
-                    .entry(target)
-                    .or_insert_with(|| target_text(tree, target, flat));
-                if text.is_empty() && !*cut {
-                    continue;
-                }
-                l.space = !l.out.is_empty();
-                l.add(text, usize::MAX);
-                l.cut |= *cut;
-                if l.cut {
-                    break;
-                }
-            }
-            if let Some(l) = l.finish() {
-                return Some(l);
-            }
-        }
-        let mut l = Fold::new();
-        l.add(tree.attr(id, "aria-label")?, LABEL_READ);
-        l.finish()
+        self.names
+            .labelledby(id)
+            .or_else(|| self.names.aria_label(id))
     }
 }
 

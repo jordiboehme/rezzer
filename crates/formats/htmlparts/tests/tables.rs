@@ -61,6 +61,7 @@ fn text(inlines: &[HInline]) -> String {
             HInline::Id(v) => out.push_str(&format!("#{v}")),
             HInline::Picture(_) => out.push_str("[picture]"),
             HInline::Math { text, .. } => out.push_str(text),
+            HInline::Control(r) => out.push_str(&format!("[control {}]", r.0)),
         }
     }
     out

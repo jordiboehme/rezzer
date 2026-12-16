@@ -19,9 +19,12 @@
 //! with their poster as a picture (the `math`, `svg` and `media` modules). Scripts, data
 //! blocks, frames, plug-ins, templates and custom elements are listed or counted (the
 //! `listed` module); the fallback content of `object` and `canvas` is read in place, the
-//! content of an `iframe` never (a browser never shows it). Not read here yet, and never shown
-//! as text: `select` and `textarea` (form values, C2a), each counted in
-//! [`WalkFacts::not_read`]; and shadow trees. A frameset page's `noframes` content is read
+//! content of an `iframe` never (a browser never shows it). Form controls (`input`, `select`,
+//! `textarea`, `button`, `output`) are read by [`crate::forms`] before the walk: the walk
+//! places an [`HInline::Control`] where each one stands, from the [`ControlMap`] (R11), and
+//! never shows the options of a `select` or the text of a `textarea` (a `select` or
+//! `textarea` not in the map is counted in [`WalkFacts::not_read`]). A frameset page's
+//! `noframes` content is read
 //! as HTML by the parser (see [`crate::parse_html`]). Content that stayed raw text (a
 //! `noframes` inside that content, `noembed`) is never shown: markup as characters, a
 //! script's text among it. A frameset page's such `noframes` is counted in
@@ -191,8 +194,9 @@ pub struct WalkFacts {
     /// parser). Left out: never shown, its text never named. Only counted when it holds more
     /// than white space.
     pub noframes_raw: u32,
-    /// Shown `select` and `textarea` elements left out because a later part of the walk
-    /// reads them (form controls).
+    /// Shown `select` and `textarea` elements that are not in the [`ControlMap`] (the forms
+    /// were not read, or a cap of [`crate::forms`] left them out): left out, their values not
+    /// read.
     pub not_read: u32,
     /// Parts of an `svg` or `math` element that stand outside it (the depth cap lifted them
     /// out, or the page put them there): never shown as text, left out.
@@ -465,7 +469,7 @@ fn frame_kind(local: &str) -> Option<&'static str> {
     })
 }
 
-/// HTML elements whose content later tasks read (form controls, C2a); left out and counted.
+/// HTML elements whose content is a form value, read by [`crate::forms`]: never shown.
 fn not_read(local: &str) -> bool {
     matches!(local, "select" | "textarea")
 }
@@ -870,6 +874,10 @@ struct Walker<'a> {
     slotted_pictures: u32,
     /// [`WalkFacts::lifted_left_out`].
     lifted_left_out: u32,
+    /// The form controls of the page, by node (read before the walk, R11).
+    controls: &'a ControlMap,
+    /// The name reader of links (`aria-labelledby`), set up at the first one.
+    names: Option<crate::landmarks::Names<'a>>,
 }
 
 /// Elements that open a container of their own above the depth cap (a list is not counted:
@@ -935,8 +943,8 @@ fn keeps_id(local: &str) -> bool {
     )
 }
 
-/// Walks the shown content of `tree` into blocks. `controls`, `opts` and `caps` are read by
-/// later parts of the walk (form controls, landmark regions, tables). `tick` is asked before
+/// Walks the shown content of `tree` into blocks. `controls` places the form controls (from
+/// [`crate::forms`]), `opts` and `caps` set the landmark regions and the tables. `tick` is asked before
 /// each node; when it returns false the walk stops and returns the blocks read so far, every
 /// open container closed with what it holds ([`WalkFacts::stopped`]).
 pub fn walk(
@@ -947,7 +955,6 @@ pub fn walk(
     caps: &Caps,
     tick: &mut dyn FnMut() -> bool,
 ) -> Walked {
-    let _ = controls;
     let mut w = Walker {
         tree,
         landmarks: opts.regions.then(|| Landmarks::new(tree, hidden)),
@@ -1020,6 +1027,8 @@ pub fn walk(
         slotted_left_out: 0,
         slotted_pictures: 0,
         lifted_left_out: 0,
+        controls,
+        names: None,
     };
     let mut stopped = false;
     let mut stack: Vec<Step> = tree
@@ -1141,11 +1150,14 @@ pub fn walk(
                     continue;
                 }
                 if e.ns == Ns::Html && not_read(&e.local) {
-                    // Form controls are read by a later part of the walk (C2a); until then
-                    // they are counted, never silent.
-                    w.not_read = w.not_read.saturating_add(1);
+                    // A `select` or `textarea`: its options and text are its value, read by
+                    // `forms` before the walk; the walk marks its place. One the forms did not
+                    // read (over a cap, or no forms were read) is counted, never silent.
+                    if !w.control(id) {
+                        w.not_read = w.not_read.saturating_add(1);
+                    }
                     w.list_unread(id);
-                    // Named by the loss of elements not read yet.
+                    // Named by the form fields, or by the loss of elements not read.
                     w.unread.insert(id, Unread::Named);
                     continue;
                 }
@@ -1178,6 +1190,10 @@ pub fn walk(
                     w.id_marks(id, local);
                 }
                 let mut skip_children = false;
+                if matches!(local, "input" | "button" | "output") {
+                    // A control's place; a button's or output's own text follows it.
+                    w.control(id);
+                }
                 if local == "img" || (local == "input" && image_input(tree, id)) {
                     // A formula's fallback picture is not a picture of its own.
                     if !w.fallbacks.contains(&id) {
@@ -1718,6 +1734,21 @@ impl Walker<'_> {
     }
 
     /// The page's ids, read once and shared.
+    /// Marks the place of a form control the forms read; returns whether it is one. Inside
+    /// preformatted text, which holds text only, no place is marked (its field is listed).
+    fn control(&mut self, id: NodeId) -> bool {
+        let Some(&r) = self.controls.0.get(&id) else {
+            return false;
+        };
+        if self.mode() != Mode::Code {
+            self.apply_pending();
+            // It shows nothing: white space waiting before it stays waiting, and is written
+            // before the next text, so it is written once.
+            self.top().inl.push(HInline::Control(r));
+        }
+        true
+    }
+
     fn page_ids(&mut self) -> Rc<PageIds> {
         let tree = self.tree;
         Rc::clone(

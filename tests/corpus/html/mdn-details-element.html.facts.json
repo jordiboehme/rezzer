@@ -20,6 +20,7 @@
   { "contains": "  <summary>Details</summary>\n  Something small enough to escape casual notice.\n" },
   { "contains": "| Tag omission | None, both the starting and ending tag are mandatory. |" },
   { "contains": "HTMLDetailsElement" },
+  { "contains": "Remember language [Learn more](https://github.com/orgs/mdn/discussions/739)" },
   { "contains": "Nov 12, 2026 (2026-11-12T05:38:54.000Z)" },
   { "contains": "Enable JavaScript to view this browser compatibility table." },
   { "contains": "\n## Outside the main content" },

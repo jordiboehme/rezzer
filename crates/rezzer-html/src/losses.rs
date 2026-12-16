@@ -49,6 +49,7 @@ pub(crate) const STYLES: &str = "style sheets";
 pub(crate) const BODY: &str = "body";
 pub(crate) const TABLES: &str = "tables";
 pub(crate) const LINKS: &str = "links";
+pub(crate) const FORMS: &str = "forms";
 
 impl Losses {
     pub(crate) fn new(prefix: &str) -> Self {
@@ -546,6 +547,54 @@ pub(crate) fn listing(f: &Listing, l: &mut Losses) {
     }
 }
 
+/// The losses of the forms read before the walk: until the controls are written as form
+/// fields (C2b), one loss counts them, so they are never silent; and one loss per cap reached.
+pub(crate) fn forms(f: &htmlparts::Forms, l: &mut Losses) {
+    if !f.controls.is_empty() {
+        l.info(
+            FORMS,
+            format!(
+                "{} form controls in {} forms were read but are not written as form fields yet",
+                f.controls.len(),
+                f.forms.len()
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+    for hit in &f.cut {
+        let what = match hit.cap {
+            "forms" => format!(
+                "the page has {} forms, more than the cap of {}; the controls of the others \
+                 were not read",
+                hit.value, hit.max
+            ),
+            "fields" => format!(
+                "the page has {} form controls, more than the cap of {}; the others were not \
+                 read",
+                hit.value, hit.max
+            ),
+            "options" => format!(
+                "the form controls have {} options, more than the cap of {}; the others were \
+                 not read",
+                hit.value, hit.max
+            ),
+            "value_chars" => format!(
+                "form values, names or rules longer than {} characters were cut",
+                hit.max
+            ),
+            "link_bytes" => format!("form addresses longer than {} bytes were left out", hit.max),
+            other => format!("a form cap was reached ({other})"),
+        };
+        // Controls and options not read are content lost; a cut value or a left-out address
+        // is a fact of a field that is still read.
+        if matches!(hit.cap, "forms" | "fields" | "options") {
+            l.cut_for(FORMS, what, LossReason::Limit);
+        } else {
+            l.info(FORMS, what, LossReason::Limit);
+        }
+    }
+}
+
 /// The losses of the walk's counts. Every field is named (no `..`), so a field added to
 /// [`WalkFacts`] does not compile here until it has its loss.
 pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
@@ -589,8 +638,8 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             LINKS,
             format!(
-                "{nameless_links} links have no text and no name (no aria-label or title); \
-                 their address is shown as their text"
+                "{nameless_links} links have no text and no name (no aria-labelledby, \
+                 aria-label or title); their address is shown as their text"
             ),
             LossReason::Damaged,
         );
@@ -681,8 +730,11 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
     if *not_read > 0 {
         l.info(
             BODY,
-            format!("{not_read} select and textarea elements were not read yet (form controls)"),
-            LossReason::NotImplemented,
+            format!(
+                "{not_read} select and textarea elements were not read as form controls; their \
+                 values are not shown"
+            ),
+            LossReason::Limit,
         );
     }
     if *stopped {

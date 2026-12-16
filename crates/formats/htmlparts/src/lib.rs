@@ -32,6 +32,7 @@
 
 mod css;
 mod encoding;
+mod forms;
 mod head;
 mod hidden;
 mod landmarks;
@@ -56,6 +57,7 @@ pub use css::{
 pub use encoding::{
     Decoded, EncodingFrom, EncodingNote, Sniffed, charset_param, decode, prescan, sniff,
 };
+pub use forms::{Forms, HControl, HForm, forms};
 pub use head::{Head, HeadLinkRaw, WITHHELD, address_form, head};
 pub use hidden::{Hidden, ScopedSheet, frameset_page, hidden, hidden_with};
 pub use landmarks::{LABEL_CHARS, LABEL_READ, LABEL_TARGETS, LandmarkKind, Landmarks, landmark};
@@ -341,6 +343,23 @@ pub struct Caps {
     /// is left out. So each head list holds at most [`Caps::max_meta`] entries of at most
     /// 2,000 characters or [`Caps::max_link_bytes`] bytes each.
     pub max_value_chars: usize,
+    /// `form` elements listed per page, the first ones in document order (`CapHit "forms"`).
+    /// The controls of a form over the cap are not read: listed without their form they would
+    /// read as controls outside any form. Reason: real pages hold a few forms (a search box,
+    /// a log-in, a newsletter box); a very long admin page some hundred. 1,000 keeps those
+    /// whole and bounds the form list.
+    pub max_forms: usize,
+    /// Form controls read per page, the first ones in document order (`CapHit "fields"`).
+    /// Reason: real forms have a few dozen fields, long survey or admin pages some thousand
+    /// (a table of rows with a checkbox and an input each); 10,000 keeps those whole and
+    /// bounds the field list to some MiB.
+    pub max_fields: usize,
+    /// Options kept per page, over all `select` and `datalist` lists, the first ones in
+    /// document order (`CapHit "options"`). Reason: a country list has about 250 options, a
+    /// long product or time zone list some thousand; 10,000 keeps those whole, and a
+    /// `select` with a hundred thousand options cannot make the reader copy them all (each
+    /// is also cut at [`Caps::max_value_chars`]).
+    pub max_options: usize,
 }
 
 impl Default for Caps {
@@ -379,6 +398,9 @@ impl Default for Caps {
             max_svg_bytes: 16 << 20,
             max_meta: 200,
             max_value_chars: 2_000,
+            max_forms: 1_000,
+            max_fields: 10_000,
+            max_options: 10_000,
         }
     }
 }

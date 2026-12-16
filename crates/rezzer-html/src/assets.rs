@@ -374,7 +374,7 @@ fn caption_text(list: &[HInline]) -> String {
                     stack.push(inlines);
                     break;
                 }
-                HInline::Id(_) | HInline::Picture(_) => {}
+                HInline::Id(_) | HInline::Picture(_) | HInline::Control(_) => {}
             }
         }
     }

@@ -522,6 +522,9 @@ fn caps_default_values_are_pinned() {
     assert_eq!(c.max_xml_prefix_bytes, 32);
     assert_eq!(c.max_meta, 200);
     assert_eq!(c.max_value_chars, 2_000);
+    assert_eq!(c.max_forms, 1_000);
+    assert_eq!(c.max_fields, 10_000);
+    assert_eq!(c.max_options, 10_000);
     assert_eq!(WORK_ALLOWANCE, 1 << 16);
 }
 

@@ -882,15 +882,35 @@ impl Tree {
 pub(crate) struct TextGuard {
     /// Skipped elements whose content the depth cap lifted out of them.
     blocked: BTreeSet<NodeId>,
+    /// Also skip the content of `select` elements: their options are form values (the
+    /// selected one may be a secret, spec 10.4), read only by the form reader.
+    values: bool,
 }
 
 impl TextGuard {
+    /// A guard that also skips the options of `select` elements: for names (labels and
+    /// `aria-labelledby` targets), which must never carry a form value.
+    pub(crate) fn for_names() -> TextGuard {
+        TextGuard {
+            blocked: BTreeSet::new(),
+            values: true,
+        }
+    }
+
     /// True when the reader skips `n` (and, for an element, its children).
     pub(crate) fn skip(&mut self, tree: &Tree, n: NodeId) -> bool {
+        let values = self.values;
+        let hides = |p: NodeId| {
+            tree.hides_text(p)
+                || (values
+                    && tree
+                        .element(p)
+                        .is_some_and(|e| e.ns == Ns::Html && e.local == "select"))
+        };
         let inside = tree
             .lifted_from(n)
-            .is_some_and(|p| self.blocked.contains(&p) || tree.hides_text(p));
-        let skip = inside || tree.hides_text(n);
+            .is_some_and(|p| self.blocked.contains(&p) || hides(p));
+        let skip = inside || hides(n);
         if skip && tree.lifted_parents.contains(&n) {
             self.blocked.insert(n);
         }

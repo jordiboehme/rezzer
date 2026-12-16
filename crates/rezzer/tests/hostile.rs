@@ -2493,4 +2493,27 @@ fn hostile_html_pages_end_within_their_caps() {
     );
     assert!(r.has_loss(&cut), "{:?}", r.losses);
     assert!(!r.json.contains(&"y".repeat(65)));
+
+    // A `select` with 100,001 options: the options cap keeps the first 10,000, the page is
+    // read to its end, and a loss names the cut.
+    let options = "<option>o</option>".repeat(100_001);
+    let r = hostile_read(
+        "many_options",
+        "options.html",
+        page(
+            "",
+            &format!("<form><select name=s>{options}</select></form>"),
+        ),
+        None,
+        100_051,
+    );
+    assert!(r.text.contains("After the hostile part."), "{}", r.text);
+    // Options not read are content lost: the read is partial and the loss names the cap.
+    assert_eq!(r.completeness(), Completeness::Partial);
+    assert!(
+        r.has_loss("the form controls have 100001 options, more than the cap of 10000"),
+        "{:?}",
+        r.losses
+    );
+    assert!(r.json.len() < 64 * 1024, "{}", r.json.len());
 }

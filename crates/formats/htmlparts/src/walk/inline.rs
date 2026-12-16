@@ -73,6 +73,10 @@ pub enum HInline {
         display: bool,
         fallback: Option<String>,
     },
+    /// A form control where it stands: its facts are in [`crate::Forms::controls`] at this
+    /// index. It shows no text here: option lists and values are not written into the text
+    /// (spec 10.3), a button's own text follows it.
+    Control(super::ControlRef),
 }
 
 /// The marks of a run of text.
@@ -192,9 +196,13 @@ pub(super) enum OpenKind {
         href: String,
         title: Option<String>,
         rel: Vec<String>,
-        /// Its accessible name (`aria-label`, else `title`): the text it shows when nothing
-        /// in it shows anything; without one it shows its address.
+        /// Its accessible name (the text of its `aria-labelledby` targets, else `aria-label`,
+        /// else `title`): the text it shows when nothing in it shows anything; without one it
+        /// shows its address.
         name: Option<String>,
+        /// The name is the link's own (`aria-labelledby` or `aria-label`), not its `title`: it
+        /// wins over the alt text of an inline SVG in it, which is written outside the line.
+        own: bool,
     },
     Sub,
     Sup,
@@ -281,6 +289,8 @@ pub(super) struct Open {
     decided: bool,
     /// For a link: an earlier part (before a block split it) showed something.
     showed: bool,
+    /// For a link: white space before it was waiting when it opened.
+    space_at_open: bool,
     /// For `time` and `data`: where the last part with text ended, a paragraph emitted by
     /// that container (its index and its emit count then).
     tail: Option<(usize, u32)>,
@@ -295,6 +305,7 @@ impl Open {
             parts: String::new(),
             decided: false,
             showed: false,
+            space_at_open: false,
             tail: None,
         }
     }
@@ -323,13 +334,19 @@ pub(super) struct Inl {
 /// would show nothing of it.
 fn shows_text(i: &HInline) -> bool {
     match i {
-        HInline::Id(_) => false,
+        // A line break shows no text, nor does a control (its value is not in the line).
+        HInline::Id(_) | HInline::Break | HInline::Control(_) => false,
         HInline::Picture(p) => {
             let some = |t: &Option<String>| t.as_deref().is_some_and(|t| !t.trim().is_empty());
             some(&p.alt) || p.svg.as_ref().is_some_and(|s| some(&s.title))
         }
         i => !super::layout::is_mark(i),
     }
+}
+
+/// An inline SVG picture: its alt text is written with the picture, outside the line.
+fn is_svg(i: &HInline) -> bool {
+    matches!(i, HInline::Picture(p) if p.svg.is_some())
 }
 
 pub(super) fn ws(c: char) -> bool {
@@ -345,12 +362,13 @@ pub(super) fn collapse(s: &str) -> String {
 }
 
 impl Inl {
-    /// Whether the last item that is not an id is text ending in a space.
+    /// Whether the last item that is not an id or a control's place is text ending in a
+    /// space.
     fn ends_in_space(&self) -> bool {
         self.items
             .iter()
             .rev()
-            .find(|i| !matches!(i, HInline::Id(_)))
+            .find(|i| !matches!(i, HInline::Id(_) | HInline::Control(_)))
             .is_some_and(|i| matches!(i, HInline::Text { text, .. } if text.ends_with(' ')))
     }
 
@@ -390,7 +408,9 @@ impl Inl {
                 self.started = false;
                 self.space = false;
             }
-            HInline::Id(_) => self.items.push(item),
+            // A control's place shows nothing, as an id: white space after it at the start of
+            // a line is not written.
+            HInline::Id(_) | HInline::Control(_) => self.items.push(item),
             HInline::Link { .. } | HInline::Picture(_) | HInline::Math { .. } => {
                 self.items.push(item);
                 self.started = true;
@@ -454,11 +474,12 @@ impl Inl {
     fn resolve_space(&mut self, m: Marks) {
         self.space = false;
         let mut want = self.space_marks.and(m);
-        // The last item that is not an id (ids mark a place, they hold no text).
+        // The last item that is not an id or a control's place (they mark a place, they hold
+        // no text).
         let last = self
             .items
             .iter()
-            .rposition(|i| !matches!(i, HInline::Id(_)));
+            .rposition(|i| !matches!(i, HInline::Id(_) | HInline::Control(_)));
         if let Some(l) = last
             && let Some(lm) = Marks::of(&self.items[l])
         {
@@ -531,7 +552,7 @@ pub(super) fn text_of(items: &[HInline]) -> String {
             }
             HInline::Break => out.push(' '),
             HInline::Math { latex, text, .. } => out.push_str(latex.as_deref().unwrap_or(text)),
-            HInline::Id(_) | HInline::Picture(_) => {}
+            HInline::Id(_) | HInline::Picture(_) | HInline::Control(_) => {}
         }
     }
     out
@@ -600,7 +621,11 @@ fn shifted(content: &[HInline], map: fn(char) -> Option<char>) -> Option<Vec<HIn
             // A marked `data` value in a table cell is not raised: a data table drops it,
             // and the visible text decides the form as without it.
             HInline::Link { .. } if super::layout::is_mark(i) => out.push(i.clone()),
-            HInline::Break | HInline::Link { .. } | HInline::Picture(_) | HInline::Math { .. } => {
+            HInline::Break
+            | HInline::Link { .. }
+            | HInline::Picture(_)
+            | HInline::Math { .. }
+            | HInline::Control(_) => {
                 return None;
             }
         }
@@ -734,16 +759,15 @@ impl Walker<'_> {
                     // A link that shows nothing (an icon link drawn by its style sheet) shows
                     // its accessible name, else its address: never nothing. Decided at its end
                     // by what the walk saw in it, so the depth cap and block splits do not
-                    // change it.
-                    let name = attr("aria-label")
-                        .map(collapse)
-                        .filter(|t| !t.is_empty())
-                        .or_else(|| title.clone());
+                    // change it. The name by accname: the `aria-labelledby` text, else
+                    // `aria-label`, else `title`.
+                    let own = self.link_name(id);
                     OpenKind::Link {
                         href: href.to_owned(),
-                        title,
+                        title: title.clone(),
                         rel: rel_words(attr("rel")),
-                        name,
+                        own: own.is_some(),
+                        name: own.or(title),
                     }
                 }
                 None => return false,
@@ -798,13 +822,36 @@ impl Walker<'_> {
             }
             _ => {}
         }
+        let space_at_open = self.top().inl.space;
         if kind.ranged() {
             let inl = &mut self.top().inl;
             let n = inl.items.len();
             inl.starts.push((idx, n));
         }
-        self.inl_state.opens.push(Open::new(kind, vdepth));
+        let mut open = Open::new(kind, vdepth);
+        open.space_at_open = space_at_open;
+        self.inl_state.opens.push(open);
         true
+    }
+
+    /// The own name of a link: the text of its `aria-labelledby` targets, else its
+    /// `aria-label` (see [`crate::landmarks::Names`]: the ids are read once, each target's
+    /// text once, and a reference is never followed further).
+    fn link_name(&mut self, id: crate::NodeId) -> Option<String> {
+        let tree = self.tree;
+        if tree.attr(id, "aria-labelledby").is_some() {
+            let ids = self.page_ids();
+            let names = self
+                .names
+                .get_or_insert_with(|| crate::landmarks::Names::new(tree));
+            names.share_ids(&ids);
+            if let Some(n) = names.labelledby(id) {
+                return Some(n);
+            }
+        }
+        tree.attr(id, "aria-label")
+            .map(collapse)
+            .filter(|t| !t.is_empty())
     }
 
     /// True when the element's parent in the page (the depth cap may have lifted it) is one
@@ -1033,6 +1080,7 @@ impl Walker<'_> {
             return had_text;
         }
         let showed_before = open.showed;
+        let space_at_open = open.space_at_open;
         let mut showed_now = false;
         let kind = &open.kind;
         match kind {
@@ -1041,13 +1089,18 @@ impl Walker<'_> {
                 title,
                 rel,
                 name,
+                own,
             } => {
                 let mut content = self.frames[last].inl.items.split_off(start);
                 let empty = !content.iter().any(|i| !matches!(i, HInline::Id(_)));
                 // A table value mark (a cell's `data` value, written or not when the table
                 // is built) shows nothing of the link's own, nor does a picture with no text
-                // (an icon: an SVG or an image with no alt).
-                showed_now = content.iter().any(shows_text);
+                // (an icon: an SVG or an image with no alt), a line break or a control. An
+                // inline SVG's alt text is written outside the line: the link's own name wins
+                // over it.
+                showed_now = content
+                    .iter()
+                    .any(|i| shows_text(i) && !(*own && is_svg(i)));
                 // A link element that holds nothing to show gives its name at its end, when
                 // no part of it showed anything (a link split by a block, or one whose content
                 // the depth cap put beside it in the tree).
@@ -1059,11 +1112,18 @@ impl Walker<'_> {
                         if name.is_none() {
                             self.nameless_links = self.nameless_links.saturating_add(1);
                         }
+                        // The name takes the place of what the link held: a line break in it
+                        // would split the name from the text before it.
+                        content.retain(|i| !matches!(i, HInline::Break));
                         content.push(plain(&shown));
                         named = true;
                     }
                 }
                 let inl = &mut self.frames[last].inl;
+                // White space was the link's only content: it stood between the words on both
+                // sides, so the name keeps a space on both sides ("x<a> </a>y" reads
+                // "x [name](u) y", never "x[name](u)y", which would join the words).
+                let only_space = named && empty && inl.space && !space_at_open;
                 // The name stands where the link's text would: the white space before the
                 // link is written before it, as the first text of a link writes it. When a
                 // picture in the link already wrote it, the space now pending was seen inside
@@ -1078,6 +1138,10 @@ impl Walker<'_> {
                         rel: rel.clone(),
                         inlines: content,
                     });
+                    if only_space {
+                        inl.space = true;
+                        inl.space_marks = Marks::default();
+                    }
                 } else {
                     for i in content {
                         inl.push(i);

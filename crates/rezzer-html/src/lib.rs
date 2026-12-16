@@ -30,7 +30,7 @@ pub use work::work_steps;
 
 use std::cell::Cell;
 
-use htmlparts::{ControlMap, WalkOptions};
+use htmlparts::WalkOptions;
 use rezzer_model::LossReason;
 
 use finish::finish;
@@ -361,8 +361,9 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         || hidden.cut().iter().any(|c| c.cap == "stopped")
         || budget.check_time().is_err();
 
-    // Form controls are read before the walk; until then no control is known.
-    let controls = ControlMap::default();
+    // Form controls are read before the walk (R11): the walk places them by this map.
+    let (forms, controls) = htmlparts::forms(tree, caps);
+    losses::forms(&forms, &mut l);
     // Regions are read only when the chrome moves: with it off the page reads as it did.
     let regions = input.chrome == Chrome::Move;
     let walked = htmlparts::walk(

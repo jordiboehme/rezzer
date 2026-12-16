@@ -796,7 +796,7 @@ source: crates/rezzer/tests/corpus.rs
       "landmarks": [
         {
           "anchor": "chrome:outside",
-          "characters": 4975,
+          "characters": 4952,
           "kind": "outside",
           "moved": true,
           "section": "h:outside-the-main-content"
@@ -811,7 +811,7 @@ source: crates/rezzer/tests/corpus.rs
         },
         {
           "anchor": "chrome:2",
-          "characters": 1833,
+          "characters": 1800,
           "kind": "header",
           "moved": true,
           "place": "Before the main content",
@@ -831,7 +831,7 @@ source: crates/rezzer/tests/corpus.rs
         },
         {
           "anchor": "chrome:4",
-          "characters": 555,
+          "characters": 565,
           "kind": "footer",
           "moved": true,
           "place": "After the main content",
@@ -1136,10 +1136,10 @@ source: crates/rezzer/tests/corpus.rs
       "why": "uncertain"
     },
     {
-      "location": "links",
+      "location": "forms",
       "severity": "info",
-      "what": "1 links have no text and no name (no aria-label or title); their address is shown as their text",
-      "why": "damaged"
+      "what": "22 form controls in 0 forms were read but are not written as form fields yet",
+      "why": "not_implemented"
     },
     {
       "location": "body",

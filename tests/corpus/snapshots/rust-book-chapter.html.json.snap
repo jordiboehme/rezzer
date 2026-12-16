@@ -587,6 +587,12 @@ source: crates/rezzer/tests/corpus.rs
   },
   "losses": [
     {
+      "location": "forms",
+      "severity": "info",
+      "what": "10 form controls in 1 forms were read but are not written as form fields yet",
+      "why": "not_implemented"
+    },
+    {
       "location": "style sheets",
       "severity": "info",
       "what": "12 style sheets in the folder next to the page were not read; their hiding rules are not applied; their addresses are listed",
@@ -634,7 +640,7 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Not read",
-        "5"
+        "6"
       ]
     ],
     "parts": [

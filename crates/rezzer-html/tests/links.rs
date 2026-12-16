@@ -729,8 +729,8 @@ fn a_link_without_content_or_name_shows_its_address_and_names_the_loss() {
     assert_eq!(
         losses,
         [
-            "2 links have no text and no name (no aria-label or title); their address is shown \
-          as their text"
+            "2 links have no text and no name (no aria-labelledby, aria-label or title); their \
+             address is shown as their text"
         ]
     );
 }
@@ -816,8 +816,8 @@ fn a_link_that_shows_only_a_picture_without_text_takes_its_name() {
     let losses: Vec<String> = body.losses.iter().map(|l| l.what.clone()).collect();
     assert!(
         losses.contains(
-            &"2 links have no text and no name (no aria-label or title); their address is \
-              shown as their text"
+            &"2 links have no text and no name (no aria-labelledby, aria-label or title); \
+              their address is shown as their text"
                 .to_owned()
         ),
         "{losses:?}"
@@ -850,10 +850,114 @@ fn an_svg_link_is_named_by_its_alt_text_not_by_its_drawn_text() {
     let losses: Vec<String> = body.losses.iter().map(|l| l.what.clone()).collect();
     assert!(
         losses.contains(
-            &"1 links have no text and no name (no aria-label or title); their address is \
-              shown as their text"
+            &"1 links have no text and no name (no aria-labelledby, aria-label or title); \
+              their address is shown as their text"
                 .to_owned()
         ),
         "{losses:?}"
     );
+}
+
+#[test]
+fn a_link_without_text_is_named_by_its_labelledby_targets() {
+    // `aria-labelledby` names the link by the text of its targets (read once each, hidden
+    // ones too), before its `aria-label`. The real case: MDN's "Learn more" help link, whose
+    // target is a hidden span in its shadow tree holding a slot.
+    let svg = "<svg viewBox=\"0 0 1 1\"><path d=\"M0 0L1 1\"/></svg>";
+    let body = read(&format!(
+        "<p><a href=\"https://g.example/a\" aria-labelledby=\"n m\" aria-label=\"L\">{svg}</a>\
+         <span id=n>Learn</span> <span id=m>more</span></p>\
+         <p><a href=\"https://g.example/b\" aria-labelledby=\"zz\" aria-label=\"Label\">{svg}</a></p>\
+         <p><a href=\"https://g.example/c\" aria-labelledby=\"self\" id=self>{svg}</a></p>\
+         <div><mdn-button><template shadowrootmode=open><a href=\"https://g.example/d\" \
+         aria-labelledby=label>{svg}<span id=label hidden><slot></slot></span></a></template>\
+         Help</mdn-button></div>"
+    ));
+    let got = links(&body.blocks);
+    assert_eq!(
+        got,
+        [
+            link("Learn more", "https://g.example/a", false),
+            link("Label", "https://g.example/b", false),
+            link("https://g.example/c", "https://g.example/c", false),
+            link("Help", "https://g.example/d", false),
+        ],
+        "{:#?}",
+        body.blocks
+    );
+    let losses: Vec<String> = body.losses.iter().map(|l| l.what.clone()).collect();
+    assert!(
+        losses.contains(
+            &"1 links have no text and no name (no aria-labelledby, aria-label or title); \
+              their address is shown as their text"
+                .to_owned()
+        ),
+        "{losses:?}"
+    );
+}
+
+#[test]
+fn a_links_own_aria_label_wins_over_a_title_inside_its_svg() {
+    let body = read(
+        "<p>Follow <a href=\"https://g.example/a\" aria-label=\"Hello\"><svg viewBox=\"0 0 1 1\">\
+         <title>Octocat</title><path d=\"M0 0L1 1\"/></svg></a> now</p>",
+    );
+    assert_eq!(
+        links(&body.blocks),
+        [link("Hello", "https://g.example/a", false)],
+        "{:#?}",
+        body.blocks
+    );
+}
+
+#[test]
+fn a_link_holding_only_a_line_break_is_named_like_an_empty_link() {
+    let body = read(
+        "<p>x <a href=\"https://g.example/a\" aria-label=\"G\"><br></a> y</p>\
+         <p>x <a href=\"https://g.example/b\" title=\"T\"><br></a> y</p>\
+         <p>x <a href=\"https://g.example/c\"><br></a> y</p>",
+    );
+    let got = links(&body.blocks);
+    assert_eq!(got.len(), 3, "{:#?}", body.blocks);
+    assert_eq!(got[0], link("G", "https://g.example/a", false));
+    assert_eq!(got[1], link("T", "https://g.example/b", false));
+    assert!(got[2].0.contains("https://g.example/c"), "{got:?}");
+    let losses: Vec<String> = body.losses.iter().map(|l| l.what.clone()).collect();
+    assert!(
+        losses
+            .iter()
+            .any(|l| l.starts_with("1 links have no text and no name")),
+        "{losses:?}"
+    );
+}
+
+#[test]
+fn a_link_holding_only_a_space_keeps_the_space_outside() {
+    // The link's only content is white space between two words: the name takes its place,
+    // and the words on both sides stay apart from it.
+    let md =
+        markdown(read("<p>x<a href=\"https://g.example/\" aria-label=\"G\"> </a>y</p>").blocks);
+    assert!(md.contains("x [G](https://g.example/) y"), "{md}");
+}
+
+#[test]
+fn a_block_holding_only_a_form_control_gives_no_empty_block() {
+    // Until the controls are written as form fields, a control's place gives nothing: a
+    // paragraph or a cell holding only a control must not become an empty block, and a table
+    // with a column of checkboxes reads as without them.
+    let body = read(
+        "<p>Before</p><p><input name=q></p><p><textarea name=t>x</textarea></p>\
+         <table><tr><th></th><th>Name</th></tr><tr><td><input type=checkbox name=a></td>\
+         <td>Ann</td></tr><tr><td><input type=checkbox name=b></td><td>Bob</td></tr></table>\
+         <p>After</p>",
+    );
+    let md = markdown(body.blocks.clone());
+    assert!(!md.contains("\n\n\n"), "{md}");
+    for b in &body.blocks {
+        if let Block::Paragraph { inlines, .. } = b {
+            assert!(!plain_text(inlines).trim().is_empty(), "{b:?}");
+        }
+    }
+    assert!(md.contains("Before\n\n"), "{md}");
+    assert!(md.contains("| Ann |"), "{md}");
 }

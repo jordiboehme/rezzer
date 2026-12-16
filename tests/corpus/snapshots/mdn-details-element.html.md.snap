@@ -512,7 +512,7 @@ Theme
 
 English (US)
 
-Remember language [https://github.com/orgs/mdn/discussions/739](https://github.com/orgs/mdn/discussions/739)
+Remember language [Learn more](https://github.com/orgs/mdn/discussions/739)
 
 Picture pic4 (image/svg+xml) is not extracted. :status[Needs vision]{yellow}
 
@@ -804,7 +804,7 @@ Picture pic8 (image/svg+xml) is not extracted. :status[Needs vision]{yellow}
 
 After the main content
 
-[MDN](/)
+[MDN logo](/)
 
 Picture pic9 (image/svg+xml, MDN) is not extracted. :status[Needs vision]{yellow}
 
@@ -839,7 +839,7 @@ Your blueprint for a better internet.
   - [Glossary](/en-US/docs/Glossary)
   - [Hacks blog](https://hacks.mozilla.org/)
 
-[Mozilla](https://www.mozilla.org/)
+[Mozilla logo](https://www.mozilla.org/)
 
 Picture pic10 (image/svg+xml, Mozilla) is not extracted. :status[Needs vision]{yellow}
 
@@ -906,7 +906,7 @@ Portions of this content are ©1998–2026 by individual mozilla.org contributor
 | markup | the page is marked up with RDFa (vocab or prefix on 1 element); RDFa is not read, only the Open Graph meta tags | not implemented | info |
 | style sheets | 13 hiding rules of the page's style sheets were not applied (selectors or conditions Rezzer does not read, or rules that would hide the whole page); content they may hide is kept | uncertain | info |
 | style sheets | 3 rules of the page's style sheets position elements (absolute or fixed); they are read in document order | uncertain | info |
-| links | 1 links have no text and no name (no aria-label or title); their address is shown as their text | damaged | info |
+| forms | 22 form controls in 0 forms were read but are not written as form fields yet | not implemented | info |
 | body | 6 hidden parts of the page were left out; the first with text: "Toggle sidebar" | unsupported | info |
 | style sheets | 18 style sheets in the folder next to the page were not read; their hiding rules are not applied; their addresses are listed | not implemented | info |
 | body | the page has 7 scripts; content they build when the page is shown is not here | not implemented | info |

@@ -841,6 +841,12 @@ source: crates/rezzer/tests/corpus.rs
   },
   "losses": [
     {
+      "location": "forms",
+      "severity": "info",
+      "what": "1 form controls in 0 forms were read but are not written as form fields yet",
+      "why": "not_implemented"
+    },
+    {
       "location": "body",
       "severity": "info",
       "what": "1 hidden parts of the page were left out; the first with text: \"Following system colour scheme Selected dark colour scheme Selected light colour...\"",
@@ -896,7 +902,7 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Not read",
-        "7"
+        "8"
       ]
     ],
     "parts": [
