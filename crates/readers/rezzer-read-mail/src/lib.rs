@@ -100,6 +100,10 @@ pub struct MessageContext<'a> {
     /// keeps every sent mail in All Mail and in Sent Mail; the copy order reads the one
     /// outside Sent). `false` for a caller that met one copy.
     pub sent_copy: bool,
+    /// The account addresses are the user's own list (`--account-address`, the config), not
+    /// learned from Sent mailboxes: a copy in a Sent mailbox then makes the mail `sent` only
+    /// when its From is one of them. `false` without such a list.
+    pub accounts_given: bool,
     /// The mailbox of the copy that is read, for the resource; `None`: the first of the sorted
     /// `folders` (a caller that met one copy).
     pub mailbox: Option<MailboxPath>,
@@ -149,6 +153,7 @@ impl MessageContext<'static> {
             folders: Vec::new(),
             role: MailboxRole::Unknown,
             sent_copy: false,
+            accounts_given: false,
             mailbox: None,
             account: None,
             account_addresses: &[],

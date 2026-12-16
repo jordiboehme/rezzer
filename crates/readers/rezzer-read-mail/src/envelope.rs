@@ -737,23 +737,27 @@ fn direction(mail: &MailFacts, env: &Envelope, ctx: &MessageContext<'_>) -> Opti
     let sent_label = own_gmail_labels(env, ctx)
         .iter()
         .any(|label| gmail_label(label) == GmailLabel::Sent);
-    if ctx.role == MailboxRole::Sent || ctx.sent_copy || sent_label {
-        return Some("sent".to_string());
-    }
     let readable: Vec<&str> = mail
         .from
         .iter()
         .filter_map(|m| m.address.as_deref())
         .collect();
+    let own = readable.iter().any(|address| {
+        let address = address.to_lowercase();
+        ctx.account_addresses.contains(&address)
+    });
+    // Ruling N-1: with the user's own addresses, the read copy lying in Sent makes the mail
+    // sent only when its From is one of them (a mail of someone else filed into Sent is not
+    // sent). The engine applies the same check to the other copies (`sent_copy`).
+    let sent_role = ctx.role == MailboxRole::Sent && (!ctx.accounts_given || own);
+    if sent_role || ctx.sent_copy || sent_label {
+        return Some("sent".to_string());
+    }
     // `received` says the From is not the account's: without a From address to compare,
     // that would be a guess.
     if readable.is_empty() {
         return None;
     }
-    let own = readable.iter().any(|address| {
-        let address = address.to_lowercase();
-        ctx.account_addresses.contains(&address)
-    });
     let known = ctx.role == MailboxRole::Other || !ctx.account_addresses.is_empty();
     (!own && known).then(|| "received".to_string())
 }

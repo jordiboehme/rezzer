@@ -185,10 +185,11 @@ fn format_rank(f: SourceFormat) -> u8 {
 /// ([`MailItem::others`]); the primary is the first copy by [`primary_order`], its last step
 /// (between copies with equal bytes) by format rank, unit address and place. `differ` when the
 /// known hashes are not all equal. `setting` holds the account's addresses known without the
-/// units (the setting, and the From addresses of Sent copies whose lines are carried); the From
-/// addresses of every copy in a Sent mailbox join them. Pure: the order of `units` changes
+/// units (the setting, and the From addresses of Sent copies whose lines are carried); with
+/// `learn` (no account addresses given by the user) the From addresses of every copy in a Sent
+/// mailbox join them. Pure: the order of `units` changes
 /// nothing.
-pub(crate) fn plan_mail(units: &[UnitItem], setting: &[String]) -> MailPlan {
+pub(crate) fn plan_mail(units: &[UnitItem], setting: &[String], learn: bool) -> MailPlan {
     struct Member<'u> {
         address: &'u str,
         n: usize,
@@ -203,7 +204,7 @@ pub(crate) fn plan_mail(units: &[UnitItem], setting: &[String]) -> MailPlan {
         };
         let items = std::iter::once(own).chain(own.others.iter().map(|c| &c.item));
         for (n, item) in items.enumerate() {
-            if item.role == MailboxRole::Sent {
+            if learn && item.role == MailboxRole::Sent {
                 accounts.extend(item.head_from.iter().map(|a| a.to_lowercase()));
             }
             let tie = format!(
@@ -681,6 +682,8 @@ impl Ctx<'_> {
             .get()
             .cloned()
             .unwrap_or_else(|| p.account_addresses(&self.request));
+        // The user's own list (flag, config): with it nothing is learned from Sent mailboxes.
+        let given = !p.account_addresses(&self.request).is_empty();
         let mut ctx = MessageContext::alone(format);
         if let Some(m) = mailbox {
             // The folders of every copy (the copy choice), else this copy's own.
@@ -705,6 +708,7 @@ impl Ctx<'_> {
             ctx.copies.clone_from(&m.copies);
             ctx.known_direction.clone_from(&m.known_direction);
             ctx.sent_copy = m.sent_copy;
+            ctx.accounts_given = given;
         } else if let Some(path) = folder {
             // A plain folder is no known layout: its name gives the folder, never a direction.
             if !path.0.is_empty() {
@@ -1460,14 +1464,18 @@ impl Run<'_> {
         // The addresses the user gave (`--account-address`, the config), lowercased: with
         // them, only a Sent copy from one of them makes its mail sent (re-review ruling N-1).
         let given = setting.clone();
+        // With the user's own addresses nothing is learned from Sent mailboxes: a Sent copy
+        // from another address is then a mail of someone else, not the account's.
+        let learn = given.is_empty();
         for k in &carried.keys {
             if let Some(m) = self.entries.get(k).and_then(|e| e.mail.as_ref())
                 && m.in_sent
+                && learn
             {
                 setting.extend(m.from.iter().cloned());
             }
         }
-        let chosen = plan_mail(&walked.units, &setting);
+        let chosen = plan_mail(&walked.units, &setting, learn);
         let _ = ctx.mail_accounts.set(chosen.account_addresses.clone());
         let at: HashMap<String, usize> = walked
             .units
@@ -3327,7 +3335,7 @@ mod tests {
             unit_of("src/Mail/Lists/k", vec![list_twice, list]),
         ];
         let setting = vec!["Set@X".to_string()];
-        let first = plan_mail(&units, &setting);
+        let first = plan_mail(&units, &setting, true);
         assert_eq!(first.primaries["k"], "src/Mail/k");
         assert_eq!(first.members["k"], 0);
         let group = &first.copies["k"];
@@ -3357,10 +3365,10 @@ mod tests {
         ];
         for order in orders {
             let shuffled: Vec<UnitItem> = order.iter().map(|i| units[*i].clone()).collect();
-            assert_eq!(plan_mail(&shuffled, &setting), first, "{order:?}");
+            assert_eq!(plan_mail(&shuffled, &setting, true), first, "{order:?}");
         }
         // The earlier list copy in its mailbox is chosen there when the INBOX copy goes.
-        let plan = plan_mail(&units[1..], &setting);
+        let plan = plan_mail(&units[1..], &setting, true);
         assert_eq!(plan.primaries["k"], "src/Mail/Lists/k");
         assert_eq!(plan.members["k"], 1);
         let mut u = units[2].clone();
@@ -3387,7 +3395,7 @@ mod tests {
                 unit_of(eml, vec![item(SourceFormat::Eml)]),
                 unit_of(emlx, vec![item(SourceFormat::Emlx)]),
             ];
-            let plan = plan_mail(&units, &[]);
+            let plan = plan_mail(&units, &[], true);
             assert_eq!(plan.primaries["k"], eml);
             assert!(!plan.copies["k"].differ);
         }

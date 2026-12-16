@@ -6652,3 +6652,77 @@ fn account_addresses_and_sent_copies_changing_give_the_fresh_direction() {
         one_owner(&r, &out);
     }
 }
+
+/// A Maildir with Alice's mail only in Sent and the account's own mail only in Sent.
+fn lone_sent_store(src: &Path) -> (String, String) {
+    maildir(src, "Mail");
+    maildir(src, "Mail/.Sent");
+    let filed = msg(
+        "lone-filed@example.org",
+        "alice@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "From Alice, filed into Sent.",
+    );
+    let own = msg("lone-own@example.org", "me@example.org", "", "", "From me.");
+    put(src, "Mail/.Sent/cur/1.host:2,S", filed.as_bytes());
+    put(src, "Mail/.Sent/cur/2.host:2,S", own.as_bytes());
+    (filed, own)
+}
+
+/// N-1 follow-up: with the account's addresses given, a mail whose only copy is in Sent is
+/// sent only when its From is one of them; else it is received. At 1 and 4 workers.
+#[test]
+fn with_account_addresses_a_lone_sent_copy_counts_only_for_an_own_from() {
+    for workers in [1, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        let (filed, own) = lone_sent_store(&src);
+        let o = opts_with_account(&src, &out, workers, &["me@example.org"]);
+        let r = convert(&mail_pipeline(), &o).unwrap();
+        let doc = doc_of(&out, &key_of(&filed));
+        let tags = tags_of(&doc);
+        assert!(!tags.contains("\"sent\""), "{workers}: {tags}");
+        assert!(tags.contains("\"received\""), "{workers}: {tags}");
+        let doc = doc_of(&out, &key_of(&own));
+        let tags = tags_of(&doc);
+        assert!(tags.contains("\"sent\""), "{workers}: {tags}");
+        one_owner(&r, &out);
+    }
+}
+
+/// N-1 follow-up without the flag: a lone Sent copy stays sent, whoever sent it.
+#[test]
+fn without_account_addresses_a_lone_sent_copy_stays_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let (filed, own) = lone_sent_store(&src);
+    convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    assert!(tags_of(&doc_of(&out, &key_of(&filed))).contains("\"sent\""));
+    assert!(tags_of(&doc_of(&out, &key_of(&own))).contains("\"sent\""));
+}
+
+/// N-1 follow-up, incremental equals fresh: the flag is added to a store of lone Sent copies
+/// read without it.
+#[test]
+fn account_addresses_added_to_lone_sent_copies_give_the_fresh_direction() {
+    for workers in [1, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        let (filed, own) = lone_sent_store(&src);
+        convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        let o = opts_with_account(&src, &out, workers, &["me@example.org"]);
+        let r = convert(&mail_pipeline(), &o).unwrap();
+        let fresh_out = dir.path().join("fresh");
+        convert(
+            &mail_pipeline(),
+            &opts_with_account(&src, &fresh_out, workers, &["me@example.org"]),
+        )
+        .unwrap();
+        for key in [key_of(&filed), key_of(&own)] {
+            assert_eq!(doc_of(&out, &key), doc_of(&fresh_out, &key), "{workers}");
+        }
+        assert!(tags_of(&doc_of(&out, &key_of(&filed))).contains("\"received\""));
+        one_owner(&r, &out);
+    }
+}
