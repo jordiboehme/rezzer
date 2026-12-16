@@ -438,7 +438,7 @@ Picture pic8 (image/svg+xml) is not extracted. :status[Needs vision]{yellow}
 
 | Field | Type | Role | Value | Format | Rule | Reads | Flags |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| mdbook-sidebar-toggle-anchor | checkbox |  |  |  |  |  |  |
+| mdbook-sidebar-toggle-anchor (Toggle Table of Contents) | checkbox |  |  |  |  |  |  |
 | mdbook-theme-toggle (Change theme) | button |  |  |  |  |  |  |
 | mdbook-theme-default_theme | button |  | Auto |  |  |  |  |
 | mdbook-theme-light | button |  | Light |  |  |  |  |

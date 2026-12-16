@@ -368,6 +368,31 @@ fn address_values_are_stored_as_addresses_are() {
 }
 
 #[test]
+fn a_for_label_names_the_control_by_its_own_name() {
+    // HTML-AAM: the control's name is the label element's name, by accname: its
+    // `aria-labelledby`, else its `aria-label`, else its text, else its `title`.
+    let f = read(
+        "<input type=checkbox id=a><label for=a aria-label=\"Toggle Table of Contents\" \
+         title=Toggle><svg><path d=M0/></svg></label>\
+         <input id=b><label for=b aria-label=Named>Visible</label>\
+         <input id=c><label for=c title=Titled><svg></svg></label>\
+         <span id=n>Referenced</span><input id=d><label for=d aria-labelledby=n>Text</label>\
+         <label aria-label=Holder>Shown <input name=e></label>",
+    );
+    let labels: Vec<Option<String>> = f.controls.iter().map(|c| c.label.clone()).collect();
+    assert_eq!(
+        labels,
+        [
+            s("Toggle Table of Contents"),
+            s("Named"),
+            s("Titled"),
+            s("Referenced"),
+            s("Holder"),
+        ]
+    );
+}
+
+#[test]
 fn label_order() {
     // Spec 10.1: the label whose `for` names the control, else the label holding it, else
     // `aria-label`, else the `aria-labelledby` text, else `placeholder` (flagged), else

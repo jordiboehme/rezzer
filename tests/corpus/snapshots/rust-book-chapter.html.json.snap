@@ -373,6 +373,7 @@ source: crates/rezzer/tests/corpus.rs
       {
         "anchor": "field:mdbook-sidebar-toggle-anchor",
         "kind": "checkbox",
+        "label": "Toggle Table of Contents",
         "name": "mdbook-sidebar-toggle-anchor",
         "options": [
           "on"

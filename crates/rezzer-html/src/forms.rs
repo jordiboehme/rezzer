@@ -31,6 +31,8 @@ pub(crate) struct FormsOut {
     pub(crate) field_of: Vec<usize>,
     /// Secret fields whose value was withheld.
     pub(crate) withheld: u64,
+    /// The clock stopped the writing: the controls after that point are no fields.
+    pub(crate) stopped: bool,
 }
 
 /// Where the form addresses are resolved: the page's base, or the scheme of a base that was
@@ -168,6 +170,10 @@ fn flags(c: &HControl) -> Vec<String> {
 struct Anchors<'p> {
     prefix: &'p str,
     used: BTreeSet<String>,
+    /// For each base anchor: the repeat number to try next. A repeat number is never tried
+    /// twice for one base, so `n` controls of one name cost `n` tries, plus one for each
+    /// anchor a literal name (`a#2`) took on the way.
+    next: std::collections::BTreeMap<String, u64>,
 }
 
 impl Anchors<'_> {
@@ -176,13 +182,18 @@ impl Anchors<'_> {
             Some(k) => format!("field:{}form{}/{name}", self.prefix, u64::from(k) + 1),
             None => format!("field:{}{name}", self.prefix),
         };
-        let mut a = base.clone();
-        let mut n = 1u64;
+        let mut n = self.next.get(&base).copied().unwrap_or(1);
+        let mut a = if n == 1 {
+            base.clone()
+        } else {
+            format!("{base}#{n}")
+        };
         while self.used.contains(&a) {
             work::add(1);
             n += 1;
             a = format!("{base}#{n}");
         }
+        self.next.insert(base, n + 1);
         self.used.insert(a.clone());
         Anchor(a)
     }
@@ -264,11 +275,19 @@ fn join_radio(f: &mut FormField, secret: &mut bool, c: &HControl, bases: &Bases<
 }
 
 /// Maps the forms and controls of a page into fields and form entries.
-pub(crate) fn fields(forms: &Forms, prefix: &str, bases: &Bases<'_>) -> FormsOut {
+/// `tick` is asked before each control; false stops the writing there: the controls after it
+/// are no fields and leave no mark ([`FormsOut::stopped`]).
+pub(crate) fn fields(
+    forms: &Forms,
+    prefix: &str,
+    bases: &Bases<'_>,
+    tick: &mut dyn FnMut() -> bool,
+) -> FormsOut {
     let mut out = FormsOut::default();
     let mut anchors = Anchors {
         prefix,
         used: BTreeSet::new(),
+        next: std::collections::BTreeMap::new(),
     };
     // The field of each radio group: (form, name) -> field index.
     let mut groups: std::collections::BTreeMap<(Option<u32>, &str), usize> =
@@ -277,6 +296,10 @@ pub(crate) fn fields(forms: &Forms, prefix: &str, bases: &Bases<'_>) -> FormsOut
     let mut secret: Vec<bool> = Vec::new();
     for c in &forms.controls {
         work::add(1);
+        if !tick() {
+            out.stopped = true;
+            break;
+        }
         if c.kind == "radio"
             && let Some(name) = c.name.as_deref()
             && let Some(&at) = groups.get(&(c.form, name))

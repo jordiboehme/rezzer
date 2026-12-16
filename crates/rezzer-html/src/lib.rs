@@ -384,6 +384,9 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         }
     }
     losses::forms(&forms, &mut l);
+    // Time ran out while the forms were read: the fields and the walk run as after a late
+    // stop, over the tree already built, stopped only by a cancel.
+    let late = late || forms.stopped;
     let form_out = forms::fields(
         &forms,
         input.anchor_prefix,
@@ -391,12 +394,26 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             base: scan.base.as_ref(),
             unknown: scan.unknown_base.as_deref(),
         },
+        if late { &mut cancel_only } else { &mut tick },
     );
+    if form_out.stopped {
+        if budget.is_cancelled() {
+            l.note_stop("cancelled");
+            l.stopped("writing the form fields");
+        } else {
+            if let Some(s) = stop.get() {
+                l.note_stop(s);
+            }
+            l.stopped_losing(
+                "writing the form fields",
+                "the form controls after that point are not written as form fields (the \
+                 page's text is still read)",
+            );
+        }
+    }
+    let late = late || form_out.stopped;
     losses::withheld(form_out.withheld, &mut l);
     out.page.counts.withheld = out.page.counts.withheld.saturating_add(form_out.withheld);
-    // Time ran out while the forms were read: the walk runs as after a late stop, over the
-    // tree already built, stopped only by a cancel.
-    let late = late || forms.stopped;
     // Regions are read only when the chrome moves: with it off the page reads as it did.
     let regions = input.chrome == Chrome::Move;
     let walked = htmlparts::walk(

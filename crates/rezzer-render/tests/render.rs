@@ -8304,3 +8304,23 @@ fn group_column_only_when_a_field_has_a_group() {
         "{logic}"
     );
 }
+
+#[test]
+fn a_pattern_in_backticks_is_code_in_the_form_table() {
+    let mut d = doc();
+    let mut a = form_field("a", Role::Input, None, &[]);
+    a.format = Some("pattern `[A-Z]{3}`, maximum length 3".into());
+    let mut b = form_field("b", Role::Input, None, &[]);
+    b.format = Some("pattern `` a|`b ``".into());
+    let mut c = form_field("c", Role::Input, None, &[]);
+    c.format = Some("accepts *.txt, one ` alone".into());
+    d.facets.fields = vec![a, b, c];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(
+        md.contains("| input |  | pattern `[A-Z]{3}`, maximum length 3 |"),
+        "{md}"
+    );
+    assert!(md.contains("| pattern ``a\\|`b`` |"), "{md}");
+    // Text around code is escaped as text; a lone backtick is text.
+    assert!(md.contains("| accepts \\*.txt, one \\` alone |"), "{md}");
+}

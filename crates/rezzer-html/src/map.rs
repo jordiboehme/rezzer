@@ -279,7 +279,7 @@ pub(crate) struct Mapper<'a> {
     anchored: std::collections::HashSet<String>,
     /// Mapping the text of a table cell: a picture goes into the cell's media, with no mark.
     in_cell: bool,
-    /// The white space before the place of a picture that left the line (see [`Gap`]).
+    /// The white space before the place of a picture or a control (see [`Gap`]).
     gap: Gap,
     /// Remote and local addresses listed so far (`remote picture <n>`, `local picture <n>`).
     pub(crate) remote_listed: u32,
@@ -1066,10 +1066,20 @@ impl<'a> Mapper<'a> {
                     if text.is_empty() || !self.charge_text(text.len()) || !self.charge() {
                         continue;
                     }
+                    // After a control that stands right after a word: this word is apart.
+                    if self.gap == Gap::Apart && !text.starts_with(html_space) {
+                        if code {
+                            if self.charge() {
+                                out.push(Inline::plain(" "));
+                            }
+                        } else {
+                            text.insert(0, ' ');
+                        }
+                    }
                     self.gap = if !code && text.ends_with(html_space) {
                         Gap::Space
                     } else {
-                        Gap::None
+                        Gap::Word
                     };
                     out.push(if code {
                         Inline::Code { text }
@@ -1194,9 +1204,11 @@ impl<'a> Mapper<'a> {
                         inlines,
                     });
                 }
-                // A form control's place: the mark of its form field (spec 10.3). It shows
-                // nothing in the line, so the white space around it joins, as around a picture
-                // that left the line (`Show <select> entries` reads `Show entries`).
+                // A form control's place: the mark of its form field (spec 10.3). The control
+                // is a box in the line, which the mark does not show: white space on both
+                // sides joins into one (`Show <select> entries` reads `Show entries`), and
+                // words on both sides with no white space stay apart (`Show<select>entries`
+                // and two radio labels read `Show entries` and `Small Medium`).
                 HInline::Control(r) => {
                     if let Some((at, anchor)) = self.field_marks.get(r.0 as usize).cloned()
                         && !self.marked_fields.contains(&at)
@@ -1205,8 +1217,10 @@ impl<'a> Mapper<'a> {
                         self.marked_fields.insert(at);
                         out.push(Inline::AnchorMark { anchor });
                     }
-                    if self.gap == Gap::Space {
-                        self.gap = Gap::Join;
+                    match self.gap {
+                        Gap::Space => self.gap = Gap::Join,
+                        Gap::Word => self.gap = Gap::Apart,
+                        Gap::None | Gap::Join | Gap::Apart => {}
                     }
                 }
                 HInline::Id(v) => {
@@ -2021,9 +2035,10 @@ pub(crate) const STORED_ADDRESS_COST: usize = 40;
 /// would otherwise hold several times the total in entries.
 pub(crate) const LISTED_ENTRY_COST: usize = 160;
 
-/// The white space before the place of a picture in the line being mapped: a picture that
-/// leaves nothing in the line (an asset's mark, a spacer) must not leave two spaces (`Our
-/// <img> team` reads `Our team`).
+/// The white space before the place of a picture or a form control in the line being mapped:
+/// a picture that leaves nothing in the line (an asset's mark, a spacer) must not leave two
+/// spaces (`Our <img> team` reads `Our team`), and a form control keeps the words around it
+/// apart (`Show<select>entries` reads `Show entries`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Gap {
     /// Nothing to join.
@@ -2032,6 +2047,11 @@ enum Gap {
     Space,
     /// That, and a picture left the line since: the next text drops its leading white space.
     Join,
+    /// The last text shown ends with a word (no white space).
+    Word,
+    /// That, and a form control stood since: the next text starts apart from it, with one
+    /// space when it has none.
+    Apart,
 }
 
 /// The detail of a local address: percent-decoded when that says the same thing, else the

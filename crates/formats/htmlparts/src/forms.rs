@@ -926,10 +926,10 @@ fn control(
     if f.names_cut || lifted_names(r, id, for_label) {
         r.depth_names += 1;
     }
-    let by_for = for_label.and_then(|l| r.names.text(l));
+    let by_for = for_label.and_then(|l| label_name(r, l));
     let mut from_placeholder = false;
     c.label = by_for
-        .or_else(|| f.holder_label.and_then(|l| r.names.text(l)))
+        .or_else(|| f.holder_label.and_then(|l| label_name(r, l)))
         .or_else(|| r.names.aria_label(id))
         .or_else(|| r.names.labelledby(id))
         .or_else(|| {
@@ -1010,6 +1010,18 @@ fn control(
         c.options.clear();
     }
     c
+}
+
+/// The name a `label` element gives the control it labels (HTML-AAM: the label's own
+/// accessible name, accname 1.2): its `aria-labelledby` text, else its `aria-label`, else its
+/// text, else its `title`. A label holding only an icon can name the control by its
+/// `aria-label`.
+fn label_name(r: &mut Reader<'_, '_, '_>, label: NodeId) -> Option<String> {
+    r.names
+        .labelledby(label)
+        .or_else(|| r.names.aria_label(label))
+        .or_else(|| r.names.text(label))
+        .or_else(|| r.names.attr_text(label, "title"))
 }
 
 /// True when the `for` label of `id` or one of its `aria-labelledby` targets had its content

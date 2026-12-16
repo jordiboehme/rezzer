@@ -531,3 +531,133 @@ fn a_radio_group_with_a_secret_button_is_withheld() {
     assert_eq!(body.page.counts.withheld, 1);
     assert!(!json(&body).contains("PlainOpt"));
 }
+
+/// The work steps of reading `n` controls that all have the name `a`.
+fn same_name_steps(n: usize) -> u64 {
+    let page = format!("<form>{}</form>", "<input name=a>".repeat(n));
+    let steps = || htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0);
+    let before = steps();
+    let body = read(&page);
+    let after = steps();
+    assert_eq!(body.fields.len(), n);
+    assert_eq!(
+        body.fields[n - 1].anchor.0,
+        format!("field:form1/a#{n}"),
+        "{n}"
+    );
+    after - before
+}
+
+#[test]
+fn same_named_fields_cost_linear_work() {
+    if htmlparts::work_steps().is_none() {
+        return;
+    }
+    let small = same_name_steps(1_000);
+    let large = same_name_steps(10_000);
+    // Ten times the controls cost about ten times the work, never a hundred times.
+    assert!(large < small * 12, "{small} -> {large}");
+    // A literal name with `#` takes its own anchor; the repeats go round it.
+    let body = read(
+        "<form><input name=a><input name=\"a#2\"><input name=a><input name=a>\
+         <input name=\"a#2\"></form>",
+    );
+    assert_eq!(
+        anchors(&body),
+        [
+            "field:form1/a",
+            "field:form1/a#2",
+            "field:form1/a#3",
+            "field:form1/a#4",
+            "field:form1/a#2#2",
+        ]
+    );
+}
+
+/// The page of `stop_while_writing_fields` read with a token that cancels after `questions`.
+fn cancelled_fields(questions: u64) -> (Body, rezzer_limits::CancelToken) {
+    let page = format!("<form>{}</form><p>after</p>", "<input name=a>".repeat(40));
+    let caps = Caps::default();
+    let token = rezzer_limits::CancelToken::after(questions);
+    let budget = Budget::with_cancel(Limits::default(), token.clone());
+    let body = read_body(
+        &input(page.as_bytes(), &caps),
+        &mut BodyState::default(),
+        &budget,
+    );
+    (body, token)
+}
+
+#[test]
+fn a_cancel_while_writing_fields_stops_them() {
+    // The questions a whole read asks.
+    let big = 1_000_000u64;
+    let (whole, token) = cancelled_fields(big);
+    assert_eq!(whole.fields.len(), 40);
+    let mut left = 0u64;
+    while !token.is_cancelled() {
+        left += 1;
+    }
+    let asked = big - left;
+    // Some cancel point falls inside the writing of the fields: it stops there, and the
+    // controls after it are no fields and leave no mark.
+    let hit = (0..asked).find_map(|q| {
+        let (body, _) = cancelled_fields(q);
+        body.losses
+            .iter()
+            .any(|l| l.what.contains("while writing the form fields"))
+            .then_some(body)
+    });
+    let body = hit.expect("a cancel inside the field writing");
+    assert!(body.fields.len() < 40, "{}", body.fields.len());
+    assert!(body.cut);
+    let l = body
+        .losses
+        .iter()
+        .find(|l| l.what.contains("while writing the form fields"))
+        .unwrap();
+    assert!(l.what.starts_with("the read was cancelled"), "{l:?}");
+    let m = marks(&body.blocks);
+    assert!(m.len() <= body.fields.len(), "{m:?}");
+}
+
+#[test]
+fn a_control_between_two_words_keeps_them_apart() {
+    let line = |html: &str| -> String {
+        let body = read(html);
+        body.blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph { inlines, .. } => plain_text(inlines),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    // A control is a box in the line: the words on both sides stay two words.
+    assert_eq!(
+        line(
+            "<form><label><input type=radio name=r value=s>Small</label><label><input \
+             type=radio name=r value=m>Medium</label></form>"
+        ),
+        "Small Medium"
+    );
+    assert_eq!(
+        line("<p>Show<select name=n><option>1</option></select>entries</p>"),
+        "Show entries"
+    );
+    // White space on one side is kept once.
+    assert_eq!(
+        line("<p>Show <select name=n><option>1</option></select>entries</p>"),
+        "Show entries"
+    );
+    assert_eq!(
+        line("<p>Show<select name=n><option>1</option></select> entries</p>"),
+        "Show entries"
+    );
+    // A hidden input shows no box: the words join as the page shows them.
+    assert_eq!(
+        line("<p>ab<input type=hidden name=h value=v>cd</p>"),
+        "abcd"
+    );
+}
