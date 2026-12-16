@@ -15,7 +15,7 @@ format: eml
 detected_by: "mail header block with From, Date, Subject"
 reader: "mail/0.1.1"
 completeness: complete
-losses: 7
+losses: 8
 mail_key: "9611bb406603eff7d7c23686"
 mail_thread: "9611bb406603eff7d7c23686"
 mail_id_from: "content"
@@ -101,6 +101,7 @@ Isn't it\
 | part/3.1 | part 3.1 has an unknown or damaged transfer encoding: an unknown one is not read, a damaged one is read by the lenient rules of RFC 2045 | damaged | info |
 | part/3.2 | part 3.2 has an unknown or damaged transfer encoding: an unknown one is not read, a damaged one is read by the lenient rules of RFC 2045 | damaged | info |
 | header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |
+| part/3.2 | part 3.2 is declared image/jpeg, but Rezzer cannot confirm the type from its bytes: it is listed for vision as declared | uncertain | info |
 | forwarded mail (subject in US-ASCII): header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |
 | forwarded mail (subject in US-ASCII): header/From | From: 1 items are not read as addresses, kept as written | damaged | info |
 | forwarded mail (subject in US-ASCII): header/To | To: 1 items are not read as addresses, kept as written | damaged | info |

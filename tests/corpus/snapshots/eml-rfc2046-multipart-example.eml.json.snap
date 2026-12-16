@@ -540,6 +540,12 @@ source: crates/rezzer/tests/corpus.rs
       "severity": "info",
       "what": "no Message-ID: replies cannot point to this mail",
       "why": "unsupported"
+    },
+    {
+      "location": "part/3.2",
+      "severity": "info",
+      "what": "part 3.2 is declared image/jpeg, but Rezzer cannot confirm the type from its bytes: it is listed for vision as declared",
+      "why": "uncertain"
     }
   ],
   "model_version": 1,

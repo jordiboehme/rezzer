@@ -630,3 +630,49 @@ fn an_mbox_given_as_one_file_names_where_it_is_read() {
         .success();
     assert_eq!(md_files(&out.join("mail")).len(), 2);
 }
+
+/// A HEIC picture sent as an attachment (as an iPhone sends it): Rezzer can't confirm the
+/// type, so it is written (as `.bin`, a type Crystalline can't take) and listed for vision,
+/// with a note. It is no attachment document.
+#[test]
+fn an_attached_heic_is_written_and_listed_for_vision() {
+    let mut heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic".to_vec();
+    heic.resize(60, 1);
+    let mail = String::from_utf8(mail_with_attached_gif())
+        .unwrap()
+        .replace(
+            "image/gif; name=\"fish.gif\"",
+            "image/heic; name=\"fish.heic\"",
+        )
+        .replace("filename=\"fish.gif\"", "filename=\"fish.heic\"")
+        .replace(&base64_of(GIF), &base64_of(&heic));
+    let env = Env::new();
+    let src = env.path("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("fish.eml"), mail).unwrap();
+    let out = env.path("out");
+    env.cmd()
+        .arg("convert")
+        .arg(&src)
+        .arg("-o")
+        .arg(&out)
+        .arg("--quiet")
+        .assert()
+        .success();
+    let mails = md_files(&out.join("mail"));
+    assert_eq!(mails.len(), 1, "{mails:?}");
+    assert!(!out.join("attachment").exists());
+    let md = std::fs::read_to_string(&mails[0]).unwrap();
+    let stem = mails[0].file_stem().unwrap().to_string_lossy().into_owned();
+    let file = out
+        .join("mail")
+        .join(format!("{stem}.assets"))
+        .join("mail-2.bin");
+    assert_eq!(std::fs::read(&file).unwrap(), heic, "{md}");
+    let row = md
+        .lines()
+        .skip_while(|l| *l != "### Pictures that need vision")
+        .find(|l| l.starts_with("| mail-2 |"));
+    assert!(row.is_some(), "{md}");
+    assert!(md.contains("cannot confirm the type"), "{md}");
+}

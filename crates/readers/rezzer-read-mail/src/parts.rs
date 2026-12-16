@@ -102,8 +102,33 @@ pub(crate) fn is_attached_picture(part: &Part) -> bool {
     in_scope(part)
         && part.role != PartRole::MediaBody
         && part.multipart.as_deref() != Some("multipart/encrypted")
-        && picture_type(part).is_some()
+        && is_picture(part)
         && (part.filename.is_some() || part.disposition.as_deref() == Some("attachment"))
+}
+
+/// Whether `part`, which has its bytes, is a picture: its bytes confirm a picture type
+/// ([`picture_type`]), or it is declared `image/*` and its bytes do not contradict that
+/// ([`contradicted_by`]). A picture type Rezzer can't confirm (BMP, TIFF, HEIC) is still a
+/// picture for vision, with a note (`crate::body`); a part declared [`UNTYPED`] is one only
+/// when its bytes confirm it.
+pub(crate) fn is_picture(part: &Part) -> bool {
+    picture_type(part).is_some()
+        || (part.media_type.starts_with("image/")
+            && part.bytes().is_some()
+            && contradicted_by(part).is_none())
+}
+
+/// The type the bytes of `part`, declared `image/*` without a picture signature, show instead
+/// of a picture: plain text, JSON or a document type (`rezzer_detect::confirmed_media_type`).
+/// `None` when the bytes confirm nothing, so they may well be the declared picture, or when
+/// they are a picture. Runs the full detection, so only for a declared picture whose
+/// signature Rezzer does not know.
+pub(crate) fn contradicted_by(part: &Part) -> Option<&'static str> {
+    let bytes = part.bytes()?;
+    if !part.media_type.starts_with("image/") || picture_type(part).is_some() {
+        return None;
+    }
+    rezzer_detect::confirmed_media_type(bytes).filter(|t| !t.starts_with("image/"))
 }
 
 /// The type a part declares when it says nothing about its content. Older mail programs and
@@ -112,9 +137,9 @@ const UNTYPED: &str = "application/octet-stream";
 
 /// The picture type of `part`, which has its bytes, from its bytes
 /// (`rezzer_detect::confirmed_picture_type`, the rule that also names the written file). Only
-/// for a part declared `image/*` or [`UNTYPED`]: other parts say what they are. A declared
-/// picture whose bytes are no picture Rezzer can tell has none, so it is never shown for vision
-/// as a picture; `None` too for anything else. Signatures only: cheap for any part.
+/// for a part declared `image/*` or [`UNTYPED`]: other parts say what they are. `None` for
+/// bytes without a picture signature Rezzer knows ([`is_picture`] decides whether such a
+/// declared picture is still one). Signatures only: cheap for any part.
 pub(crate) fn picture_type(part: &Part) -> Option<&'static str> {
     let bytes = part.bytes()?;
     if !part.media_type.starts_with("image/") && part.media_type != UNTYPED {
@@ -766,17 +791,17 @@ pub(crate) fn read_parts(
                 });
             }
             Kind::Attachment => {
-                // A declared picture whose bytes are none Rezzer can tell is kept as an
-                // attachment, with a note: never shown for vision without one.
-                if part.media_type.starts_with("image/") {
+                // A declared picture whose bytes are something else (text, a PDF) is kept as
+                // an attachment, with a note: the bytes contradict the declared type.
+                if let Some(found) = contradicted_by(part) {
                     losses.push(loss(
                         &format!("part/{}", part.id),
                         format!(
-                            "part {} is declared {}, but its bytes show no picture type Rezzer \
-                             can tell: it is kept as an attachment, not shown as a picture",
+                            "part {} is declared {}, but its bytes are {found}: it is kept as \
+                             an attachment, not shown as a picture",
                             part.id, part.media_type
                         ),
-                        LossReason::Unsupported,
+                        LossReason::Damaged,
                         Severity::Info,
                     ));
                 }

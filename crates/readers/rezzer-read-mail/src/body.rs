@@ -612,19 +612,32 @@ impl<'a, 'b> Writer<'a, 'b> {
         // name stem (`[a-z0-9-]`), one to one: part 2.2 is `mail-2-2`.
         let id = format!("mail-{}", part.id.replace('.', "-"));
         // The picture type of the bytes, found once. Bytes of another picture type than the
-        // declared one take their own type, with a note; an inline picture whose bytes are
-        // none Rezzer can tell keeps its declared type (the write names it as `.bin`).
+        // declared one take their own type, with a note. Bytes Rezzer cannot confirm keep the
+        // declared type, with a note (the write names a type Crystalline can't take `.bin`).
         let found = picture_type(part);
-        if let Some(found) = found
-            && !declared_as(&part.media_type, found)
-        {
-            self.losses.push(loss(
-                &format!("part/{}", part.id),
+        let note = match found {
+            Some(found) if !declared_as(&part.media_type, found) => Some((
                 format!(
                     "part {} is declared {}, but its bytes are {found}: it is shown as {found}",
                     part.id, part.media_type
                 ),
                 LossReason::Damaged,
+            )),
+            Some(_) => None,
+            None => Some((
+                format!(
+                    "part {} is declared {}, but Rezzer cannot confirm the type from its bytes: \
+                     it is listed for vision as declared",
+                    part.id, part.media_type
+                ),
+                LossReason::Uncertain,
+            )),
+        };
+        if let Some((what, why)) = note {
+            self.losses.push(loss(
+                &format!("part/{}", part.id),
+                what,
+                why,
                 Severity::Info,
             ));
         }

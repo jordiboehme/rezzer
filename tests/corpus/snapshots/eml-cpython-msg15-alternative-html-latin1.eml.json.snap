@@ -2,6 +2,15 @@
 source: crates/rezzer/tests/corpus.rs
 ---
 {
+  "assets": [
+    {
+      "caption": "xx.gif",
+      "id": "mail-2",
+      "mime": "image/gif",
+      "needs_vision": true,
+      "sha256": "77e630bbf3cced6952c2beb1523cc3d7c9a3384bbacf6906d58e079be2af1a04"
+    }
+  ],
   "body": [
     {
       "header_rows": 1,
@@ -106,6 +115,10 @@ source: crates/rezzer/tests/corpus.rs
         }
       ],
       "type": "paragraph"
+    },
+    {
+      "asset": "mail-2",
+      "type": "media"
     },
     {
       "header_rows": 1,
@@ -272,16 +285,9 @@ source: crates/rezzer/tests/corpus.rs
     }
   ],
   "facets": {
-    "links": [
-      {
-        "kind": "has_attachment",
-        "target": "attachment/77e630bbf3cced6952c2beb1"
-      }
-    ],
     "mail": {
       "attachments": [
         {
-          "key": "77e630bbf3cced6952c2beb1",
           "mime": "image/gif",
           "name": "xx.gif",
           "part": "2",
@@ -329,8 +335,8 @@ source: crates/rezzer/tests/corpus.rs
     {
       "location": "part/2",
       "severity": "info",
-      "what": "part 2 is declared image/gif, but its bytes show no picture type Rezzer can tell: it is kept as an attachment, not shown as a picture",
-      "why": "unsupported"
+      "what": "part 2 is declared image/gif, but Rezzer cannot confirm the type from its bytes: it is listed for vision as declared",
+      "why": "uncertain"
     },
     {
       "location": "body/html",
@@ -343,8 +349,12 @@ source: crates/rezzer/tests/corpus.rs
   "overview": {
     "facts": [
       [
+        "Images",
+        "1"
+      ],
+      [
         "Not read",
-        "5"
+        "4"
       ]
     ]
   },

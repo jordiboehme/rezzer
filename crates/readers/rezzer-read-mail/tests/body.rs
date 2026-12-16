@@ -1593,3 +1593,34 @@ Hi.
     );
     assert_eq!(losses_at(&r, "header/Sender").len(), 1);
 }
+
+/// An inline picture whose bytes Rezzer cannot confirm stays in place for vision with its
+/// declared type, and a note says the type is not confirmed: never listed without one.
+#[test]
+fn an_inline_picture_rezzer_cannot_confirm_is_listed_with_a_note() {
+    let mail = String::from_utf8(pictured())
+        .unwrap()
+        .replace("iVBORw0KGgo=", "AEJJTgECAwQFBgcICQ==");
+    let r = read(mail.as_bytes());
+    let doc = &r.outcome.document;
+    let assets: Vec<(&str, &str, bool)> = doc
+        .assets
+        .iter()
+        .map(|a| (a.id.as_str(), a.mime.as_str(), a.needs_vision))
+        .collect();
+    assert_eq!(assets, vec![("mail-2", "image/png", true)]);
+    let notes: Vec<(&str, LossReason, Severity)> = doc
+        .losses
+        .iter()
+        .filter(|l| l.location.starts_with("part/"))
+        .map(|l| (l.location.as_str(), l.why, l.severity))
+        .collect();
+    assert_eq!(
+        notes,
+        vec![("part/2", LossReason::Uncertain, Severity::Info)],
+        "{:#?}",
+        doc.losses
+    );
+    let note = doc.losses.iter().find(|l| l.location == "part/2").unwrap();
+    assert!(note.what.contains("cannot confirm"), "{}", note.what);
+}

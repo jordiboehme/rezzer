@@ -1598,9 +1598,9 @@ GIF89a is a picture format from 1989.
     );
 }
 
-/// The bytes decide whether a declared picture is shown as one. Bytes of another picture type
-/// are shown as that type, with a note. Bytes of no picture type Rezzer can tell are kept as
-/// an attachment with a note: never listed for vision as a picture without one.
+/// The bytes are checked against a declared picture. Bytes of another picture type are shown
+/// as that type, with a note. Bytes Rezzer cannot confirm stay a picture of the declared type
+/// for vision, with a note: never listed without one.
 #[test]
 fn a_declared_picture_is_checked_against_its_bytes() {
     let mail = crlf(
@@ -1643,10 +1643,13 @@ Content-Disposition: attachment; filename=\"alias.jpg\"
         .collect();
     assert_eq!(
         assets,
-        vec![("mail-2", "image/png"), ("mail-4", "image/jpeg")]
+        vec![
+            ("mail-2", "image/png"),
+            ("mail-3", "image/gif"),
+            ("mail-4", "image/jpeg")
+        ]
     );
-    let derived: Vec<&str> = r.derived.iter().map(|d| d.part.as_str()).collect();
-    assert_eq!(derived, ["3"]);
+    assert!(r.derived.is_empty());
     let mut notes: Vec<(&str, LossReason, Severity)> = doc
         .losses
         .iter()
@@ -1658,7 +1661,7 @@ Content-Disposition: attachment; filename=\"alias.jpg\"
         notes,
         vec![
             ("part/2", LossReason::Damaged, Severity::Info),
-            ("part/3", LossReason::Unsupported, Severity::Info),
+            ("part/3", LossReason::Uncertain, Severity::Info),
         ],
         "{:#?}",
         doc.losses
@@ -1671,5 +1674,110 @@ Content-Disposition: attachment; filename=\"alias.jpg\"
             .unwrap_or_default()
     };
     assert!(at("part/2").contains("declared image/gif") && at("part/2").contains("image/png"));
-    assert!(at("part/3").contains("no picture type"), "{}", at("part/3"));
+    assert!(at("part/3").contains("cannot confirm"), "{}", at("part/3"));
+}
+
+/// A picture Rezzer can't confirm by its bytes (BMP, TIFF, HEIC, as phones send) is still a
+/// picture for vision, extracted, with its declared type and a note. Bytes that contradict
+/// the declared type (plain text, a PDF) make it an attachment of its own, with a note.
+#[test]
+fn a_picture_rezzer_cannot_confirm_stays_for_vision_unless_its_bytes_contradict() {
+    let bmp = {
+        let mut v = b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0".to_vec();
+        v.resize(70, 0);
+        v
+    };
+    let tiff = {
+        let mut v = b"II*\0\x08\0\0\0".to_vec();
+        v.resize(40, 0);
+        v
+    };
+    let heic = {
+        let mut v = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic".to_vec();
+        v.resize(60, 1);
+        v
+    };
+    let text = b"This is no picture, only words.\n".to_vec();
+    let pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n".to_vec();
+    let mut mail = String::from(
+        "From: a@example.com\r\nSubject: pics\r\nMessage-ID: <pics@example.com>\r\n\
+         Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\n\
+         Content-Type: text/plain\r\n\r\nPictures.\r\n",
+    );
+    for (declared, name, bytes) in [
+        ("image/bmp", "a.bmp", &bmp),
+        ("image/tiff", "b.tif", &tiff),
+        ("image/heic", "c.heic", &heic),
+        ("image/png", "d.png", &text),
+        ("image/jpeg", "e.jpg", &pdf),
+    ] {
+        mail.push_str(&format!(
+            "--b\r\nContent-Type: {declared}; name=\"{name}\"\r\n\
+             Content-Transfer-Encoding: base64\r\n\
+             Content-Disposition: attachment; filename=\"{name}\"\r\n\r\n{}\r\n",
+            base64_lines(bytes).replace('\n', "\r\n")
+        ));
+    }
+    mail.push_str("--b--\r\n");
+    let r = read_message(
+        &source(mail.as_bytes()),
+        &MessageContext::alone(SourceFormat::Eml),
+        &ReadOptions {
+            extract_assets: true,
+            ..ReadOptions::default()
+        },
+        &Budget::new(Limits::default()),
+    );
+    let doc = &r.outcome.document;
+    let assets: Vec<(&str, &str, bool)> = doc
+        .assets
+        .iter()
+        .map(|a| (a.id.as_str(), a.mime.as_str(), a.needs_vision))
+        .collect();
+    assert_eq!(
+        assets,
+        vec![
+            ("mail-2", "image/bmp", true),
+            ("mail-3", "image/tiff", true),
+            ("mail-4", "image/heic", true),
+        ]
+    );
+    let blobs: Vec<&str> = r.outcome.blobs.iter().map(|b| b.asset.as_str()).collect();
+    assert_eq!(blobs, ["mail-2", "mail-3", "mail-4"]);
+    let derived: Vec<&str> = r.derived.iter().map(|d| d.part.as_str()).collect();
+    assert_eq!(derived, ["5", "6"]);
+    let mut notes: Vec<(&str, LossReason)> = doc
+        .losses
+        .iter()
+        .filter(|l| l.location.starts_with("part/"))
+        .map(|l| (l.location.as_str(), l.why))
+        .collect();
+    notes.sort_by_key(|n| n.0);
+    assert_eq!(
+        notes,
+        vec![
+            ("part/2", LossReason::Uncertain),
+            ("part/3", LossReason::Uncertain),
+            ("part/4", LossReason::Uncertain),
+            ("part/5", LossReason::Damaged),
+            ("part/6", LossReason::Damaged),
+        ],
+        "{:#?}",
+        doc.losses
+    );
+    let at = |loc: &str| {
+        doc.losses
+            .iter()
+            .find(|l| l.location == loc)
+            .map(|l| l.what.clone())
+            .unwrap_or_default()
+    };
+    assert!(
+        at("part/4").contains("declared image/heic"),
+        "{}",
+        at("part/4")
+    );
+    assert!(at("part/5").contains("text/plain"), "{}", at("part/5"));
+    assert!(at("part/6").contains("application/pdf"), "{}", at("part/6"));
+    assert!(doc.losses.iter().all(|l| l.severity == Severity::Info));
 }
