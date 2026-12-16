@@ -1,0 +1,33 @@
+[
+  {
+    "pointer": "/source/format",
+    "equals": "eml"
+  },
+  {
+    "pointer": "/facets/mail/subject",
+    "equals": "Here is your dingus fish"
+  },
+  {
+    "pointer": "/facets/mail/from/0/address",
+    "equals": "barry@digicool.com"
+  },
+  {
+    "pointer": "/facets/mail/id_from",
+    "equals": "content"
+  },
+  {
+    "pointer": "/facets/mail/attachments",
+    "len": 1
+  },
+  {
+    "pointer": "/facets/mail/attachments/0/name",
+    "equals": "dingusfish.gif"
+  },
+  {
+    "pointer": "/facets/mail/attachments/0/mime",
+    "equals": "image/gif"
+  },
+  {
+    "contains": "This is the dingus fish."
+  }
+]

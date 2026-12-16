@@ -1,0 +1,13 @@
+[
+  {
+    "pointer": "/source/format",
+    "equals": "eml"
+  },
+  {
+    "pointer": "/facets/mail/subject",
+    "equals": "Internet Digest, volume 42"
+  },
+  {
+    "contains": "...Introductory text or table of contents..."
+  }
+]

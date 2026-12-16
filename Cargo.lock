@@ -2992,6 +2992,7 @@ dependencies = [
  "rezzer-derez",
  "rezzer-detect",
  "rezzer-limits",
+ "rezzer-mail",
  "rezzer-model",
  "rezzer-pipeline",
  "rezzer-read-csv",

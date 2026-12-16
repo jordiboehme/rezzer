@@ -14,7 +14,12 @@ use rezzer_pipeline::{Config, Pipeline};
 pub const GENERATED_AT: &str = "2026-01-01T00:00:00Z";
 
 /// Folders whose files run through the pipeline with facts. `office/malformed/` is not walked:
-/// the hostile tests read those files.
+/// the hostile tests read those files. Only the files right in `mail/` are walked (the stores
+/// in `mail/generated/` and `mail/mail-parser-maildir/` are read by the mail tests), and only
+/// when the mail reader is built in.
+#[cfg(feature = "fmt-mail")]
+pub const PIPELINE_FOLDERS: [&str; 4] = ["web-text", "office", "pdf", "mail"];
+#[cfg(not(feature = "fmt-mail"))]
 pub const PIPELINE_FOLDERS: [&str; 3] = ["web-text", "office", "pdf"];
 
 pub fn corpus_dir() -> PathBuf {

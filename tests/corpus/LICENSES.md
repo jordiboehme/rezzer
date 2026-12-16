@@ -1063,3 +1063,92 @@ NOTICE of the Mustang project (section 4(d) of the license), source: https://raw
     Based on https://xmlgraphics.apache.org/fop under the APL2.0
     Based on https://github.com/saucecontrol/Compact-ICC-Profiles/ under the Public Domain
     http://ftp.gnu.org/gnu/freefont/
+
+## Mail corpus (`mail/`)
+
+`MANIFEST.md` gives the source and license of each file. The files right in `mail/` that are not "derived" and the files in `mail/mail-parser-maildir/` are not changed. Files of these sources were checked and left out: mail-parser's `eml/legacy/` (its `COPYING` names Hunny Software as copyright holder and grants no license), and `eml/malformed/` and `eml/thirdparty/` (their `COPYING` says Dovecot, MIT, but the messages are from the tests in Dovecot's `src/lib-mail/`, which Dovecot's own `COPYING` puts under LGPL-2.1), and `eml/rfc/009.eml` (a copy of the test message in Dovecot Pigeonhole's `tests/extensions/body/content.svtest`, LGPL-2.1).
+
+### RFC text (IETF Trust)
+
+The example messages of RFC 5322 Appendix A (https://www.rfc-editor.org/rfc/rfc5322.txt , "Copyright (C) The IETF Trust (2008)", subject to the rights, licenses and restrictions in BCP 78) are in `mail/mbox-derived-rfc5322-thread.mbox` and in every file of `mail/generated/` except `nested/`. The example of RFC 2049 Appendix A (https://www.rfc-editor.org/rfc/rfc2049.txt , Copyright (C) The Internet Society (1996)) is in `mail/eml-rfc2046-multipart-example.eml` (the file name is from the 2026-10-19 trial) and the example of RFC 2046 section 5.1.5 (https://www.rfc-editor.org/rfc/rfc2046.txt , Copyright (C) The Internet Society (1996)) in `mail/eml-mailparser-rfc2046-digest.eml`, as mail-parser's test corpus has them. The example of RFC 5173 section 5.2 (https://www.rfc-editor.org/rfc/rfc5173.txt , "Copyright (C) The IETF Trust (2008)", subject to BCP 78) is in `mail/generated/nested/rfc5173-nested-rfc822.eml`, word for word. The changes in `mail/generated/` are listed per file in `MANIFEST.md` and in `scripts/corpus/make-mail-stores.py`.
+
+### CPython test data (PSF License 2.0): `mail/eml-cpython-*.eml`, `mail/mbox-derived-rfc5322-thread.mbox`
+
+Source: https://github.com/python/cpython/tree/1c2a5e44395bf169f8af8d6230e6b282ed1a3a1a/Lib/test/test_email/data (`msg_07.txt`, `msg_15.txt`, `msg_43.txt`). Copyright (c) 2001 Python Software Foundation; All Rights Reserved. Changes (clause 3 below): the three files are renamed, their bytes are not changed; `mbox-derived-rfc5322-thread.mbox` holds `msg_07.txt` after the RFC 5322 Appendix A.2 messages, each after a `From ` line. License text, source: https://raw.githubusercontent.com/python/cpython/1c2a5e44395bf169f8af8d6230e6b282ed1a3a1a/LICENSE
+
+    PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2
+    --------------------------------------------
+
+    1. This LICENSE AGREEMENT is between the Python Software Foundation
+    ("PSF"), and the Individual or Organization ("Licensee") accessing and
+    otherwise using this software ("Python") in source or binary form and
+    its associated documentation.
+
+    2. Subject to the terms and conditions of this License Agreement, PSF hereby
+    grants Licensee a nonexclusive, royalty-free, world-wide license to reproduce,
+    analyze, test, perform and/or display publicly, prepare derivative works,
+    distribute, and otherwise use Python alone or in any derivative version,
+    provided, however, that PSF's License Agreement and PSF's notice of copyright,
+    i.e., "Copyright (c) 2001 Python Software Foundation; All Rights Reserved"
+    are retained in Python alone or in any derivative version prepared by Licensee.
+
+    3. In the event Licensee prepares a derivative work that is based on
+    or incorporates Python or any part thereof, and wants to make
+    the derivative work available to others as provided herein, then
+    Licensee hereby agrees to include in any such work a brief summary of
+    the changes made to Python.
+
+    4. PSF is making Python available to Licensee on an "AS IS"
+    basis.  PSF MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR
+    IMPLIED.  BY WAY OF EXAMPLE, BUT NOT LIMITATION, PSF MAKES NO AND
+    DISCLAIMS ANY REPRESENTATION OR WARRANTY OF MERCHANTABILITY OR FITNESS
+    FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF PYTHON WILL NOT
+    INFRINGE ANY THIRD PARTY RIGHTS.
+
+    5. PSF SHALL NOT BE LIABLE TO LICENSEE OR ANY OTHER USERS OF PYTHON
+    FOR ANY INCIDENTAL, SPECIAL, OR CONSEQUENTIAL DAMAGES OR LOSS AS
+    A RESULT OF MODIFYING, DISTRIBUTING, OR OTHERWISE USING PYTHON,
+    OR ANY DERIVATIVE THEREOF, EVEN IF ADVISED OF THE POSSIBILITY THEREOF.
+
+    6. This License Agreement will automatically terminate upon a material
+    breach of its terms and conditions.
+
+    7. Nothing in this License Agreement shall be deemed to create any
+    relationship of agency, partnership, or joint venture between PSF and
+    Licensee.  This License Agreement does not grant permission to use PSF
+    trademarks or trade name in a trademark sense to endorse or promote
+    products or services of Licensee, or any third party.
+
+    8. By copying, installing or otherwise using Python, Licensee
+    agrees to be bound by the terms and conditions of this License
+    Agreement.
+
+### mail-parser test corpus (Apache-2.0 OR MIT, used under MIT): `mail/eml-mailparser-*.eml`, `mail/eml-rfc2046-multipart-example.eml`, `mail/mail-parser-maildir/`, `mail/generated/mime/`
+
+Source: https://github.com/stalwartlabs/mail-parser/tree/a56d5f1dc0050a9de123df926081e436334ba9e5/resources . Copyright (C) 2020, Stalwart Labs LLC. The files were added to that repository by its maintainers (commits 2d8dbed, d230fce, 402ee4c and 096b8b0 of the upstream history); `eml/regressions/README.md` there names the origin of each regression file. The Apache License 2.0 text is above (section "Spreadsheet corpus"). MIT license text, source: `vendor/mail-parser/LICENSES/MIT.txt` (the same file as `LICENSES/MIT.txt` at the commit above):
+
+    Copyright (C) 2020, Stalwart Labs LLC
+
+    Permission is hereby granted, free of charge, to any
+    person obtaining a copy of this software and associated
+    documentation files (the "Software"), to deal in the
+    Software without restriction, including without
+    limitation the rights to use, copy, modify, merge,
+    publish, distribute, sublicense, and/or sell copies of
+    the Software, and to permit persons to whom the Software
+    is furnished to do so, subject to the following
+    conditions:
+
+    The above copyright notice and this permission notice
+    shall be included in all copies or substantial portions
+    of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+    ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+    TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+    PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+    SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+    CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+    OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+    IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.

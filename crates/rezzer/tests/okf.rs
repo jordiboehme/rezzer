@@ -74,7 +74,12 @@ fn part_sizes() -> [usize; 2] {
 
 /// Reads every corpus file, the named copies, an empty file and the invented sources into
 /// `dir` at `part_size`, with `generated.at` fixed. Returns the main documents written.
-fn write_corpus(dir: &Path, part_size: usize) -> Vec<PathBuf> {
+///
+/// A mail file is written as Rezzer writes it with an output folder (the CLI and MCP):
+/// `mail/<key>.md` and `attachment/<key>.md` in `mail_root`. Their links (`[[mail/<key>]]`)
+/// start at the output root, so an import whose root is not `dir` passes its own root here.
+#[cfg_attr(not(feature = "fmt-mail"), allow(unused_variables))]
+fn write_corpus(dir: &Path, mail_root: &Path, part_size: usize) -> Vec<PathBuf> {
     let pipeline = pipeline();
     let req = Request {
         output: OutputKind::Markdown,
@@ -114,12 +119,33 @@ fn write_corpus(dir: &Path, part_size: usize) -> Vec<PathBuf> {
         Some(main) => written.push(main),
         None => panic!("{name}: nothing written: {:?}", res.message),
     };
+    #[cfg_attr(not(feature = "fmt-mail"), allow(unused_mut))]
+    let mut mail_mains: Vec<PathBuf> = Vec::new();
     for path in &paths {
+        #[cfg(feature = "fmt-mail")]
+        if rezzer_mail::is_mail_file(&pipeline, path) {
+            let report = rezzer_mail::convert_file(&pipeline, path, &req, mail_root)
+                .unwrap_or_else(|e| panic!("{}: nothing written: {e}", path.display()));
+            assert!(!report.mails.is_empty(), "{}: no mail", path.display());
+            for file in &report.written {
+                let is_main = file.path.split_once('/').is_some_and(|(top, rest)| {
+                    (top == "mail" || top == "attachment")
+                        && !rest.contains('/')
+                        && rest.ends_with(".md")
+                });
+                let main = mail_root.join(&file.path);
+                if is_main && !mail_mains.contains(&main) {
+                    mail_mains.push(main);
+                }
+            }
+            continue;
+        }
         keep(&path.display().to_string(), pipeline.run_path(path, &req));
     }
     let (from, name) = DATA_URI_COPY;
     let bytes = std::fs::read(corpus_dir().join(from)).unwrap();
     keep(name, pipeline.run_bytes(name, bytes, None, &req));
+    written.extend(mail_mains);
     written
 }
 
@@ -182,7 +208,7 @@ fn frontmatter_rules_hold_on_corpus() {
     let mut problems = Vec::new();
     for part_size in part_sizes() {
         let out = tempfile::tempdir().unwrap();
-        let mains = write_corpus(out.path(), part_size);
+        let mains = write_corpus(out.path(), out.path(), part_size);
         assert!(mains.len() > 100, "{}", mains.len());
         for file in files_under(out.path()) {
             let shown = format!(
@@ -1178,12 +1204,14 @@ fn crystalline_imports_without_errors() {
     let version = require_min_version(&cr);
     println!("found {}", version.trim());
 
-    // Both part sizes, each in its own folder of the one import.
+    // Both part sizes, each in its own folder of the one import. The mail documents are
+    // written at the import root, where their links start; the second part size rewrites
+    // them, its own write is what is imported.
     let out = tmp.path().join("out");
     for part_size in part_sizes() {
         let dir = out.join(format!("size-{part_size}"));
         std::fs::create_dir_all(&dir).unwrap();
-        write_corpus(&dir, part_size);
+        write_corpus(&dir, &out, part_size);
     }
     let written: BTreeSet<String> = files_under(&out)
         .iter()

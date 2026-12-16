@@ -1,0 +1,21 @@
+[
+  {
+    "pointer": "/source/format",
+    "equals": "eml"
+  },
+  {
+    "pointer": "/facets/mail/subject",
+    "equals": "A multipart example"
+  },
+  {
+    "pointer": "/facets/mail/from/0/address",
+    "equals": "nsb@nsb.fv.com"
+  },
+  {
+    "pointer": "/facets/mail/forwards",
+    "len": 1
+  },
+  {
+    "contains": "... Some text appears here ..."
+  }
+]

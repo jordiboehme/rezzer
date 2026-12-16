@@ -283,12 +283,15 @@ fn snapshot_json(out: &Output, corpus: &str) -> String {
 }
 
 /// Whether `file` has golden snapshots: every text file, and the spreadsheets and PDFs named
-/// in [`GOLDEN_OFFICE`] and [`GOLDEN_PDF`].
+/// in [`GOLDEN_OFFICE`] and [`GOLDEN_PDF`]. The mail files have none here: their goldens are
+/// kept by the mail tests.
 fn golden(file: &Path) -> bool {
     let name = file.file_name().unwrap().to_string_lossy().to_string();
     let office = file.parent().is_some_and(|p| p.ends_with("office"));
     let pdf = file.parent().is_some_and(|p| p.ends_with("pdf"));
-    !(office && !GOLDEN_OFFICE.contains(&name.as_str())
+    let mail = file.parent().is_some_and(|p| p.ends_with("mail"));
+    !(mail
+        || office && !GOLDEN_OFFICE.contains(&name.as_str())
         || pdf && !GOLDEN_PDF.contains(&name.as_str()))
 }
 
@@ -364,12 +367,14 @@ fn corpus_golden() {
 fn manifest_rows() -> std::collections::BTreeMap<String, String> {
     let manifest = std::fs::read_to_string(corpus_dir().join("MANIFEST.md")).unwrap();
     let mut listed = std::collections::BTreeMap::new();
+    // A path has no space, except in the mail stores, whose layouts name folders with spaces
+    // (`Sent Messages.mbox`, `Local Folders`).
     for line in manifest.lines().filter(|l| {
         l.starts_with("| ")
             && l[2..]
                 .split(" |")
                 .next()
-                .is_some_and(|c| c.contains('/') && !c.contains(' '))
+                .is_some_and(|c| c.contains('/') && (!c.contains(' ') || c.starts_with("mail/")))
     }) {
         let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
         assert_eq!(cells.len(), 4, "bad row: {line}");
@@ -408,6 +413,45 @@ fn corpus_manifest_matches_the_files() {
         match listed.remove(&rel) {
             None => problems.push(format!("{rel}: not in MANIFEST.md")),
             Some(h) if h != hash => problems.push(format!("{rel}: hash differs")),
+            Some(_) => {}
+        }
+    }
+    problems.extend(listed.keys().map(|k| format!("{k}: no such file")));
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Every file under `mail/` (the stores in its subfolders included, without the facts files)
+/// has exactly one row in MANIFEST.md with its full SHA-256, every `mail/` row has a file, and
+/// no file is over 2 MB. Names with spaces, commas and semicolons are compared as written.
+#[test]
+fn every_mail_corpus_file_is_listed() {
+    fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, files);
+            } else if !path.to_string_lossy().ends_with(".facts.json") {
+                files.push(path);
+            }
+        }
+    }
+    let mut listed = manifest_rows();
+    listed.retain(|k, _| k.starts_with("mail/"));
+    let mut files = Vec::new();
+    walk(&corpus_dir().join("mail"), &mut files);
+    files.sort();
+    assert_eq!(listed.len(), 53, "expected 53 mail rows");
+    let mut problems = Vec::new();
+    for file in &files {
+        let rel = relative(file);
+        let len = std::fs::metadata(file).unwrap().len();
+        if len > 2 * 1024 * 1024 {
+            problems.push(format!("{rel}: {len} bytes, over 2 MB"));
+        }
+        match listed.remove(&rel) {
+            None => problems.push(format!("{rel}: not in MANIFEST.md")),
+            Some(h) if h.len() != 64 => problems.push(format!("{rel}: not a full SHA-256")),
+            Some(h) if h != sha256_of(file) => problems.push(format!("{rel}: hash differs")),
             Some(_) => {}
         }
     }

@@ -1,0 +1,21 @@
+[
+  {
+    "pointer": "/source/format",
+    "equals": "eml"
+  },
+  {
+    "pointer": "/facets/mail/id",
+    "equals": "xxxx"
+  },
+  {
+    "pointer": "/facets/mail/subject",
+    "equals": "XX"
+  },
+  {
+    "pointer": "/facets/mail/attachments/0/name",
+    "equals": "xx.gif"
+  },
+  {
+    "contains": "Some removed test."
+  }
+]
