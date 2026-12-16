@@ -27,7 +27,7 @@ Built on (versions as checked on 2026-12-16):
 - The text body of each message, with quoted lines kept as quotes
 - The tree of parts, also forwarded mails. A forwarded mail becomes a mail document of its own
 - Attachments. Each one goes back through Rezzer's own readers and becomes its own document
-- Pictures sent as attachments. A picture is shown in the mail where it stands, written as a file and listed as a picture that needs vision, so the calling agent can look at it. It is not a document of its own
+- Pictures sent as attachments. A picture is shown in the mail where it stands, written as a file and listed as a picture that needs vision, so the calling agent can look at it. It is not a document of its own. A picture sent as `application/octet-stream` is found by its bytes
 
 ### Metadata
 
@@ -46,7 +46,7 @@ Built on (versions as checked on 2026-12-16):
 
 `rezzer read mail.eml` prints one mail. With `-o <dir>` Rezzer writes it to `<dir>/mail/<key>.md` and its attachments to `<dir>/attachment/<key>.md`.
 
-`rezzer convert <store> -o <dir>` reads a folder, a ZIP archive or an mbox file. `rezzer read <mbox file> -o <dir>` writes all mails of an mbox file too, but without the overviews and the run state. An mbox file is read only from its path in this way. Given as one file (the MCP tool `rez` with `data`), it is not read, and the output says where it is read. `rezzer inspect` says the same. The output folder holds:
+`rezzer convert <store> -o <dir>` reads a folder, a ZIP archive or an mbox file. `rezzer read <mbox file> -o <dir>` writes all mails of an mbox file too, but without the overviews and the run state. An mbox file is read only from its path into an output folder: `rezzer convert`, `rezzer read -o` or the MCP tool `rez` with `path` and `output_dir`. Given as one file (`rez` with `data`), it is not read, and the output says where it is read. `rezzer inspect` says the same. The output folder holds:
 
 - `mail/<key>.md`: one document per mail
 - `attachment/<key>.md`: one document per attachment that is not a picture
