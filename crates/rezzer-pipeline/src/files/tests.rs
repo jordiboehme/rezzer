@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use super::{
-    ASSET_TYPES, Files, OTHER_EXTENSION, asset_extension, check_paths, folder_stem_on,
-    is_asset_name, main_name_on, write_files, write_new,
+    ASSET_TYPES, Files, OTHER_EXTENSION, SIGNED_TYPES, asset_extension, check_paths,
+    folder_stem_on, is_asset_name, main_name_on, write_files, write_new,
 };
 use std::borrow::Cow;
 
@@ -32,6 +32,9 @@ fn every_confirmed_type_has_its_extension() {
     assert!(is_asset_name("pic1.png"));
     assert!(is_asset_name("pic12.bin"));
     assert!(is_asset_name("media3.bin"));
+    assert!(is_asset_name("pic1.svg"));
+    assert!(is_asset_name("media1.mp4"));
+    assert!(is_asset_name("media2.vtt"));
     for name in [
         "page-.png",
         "page-1-pic-.png",
@@ -50,15 +53,87 @@ fn every_confirmed_type_has_its_extension() {
     }
     assert!(!is_asset_name("page-1.csv"));
     assert!(!is_asset_name("page-1.md"));
-    assert_eq!(asset_extension(b"\x89PNG\r\n\x1a\n"), "png");
-    assert_eq!(asset_extension(&[0xFF, 0xD8, 0xFF, 0xE0]), "jpg");
-    assert_eq!(asset_extension(b"GIF87a"), "gif");
-    assert_eq!(asset_extension(b"%PDF-1.4\n"), "pdf");
+    assert_eq!(asset_extension(b"\x89PNG\r\n\x1a\n", ""), "png");
+    assert_eq!(asset_extension(&[0xFF, 0xD8, 0xFF, 0xE0], ""), "jpg");
+    assert_eq!(asset_extension(b"GIF87a", ""), "gif");
+    assert_eq!(asset_extension(b"%PDF-1.4\n", ""), "pdf");
     // A name in the bytes counts for nothing: this is text.
-    assert_eq!(asset_extension(b"x.png"), "txt");
-    assert_eq!(asset_extension(b"a,b\n1,2\n"), "txt");
-    assert_eq!(asset_extension(b"{\"a\": 1}"), "json");
-    assert_eq!(asset_extension(b"\x00\x01binary"), OTHER_EXTENSION);
+    assert_eq!(asset_extension(b"x.png", ""), "txt");
+    assert_eq!(asset_extension(b"a,b\n1,2\n", ""), "txt");
+    assert_eq!(asset_extension(b"{\"a\": 1}", ""), "json");
+    assert_eq!(asset_extension(b"\x00\x01binary", ""), OTHER_EXTENSION);
+}
+
+#[test]
+fn a_type_the_bytes_confirm_is_written_under_its_own_extension() {
+    let svg =
+        b"<?xml version=\"1.0\"?>\n<!-- logo -->\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+    let mp4 = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2rest";
+    let m4a = b"\0\0\0\x14ftypM4A \0\0\0\0M4A rest";
+    let mov = b"\0\0\0\x14ftypqt  \0\0\x02\0qt  rest";
+    let cases: [(&[u8], &str, &str); 17] = [
+        (svg, "image/svg+xml", "svg"),
+        (
+            b"WEBVTT\n\n00:00.000 --> 00:01.000\nHi\n",
+            "text/vtt",
+            "vtt",
+        ),
+        (
+            b"\0\0\0\x1cftypavif\0\0\0\0avifmif1miaf",
+            "image/avif",
+            "avif",
+        ),
+        (b"\xff\x0a\xfa\x7f", "image/jxl", "jxl"),
+        (b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0", "image/bmp", "bmp"),
+        (b"\0\0\x01\0\x01\0\x10\x10", "image/x-icon", "ico"),
+        (mp4, "video/mp4", "mp4"),
+        (m4a, "audio/mp4", "m4a"),
+        (mov, "video/quicktime", "mov"),
+        (
+            b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01",
+            "video/webm",
+            "webm",
+        ),
+        (
+            b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01",
+            "audio/webm",
+            "webm",
+        ),
+        (b"OggS\0\x02\0\0", "audio/ogg", "ogg"),
+        (b"OggS\0\x02\0\0", "video/ogg", "ogg"),
+        (b"fLaC\0\0\0\x22", "audio/flac", "flac"),
+        (b"RIFF\x24\0\0\0WAVEfmt ", "audio/wav", "wav"),
+        (b"ID3\x04\0\0\0\0\0\0", "audio/mpeg", "mp3"),
+        (b"\xff\xf1\x50\x80\x02\x1f\xfc", "audio/aac", "aac"),
+    ];
+    // Every type on the list has a case.
+    for (mime, _) in SIGNED_TYPES {
+        assert!(cases.iter().any(|c| c.1 == mime), "{mime}");
+    }
+    for (bytes, mime, ext) in cases {
+        assert_eq!(asset_extension(bytes, mime), ext, "{mime}");
+        // The type alone gives nothing: other bytes keep what they confirm.
+        assert_eq!(
+            asset_extension(b"\x00\x01binary", mime),
+            OTHER_EXTENSION,
+            "{mime}"
+        );
+        assert!(is_asset_name(&format!("pic1.{ext}")), "{ext}");
+        assert!(is_asset_name(&format!("media2.{ext}")), "{ext}");
+        assert!(!is_asset_name(&format!("logo.{ext}")), "{ext}");
+    }
+    // A type its bytes contradict is not taken: PNG bytes declared as SVG stay a PNG, text
+    // declared as captions without their signature stays text, SVG declared as MP4 is text.
+    assert_eq!(
+        asset_extension(b"\x89PNG\r\n\x1a\n", "image/svg+xml"),
+        "png"
+    );
+    assert_eq!(asset_extension(b"just words", "text/vtt"), "txt");
+    assert_eq!(asset_extension(svg, "video/mp4"), "txt");
+    assert_eq!(asset_extension(mp4, "image/avif"), OTHER_EXTENSION);
+    assert_eq!(asset_extension(mov, "video/mp4"), OTHER_EXTENSION);
+    // The same bytes under a type not on the list: as before.
+    assert_eq!(asset_extension(svg, "text/html"), "txt");
 }
 
 fn files<'a>(main_markdown: &'a str) -> Files<'a> {

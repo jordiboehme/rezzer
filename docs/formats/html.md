@@ -53,6 +53,7 @@ Rezzer finds the main content by landmarks only: the `main` element and the ARIA
 - Barcodes and QR codes in carried PNG and JPEG pictures are read
 - Pictures at remote addresses are never fetched. Their addresses are listed
 - Audio and video the page carries are written as files when their own container checks out
+- With an output folder, each picture or media file gets the extension of the type its bytes show: `.svg` for SVG, `.avif`, `.bmp`, `.ico` and `.jxl` for those pictures, `.mp4`, `.m4a`, `.mov`, `.webm`, `.ogg`, `.mp3`, `.wav`, `.flac` and `.aac` for audio and video, `.vtt` for captions. Crystalline may not import files with these extensions when it imports the output
 
 ### MHTML
 

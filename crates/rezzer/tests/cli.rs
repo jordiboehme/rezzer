@@ -1444,3 +1444,27 @@ fn a_second_html_read_removes_the_pictures_the_page_no_longer_has() {
         .code(0);
     assert_eq!(names_in(&assets), ["logo.png", "pic1.png"]);
 }
+
+#[cfg(feature = "fmt-html")]
+#[test]
+fn an_html_svg_picture_is_written_as_svg() {
+    let env = Env::new();
+    let dir = env.root.path().join("out");
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'>\
+               <rect width='40' height='40'/></svg>";
+    let file = env.file(
+        "page.html",
+        format!("<!DOCTYPE html><title>T</title><h1>T</h1><p><img alt=\"logo\" src=\"data:image/svg+xml,{svg}\"></p>")
+            .as_bytes(),
+    );
+    env.cmd()
+        .arg("read")
+        .arg(&file)
+        .arg("-o")
+        .arg(&dir)
+        .assert()
+        .code(0);
+    assert_eq!(names_in(&dir.join("page.html.assets")), ["pic1.svg"]);
+    let md = std::fs::read_to_string(dir.join("page.html.md")).unwrap();
+    assert!(md.contains("page.html.assets/pic1.svg"), "{md}");
+}
