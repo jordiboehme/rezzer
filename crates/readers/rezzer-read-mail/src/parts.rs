@@ -281,14 +281,83 @@ impl Shown {
         shown
     }
 
+    /// Shows the complete text version in place of the shown HTML part `html`, which a cap
+    /// cut (ruling M-7: the body reads more, never less). The innermost `multipart/alternative`
+    /// around `html` that has a text branch wins: its last branch whose versions are all text
+    /// (none of them HTML) and that has one at least. The parts of the branch of `html` in
+    /// that alternative become versions, the text branch's versions are shown. Returns the
+    /// text ids now shown and the ids now hidden, or `None` (nothing changed) when no
+    /// alternative around `html` has such a branch.
+    pub(crate) fn fall_back(
+        &mut self,
+        message: &Message,
+        html: &str,
+    ) -> Option<(Vec<String>, Vec<String>)> {
+        let part = message.parts.iter().find(|p| p.id == html)?;
+        let alternatives: Vec<&str> = part
+            .containers
+            .iter()
+            .filter(|(_, t)| t == "multipart/alternative")
+            .map(|(id, _)| id.as_str())
+            .collect();
+        for alternative in alternatives.into_iter().rev() {
+            let inside = |id: &str| {
+                alternative.is_empty()
+                    || id
+                        .strip_prefix(alternative)
+                        .is_some_and(|rest| rest.starts_with('.'))
+            };
+            let html_branch = branch(alternative, html);
+            // Per other branch, in part order: its versions and whether all are text.
+            let mut branches: Vec<(&str, Vec<&Part>, bool)> = Vec::new();
+            for p in message
+                .parts
+                .iter()
+                .filter(|p| self.versions.contains(&p.id) && inside(&p.id))
+            {
+                let b = branch(alternative, &p.id);
+                if b == html_branch {
+                    continue;
+                }
+                match branches.iter_mut().find(|(id, _, _)| *id == b) {
+                    Some((_, parts, text)) => {
+                        parts.push(p);
+                        *text &= !is_html(p);
+                    }
+                    None => branches.push((b, vec![p], !is_html(p))),
+                }
+            }
+            let Some((_, text, _)) = branches.into_iter().rev().find(|(_, _, text)| *text) else {
+                continue;
+            };
+            let hidden: Vec<String> = self
+                .ids
+                .iter()
+                .filter(|id| inside(id) && branch(alternative, id) == html_branch)
+                .cloned()
+                .collect();
+            for id in &hidden {
+                self.ids.remove(id);
+                self.versions.insert(id.clone());
+            }
+            let shown: Vec<String> = text.iter().map(|p| p.id.clone()).collect();
+            for id in &shown {
+                self.versions.remove(id);
+                self.ids.insert(id.clone());
+            }
+            return Some((shown, hidden));
+        }
+        None
+    }
+
+    /// Whether `part` is a version the body does not show, text or HTML.
+    pub(crate) fn is_version(&self, part: &Part) -> bool {
+        self.versions.contains(&part.id)
+    }
+
     /// Whether the body shows `part`.
     pub(crate) fn shows(&self, part: &Part) -> bool {
         self.ids.contains(&part.id)
-    }
-
-    /// Whether `part` is a text version that is not shown.
-    fn is_version(&self, part: &Part) -> bool {
-        self.versions.contains(&part.id)
     }
 
     /// Whether the body shows a part at all.
@@ -366,7 +435,7 @@ fn problem_part(problem: &Problem) -> Option<&str> {
         | Problem::HeadersTotalCut { part, .. }
         | Problem::Malformed { part, .. }
         | Problem::UnknownCharset { part, .. } => Some(part),
-        Problem::TextOutside { part, .. } | Problem::PreambleNote { part } => part.as_deref(),
+        Problem::TextOutside { part, .. } | Problem::PreambleNote { part, .. } => part.as_deref(),
         Problem::PartsCut { .. }
         | Problem::Unterminated
         | Problem::ListCut { .. }
@@ -500,7 +569,9 @@ fn part_loss(problem: &Problem, caps: &Caps, forwards: &[&str]) -> Loss {
             LossReason::Damaged,
             Severity::Info,
         ),
-        Problem::PreambleNote { part } => loss(
+        // Every note is named, the fixed ones too: in a mail the note is the sender's text
+        // in no part, and the mail's table of parts says where it is.
+        Problem::PreambleNote { part, .. } => loss(
             &part.as_deref().map_or_else(|| "body".to_string(), at),
             PREAMBLE_NOTE.to_string(),
             LossReason::Unsupported,

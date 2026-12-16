@@ -1276,3 +1276,114 @@ Content-ID: <inner@example.org>
         vec!["2"]
     );
 }
+
+/// A text version that is not shown still names its picture: the picture gets its note
+/// (re-review N-3).
+#[test]
+fn a_hidden_text_version_names_its_cid_picture() {
+    let r = read(&crlf(&format!(
+        "From: a@example.com
+Subject: N3
+Content-Type: multipart/mixed; boundary=M
+
+--M
+Content-Type: multipart/alternative; boundary=A
+
+--A
+Content-Type: text/plain
+
+See [cid:pic@example.org] here.
+--A
+Content-Type: text/html
+
+<p>Html words.</p>
+--A--
+--M
+Content-Type: multipart/related; boundary=R
+
+--R
+Content-Type: text/plain
+
+Related words.
+--R
+Content-Type: image/png
+Content-ID: <pic@example.org>
+Content-Transfer-Encoding: base64
+
+{}
+--R--
+--M--
+",
+        base64(&png(40, 30))
+    )));
+    assert_eq!(
+        listed(&r)
+            .iter()
+            .filter(|(_, k)| k == "text version")
+            .count(),
+        1,
+        "{:?}",
+        listed(&r)
+    );
+    assert!(
+        losses(&r)
+            .iter()
+            .any(|l| l.location == "part/2.2" && l.what.contains("[cid:pic@example.org]")),
+        "{:?}",
+        losses(&r)
+    );
+}
+
+/// More `[cid:...]` references than the cap: one Info loss says so; a picture named only past
+/// the cap is placed without its note, one named before it keeps its note (re-review N-2).
+#[test]
+fn cid_references_past_the_cap_are_named() {
+    const CAP: usize = 256;
+    let mut text = String::new();
+    for i in 0..CAP {
+        text.push_str(&format!("[cid:n{i}@x] "));
+    }
+    text.push_str("[cid:late@x]\n");
+    let picture = base64(&png(4, 3));
+    let r = read(&crlf(&format!(
+        "From: a@example.com
+Subject: N2
+Content-Type: multipart/related; boundary=R
+
+--R
+Content-Type: text/plain
+
+{text}
+--R
+Content-Type: image/png
+Content-ID: <n0@x>
+Content-Transfer-Encoding: base64
+
+{picture}
+--R
+Content-Type: image/png
+Content-ID: <late@x>
+Content-Transfer-Encoding: base64
+
+{picture}
+--R--
+"
+    )));
+    let at = |location: &str| {
+        losses(&r)
+            .iter()
+            .filter(|l| l.location == location)
+            .map(|l| l.what.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        at("body")
+            .iter()
+            .any(|w| w.contains(&format!("more than {CAP} parts by [cid:...]"))),
+        "{:?}",
+        losses(&r)
+    );
+    assert!(at("part/2").iter().any(|w| w.contains("[cid:n0@x]")));
+    assert!(at("part/3").iter().all(|w| !w.contains("[cid:")));
+    assert_eq!(r.outcome.document.assets.len(), 2);
+}

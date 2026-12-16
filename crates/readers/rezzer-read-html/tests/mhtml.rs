@@ -1109,3 +1109,42 @@ fn the_standard_preamble_line_gives_no_loss() {
         loss_texts(&out)
     );
 }
+
+/// Word's Web Archive note is a fixed note too: no loss line.
+#[test]
+fn the_word_web_archive_note_gives_no_loss() {
+    let out = read(&with_preamble(
+        "This document is a Single File Web Page, also known as a Web Archive file.  If you \
+         are seeing this message, your browser or editor doesn't support Web Archive files.  \
+         Please download a browser that supports Web Archive.",
+    ));
+    assert!(
+        out.document.losses.iter().all(|l| l.location != "mhtml"),
+        "{:?}",
+        loss_texts(&out)
+    );
+}
+
+/// Any other text before the first part is named: it is in no part and not read.
+#[test]
+fn another_preamble_text_is_one_info_loss() {
+    let out = read(&with_preamble(
+        "Saved from https://example.org/page.html by a tool that writes its own words here.",
+    ));
+    assert_eq!(body_texts(&out.document), vec!["T".to_string()]);
+    let found = archive_losses(&out, "a note before their first part");
+    assert_eq!(found.len(), 1, "{:?}", loss_texts(&out));
+    assert!(found[0].what.ends_with(": 0"), "{}", found[0].what);
+    assert_eq!(found[0].why, rezzer_model::LossReason::Unsupported);
+    assert_eq!(found[0].severity, rezzer_model::Severity::Info);
+}
+
+/// An archive of one HTML part with `note` before its first delimiter.
+fn with_preamble(note: &str) -> Vec<u8> {
+    let plain = archive(&[], &[part(&["Content-Type: text/html"], "<p>T</p>")]);
+    let text = String::from_utf8(plain).expect("ascii");
+    let first = format!("\r\n\r\n--{BOUNDARY}");
+    let with = text.replacen(&first, &format!("\r\n\r\n{note}\r\n\r\n--{BOUNDARY}"), 1);
+    assert_ne!(with, text, "the note is in the archive");
+    with.into_bytes()
+}

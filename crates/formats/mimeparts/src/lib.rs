@@ -203,8 +203,15 @@ pub enum Problem {
     /// A multipart's preamble holds a note that is not only white space and does not look
     /// like structure: the usual note for readers without MIME (RFC 2046 section 5.1.1, for
     /// example "This is a multi-part message in MIME format."). It is no damage, but it is in
-    /// no part, so it is named. `part` as for [`Problem::TextOutside`].
-    PreambleNote { part: Option<String> },
+    /// no part, so it is named. `part` as for [`Problem::TextOutside`]. `standard` is true when
+    /// the note is one of the fixed notes that mail programs and saving tools write
+    /// ([`STANDARD_NOTES`]), word for word with white space folded and case ignored: a reader
+    /// may then leave it unnamed, since it says nothing about the content. Any other note is
+    /// text in no part that a reader must name.
+    PreambleNote {
+        part: Option<String>,
+        standard: bool,
+    },
     /// The Content-ID and Content-Location names inside multiparts that were not opened
     /// (cut by depth or by the search budget) passed [`Caps::max_parts`] in all: `kept`
     /// names were indexed for lookup, `more` past them were not.
@@ -777,6 +784,44 @@ struct Walk<'c> {
 
 /// Whether a preamble looks like damaged structure rather than a note for readers without
 /// MIME (RFC 2046 section 5.1.1, for example "This is a multi-part message in MIME format."):
+/// The fixed preamble notes for readers without MIME, folded (white space runs as one space,
+/// ASCII lowercase). Each is written word for word by the programs named, and says nothing
+/// about the content.
+pub const STANDARD_NOTES: &[&str] = &[
+    // Thunderbird, Outlook and many mail libraries (PHPMailer, JavaMail); RFC 5173's example
+    // mail in the corpus has it too.
+    "this is a multi-part message in mime format.",
+    // The same sentence without the hyphen, as other mail libraries write it.
+    "this is a multipart message in mime format.",
+    // Microsoft Word and Internet Explorer before a Single File Web Page (.mht), as seen in
+    // saved archives.
+    "this document is a single file web page, also known as a web archive file. if you are \
+     seeing this message, your browser or editor doesn't support web archive files. please \
+     download a browser that supports web archive.",
+];
+
+/// The most bytes of a preamble compared with [`STANDARD_NOTES`]: longer than the longest note
+/// with room for doubled white space. A longer preamble is no standard note, so the fold never
+/// runs over a large text.
+const STANDARD_NOTE_MAX: usize = 1024;
+
+/// Whether `text`, a preamble, is one of [`STANDARD_NOTES`]: its words joined by one space and
+/// in ASCII lowercase equal a note.
+fn is_standard_note(text: &[u8]) -> bool {
+    if text.len() > STANDARD_NOTE_MAX {
+        return false;
+    }
+    let folded: Vec<u8> = text
+        .split(u8::is_ascii_whitespace)
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(&b' ')
+        .to_ascii_lowercase();
+    STANDARD_NOTES
+        .iter()
+        .any(|n| n.as_bytes() == folded.as_slice())
+}
+
 /// a line that starts with `--` (a delimiter of some kind), or a header field (`Name: value`,
 /// the name of RFC 5322 section 2.2 characters) as its first line that is not blank.
 fn looks_like_structure(text: &[u8]) -> bool {
@@ -974,7 +1019,10 @@ impl Walk<'_> {
         let part = (!prefix.is_empty()).then(|| prefix.to_string());
         self.problems
             .push(if place == "preamble" && !looks_like_structure(text) {
-                Problem::PreambleNote { part }
+                Problem::PreambleNote {
+                    part,
+                    standard: is_standard_note(text),
+                }
             } else {
                 Problem::TextOutside { part, place }
             });

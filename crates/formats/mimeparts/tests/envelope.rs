@@ -1385,8 +1385,31 @@ Inner.
             "",
             ""
         )),
-        vec![Problem::PreambleNote { part: None }]
+        vec![Problem::PreambleNote {
+            part: None,
+            standard: true
+        }]
     );
+    // The same note with other white space and case, and without the hyphen: standard. A
+    // note with one more word, or another sentence: not standard.
+    for (note, standard) in [
+        ("  this is a MULTI-PART message\n in MIME   format.\n", true),
+        ("This is a multipart message in MIME format.\n", true),
+        (
+            "This is a multi-part message in MIME format. Thanks.\n",
+            false,
+        ),
+        ("Please read this with a newer program.\n", false),
+    ] {
+        assert_eq!(
+            outside(&mail(note, "", "")),
+            vec![Problem::PreambleNote {
+                part: None,
+                standard
+            }],
+            "{note:?}"
+        );
+    }
     // A preamble that looks like damaged structure: a delimiter-like line, or a header field
     // at its start.
     for preamble in [
@@ -1409,7 +1432,10 @@ Inner.
             "",
             ""
         )),
-        vec![Problem::PreambleNote { part: None }]
+        vec![Problem::PreambleNote {
+            part: None,
+            standard: false
+        }]
     );
     // Text before the first delimiter and after the close delimiters.
     let named = outside(&mail(

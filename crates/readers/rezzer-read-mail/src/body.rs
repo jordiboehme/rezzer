@@ -385,6 +385,65 @@ pub(crate) struct HtmlRead {
     pub used: BTreeSet<String>,
 }
 
+/// Shows the complete text version in place of each shown HTML version a cap cut
+/// ([`Shown::fall_back`]): the read of the HTML part is dropped (its blocks, pictures and
+/// losses), and one Warning names it, the text parts shown instead and the HTML reader's first
+/// word on the cut. The parts it used are used no more: the table lists them and the body
+/// places its pictures as any others. A cut HTML part without a text version stays as read.
+pub(crate) fn fall_back_cut_html(
+    message: &Message,
+    shown: &mut Shown,
+    html: &mut HtmlRead,
+    losses: &mut Vec<Loss>,
+) {
+    let cut: Vec<String> = html
+        .bodies
+        .iter()
+        .filter(|(_, body)| body.cut)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut changed = false;
+    for id in cut {
+        if !html.bodies.contains_key(&id) {
+            continue;
+        }
+        let Some((text, hidden)) = shown.fall_back(message, &id) else {
+            continue;
+        };
+        changed = true;
+        let mut why = None;
+        for gone in &hidden {
+            if let Some(body) = html.bodies.remove(gone)
+                && why.is_none()
+            {
+                why = body
+                    .losses
+                    .iter()
+                    .find(|l| l.why == LossReason::Limit)
+                    .map(|l| l.what.clone());
+            }
+        }
+        let why = why.map_or_else(String::new, |w| format!(" (the HTML reader: {w})"));
+        losses.push(loss(
+            &format!("body/{id}"),
+            format!(
+                "the HTML version in part {id} was cut by a limit{why}: the complete text \
+                 version in part {} is shown instead, and the HTML version is not read",
+                text.join(", ")
+            ),
+            LossReason::Limit,
+            Severity::Warning,
+        ));
+    }
+    if changed {
+        html.used = html
+            .bodies
+            .values()
+            .flat_map(|b| b.used_parts.iter().cloned())
+            .collect();
+    }
+}
+
 /// Reads every HTML part [`Shown`] shows through the HTML reader, under the mail's budget.
 pub(crate) fn read_html(
     message: &Message,
@@ -633,7 +692,7 @@ pub(crate) fn read(
         cite,
         extract,
         lines_read: 0,
-        cid_refs: Vec::new(),
+        cid_refs: body_cid_refs(message, shown, losses),
         forwarded: false,
         flattened: false,
         out: BodyRead {
@@ -680,7 +739,8 @@ struct Writer<'a, 'b> {
     extract: bool,
     /// The lines read so far in the whole body ([`push_paragraphs`]).
     lines_read: usize,
-    /// The `[cid:...]` references of the text parts read so far, at most [`MAX_CID_REFS`].
+    /// The `[cid:...]` references of the body's text parts, shown or not, at most
+    /// [`MAX_CID_REFS`] ([`body_cid_refs`]).
     cid_refs: Vec<String>,
     /// A forward marker line stood in the writer's text: later quotes name no parent.
     forwarded: bool,
@@ -700,7 +760,6 @@ impl<'a, 'b> Writer<'a, 'b> {
     /// Reads one text part in place. Returns false when a limit stopped the read.
     fn text(&mut self, part: &Part, bytes: &[u8]) -> bool {
         let text = part_text(part, bytes, self.losses);
-        cid_refs(&text, &mut self.cid_refs);
         // `segments` is one linear pass over the text, not checked inside: the time is checked
         // before it, and every line again as its paragraphs are built.
         if self.budget.check_time().is_err() {
@@ -1051,29 +1110,73 @@ fn dropped_page_facts(page: &Page) -> Vec<&'static str> {
 
 /// The most `[cid:...]` references of the text parts kept for the notes of the pictures they
 /// name. 256: a mail names a few pictures in its text; the cap keeps the comparison of each
-/// picture against the references bounded. A picture past it is still placed, only without
-/// its note.
+/// picture against the references bounded. Past it one Info loss says so, and a picture
+/// named only past it is still placed, without its note.
 const MAX_CID_REFS: usize = 256;
 
-/// The `[cid:...]` references in `text` (the form mail programs write for an inline picture in
-/// the text version), each as `cid:...`, added to `refs` up to [`MAX_CID_REFS`]. One pass.
-fn cid_refs(text: &str, refs: &mut Vec<String>) {
+/// The `[cid:...]` references in the transfer-decoded bytes `text` (the form mail programs
+/// write for an inline picture in the text version), each as `cid:...`, added to `refs` up to
+/// [`MAX_CID_REFS`]. One pass. The bytes are searched as they are, without the charset: the
+/// form is ASCII, which every charset a mail's text uses keeps (a UTF-16 text gives no
+/// reference, so its pictures get no note). Returns false when a reference past the cap was
+/// left out.
+fn cid_refs(text: &[u8], refs: &mut Vec<String>) -> bool {
     let mut rest = text;
-    while refs.len() < MAX_CID_REFS {
-        let Some(at) = rest.find("[cid:") else {
-            return;
+    loop {
+        let Some(at) = find(rest, b"[cid:") else {
+            return true;
         };
         rest = &rest[at + 1..];
         // A reference has no white space and ends at the first `]`.
-        match rest.find(|c: char| c == ']' || c.is_whitespace()) {
-            Some(end) if rest[end..].starts_with(']') => {
-                refs.push(rest[..end].to_string());
+        match rest
+            .iter()
+            .position(|&c| c == b']' || c.is_ascii_whitespace())
+        {
+            Some(end) if rest[end] == b']' => {
+                if refs.len() == MAX_CID_REFS {
+                    return false;
+                }
+                refs.push(String::from_utf8_lossy(&rest[..end]).into_owned());
                 rest = &rest[end..];
             }
             Some(end) => rest = &rest[end..],
-            None => return,
+            None => return true,
         }
     }
+}
+
+/// The start of the first `needle` in `hay`.
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// The `[cid:...]` references of every text part of the mail's body, shown or a version not
+/// shown (a picture a hidden text version names still gets its note), with one Info loss when
+/// the cap left some out.
+fn body_cid_refs(message: &Message, shown: &Shown, losses: &mut Vec<Loss>) -> Vec<String> {
+    let mut refs = Vec::new();
+    for part in message
+        .parts
+        .iter()
+        .filter(|p| !is_html(p) && (shown.shows(p) || shown.is_version(p)))
+    {
+        let Some(bytes) = part.bytes() else {
+            continue;
+        };
+        if !cid_refs(bytes, &mut refs) {
+            losses.push(loss(
+                "body",
+                format!(
+                    "the text names more than {MAX_CID_REFS} parts by [cid:...]: a picture \
+                     named only past them is placed after the text without a note"
+                ),
+                LossReason::Limit,
+                Severity::Info,
+            ));
+            break;
+        }
+    }
+    refs
 }
 
 /// `line` is a forward marker line: one of [`FORWARD_MARKERS`] as the whole line, case
@@ -1477,18 +1580,25 @@ mod tests {
     #[test]
     fn cid_refs_are_bracketed_and_capped() {
         let mut refs = Vec::new();
-        cid_refs(
-            "a [cid:x@y] b [cid:no end [cid:z@w]] [cid:sp ace]",
-            &mut refs,
-        );
+        assert!(cid_refs(
+            b"a [cid:x@y] b [cid:no end [cid:z@w]] [cid:sp ace] [cid:open",
+            &mut refs
+        ));
         assert_eq!(refs, vec!["cid:x@y".to_string(), "cid:z@w".to_string()]);
-        let many = "[cid:a@b] ".repeat(MAX_CID_REFS + 5);
+        // Exactly at the cap: nothing left out.
         let mut refs = Vec::new();
-        cid_refs(&many, &mut refs);
+        assert!(cid_refs(
+            "[cid:a@b] ".repeat(MAX_CID_REFS).as_bytes(),
+            &mut refs
+        ));
         assert_eq!(refs.len(), MAX_CID_REFS);
+        // One more: cut, and said.
         let mut refs = Vec::new();
-        cid_refs(&"[cid:a@b] ".repeat(MAX_CID_REFS - 1), &mut refs);
-        assert_eq!(refs.len(), MAX_CID_REFS - 1);
+        assert!(!cid_refs(
+            "[cid:a@b] ".repeat(MAX_CID_REFS + 1).as_bytes(),
+            &mut refs
+        ));
+        assert_eq!(refs.len(), MAX_CID_REFS);
     }
 
     #[test]

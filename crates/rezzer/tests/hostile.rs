@@ -2317,17 +2317,7 @@ mod mail {
     /// partial. The text version is listed, not shown.
     #[test]
     fn an_html_body_of_a_million_nested_divs_is_cut_with_a_loss() {
-        let html = format!(
-            "<p>Before the hostile part.</p>{}<p>After the hostile part.</p>",
-            "<div>".repeat(1_000_000)
-        );
-        let mail = head(&format!(
-            "MIME-Version: 1.0\r\n\
-             Content-Type: multipart/alternative; boundary=\"A\"\r\n\r\n\
-             --A\r\nContent-Type: text/plain\r\n\r\nThe text version.\r\n\
-             --A\r\nContent-Type: text/html\r\n\r\n{html}\r\n--A--\r\n"
-        ));
-        let c = convert(mail.as_bytes());
+        let c = convert(million_divs(None).as_bytes());
         assert_eq!(c.mails.len(), 1);
         assert_eq!(c.report.completeness, Completeness::Partial);
         assert!(
@@ -2336,10 +2326,51 @@ mod mail {
             c.mails[0]
         );
         assert!(!c.mails[0].contains("After the hostile part."));
-        assert!(!c.mails[0].contains("The text version."));
         c.assert_loss("the parser's work reached its cap");
-        assert!(c.mails[0].contains("| body/2"), "{:.4000}", c.mails[0]);
+        assert!(c.mails[0].contains("| body/1"), "{:.4000}", c.mails[0]);
+        assert!(!c.mails[0].contains("is shown instead"));
         c.assert_steps(STEPS_PER_BYTE);
+    }
+
+    /// The same HTML as the version of an alternative with a complete text version: the text
+    /// version is shown and the cut HTML version is named (ruling M-7).
+    #[test]
+    fn a_cut_html_version_leaves_its_text_version_shown() {
+        let c = convert(million_divs(Some("The text version.")).as_bytes());
+        assert_eq!(c.mails.len(), 1);
+        assert_eq!(c.report.completeness, Completeness::Partial);
+        assert!(
+            c.mails[0].contains("The text version."),
+            "{:.2000}",
+            c.mails[0]
+        );
+        assert!(!c.mails[0].contains("Before the hostile part."));
+        assert!(!c.mails[0].contains("After the hostile part."));
+        c.assert_loss(
+            "the HTML version in part 2 was cut by a limit (the HTML reader: the parser's work \
+             reached its cap",
+        );
+        c.assert_loss("the complete text version in part 1 is shown instead");
+        assert!(c.mails[0].contains("html version"), "{:.4000}", c.mails[0]);
+        c.assert_steps(STEPS_PER_BYTE);
+    }
+
+    /// A mail whose HTML nests a million `div`s: the only body, or the HTML version of an
+    /// alternative with a text version.
+    fn million_divs(text: Option<&str>) -> String {
+        let html = format!(
+            "<p>Before the hostile part.</p>{}<p>After the hostile part.</p>",
+            "<div>".repeat(1_000_000)
+        );
+        head(&match text {
+            None => format!("MIME-Version: 1.0\r\nContent-Type: text/html\r\n\r\n{html}\r\n"),
+            Some(text) => format!(
+                "MIME-Version: 1.0\r\n\
+                 Content-Type: multipart/alternative; boundary=\"A\"\r\n\r\n\
+                 --A\r\nContent-Type: text/plain\r\n\r\n{text}\r\n\
+                 --A\r\nContent-Type: text/html\r\n\r\n{html}\r\n--A--\r\n"
+            ),
+        })
     }
 
     fn forwarding(n: usize, inner: Option<&str>) -> String {

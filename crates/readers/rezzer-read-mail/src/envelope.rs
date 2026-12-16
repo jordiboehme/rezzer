@@ -120,8 +120,9 @@ pub(crate) fn read(
     doc.body = body::head(&mail, &sender, ctx, budget, &mut losses);
     // The body choice, then the HTML parts (the parts table leaves out the parts they used),
     // then the table, then the body in part order.
-    let shown = parts::Shown::of(&message);
-    let html = body::read_html(&message, &shown, opts.extract_assets, budget);
+    let mut shown = parts::Shown::of(&message);
+    let mut html = body::read_html(&message, &shown, opts.extract_assets, budget);
+    body::fall_back_cut_html(&message, &mut shown, &mut html, &mut losses);
     let parts = parts::read_parts(&message, ctx, &shown, &html.used, budget, &mut losses);
     // The quotes name the mail the `replies_to` link names: the first In-Reply-To id.
     let cite = mail
