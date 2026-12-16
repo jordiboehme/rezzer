@@ -604,7 +604,7 @@ pub fn paginate(markdown: &str, page_tokens: usize) -> Vec<String> {
 /// The level 1 heading that leads the text and equals the title, with its place: the first
 /// block, or the first after paragraphs that hold only anchor marks (they show nothing, so
 /// the heading still leads what a reader sees).
-fn title_heading<'a>(body: &'a [Block], title: &str) -> Option<(usize, &'a [Inline])> {
+pub(crate) fn title_heading<'a>(body: &'a [Block], title: &str) -> Option<(usize, &'a [Inline])> {
     let at = body.iter().position(|b| !b.marks_only())?;
     match &body[at] {
         Block::Heading {
