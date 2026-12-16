@@ -440,12 +440,6 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
         }
         nears.push(near);
     }
-    // The labels beside their boxes beyond the reach, without a colon: by their columns.
-    for (n, c) in column_labels(fields, &sorted, &phrases, &meets, &clear) {
-        if !nears[n].iter().any(|e| e.1 == c.1) {
-            nears[n].push(c);
-        }
-    }
     for near in &mut nears {
         near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     }
@@ -460,6 +454,15 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
     };
     let titles_bold = near_boxes(false) > near_boxes(true);
     let may = |p: &Phrase| !(titles_bold && p.bold);
+    // The labels beside their boxes beyond the reach, without a colon: by their columns. A
+    // phrase that names a box by the nearer rules keeps those: the column is the weaker cue
+    // and only fills in what they leave. They come after the count above: they are never
+    // bold, and a weak cue must not turn the page's bold labels into titles.
+    for (n, c) in column_labels(fields, &sorted, &phrases, &meets, &clear) {
+        if nears[n].is_empty() {
+            nears[n].push(c);
+        }
+    }
     // The text fields that own a text beyond doubt (no other box may take it, or it is clearly
     // nearer to this one), on each side with the gap of the nearest: each field counts once
     // a side, however many texts stand there.
@@ -636,10 +639,13 @@ fn column_support(rows: &[Beside]) -> Vec<f32> {
 /// a box, left of it beyond the label reach with no colon, or right of it, with no other box
 /// or text between, and no bold (a bold text beside a box is a title). One row alone says
 /// nothing: the row is a label only when the rows of its column support it
-/// ([`column_support`] of 1, at least one other row in line), and only when its column holds
-/// no text between it and the next supporting row that stands on the line of no box (a
-/// paragraph beside a column of fields: its lines come at the text's leading, closer than the
-/// rows of the fields). Each phrase with the nearest box on each side, its gap and side.
+/// ([`column_support`] of 1, at least one other row in line), and only when each line of the
+/// stack over and under it (each line across the last, no farther than the next supporting
+/// row)
+/// is a supported row too, of a box of its own (a line of a paragraph or a list beside a
+/// column of fields: its lines come at the text's leading, and not each of them is a row of
+/// its own box). Each phrase with the nearest box on each
+/// side, its gap and side.
 fn column_labels(
     fields: &[FieldBox],
     pieces: &[Piece],
@@ -701,10 +707,17 @@ fn column_labels(
         }
     }
     let support = column_support(&rows);
-    let on_a_box = |q: &Piece| {
-        meets(q.b.y0, q.b.y1)
-            .into_iter()
-            .any(|k| on_line(&q.b, &fields[k].b))
+    // The boxes of the rows its column supports whose labels stand on the line of `q`: a text
+    // there is part of those rows.
+    let boxes_of = |q: &Bounds| -> Vec<usize> {
+        rows.iter()
+            .zip(&support)
+            .filter(|(r, s)| {
+                work::add(1);
+                **s >= 1.0 && on_line(q, &phrases[r.n].b)
+            })
+            .map(|(r, _)| r.k)
+            .collect()
     };
     let mut out = Vec::new();
     for (c, row) in rows.iter().enumerate() {
@@ -718,14 +731,43 @@ fn column_labels(
             .map(|o| (o.y - row.y).abs())
             .fold(f32::INFINITY, f32::min);
         work::add(rows.len() as u64);
-        let p = &phrases[row.n];
-        let tol = ALIGN_SHARE * row.size;
-        let text_between = band(row.y - pitch, row.y + pitch).iter().any(|q| {
-            (mid(&q.b) - row.y).abs() < pitch
-                && !on_line(&q.b, &p.b)
-                && ((q.b.x0 - p.b.x0).abs() < tol || (q.b.x1 - p.b.x1).abs() < tol)
-                && !on_a_box(q)
-        });
+        // Walk the stack of lines over and under the label, each across the last one and
+        // nearer to it than the pitch: a line in it that is no row is a line of a paragraph,
+        // and the label is a line of that paragraph too.
+        // A line at the pitch is the next row or a line in its place: it is looked at too,
+        // with the slack of a tie.
+        let reach = pitch + TIE_SHARE * row.size;
+        let mut text_between = false;
+        for up in [true, false] {
+            let mut at = phrases[row.n].b;
+            let mut last = boxes_of(&at);
+            loop {
+                let y = mid(&at);
+                let next = band(y - reach, y + reach)
+                    .iter()
+                    .filter(|q| {
+                        let d = mid(&q.b) - y;
+                        (if up { d > 0.0 } else { d < 0.0 })
+                            && d.abs() <= reach
+                            && !on_line(&q.b, &at)
+                            && overlap(q.b.x0, q.b.x1, at.x0, at.x1) > 0.0
+                    })
+                    .min_by(|a, b| (mid(&a.b) - y).abs().total_cmp(&(mid(&b.b) - y).abs()));
+                let Some(q) = next else { break };
+                // A line of no row, or a line that takes a box of the last line: two lines
+                // of one box are two lines of one text.
+                let boxes = boxes_of(&q.b);
+                if boxes.is_empty() || boxes.iter().any(|k| last.contains(k)) {
+                    text_between = true;
+                    break;
+                }
+                at = q.b;
+                last = boxes;
+            }
+            if text_between {
+                break;
+            }
+        }
         if !text_between {
             out.push((row.n, (row.d, row.k, row.side)));
         }
@@ -1145,6 +1187,37 @@ mod tests {
             .map(|r| label(40.0, 80.0, 693.0 - 8.4 * r as f32, 7.0))
             .collect();
         assert!(field_labels(&fields, &pieces).iter().all(Option::is_none));
+    }
+
+    /// A side note wrapped into short lines at its leading, beside a stack of tall boxes that
+    /// touch each other: each line stands on some box, and a few lines may even be set alike
+    /// against theirs, but the note is one text and names no box (the shape of a note beside
+    /// a table of fields). The walk over the lines finds the lines that are no row.
+    #[test]
+    fn a_wrapped_note_beside_stacked_boxes_names_none() {
+        for (size, lead, tall) in [(9.0f32, 1.1f32, 1.6f32), (7.0, 1.2, 1.4), (12.0, 1.15, 2.0)] {
+            let fields: Vec<FieldBox> = (0..5)
+                .map(|r| {
+                    let y1 = 700.0 - tall * size * r as f32;
+                    field(200.0, y1 - tall * size, 400.0, y1)
+                })
+                .collect();
+            let pieces: Vec<Piece> = (0..7)
+                .map(|r| {
+                    label(
+                        40.0,
+                        70.0 + 9.0 * (r % 3) as f32,
+                        690.0 - lead * size * r as f32,
+                        size,
+                    )
+                })
+                .collect();
+            let found = field_labels(&fields, &pieces);
+            assert!(
+                found.iter().all(Option::is_none),
+                "{size} {lead} {tall}: {found:?}"
+            );
+        }
     }
 
     /// Two boxes far to the right, each with a text over it at `gap`: the page prints its
