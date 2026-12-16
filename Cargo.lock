@@ -3245,6 +3245,7 @@ dependencies = [
  "mailstore",
  "mimeparts",
  "percent-encoding",
+ "rezzer-detect",
  "rezzer-limits",
  "rezzer-model",
  "rezzer-render",

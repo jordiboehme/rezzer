@@ -97,9 +97,26 @@ pub(crate) fn is_attached_picture(part: &Part) -> bool {
     in_scope(part)
         && part.role != PartRole::MediaBody
         && part.multipart.as_deref() != Some("multipart/encrypted")
-        && part.media_type.starts_with("image/")
-        && part.bytes().is_some()
+        && picture_type(part).is_some()
         && (part.filename.is_some() || part.disposition.as_deref() == Some("attachment"))
+}
+
+/// The type a part declares when it says nothing about its content. Older mail programs and
+/// phones send pictures so.
+const UNTYPED: &str = "application/octet-stream";
+
+/// The picture type of `part`, which has its bytes: its declared `image/*` type, or for a part
+/// declared [`UNTYPED`] the picture type its bytes confirm (the rule that also names the
+/// written file, `rezzer_detect::confirmed_media_type`). `None` for anything else.
+pub(crate) fn picture_type(part: &Part) -> Option<&str> {
+    let bytes = part.bytes()?;
+    if part.media_type.starts_with("image/") {
+        return Some(&part.media_type);
+    }
+    if part.media_type != UNTYPED {
+        return None;
+    }
+    rezzer_detect::confirmed_media_type(bytes).filter(|t| t.starts_with("image/"))
 }
 
 /// Whether `part` is HTML.

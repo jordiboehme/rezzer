@@ -9,6 +9,8 @@ description = "The mail reader of Rezzer"
 
 [dependencies]
 rezzer-model = { path = "../../rezzer-model" }
+# The picture type of an attachment declared application/octet-stream comes from its bytes.
+rezzer-detect = { path = "../../rezzer-detect" }
 rezzer-limits = { path = "../../rezzer-limits" }
 mimeparts = { path = "../../formats/mimeparts" }
 mailstore = { path = "../../formats/mailstore" }

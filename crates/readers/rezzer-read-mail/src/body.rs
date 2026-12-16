@@ -35,7 +35,9 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::MessageContext;
 use crate::envelope::loss;
-use crate::parts::{holder, is_attached_picture, is_body_part, is_body_text, is_html, sha256_hex};
+use crate::parts::{
+    holder, is_attached_picture, is_body_part, is_body_text, is_html, picture_type, sha256_hex,
+};
 
 /// The loss of an HTML version next to the text that is read (plan, "Branch base").
 pub(crate) const HTML_VERSION: &str = "HTML version not read: the HTML reader is not in this build";
@@ -612,7 +614,8 @@ impl<'a, 'b> Writer<'a, 'b> {
             id: id.clone(),
             path: None,
             sha256: sha256_hex(bytes),
-            mime: part.media_type.clone(),
+            // The picture type, from the bytes when the part declares none.
+            mime: picture_type(part).unwrap_or(&part.media_type).to_string(),
             caption: part.filename.clone(),
             alt: None,
             needs_vision: true,

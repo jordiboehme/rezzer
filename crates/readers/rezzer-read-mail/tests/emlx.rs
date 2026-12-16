@@ -223,15 +223,16 @@ impl PartialFiles for Stub {
     }
 }
 
-fn gif40() -> Vec<u8> {
-    let mut b = b"GIF89a".to_vec();
+fn bytes40() -> Vec<u8> {
+    // No picture signature: the part stays an attachment of its own.
+    let mut b = b"\0BIN89".to_vec();
     b.extend((0..34u8).map(|i| i.wrapping_mul(7)));
     b
 }
 
 #[test]
 fn partial_part_reads_from_the_given_files() {
-    let gif = gif40();
+    let gif = bytes40();
     let want = gif.clone();
     let stub = Stub::new(move |_| Ok(want.clone()));
     let mut ctx = MessageContext::alone(SourceFormat::Emlx);

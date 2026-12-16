@@ -142,9 +142,10 @@ fn has_attachment_links(read: &MailRead) -> Vec<&DocLink> {
         .collect()
 }
 
-/// `n` bytes that start like a GIF file and differ from each other.
-fn gif_bytes(n: usize) -> Vec<u8> {
-    let mut bytes = b"GIF89a".to_vec();
+/// `n` bytes that differ from each other, with no picture signature: they stand for any
+/// attachment Rezzer derives as a document of its own.
+fn attachment_bytes(n: usize) -> Vec<u8> {
+    let mut bytes = b"\0BIN89".to_vec();
     let mut x: u32 = 7;
     while bytes.len() < n {
         x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
@@ -221,7 +222,7 @@ content-disposition: attachment; filename=\"dingusfish.gif\"
 /// a loss says why. The facts still list them.
 #[test]
 fn mail_read_as_a_plain_file_links_no_unwritten_part() {
-    let gif = gif_bytes(DINGUS_BYTES);
+    let gif = attachment_bytes(DINGUS_BYTES);
     let bytes = msg_07(&gif);
     let out = MailReader.read(
         &source(&bytes),
@@ -271,7 +272,7 @@ fn mail_read_as_a_plain_file_links_no_unwritten_part() {
 
 #[test]
 fn attachments_are_derived_with_keys() {
-    let gif = gif_bytes(DINGUS_BYTES);
+    let gif = attachment_bytes(DINGUS_BYTES);
     let sha = sha256_hex(&gif);
     let key = attachment_key(&sha);
     assert!(is_key_safe(&key), "a hash key is always safe: {key}");
@@ -326,7 +327,7 @@ fn attachments_are_derived_with_keys() {
 
 #[test]
 fn the_part_size_cap_is_the_per_unit_limit_and_moves_both_ways() {
-    let gif = gif_bytes(DINGUS_BYTES);
+    let gif = attachment_bytes(DINGUS_BYTES);
     let ctx = MessageContext::alone(SourceFormat::Eml);
     let at = Limits {
         max_file_bytes: DINGUS_BYTES as u64,
@@ -969,7 +970,7 @@ opaque bytes
 
 #[test]
 fn same_bytes_twice_are_one_derived_part_and_one_link() {
-    let gif = gif_bytes(100);
+    let gif = attachment_bytes(100);
     let part = |name: &str| {
         format!(
             "--B
@@ -1499,4 +1500,70 @@ Content-Disposition: attachment; filename=\"a.pdf\"
         .collect();
     assert_eq!(keys, vec![("2", true), ("3", true), ("4", false)]);
     assert_eq!(doc.facets.links.len(), 1, "{:?}", doc.facets.links);
+}
+
+/// Older mail programs and phones send a picture as `application/octet-stream`. Its bytes
+/// tell: GIF bytes are a picture for vision (typed by the bytes, as the written file is), other
+/// bytes stay an attachment of its own. A picture name without picture bytes is no picture.
+#[test]
+fn a_picture_declared_octet_stream_is_typed_by_its_bytes() {
+    let mail = crlf(
+        "From: a@example.com
+Subject: fish
+Message-ID: <octet@example.com>
+Content-Type: multipart/mixed; boundary=\"b\"
+
+--b
+Content-Type: text/plain
+
+Here is the fish.
+--b
+Content-Type: application/octet-stream; name=\"fish.gif\"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename=\"fish.gif\"
+
+R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==
+--b
+Content-Type: application/octet-stream; name=\"not.gif\"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename=\"not.gif\"
+
+AEJJTgECAwQFBgcICQ==
+--b--
+",
+    );
+    let opts = ReadOptions {
+        extract_assets: true,
+        ..ReadOptions::default()
+    };
+    let r = read_message(
+        &source(&mail),
+        &MessageContext::alone(SourceFormat::Eml),
+        &opts,
+        &Budget::new(Limits::default()),
+    );
+    let doc = &r.outcome.document;
+    let assets: Vec<(&str, &str, bool)> = doc
+        .assets
+        .iter()
+        .map(|a| (a.id.as_str(), a.mime.as_str(), a.needs_vision))
+        .collect();
+    assert_eq!(assets, vec![("mail-2", "image/gif", true)]);
+    let blobs: Vec<&str> = r.outcome.blobs.iter().map(|b| b.asset.as_str()).collect();
+    assert_eq!(blobs, ["mail-2"]);
+    let derived: Vec<&str> = r.derived.iter().map(|d| d.part.as_str()).collect();
+    assert_eq!(derived, ["3"]);
+    // The facts keep the type the mail declared.
+    let facts: Vec<(&str, &str, bool)> = facts(&r)
+        .attachments
+        .iter()
+        .map(|a| (a.part.as_str(), a.mime.as_str(), a.key.is_empty()))
+        .collect();
+    assert_eq!(
+        facts,
+        vec![
+            ("2", "application/octet-stream", true),
+            ("3", "application/octet-stream", false)
+        ]
+    );
 }
