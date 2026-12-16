@@ -1,0 +1,110 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "A multipart example"
+description: "Mail from nsb@nsb.fv.com to 1 recipient, 1994-10-07T16:15:05-07:00"
+resource: "content:9611bb406603eff7d7c23686"
+tags: ["rezzer", "mail", "eml"]
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "c2584d07757b16b4f7d035dcc57d8d65f11e9e55ae43a868df3428415c4a5f7f"
+source_size: 1853
+format: eml
+detected_by: "mail header block with From, Date, Subject"
+reader: "mail/0.1.1"
+completeness: complete
+losses: 6
+mail_key: "9611bb406603eff7d7c23686"
+mail_thread: "9611bb406603eff7d7c23686"
+mail_id_from: "content"
+mail_date: "1994-10-07T16:15:05-07:00"
+mail_from: ["Nathaniel Borenstein <nsb@nsb.fv.com>"]
+mail_to: ["Ned Freed <ned@innosoft.com>"]
+mail_attachments:
+  - { type: "text/enriched", size: 140, link: "attachment/fa7bff83afa6c5b29b2710fe" }
+language: "en"
+---
+
+# A multipart example
+
+## Overview
+
+| Part | Kind | Size | Role | Reads from |
+| --- | --- | --- | --- | --- |
+| Attachment: fa7bff83afa6c5b29b2710fe | part | 2 paragraphs |  |  |
+| Forwarded mail: (subject in US-ASCII) | part | 1 paragraph |  |  |
+
+- Images: 1
+- Not read: 6
+
+| Field | Value |
+| --- | --- |
+| From | Nathaniel Borenstein &lt;nsb@nsb.fv.com> |
+| To | Ned Freed &lt;ned@innosoft.com> |
+| Date | 1994-10-07T16:15:05-07:00 |
+| Subject | A multipart example |
+
+... Some text appears here ...
+
+\[Note that the blank between the boundary and the start\
+of the text in this part means no header fields were\
+given and this is text in the US-ASCII character set.\
+It could have been done with explicit typing as in the\
+next part.\]
+
+This could have been part of the previous part, but\
+illustrates explicit versus implicit typing of body\
+parts.
+
+Picture mail-3-2 (image/jpeg) is not extracted. :status[Needs vision]{yellow}
+
+| Part | Type | Name | Size | Role |
+| --- | --- | --- | --- | --- |
+| 3.1 | audio/basic |  | 45 | inline |
+| 3.2 | image/jpeg |  | 22 | inline |
+| 4 | text/enriched |  | 140 | other |
+| 5 | message/rfc822 |  | 223 | forward |
+
+## Attachment: fa7bff83afa6c5b29b2710fe
+
+This is &lt;bold>&lt;italic>enriched.&lt;/italic>&lt;/bold>\
+&lt;smaller>as defined in RFC 1896&lt;/smaller>
+
+Isn't it\
+&lt;bigger>&lt;bigger>cool?&lt;/bigger>&lt;/bigger>
+
+## Forwarded mail: (subject in US-ASCII)
+
+| Field | Value |
+| --- | --- |
+| From | (mailbox in US-ASCII) |
+| To | (address in US-ASCII) |
+| Subject | (subject in US-ASCII) |
+
+... Additional text in ISO-8859-1 goes here ...
+
+## Embedded
+
+### Pictures that need vision
+
+| Picture | File | Caption | Note |
+| --- | --- | --- | --- |
+| mail-3-2 | not extracted |  |  |
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| part/3.1 | part 3.1 has an unknown or damaged transfer encoding: an unknown one is not read, a damaged one is read by the lenient rules of RFC 2045 | damaged | info |
+| part/3.2 | part 3.2 has an unknown or damaged transfer encoding: an unknown one is not read, a damaged one is read by the lenient rules of RFC 2045 | damaged | info |
+| header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |
+| forwarded mail (subject in US-ASCII): header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |
+| forwarded mail (subject in US-ASCII): header/From | From: 1 items are not read as addresses, kept as written | damaged | info |
+| forwarded mail (subject in US-ASCII): header/To | To: 1 items are not read as addresses, kept as written | damaged | info |
+
+## Relations
+
+- has_attachment [[attachment/fa7bff83afa6c5b29b2710fe]]
+- has_attachment [[mail/2d782431ce07922eba4b652f]]

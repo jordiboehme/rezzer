@@ -1,0 +1,210 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "header_rows": 1,
+      "role": "headers",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Field",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Value",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "From",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "John Doe <jdoe@machine.example>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "To",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "\"Mary Smith: Personal Account\" <smith@home.example>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Date",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "1997-11-21T11:00:00-06:00",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Subject",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Re: Saying Hello",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    },
+    {
+      "inlines": [
+        {
+          "text": "This is a reply to your reply.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    }
+  ],
+  "facets": {
+    "links": [
+      {
+        "kind": "replies_to",
+        "target": "mail/63c1c5cac3b6357c9d08e272"
+      },
+      {
+        "kind": "references",
+        "target": "mail/c150ef54168c395f695b6b94"
+      },
+      {
+        "kind": "references",
+        "target": "mail/63c1c5cac3b6357c9d08e272"
+      }
+    ],
+    "mail": {
+      "date": "1997-11-21T11:00:00-06:00",
+      "direction": "sent",
+      "folders": [
+        "Sent Messages"
+      ],
+      "from": [
+        {
+          "address": "jdoe@machine.example",
+          "name": "John Doe"
+        }
+      ],
+      "id": "abcd.1234@local.machine.test",
+      "in_reply_to": [
+        {
+          "id": "3456@example.net",
+          "key": "63c1c5cac3b6357c9d08e272"
+        }
+      ],
+      "key": "19e28c2d3a4e5e723273ddf9",
+      "references": [
+        {
+          "id": "1234@local.machine.example",
+          "key": "c150ef54168c395f695b6b94"
+        },
+        {
+          "id": "3456@example.net",
+          "key": "63c1c5cac3b6357c9d08e272"
+        }
+      ],
+      "resource": "Sent Messages#mid:abcd.1234@local.machine.test",
+      "source_format": "emlx",
+      "subject": "Re: Saying Hello",
+      "thread": "c150ef54168c395f695b6b94",
+      "to": [
+        {
+          "address": "smith@home.example",
+          "name": "Mary Smith: Personal Account"
+        }
+      ]
+    }
+  },
+  "model_version": 1,
+  "overview": {},
+  "properties": {
+    "description": "Mail from jdoe@machine.example to 1 recipient, 1997-11-21T11:00:00-06:00",
+    "title": "Re: Saying Hello"
+  },
+  "source": {
+    "detection": {
+      "confidence": "likely",
+      "evidence": "byte count line followed by a mail header block"
+    },
+    "format": "emlx",
+    "name": "19e28c2d3a4e5e723273ddf9",
+    "reader": {
+      "id": "mail",
+      "version": "0.1.1"
+    },
+    "sha256": "fd09fb85f34728dfc7a82962e120cab0b15e2f69178936830e89359cf013e281",
+    "size": 325
+  }
+}

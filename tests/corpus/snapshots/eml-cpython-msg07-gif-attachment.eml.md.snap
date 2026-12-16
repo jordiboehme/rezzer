@@ -1,0 +1,59 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "Here is your dingus fish"
+description: "Mail from barry@digicool.com to 1 recipient, 2001-04-20T19:35:02-04:00"
+resource: "content:dd8d6d4fdedbafa555cb77b5"
+tags: ["rezzer", "mail", "eml"]
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "8358092b45c8631df6466a2e4dc23278263b2dd2ba5765e99caba47c304dd3b5"
+source_size: 5227
+format: eml
+detected_by: "mail header block with From, Date, Subject"
+reader: "mail/0.1.1"
+completeness: complete
+losses: 2
+mail_key: "dd8d6d4fdedbafa555cb77b5"
+mail_thread: "dd8d6d4fdedbafa555cb77b5"
+mail_id_from: "content"
+mail_date: "2001-04-20T19:35:02-04:00"
+mail_from: ["Barry <barry@digicool.com>"]
+mail_to: ["Dingus Lovers <cravindogs@cravindogs.com>"]
+mail_attachments:
+  - { name: "dingusfish.gif", type: "image/gif", size: 3512, link: "attachment/354288075c6cd6c6a99180ef" }
+---
+
+# Here is your dingus fish
+
+## Overview
+
+- Not read: 2
+
+| Field | Value |
+| --- | --- |
+| From | Barry &lt;barry@digicool.com> |
+| To | Dingus Lovers &lt;cravindogs@cravindogs.com> |
+| Date | 2001-04-20T19:35:02-04:00 |
+| Subject | Here is your dingus fish |
+
+Hi there,
+
+This is the dingus fish.
+
+| Part | Type | Name | Size | Role |
+| --- | --- | --- | --- | --- |
+| 2 | image/gif | dingusfish.gif | 3512 | attachment |
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |
+| attachment dingusfish.gif | Rezzer has no reader for its format (unknown): listed with the mail's parts, not read | unsupported | info |
+
+## Relations
+
+- has_attachment [[attachment/354288075c6cd6c6a99180ef]]

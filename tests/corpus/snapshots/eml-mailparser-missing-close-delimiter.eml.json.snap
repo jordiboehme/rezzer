@@ -1,0 +1,77 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "blocks": [
+        {
+          "inlines": [
+            {
+              "text": "Content-Type: multipart/mixed; boundary=\"b\"",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "inlines": [
+            {
+              "text": "--b",
+              "type": "text"
+            },
+            {
+              "type": "line_break"
+            },
+            {
+              "text": "Content-Type: text/plain",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "inlines": [
+            {
+              "text": "no end",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        }
+      ],
+      "kind": "other",
+      "type": "section"
+    }
+  ],
+  "facets": {},
+  "model_version": 1,
+  "overview": {
+    "parts": [
+      {
+        "id": "part:1",
+        "kind": "other",
+        "name": "Part 1",
+        "size": "3 paragraphs"
+      }
+    ]
+  },
+  "properties": {},
+  "source": {
+    "detection": {
+      "confidence": "likely",
+      "evidence": "text (UTF-8)"
+    },
+    "encoding": "UTF-8",
+    "format": "text",
+    "modified": "<modified>",
+    "name": "eml-mailparser-missing-close-delimiter.eml",
+    "path": "<corpus>/mail/eml-mailparser-missing-close-delimiter.eml",
+    "reader": {
+      "id": "text",
+      "version": "0.1.1"
+    },
+    "sha256": "093bc7b83cf83c7ed4d83ca6f6bfb28bbabf86e8cd39b0ea3935074f27f49a04",
+    "size": 82
+  }
+}

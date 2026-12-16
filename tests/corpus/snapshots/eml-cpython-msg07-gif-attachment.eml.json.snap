@@ -1,0 +1,327 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "header_rows": 1,
+      "role": "headers",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Field",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Value",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "From",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Barry <barry@digicool.com>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "To",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Dingus Lovers <cravindogs@cravindogs.com>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Date",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "2001-04-20T19:35:02-04:00",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Subject",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Here is your dingus fish",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Hi there,",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "This is the dingus fish.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "header_rows": 1,
+      "role": "parts",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Part",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Type",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Name",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Size",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Role",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "2",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "image/gif",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "dingusfish.gif",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "3512",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "attachment",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    }
+  ],
+  "facets": {
+    "links": [
+      {
+        "kind": "has_attachment",
+        "target": "attachment/354288075c6cd6c6a99180ef"
+      }
+    ],
+    "mail": {
+      "attachments": [
+        {
+          "key": "354288075c6cd6c6a99180ef",
+          "mime": "image/gif",
+          "name": "dingusfish.gif",
+          "part": "2",
+          "sha256": "354288075c6cd6c6a99180ef60b99f599b4e3d6c28bd67c29adc736079e52a84",
+          "size": 3512
+        }
+      ],
+      "date": "2001-04-20T19:35:02-04:00",
+      "from": [
+        {
+          "address": "barry@digicool.com",
+          "name": "Barry"
+        }
+      ],
+      "id_from": "content",
+      "key": "dd8d6d4fdedbafa555cb77b5",
+      "resource": "content:dd8d6d4fdedbafa555cb77b5",
+      "source_format": "eml",
+      "subject": "Here is your dingus fish",
+      "thread": "dd8d6d4fdedbafa555cb77b5",
+      "to": [
+        {
+          "address": "cravindogs@cravindogs.com",
+          "name": "Dingus Lovers"
+        }
+      ]
+    }
+  },
+  "losses": [
+    {
+      "location": "header/Message-ID",
+      "severity": "info",
+      "what": "no Message-ID: replies cannot point to this mail",
+      "why": "unsupported"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Not read",
+        "1"
+      ]
+    ]
+  },
+  "properties": {
+    "description": "Mail from barry@digicool.com to 1 recipient, 2001-04-20T19:35:02-04:00",
+    "title": "Here is your dingus fish"
+  },
+  "source": {
+    "detection": {
+      "confidence": "likely",
+      "evidence": "mail header block with From, Date, Subject"
+    },
+    "format": "eml",
+    "name": "dd8d6d4fdedbafa555cb77b5",
+    "reader": {
+      "id": "mail",
+      "version": "0.1.1"
+    },
+    "sha256": "8358092b45c8631df6466a2e4dc23278263b2dd2ba5765e99caba47c304dd3b5",
+    "size": 5227
+  }
+}

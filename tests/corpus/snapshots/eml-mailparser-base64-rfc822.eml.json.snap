@@ -1,0 +1,169 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "blocks": [
+        {
+          "inlines": [
+            {
+              "text": "Content-Type: multipart/mixed;",
+              "type": "text"
+            },
+            {
+              "type": "line_break"
+            },
+            {
+              "text": " boundary=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "inlines": [
+            {
+              "text": "--bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "type": "text"
+            },
+            {
+              "type": "line_break"
+            },
+            {
+              "text": "Content-Type: text/plain; charset=utf-8",
+              "type": "text"
+            },
+            {
+              "type": "line_break"
+            },
+            {
+              "text": "Content-Transfer-Encoding: 7bit",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "inlines": [
+            {
+              "text": "This is a message with a base64 encoded attached email",
+              "type": "text"
+            },
+            {
+              "type": "line_break"
+            },
+            {
+              "text": "--bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "type": "text"
+            },
+            {
+              "type": "line_break"
+            },
+            {
+              "text": "Content-Disposition: attachment; filename=\"attached_email.eml\"",
+              "type": "text"
+            },
+            {
+              "type": "line_break"
+            },
+            {
+              "text": "Content-Type: message/rfc822",
+              "type": "text"
+            },
+            {
+              "type": "line_break"
+            },
+            {
+              "text": "Content-Transfer-Encoding: base64",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "inlines": [
+            {
+              "text": "VG86ICJlbWFpbEBleGFtcGxlLmNvbSIgPGVtYWlsQGV4YW1wbGUuY29tPg0KRnJvbTogTmFtZSA8",
+              "type": "text"
+            },
+            {
+              "type": "line_break"
+            },
+            {
+              "text": "ZW1haWxAZXhhbXBsZS5jb20+DQpTdWJqZWN0OiBIVE1MIHRlc3QNCk1lc3NhZ2UtSUQ6IDxyYW5k",
+              "type": "text"
+            },
+            {
+              "type": "line_break"
+            },
+            {
+              "text": "b20tbWVzc2FnZS1pZEBleGFtcGxlLmNvbT4NCkRhdGU6IFR1ZSwgMTQgRGVjIDIwMjEgMTE6NDg6",
+              "type": "text"
+            },
+            {
+              "type": "line_break"
+            },
+            {
+              "text": "MjUgKzAxMDANCk1JTUUtVmVyc2lvbjogMS4wDQpDb250ZW50LVR5cGU6IG11bHRpcGFydC9hbHRl",
+              "type": "text"
+            },
+            {
+              "type": "line_break"
+            },
+            {
+              "text": "cm5hdGl2ZTsNCiBib3VuZGFyeT0iYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh",
+              "type": "text"
+            },
+            {
+              "type": "line_break"
+            },
+            {
+              "text": "YWFhYSINCkNvbnRlbnQtTGFuZ3VhZ2U6IGVuLVVTDQoNClRoaXMgaXMgYSBtdWx0aS1wYXJ0IG1l",
+              "type": "text"
+            },
+            {
+              "type": "line_break"
+            },
+            "<21 more items>"
+          ],
+          "type": "paragraph"
+        }
+      ],
+      "kind": "other",
+      "type": "section"
+    }
+  ],
+  "facets": {},
+  "model_version": 1,
+  "overview": {
+    "parts": [
+      {
+        "id": "part:1",
+        "kind": "other",
+        "name": "Part 1",
+        "size": "4 paragraphs"
+      }
+    ]
+  },
+  "properties": {
+    "language": "en"
+  },
+  "source": {
+    "detection": {
+      "confidence": "likely",
+      "evidence": "text (UTF-8)"
+    },
+    "encoding": "UTF-8",
+    "format": "text",
+    "modified": "<modified>",
+    "name": "eml-mailparser-base64-rfc822.eml",
+    "path": "<corpus>/mail/eml-mailparser-base64-rfc822.eml",
+    "reader": {
+      "id": "text",
+      "version": "0.1.1"
+    },
+    "sha256": "af961f1635d25015388258d7a83f4a5bdab0980b4c0745e2bff1f3b0e65751d6",
+    "size": 1648
+  }
+}

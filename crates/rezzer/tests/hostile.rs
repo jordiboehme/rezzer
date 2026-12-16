@@ -2122,3 +2122,354 @@ fn huge_script_is_bounded() {
     assert!(took < SAFETY, "took {took:?}");
     assert_rss_bounded("huge_script_is_bounded");
 }
+
+/// Hostile mail: each shape is read the way `rezzer convert` reads it (a mail file through
+/// `rezzer_mail::convert_file`, an mbox in a folder through `rezzer_collection::convert`),
+/// ends inside a work bound that grows with the input's length, and names what it did not
+/// read. The work is counted, not timed (`mimeparts::work_steps`, `mbox_bytes_split`); both
+/// count only in builds with debug assertions (the test profile), elsewhere the bounds are
+/// not checked.
+#[cfg(feature = "fmt-mail")]
+mod mail {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use rezzer_model::{Completeness, Registry};
+    use rezzer_pipeline::{Config, OutputKind, Pipeline, Request};
+    use rezzer_read_mail::MAIL_MIME_DEPTH;
+
+    const GENERATED_AT: &str = "2026-01-01T00:00:00Z";
+
+    /// MIME work steps per input byte of one read without deep nesting: the parse, the id
+    /// and address scans and the decode, each a pass or two (as in the reader's own tests of
+    /// long header lists).
+    const STEPS_PER_BYTE: u64 = 8;
+
+    fn pipeline() -> Pipeline {
+        let mut registry = Registry::new();
+        registry.register(Box::new(rezzer_read_text::TextReader));
+        registry.register(Box::new(rezzer_read_mail::MailReader));
+        let config = Config {
+            cache: false,
+            ..Config::default()
+        };
+        Pipeline::new(config, registry)
+    }
+
+    /// What one mail file gave: the report, the `mail/` and `attachment/` documents, every
+    /// Markdown file written (their pages and lists too) as one text, and the MIME work steps
+    /// of the run (`None` without debug assertions).
+    struct Converted {
+        report: rezzer_mail::FileReport,
+        mails: Vec<String>,
+        attachments: Vec<String>,
+        all: String,
+        steps: Option<u64>,
+        len: u64,
+    }
+
+    impl Converted {
+        /// Fails unless the steps stay within `per_byte` times the input's length.
+        fn assert_steps(&self, per_byte: u64) {
+            if let Some(steps) = self.steps {
+                assert!(
+                    steps <= per_byte * self.len,
+                    "{steps} steps for {} bytes",
+                    self.len
+                );
+            }
+        }
+
+        fn assert_loss(&self, what: &str) {
+            assert!(self.all.contains(what), "no loss {what:?}: {}", self.all);
+        }
+    }
+
+    /// The `.md` files right in `out/<dir>`, sorted.
+    fn docs(out: &Path, dir: &str) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(out.join(dir)) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<_> = entries
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "md"))
+            .collect();
+        paths.sort();
+        paths
+            .iter()
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect()
+    }
+
+    /// The paths and sizes of every file below `dir`, sorted.
+    fn files_below(dir: &Path) -> Vec<(std::path::PathBuf, u64)> {
+        let mut files = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for entry in std::fs::read_dir(&d).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    let len = std::fs::metadata(&path).unwrap().len();
+                    files.push((path, len));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    fn convert(bytes: &[u8]) -> Converted {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("hostile.eml");
+        std::fs::write(&file, bytes).unwrap();
+        let out = dir.path().join("out");
+        let req = Request {
+            output: OutputKind::Markdown,
+            output_dir: Some(out.clone()),
+            generated_at: Some(GENERATED_AT.to_string()),
+            ..Request::default()
+        };
+        let before = mimeparts::work_steps();
+        let report = rezzer_mail::convert_file(&pipeline(), &file, &req, &out)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let steps = mimeparts::work_steps().zip(before).map(|(a, b)| a - b);
+        let all = files_below(&out)
+            .iter()
+            .filter(|(p, _)| p.extension().is_some_and(|e| e == "md"))
+            .map(|(p, _)| std::fs::read_to_string(p).unwrap())
+            .collect();
+        Converted {
+            report,
+            mails: docs(&out, "mail"),
+            attachments: docs(&out, "attachment"),
+            all,
+            steps,
+            len: bytes.len() as u64,
+        }
+    }
+
+    /// A mail header block with `extra` after its usual fields (`extra` ends the block and
+    /// holds the body when it has a blank line).
+    fn head(extra: &str) -> String {
+        format!(
+            "From: Anne <anne@example.org>\r\n\
+             To: Bert <bert@example.net>\r\n\
+             Subject: Hostile\r\n\
+             Date: Tue, 1 Dec 2026 10:00:00 +0000\r\n\
+             Message-ID: <hostile@example.org>\r\n\
+             {extra}"
+        )
+    }
+
+    fn lines_starting(doc: &str, prefix: &str) -> usize {
+        doc.lines().filter(|l| l.starts_with(prefix)).count()
+    }
+
+    #[test]
+    fn ten_thousand_references_are_cut_with_a_loss() {
+        let ids: Vec<String> = (0..10_000).map(|i| format!("<{i}@example.org>")).collect();
+        let c = convert(
+            head(&format!(
+                "References: {}\r\n\r\nBody.\r\n",
+                ids.join("\r\n ")
+            ))
+            .as_bytes(),
+        );
+        assert_eq!(c.mails.len(), 1);
+        c.assert_loss("References cut at 1000 ids, 9000 more not written");
+        assert_eq!(lines_starting(&c.mails[0], "- references [[mail/"), 1_000);
+        c.assert_steps(STEPS_PER_BYTE);
+    }
+
+    /// 100,000 To addresses make a header block of about 2 MiB, over the header cap: the
+    /// fields past it and the body are named as not read. Subject and Date come before To:
+    /// with them after it, detection (the first 200 lines) does not see a mail.
+    #[test]
+    fn a_hundred_thousand_to_addresses_pass_the_header_cap_with_a_loss() {
+        let to: Vec<String> = (0..100_000).map(|i| format!("p{i}@example.net")).collect();
+        let mail = format!(
+            "From: anne@example.org\r\n\
+             Subject: Many\r\n\
+             Date: Tue, 1 Dec 2026 10:00:00 +0000\r\n\
+             Message-ID: <many@example.org>\r\n\
+             To: {}\r\n\r\nBody.\r\n",
+            to.join(",\r\n ")
+        );
+        let c = convert(mail.as_bytes());
+        assert_eq!(c.mails.len(), 1);
+        assert_eq!(c.report.completeness, Completeness::Partial);
+        c.assert_loss(&format!(
+            "the header block of {} bytes is over the limit of 262144 bytes: the fields past \
+             the limit are not read",
+            mail.len() - "Body.\r\n".len()
+        ));
+        c.assert_loss("no readable body");
+        c.assert_steps(STEPS_PER_BYTE);
+    }
+
+    fn forwarding(n: usize, inner: Option<&str>) -> String {
+        let head = format!(
+            "From: anne@example.org\r\n\
+             Subject: Level {n}\r\n\
+             Message-ID: <level{n}@example.org>\r\n\
+             MIME-Version: 1.0\r\n"
+        );
+        match inner {
+            None => format!("{head}Content-Type: text/plain\r\n\r\nThe last level.\r\n"),
+            Some(inner) => format!(
+                "{head}Content-Type: multipart/mixed; boundary=\"f{n}\"\r\n\
+                 \r\n\
+                 --f{n}\r\n\
+                 Content-Type: text/plain\r\n\
+                 \r\n\
+                 Forwarding level {n}.\r\n\
+                 --f{n}\r\n\
+                 Content-Type: message/rfc822\r\n\
+                 \r\n\
+                 {inner}\r\n\
+                 --f{n}--\r\n"
+            ),
+        }
+    }
+
+    /// Forwards nested 50 deep: the mails down to the forward depth limit (3) are written, the
+    /// next forward is a Warning. Each mail written is one read whose boundary search is
+    /// bounded by `MAIL_MIME_DEPTH + 1` times the input (plus the scans of a plain read).
+    #[test]
+    fn forwards_nested_fifty_deep_stop_at_the_depth_limit() {
+        let mut message = forwarding(49, None);
+        for n in (0..49).rev() {
+            message = forwarding(n, Some(&message));
+        }
+        let c = convert(message.as_bytes());
+        assert_eq!(c.mails.len(), 4);
+        assert_eq!(c.report.completeness, Completeness::Partial);
+        c.assert_loss("part 2 is a mail forwarded 4 levels deep, past the limit of 3: not read");
+        for n in 0..4 {
+            c.assert_loss(&format!("Forwarding level {n}."));
+        }
+        assert!(!c.all.contains("Forwarding level 4."));
+        c.assert_steps(c.mails.len() as u64 * (u64::from(MAIL_MIME_DEPTH) + 1 + 4));
+    }
+
+    /// 1,000 attachments with the same bytes: one attachment document, every part listed.
+    #[test]
+    fn a_thousand_equal_attachments_give_one_document() {
+        let mut mail = head(
+            "MIME-Version: 1.0\r\n\
+             Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+             --b\r\nContent-Type: text/plain\r\n\r\nSee the notes.\r\n",
+        );
+        for i in 0..1_000 {
+            mail.push_str(&format!(
+                "--b\r\nContent-Type: text/plain\r\n\
+                 Content-Disposition: attachment; filename=\"n{i}.txt\"\r\n\r\n\
+                 The same notes.\r\n"
+            ));
+        }
+        mail.push_str("--b--\r\n");
+        let c = convert(mail.as_bytes());
+        assert_eq!(c.mails.len(), 1);
+        assert_eq!(c.attachments.len(), 1);
+        assert!(
+            c.attachments[0].contains("The same notes."),
+            "{}",
+            c.attachments[0]
+        );
+        assert_eq!(c.report.completeness, Completeness::Complete);
+        for i in [0, 499, 999] {
+            assert!(
+                c.all.contains(&format!("| n{i}.txt |")),
+                "n{i}.txt not listed"
+            );
+        }
+        assert_eq!(
+            lines_starting(&c.mails[0], "- has_attachment [[attachment/"),
+            1
+        );
+        c.assert_steps(STEPS_PER_BYTE);
+    }
+
+    #[test]
+    fn a_header_block_of_300_kib_is_cut_with_a_loss() {
+        let filler: String = (0..3_000)
+            .map(|i| format!("X-Filler-{i}: {}\r\n", "f".repeat(90)))
+            .collect();
+        let mail = head(&format!("{filler}\r\nBody after a big header.\r\n"));
+        assert!(mail.len() > 300 << 10);
+        let c = convert(mail.as_bytes());
+        assert_eq!(c.mails.len(), 1);
+        assert_eq!(c.report.completeness, Completeness::Partial);
+        c.assert_loss("is over the limit of 262144 bytes: the fields past the limit are not read");
+        c.assert_loss("no readable body");
+        assert!(c.mails[0].contains("title: \"Hostile\""), "{}", c.mails[0]);
+        c.assert_steps(STEPS_PER_BYTE);
+    }
+
+    /// An mbox of 64 MiB with no separator after its first line: one message, split in one
+    /// pass over the file, its whole body written (in pages), nothing left out.
+    #[test]
+    fn a_64_mib_mbox_without_separators_is_one_mail_read_whole() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        let path = src.join("big.mbox");
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        f.write_all(b"From anne@example.org Tue Dec  1 10:00:00 2026\n")
+            .unwrap();
+        f.write_all(head("\r\n").replace("\r\n", "\n").as_bytes())
+            .unwrap();
+        let line = format!("{}\n", "word ".repeat(15));
+        let mut body = 0u64;
+        while body < 64 << 20 {
+            f.write_all(line.as_bytes()).unwrap();
+            body += line.len() as u64;
+        }
+        f.write_all(b"The last line.\n").unwrap();
+        f.flush().unwrap();
+        drop(f);
+        let len = std::fs::metadata(&path).unwrap().len();
+        let out = dir.path().join("out");
+        let options = rezzer_collection::ConvertOptions {
+            source: rezzer_collection::ConvertSource::Path(src.clone()),
+            output: out.clone(),
+            request: Request {
+                generated_at: Some(GENERATED_AT.to_string()),
+                ..Request::default()
+            },
+            workers: 1,
+            include_hidden: false,
+            progress: Arc::new(rezzer_collection::ProgressCell::new()),
+            hooks: rezzer_collection::TestHooks::default(),
+        };
+        let split = rezzer_collection::mbox_bytes_split();
+        let report = rezzer_collection::convert(&pipeline(), &options).unwrap();
+        if let (Some(after), Some(before)) = (rezzer_collection::mbox_bytes_split(), split) {
+            assert_eq!(after - before, len, "one pass over the file");
+        }
+        assert_eq!(report.summary.mails, 1, "{:?}", report.summary);
+        assert_eq!(report.summary.failed + report.summary.partial, 0);
+        let mails = docs(&out, "mail");
+        assert_eq!(mails.len(), 1);
+        assert!(mails[0].contains("completeness: complete"), "{}", mails[0]);
+        assert!(mails[0].contains("losses: 0"), "{}", mails[0]);
+        let pages: Vec<_> = files_below(&out.join("mail"))
+            .into_iter()
+            .filter(|(p, _)| p.extension().is_some_and(|e| e == "md"))
+            .collect();
+        let written: u64 = pages.iter().map(|(_, n)| n).sum();
+        assert!(
+            written >= body,
+            "{written} bytes written for a body of {body}"
+        );
+        assert!(
+            pages.iter().any(|(p, _)| std::fs::read_to_string(p)
+                .unwrap()
+                .contains("The last line.")),
+            "the last line is written"
+        );
+    }
+}

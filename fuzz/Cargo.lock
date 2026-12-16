@@ -1557,6 +1557,7 @@ dependencies = [
  "htmlparts",
  "layoutregions",
  "libfuzzer-sys",
+ "mailstore",
  "mimeparts",
  "pdfparts",
  "rezzer-detect",
@@ -1564,11 +1565,13 @@ dependencies = [
  "rezzer-limits",
  "rezzer-model",
  "rezzer-read-csv",
+ "rezzer-read-mail",
  "rezzer-read-markdown",
  "rezzer-read-pdf",
  "rezzer-read-sheet",
  "rezzer-read-text",
  "rezzer-render",
+ "sha2",
  "sheetlayout",
  "sheetparts",
  "textenc",
@@ -1616,6 +1619,19 @@ dependencies = [
  "sheetlayout",
  "sheetparts",
  "textenc",
+]
+
+[[package]]
+name = "rezzer-read-mail"
+version = "0.1.1"
+dependencies = [
+ "mailstore",
+ "mimeparts",
+ "percent-encoding",
+ "rezzer-limits",
+ "rezzer-model",
+ "sha2",
+ "unicode-segmentation",
 ]
 
 [[package]]

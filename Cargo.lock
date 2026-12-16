@@ -2985,6 +2985,7 @@ dependencies = [
  "htmlparts",
  "insta",
  "libc",
+ "mimeparts",
  "percent-encoding",
  "predicates",
  "rezzer-cli",

@@ -37,6 +37,7 @@ rezzer-read-mail = { path = "../readers/rezzer-read-mail", optional = true }
 rezzer-derez = { path = "../rezzer-derez" }
 rezzer-detect = { path = "../rezzer-detect" }
 htmlparts = { path = "../formats/htmlparts" }
+mimeparts = { path = "../formats/mimeparts" }
 rezzer-model = { path = "../rezzer-model" }
 rezzer-pipeline = { path = "../rezzer-pipeline" }
 rezzer-collection = { path = "../rezzer-collection", default-features = false }

@@ -1,0 +1,36 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "季度报告"
+description: "Mail from sender2@example.org to 1 recipient, 2025-12-02T09:00:00+00:00"
+resource: "mid:cjk-gb18030@example.org"
+tags: ["rezzer", "mail", "eml"]
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "0611f9d46017253a795aa39250418a0a7b9278b9e96d33d0843ddb39b8332141"
+source_size: 317
+format: eml
+detected_by: "mail header block with From, Date, Subject"
+reader: "mail/0.1.1"
+completeness: complete
+losses: 0
+mail_id: "cjk-gb18030@example.org"
+mail_key: "a20f1bedfbb587301cc8c2b3"
+mail_thread: "a20f1bedfbb587301cc8c2b3"
+mail_date: "2025-12-02T09:00:00+00:00"
+mail_from: ["王 小明 <sender2@example.org>"]
+mail_to: ["Mary Smith <mary@example.net>"]
+---
+
+# 季度报告
+
+| Field | Value |
+| --- | --- |
+| From | 王 小明 &lt;sender2@example.org> |
+| To | Mary Smith &lt;mary@example.net> |
+| Date | 2025-12-02T09:00:00+00:00 |
+| Subject | 季度报告 |
+
+这是季度报告。

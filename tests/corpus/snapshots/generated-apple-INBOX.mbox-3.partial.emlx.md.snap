@@ -1,0 +1,52 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "Hi everyone."
+description: "Mail from john.q.public@example.com to 5 recipients, 2003-07-01T10:52:37+02:00"
+resource: "INBOX#mid:5678.21-Nov-1997@example.com"
+tags: ["rezzer", "mail", "emlx", "received", "folder-inbox"]
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "47ecd178057154a505f22f71438ad9b326e11ceb9acebcf91d358bd252fcf405"
+source_size: 628
+format: emlx
+detected_by: "byte count line followed by a mail header block"
+reader: "mail/0.1.1"
+completeness: partial
+losses: 1
+mail_id: "5678.21-Nov-1997@example.com"
+mail_key: "b0efae96a203de671d655516"
+mail_thread: "b0efae96a203de671d655516"
+mail_date: "2003-07-01T10:52:37+02:00"
+mail_from: ["Joe Q. Public <john.q.public@example.com>"]
+mail_to: ["Mary Smith <mary@x.test>", "jdoe@example.org", "Who? <one@y.test>"]
+mail_cc: ["boss@nil.test", "Giant; \"Big\" Box <sysservices@example.net>"]
+mail_folders: ["INBOX"]
+---
+
+# Hi everyone.
+
+## Overview
+
+- Not read: 1
+
+| Field | Value |
+| --- | --- |
+| From | Joe Q. Public &lt;john.q.public@example.com> |
+| To | Mary Smith &lt;mary@x.test>, jdoe@example.org, Who? &lt;one@y.test> |
+| Cc | boss@nil.test, "Giant; \\"Big\\" Box" &lt;sysservices@example.net> |
+| Date | 2003-07-01T10:52:37+02:00 |
+
+Hi everyone.
+
+| Part | Type | Name | Size | Role |
+| --- | --- | --- | --- | --- |
+| 2 | text/plain | everyone.txt |  | attachment |
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| part/2 | partial emlx: the attachment bytes Apple Mail keeps in Attachments/&lt;n>/&lt;part>/ are missing: there is no folder Attachments/3/2 | damaged | warning |

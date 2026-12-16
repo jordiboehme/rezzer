@@ -1,0 +1,321 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "header_rows": 1,
+      "role": "headers",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Field",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Value",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "From",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Joe Q. Public <john.q.public@example.com>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "To",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Mary Smith <mary@x.test>, jdoe@example.org, Who? <one@y.test>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Cc",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "boss@nil.test, \"Giant; \\\"Big\\\" Box\" <sysservices@example.net>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Date",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "2003-07-01T10:52:37+02:00",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Hi everyone.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "header_rows": 1,
+      "role": "parts",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Part",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Type",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Name",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Size",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Role",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "2",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "text/plain",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "everyone.txt",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "attachment",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    }
+  ],
+  "facets": {
+    "mail": {
+      "cc": [
+        {
+          "address": "boss@nil.test"
+        },
+        {
+          "address": "sysservices@example.net",
+          "name": "Giant; \"Big\" Box"
+        }
+      ],
+      "date": "2003-07-01T10:52:37+02:00",
+      "direction": "received",
+      "folders": [
+        "INBOX"
+      ],
+      "from": [
+        {
+          "address": "john.q.public@example.com",
+          "name": "Joe Q. Public"
+        }
+      ],
+      "id": "5678.21-Nov-1997@example.com",
+      "key": "b0efae96a203de671d655516",
+      "resource": "INBOX#mid:5678.21-Nov-1997@example.com",
+      "source_format": "emlx",
+      "thread": "b0efae96a203de671d655516",
+      "to": [
+        {
+          "address": "mary@x.test",
+          "name": "Mary Smith"
+        },
+        {
+          "address": "jdoe@example.org"
+        },
+        {
+          "address": "one@y.test",
+          "name": "Who?"
+        }
+      ]
+    }
+  },
+  "losses": [
+    {
+      "location": "part/2",
+      "severity": "warning",
+      "what": "partial emlx: the attachment bytes Apple Mail keeps in Attachments/<n>/<part>/ are missing: there is no folder Attachments/3/2",
+      "why": "damaged"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Not read",
+        "1"
+      ]
+    ]
+  },
+  "properties": {
+    "description": "Mail from john.q.public@example.com to 5 recipients, 2003-07-01T10:52:37+02:00",
+    "title": "Hi everyone."
+  },
+  "source": {
+    "detection": {
+      "confidence": "likely",
+      "evidence": "byte count line followed by a mail header block"
+    },
+    "format": "emlx",
+    "name": "b0efae96a203de671d655516",
+    "reader": {
+      "id": "mail",
+      "version": "0.1.1"
+    },
+    "sha256": "47ecd178057154a505f22f71438ad9b326e11ceb9acebcf91d358bd252fcf405",
+    "size": 628
+  }
+}

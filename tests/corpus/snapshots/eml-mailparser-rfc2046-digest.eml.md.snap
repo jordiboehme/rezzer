@@ -1,0 +1,87 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "Internet Digest, volume 42"
+description: "Mail from Moderator-Address to 1 recipient, 1994-03-22T13:34:51+00:00"
+resource: "content:3094f0a1af5353464d7de414"
+tags: ["rezzer", "mail", "eml"]
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "e25ebb5c13ab9a8ccaea6a5a0a6c6f5c54ce11070b0fe15ea9605716cb1a01e7"
+source_size: 727
+format: eml
+detected_by: "mail header block with From, Date, Subject"
+reader: "mail/0.1.1"
+completeness: complete
+losses: 7
+mail_key: "3094f0a1af5353464d7de414"
+mail_thread: "3094f0a1af5353464d7de414"
+mail_id_from: "content"
+mail_date: "1994-03-22T13:34:51+00:00"
+mail_from: ["Moderator-Address"]
+mail_to: ["Recipient-List"]
+---
+
+# Internet Digest, volume 42
+
+## Overview
+
+| Part | Kind | Size | Role | Reads from |
+| --- | --- | --- | --- | --- |
+| Forwarded mail: my opinion | part | 1 paragraph |  |  |
+| Forwarded mail: my different opinion | part | 1 paragraph |  |  |
+
+- Not read: 7
+
+| Field | Value |
+| --- | --- |
+| From | Moderator-Address |
+| To | Recipient-List |
+| Date | 1994-03-22T13:34:51+00:00 |
+| Subject | Internet Digest, volume 42 |
+
+...Introductory text or table of contents...
+
+| Part | Type | Name | Size | Role |
+| --- | --- | --- | --- | --- |
+| 2.1 | message/rfc822 |  | 100 | forward |
+| 2.2 | message/rfc822 |  | 125 | forward |
+
+## Forwarded mail: my opinion
+
+| Field | Value |
+| --- | --- |
+| From | someone-else |
+| Date | 1993-03-26T11:13:32+02:00 |
+| Subject | my opinion |
+
+...body goes here ...
+
+## Forwarded mail: my different opinion
+
+| Field | Value |
+| --- | --- |
+| From | someone-else-again |
+| Date | 1993-03-26T10:07:13-05:00 |
+| Subject | my different opinion |
+
+... another body goes here ...
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |
+| header/From | From: 1 items are not read as addresses, kept as written | damaged | info |
+| header/To | To: 1 items are not read as addresses, kept as written | damaged | info |
+| forwarded mail my opinion: header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |
+| forwarded mail my opinion: header/From | From: 1 items are not read as addresses, kept as written | damaged | info |
+| forwarded mail my different opinion: header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |
+| forwarded mail my different opinion: header/From | From: 1 items are not read as addresses, kept as written | damaged | info |
+
+## Relations
+
+- has_attachment [[mail/34c9b6725f841e53721f3dfd]]
+- has_attachment [[mail/cb9a40c2163b2c7f5e6d405f]]
