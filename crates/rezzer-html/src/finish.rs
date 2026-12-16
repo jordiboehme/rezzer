@@ -83,7 +83,7 @@ enum Frame<'a> {
 
 /// Calls `f` on every block in output order, with a stack, so nesting of any depth cannot
 /// overflow. `f` sees a container before what it holds.
-fn each_block(blocks: &mut [Block], f: &mut dyn FnMut(&mut Block)) {
+pub(crate) fn each_block(blocks: &mut [Block], f: &mut dyn FnMut(&mut Block)) {
     let mut stack = vec![Frame::Blocks(blocks.iter_mut())];
     loop {
         let next = match stack.last_mut() {
@@ -115,7 +115,7 @@ fn each_block(blocks: &mut [Block], f: &mut dyn FnMut(&mut Block)) {
 }
 
 /// The inline lists of a block's own text: a paragraph's, a heading's, a task's, each cell's.
-fn each_line(block: &mut Block, f: &mut dyn FnMut(&mut Vec<Inline>)) {
+pub(crate) fn each_line(block: &mut Block, f: &mut dyn FnMut(&mut Vec<Inline>)) {
     match block {
         Block::Paragraph { inlines, .. }
         | Block::Heading { inlines, .. }

@@ -14,16 +14,20 @@
 //!    as a link's is (the first element with the id, as written, then percent-decoded), and
 //!    every note a reference names gets a label: its id when that is a valid label no earlier
 //!    note took (compared with the case folded, as Markdown compares labels), else
-//!    `note-<n>`. A reference can point forward, so this runs over the whole body first.
+//!    `note-<n>`. A reference can point forward, so this runs over the whole body first. The
+//!    plan keeps each reference's label by its address, so the mapping writes it with no
+//!    second lookup and no clock reading.
 //! 2. The mapping (`map`): a named note becomes a footnote section where it stands; a note no
 //!    reference names reads as the element it is (an `aside` as an aside, any other element in
 //!    place); a reference becomes a footnote reference (its text too when it says more than a
 //!    marker); a back link inside a footnote that points at a reference is left out. A
 //!    reference that names no such note stays a link and is counted.
-//! 3. [`lift`], after the chrome step: the footnote sections move into the trailing
-//!    `Footnotes` section. A list that held them (an endnote list) gives a count line when each
-//!    of its items held only its note; else every item keeps its place, and an item whose note
-//!    moved points at it.
+//! 3. [`lift`], after the chrome step: the footnote sections a reference in the output names
+//!    move into the trailing `Footnotes` section; one no reference names (a stop or a limit
+//!    left it out) stays where it stands, and a reference whose definition is not in the
+//!    output is written as the page's marker. A list that held moved ones (an endnote list)
+//!    gives a count line when each of its items held only its moved note; else every item
+//!    keeps its place, and an item whose note moved points at it.
 //!
 //! A note inside a table, a heading, a caption, another note or below the depth cap is read in
 //! place by the walk: its references stay links. Class names never mark notes, so Wikipedia's
@@ -36,6 +40,7 @@ use rezzer_model::text::percent_decode;
 use rezzer_model::{Anchor, Block, Inline, SectionKind};
 
 use crate::LINK_TIME_EVERY;
+use crate::finish::{each_block, each_line};
 use crate::links::{IdTargets, element_part, page_fragment};
 use crate::work;
 
@@ -67,6 +72,10 @@ pub(crate) const MAX_MARKER_CHARS: usize = 8;
 pub(crate) struct Plan {
     /// The label of each note a reference names, by its element.
     pub(crate) labels: BTreeMap<NodeId, String>,
+    /// The label each reference names, by its address as written: the mapping writes a
+    /// reference from it, with no second lookup and no clock reading of its own (the plan
+    /// paid both), so a reference the plan resolved is always written as one.
+    pub(crate) ref_labels: BTreeMap<String, String>,
     /// The ids of the references that name such a note: back links to them are left out.
     pub(crate) ref_ids: BTreeSet<String>,
     /// The time ran out while the references were looked up: the later ones stay links.
@@ -85,7 +94,7 @@ enum Item<'a> {
 /// read (the address resolved against the base, the same document, the element part of the
 /// fragment, the first element with that id as written, then percent-decoded). `None` for an
 /// address into another document or one whose base is not known.
-pub(crate) fn target(
+fn target(
     href: &str,
     base: Option<&Base>,
     unknown_base: Option<&str>,
@@ -208,13 +217,22 @@ pub(crate) fn plan(
         }
     }
     let mut named: BTreeSet<NodeId> = BTreeSet::new();
+    // Each address once: references to one note share it.
+    let mut by_href: BTreeMap<&str, Option<NodeId>> = BTreeMap::new();
     for (href, id) in refs {
-        if !out.time(tick) {
-            break;
-        }
-        if let Some(node) = target(href, base, unknown_base, targets)
-            && is_note.contains(&node)
-        {
+        work::add(1);
+        let node = match by_href.get(href) {
+            Some(n) => *n,
+            None => {
+                if !out.time(tick) {
+                    break;
+                }
+                let n = target(href, base, unknown_base, targets).filter(|n| is_note.contains(n));
+                by_href.insert(href, n);
+                n
+            }
+        };
+        if let Some(node) = node {
             named.insert(node);
             if let Some(id) = id {
                 out.ref_ids.insert(id.to_string());
@@ -254,6 +272,12 @@ pub(crate) fn plan(
             n += 1;
         }
         next = n + 1;
+    }
+    for (href, node) in by_href {
+        work::add(1);
+        if let Some(label) = node.and_then(|n| out.labels.get(&n)) {
+            out.ref_labels.insert(href.to_string(), label.clone());
+        }
     }
     out
 }
@@ -337,12 +361,72 @@ fn count_line(n: usize) -> String {
     }
 }
 
+/// The footnote references in `list` and its link texts. Link texts nest at most `MAX_NEST`
+/// levels (the mapping writes deeper links as text), which bounds the recursion.
+fn refs_in(list: &[Inline], out: &mut BTreeSet<String>) {
+    for i in list {
+        work::add(1);
+        match i {
+            Inline::FootnoteRef { id } => {
+                out.insert(id.clone());
+            }
+            Inline::Link { inlines, .. } => refs_in(inlines, out),
+            _ => {}
+        }
+    }
+}
+
+/// Writes each footnote reference whose definition is not in `defined` as the page's marker
+/// (or nothing, when the reference's own text was kept before it).
+fn unpair(list: &mut Vec<Inline>, defined: &BTreeSet<String>, markers: &BTreeMap<String, String>) {
+    let mut k = 0;
+    while k < list.len() {
+        work::add(1);
+        match &mut list[k] {
+            Inline::FootnoteRef { id } if !defined.contains(id.as_str()) => {
+                match markers.get(id.as_str()).filter(|m| !m.is_empty()) {
+                    Some(m) => list[k] = Inline::plain(m.clone()),
+                    None => {
+                        list.remove(k);
+                        continue;
+                    }
+                }
+            }
+            Inline::Link { inlines, .. } => unpair(inlines, defined, markers),
+            _ => {}
+        }
+        k += 1;
+    }
+}
+
 /// Moves every footnote definition section into a trailing `Footnotes` section, in output
-/// order (see the module for the lists that held them).
-pub(crate) fn lift(blocks: &mut Vec<Block>) -> Lifted {
+/// order (see the module for the lists that held them). Two rules hold in the output, whatever
+/// a limit or a stop left out: a definition moves only when a reference to it is in the output
+/// (else its content stays where it stands), and a reference stays only when its definition,
+/// with content, is in the output (else the page's marker, `markers` by the reference's id,
+/// takes its place).
+pub(crate) fn lift(blocks: &mut Vec<Block>, markers: &BTreeMap<String, String>) -> Lifted {
     let mut facts = Lifted::default();
+    let mut refs: BTreeSet<String> = BTreeSet::new();
+    let mut defined: BTreeSet<String> = BTreeSet::new();
+    each_block(blocks, &mut |b| {
+        if let Some(label) = definition_label(b)
+            && let Block::Section { blocks: inner, .. } = &*b
+            && !inner.is_empty()
+            && !holds_nothing(inner)
+        {
+            defined.insert(label.to_string());
+        }
+        each_line(b, &mut |list| refs_in(list, &mut refs));
+    });
+    if refs.iter().any(|r| !defined.contains(r)) {
+        each_block(blocks, &mut |b| {
+            each_line(b, &mut |list| unpair(list, &defined, markers));
+        });
+    }
+    let keep: BTreeSet<String> = refs.intersection(&defined).cloned().collect();
     let mut defs: Vec<Block> = Vec::new();
-    lift_in(blocks, &mut defs, &mut facts);
+    lift_in(blocks, &mut defs, &mut facts, &keep);
     if !defs.is_empty() {
         blocks.push(Block::Section {
             kind: SectionKind::Other,
@@ -356,24 +440,38 @@ pub(crate) fn lift(blocks: &mut Vec<Block>) -> Lifted {
 
 /// Moves the definitions out of `blocks` into `defs`. The recursion follows the model's
 /// nesting, which the mapping keeps within `MAX_NEST` levels (plus the chrome sections).
-fn lift_in(blocks: &mut Vec<Block>, defs: &mut Vec<Block>, facts: &mut Lifted) {
+fn lift_in(
+    blocks: &mut Vec<Block>,
+    defs: &mut Vec<Block>,
+    facts: &mut Lifted,
+    keep: &BTreeSet<String>,
+) {
     let old = std::mem::take(blocks);
     for mut b in old {
         work::add(1);
-        if definition_label(&b).is_some() {
-            defs.push(b);
+        if let Some(label) = definition_label(&b) {
+            if keep.contains(label) {
+                defs.push(b);
+            } else if let Block::Section {
+                blocks: mut inner, ..
+            } = b
+            {
+                // No reference to it is in the output: its content stays where it stands.
+                lift_in(&mut inner, defs, facts, keep);
+                blocks.append(&mut inner);
+            }
             continue;
         }
         match &mut b {
             Block::Section { blocks: inner, .. }
             | Block::Quote { blocks: inner, .. }
-            | Block::Callout { blocks: inner, .. } => lift_in(inner, defs, facts),
+            | Block::Callout { blocks: inner, .. } => lift_in(inner, defs, facts, keep),
             Block::List { items, anchor, .. } => {
                 // The labels moved out of each item, in order.
                 let mut moved: Vec<Vec<String>> = Vec::with_capacity(items.len());
                 for item in items.iter_mut() {
                     let before = defs.len();
-                    lift_in(item, defs, facts);
+                    lift_in(item, defs, facts, keep);
                     moved.push(
                         defs[before..]
                             .iter()

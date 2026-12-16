@@ -634,19 +634,131 @@ fn reads(html: &str) -> u64 {
 }
 
 #[test]
-fn note_references_are_mapped_on_the_link_clock() {
-    // Each reference is a link of the link pass: 64 more references read the clock once more
-    // in the plan and once more in the mapping, as 64 plain links read it once.
-    let page = |k: usize, role: &str| {
+fn note_references_are_looked_up_on_the_link_clock() {
+    // References that name no note: each address is looked up once by the plan and once more
+    // as a link of the link pass, so 64 more read the clock once more in each; 64 more plain
+    // links read it once more. References the plan resolved are written from its label, with
+    // no reading of their own: 64 more to one note read nothing more than their nodes.
+    let page = |k: usize, link: &dyn Fn(usize) -> String| {
         let mut p = String::from("<p>");
-        for _ in 0..k {
-            p.push_str(&format!("w<a href=\"#n\"{role}>1</a> "));
+        for i in 0..k {
+            p.push_str(&link(i));
         }
         p.push_str("</p><aside id=\"n\" role=\"doc-footnote\"><p>N.</p></aside>");
         p
     };
-    let refs =
-        reads(&page(128, " role=\"doc-noteref\"")) - reads(&page(64, " role=\"doc-noteref\""));
-    let links = reads(&page(128, "")) - reads(&page(64, ""));
+    let missing = |i: usize| format!("w<a href=\"#x{i}\" role=\"doc-noteref\">1</a> ");
+    let plain = |i: usize| format!("w<a href=\"#x{i}\">1</a> ");
+    let named = |_: usize| "w<a href=\"#n\" role=\"doc-noteref\">1</a> ".to_string();
+    let unnamed = |_: usize| "w<b>1</b> ".to_string();
+    let refs = reads(&page(128, &missing)) - reads(&page(64, &missing));
+    let links = reads(&page(128, &plain)) - reads(&page(64, &plain));
     assert_eq!(refs, links + 1, "refs {refs}, links {links}");
+    let named = reads(&page(128, &named)) - reads(&page(64, &named));
+    let bold = reads(&page(128, &unnamed)) - reads(&page(64, &unnamed));
+    assert_eq!(named, bold, "named {named}, bold {bold}");
+}
+
+/// The read of `html` with a counted clock that stops at `limit` readings.
+fn timed(html: &str, limit: u64) -> Body {
+    use std::time::Duration;
+    let caps = Caps::default();
+    let clock = rezzer_limits::Clock::steps(Duration::from_millis(1));
+    let limits = Limits {
+        max_time: Duration::from_millis(limit),
+        ..Limits::default()
+    };
+    let budget = Budget::with_clock(limits, rezzer_limits::CancelToken::default(), clock.clone());
+    read_body(
+        &input(html.as_bytes(), &caps),
+        &mut BodyState::default(),
+        &budget,
+    )
+}
+
+#[test]
+fn at_every_time_limit_references_and_footnotes_come_in_pairs() {
+    let total = reads(PANDOC);
+    let mut moved_somewhere = 0;
+    for limit in 0..=total + 1 {
+        let body = timed(PANDOC, limit);
+        let refs: std::collections::BTreeSet<String> =
+            note_refs(&body.blocks).into_iter().collect();
+        let defs: Vec<String> = notes(&body.blocks)
+            .into_iter()
+            .map(|(a, _)| a.trim_start_matches("fn:").to_string())
+            .collect();
+        let def_set: std::collections::BTreeSet<String> = defs.iter().cloned().collect();
+        // A note moves only with a reference to it, a reference stands only with its note.
+        assert_eq!(refs, def_set, "limit {limit}");
+        assert_eq!(defs.len(), def_set.len(), "limit {limit}");
+        moved_somewhere += usize::from(!defs.is_empty());
+        let md = markdown(&body.blocks);
+        for t in ["First note.", "Second note with", "Aside note."] {
+            assert!(count(&md, t) <= 1, "limit {limit}, {t}: {md}");
+        }
+        // The count line counts moved notes only.
+        if md.contains("notes are written as footnotes") {
+            assert!(
+                md.contains("2 notes are written as footnotes"),
+                "limit {limit}: {md}"
+            );
+            assert!(
+                def_set.contains("fn1") && def_set.contains("fn2"),
+                "limit {limit}"
+            );
+        }
+        // With no stop, all of it is there.
+        if limit > total {
+            assert_eq!(defs.len(), 3, "{md}");
+        }
+    }
+    assert!(moved_somewhere > 0);
+}
+
+#[test]
+fn a_late_read_still_pairs_references_with_their_footnotes() {
+    // A limit of 0 readings: the read is late before the walk, the plan runs on a cancel
+    // only, and the link pass stops at its first reading.
+    let body = timed(PANDOC, 0);
+    let refs = note_refs(&body.blocks);
+    let defs = notes(&body.blocks);
+    assert_eq!(refs.len(), defs.len(), "{refs:?} {defs:?}");
+    let md = markdown(&body.blocks);
+    for t in ["First note.", "Aside note."] {
+        assert!(count(&md, t) <= 1, "{md}");
+    }
+}
+
+#[test]
+fn at_every_element_limit_references_and_footnotes_come_in_pairs() {
+    let caps = Caps::default();
+    for max_elements in 0..80 {
+        let budget = Budget::new(Limits {
+            max_elements,
+            ..Limits::default()
+        });
+        let body = read_body(
+            &input(PANDOC.as_bytes(), &caps),
+            &mut BodyState::default(),
+            &budget,
+        );
+        let refs: std::collections::BTreeSet<String> =
+            note_refs(&body.blocks).into_iter().collect();
+        let defs: std::collections::BTreeSet<String> = notes(&body.blocks)
+            .into_iter()
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(a, _)| a.trim_start_matches("fn:").to_string())
+            .collect();
+        assert_eq!(refs, defs, "max_elements {max_elements}");
+        assert_eq!(
+            notes(&body.blocks).len(),
+            defs.len(),
+            "no empty definition, max_elements {max_elements}"
+        );
+        let md = markdown(&body.blocks);
+        for t in ["First note.", "Second note with", "Aside note."] {
+            assert!(count(&md, t) <= 1, "max_elements {max_elements}: {md}");
+        }
+    }
 }

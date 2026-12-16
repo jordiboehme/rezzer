@@ -338,6 +338,9 @@ pub(crate) struct Mapper<'a> {
     pub(crate) note_refs_kept: u32,
     /// Footnotes being mapped: a back link to a reference inside one is left out.
     in_note: u32,
+    /// The marker text of each footnote reference written in its place (the first one), by
+    /// the reference's id.
+    pub(crate) note_markers: std::collections::BTreeMap<String, String>,
 }
 
 impl<'a> Mapper<'a> {
@@ -419,6 +422,7 @@ impl<'a> Mapper<'a> {
             note_plan: notes::Plan::default(),
             note_refs_kept: 0,
             in_note: 0,
+            note_markers: std::collections::BTreeMap::new(),
         }
     }
 
@@ -432,7 +436,21 @@ impl<'a> Mapper<'a> {
         depth: usize,
         out: &mut Vec<Inline>,
     ) {
+        let id = format!("{}{label}", self.anchor_prefix);
         let kept: Vec<HInline> = if notes::only_marker(&inlines) {
+            // The page's marker, written instead of the reference when its footnote is not
+            // in the output (see [`notes::lift`]). Short: at most a few characters.
+            if !self.note_markers.contains_key(&id) {
+                let marker: String = inlines
+                    .iter()
+                    .filter_map(|i| match i {
+                        HInline::Text { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                self.note_markers
+                    .insert(id.clone(), marker.trim().to_string());
+            }
             inlines
                 .into_iter()
                 .filter(|i| matches!(i, HInline::Id(_)))
@@ -443,21 +461,8 @@ impl<'a> Mapper<'a> {
         out.extend(self.inlines(kept, depth));
         if self.charge() {
             self.gap = Gap::None;
-            out.push(Inline::FootnoteRef {
-                id: format!("{}{label}", self.anchor_prefix),
-            });
+            out.push(Inline::FootnoteRef { id });
         }
-    }
-
-    /// The label of the footnote a note reference names (see [`crate::notes`]); `None` when it
-    /// stays a link. In a caption or summary, which become plain titles, it stays text.
-    fn note_label(&self, href: &str) -> Option<String> {
-        if self.in_title {
-            return None;
-        }
-        notes::target(href, self.base, self.unknown_base.as_deref(), self.targets)
-            .and_then(|n| self.note_plan.labels.get(&n))
-            .cloned()
     }
 
     /// Charges one link or quote cite as a work step and reads the clock at the first one and
@@ -1185,8 +1190,17 @@ impl<'a> Mapper<'a> {
                     inlines,
                     note,
                 } => {
-                    // A note reference and a back link are links of the pass too: the clock is read
-                    // before their address is.
+                    // A note reference the plan resolved is written from its label: the plan read
+                    // the clock and the address for it.
+                    if let Some(NoteMark::Ref { .. }) = &note
+                        && !self.in_title
+                        && let Some(label) = self.note_plan.ref_labels.get(&href).cloned()
+                    {
+                        self.note_ref(&label, inlines, depth, &mut out);
+                        continue;
+                    }
+                    // A back link is a link of the pass too: the clock is read before its address
+                    // is.
                     if !self.link_time() {
                         // Past a stop the link keeps its text; its target is not read.
                         self.links_unread = self.links_unread.saturating_add(1);
@@ -1195,10 +1209,6 @@ impl<'a> Mapper<'a> {
                     }
                     match &note {
                         Some(NoteMark::Ref { .. }) => {
-                            if let Some(label) = self.note_label(&href) {
-                                self.note_ref(&label, inlines, depth, &mut out);
-                                continue;
-                            }
                             self.note_refs_kept = self.note_refs_kept.saturating_add(1);
                         }
                         Some(NoteMark::Back)

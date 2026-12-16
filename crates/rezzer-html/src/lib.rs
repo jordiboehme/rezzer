@@ -774,6 +774,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         (mapper.link_stop, mapper.links_unread, mapper.cites_unread);
     let (unknown_links, unknown_cites) = (mapper.unknown_links, mapper.unknown_cites);
     let note_refs_kept = mapper.note_refs_kept;
+    let note_markers = std::mem::take(&mut mapper.note_markers);
     drop(mapper);
     if let Some(limit) = link_stop {
         l.note_stop(limit);
@@ -822,7 +823,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     }
     // The footnotes go to the end, after the chrome: the final pass then gives their section
     // its slug and finds the ids inside them.
-    let lifted = notes::lift(&mut blocks);
+    let lifted = notes::lift(&mut blocks, &note_markers);
     if note_refs_kept > 0 {
         l.info(
             losses::BODY,
