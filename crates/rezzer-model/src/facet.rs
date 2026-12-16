@@ -547,7 +547,8 @@ pub struct PageDate {
     /// The date as the page wrote it.
     #[serde(default)]
     pub value: String,
-    /// Where it was found, for example `json-ld`, `meta` or `time`.
+    /// Where it was found: the `meta` name or Open Graph property as the page writes it (for
+    /// example `article:published_time` or `DC.date`), or `json-ld` for structured data.
     #[serde(default)]
     pub source: String,
 }

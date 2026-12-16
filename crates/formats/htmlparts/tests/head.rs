@@ -325,3 +325,149 @@ fn head_work_is_linear() {
     assert!(b <= a * 2 + 64, "{a} then {b}");
     assert!(b >= a, "{a} then {b}");
 }
+
+#[test]
+fn url_keys_are_addresses_with_or_without_spaces() {
+    let h = read(
+        "<head><meta property=\"og:image\" content=\"data:image/png;base64,AAAAPAYLOAD\n  BBBBPAYLOAD\">\
+         <meta property=\"og:url\" content=\"https://u:pw@e.org/my page\">\
+         <meta property=\"og:video\" content=\"javascript:alert(1); steal()\">\
+         <meta property=\"og:image:secure_url\" content=\"https://u:pw@e.org/a b.png\">\
+         <meta property=\"og:audio:url\" content=\"https://u:pw@e.org/a.mp3\">\
+         <meta name=\"twitter:image\" content=\"https://u:pw@e.org/t b.png\">\
+         <meta name=\"twitter:player\" content=\"javascript:play() ; x\"></head>",
+    );
+    let og = format!("{:?} {:?}", h.open_graph, h.twitter);
+    for bad in ["PAYLOAD", "pw@", "steal", "play()"] {
+        assert!(!og.contains(bad), "{bad} in {og}");
+    }
+    assert_eq!(h.open_graph[0].0, "og:image");
+    assert!(h.open_graph[0].1.starts_with("data:image/png;"), "{og}");
+    assert_eq!(
+        &h.open_graph[1..],
+        &[
+            pair("og:url", "https://e.org/my page"),
+            pair("og:video", "javascript:"),
+            pair("og:image:secure_url", "https://e.org/a b.png"),
+            pair("og:audio:url", "https://e.org/a.mp3"),
+        ]
+    );
+    assert_eq!(
+        h.twitter,
+        vec![
+            pair("twitter:image", "https://e.org/t b.png"),
+            pair("twitter:player", "javascript:"),
+        ]
+    );
+    // An address key is never cut at the text cap: it stays whole or is left out.
+    let caps = Caps {
+        max_value_chars: 4,
+        ..Caps::default()
+    };
+    let h = read_caps(
+        "<head><meta property=\"og:url\" content=\"https://e.org/a long path\"></head>",
+        &caps,
+    );
+    assert_eq!(
+        h.open_graph,
+        vec![pair("og:url", "https://e.org/a long path")]
+    );
+    assert_eq!(h.cut_values, 0);
+}
+
+#[test]
+fn text_keys_hold_an_address_only_in_an_address_form() {
+    let h = read(
+        "<head><meta name=\"a\" content=\"https://u:pw@e.org/my page\">\
+         <meta name=\"b\" content=\"data:text/html,<p>hi there</p>\">\
+         <meta name=\"c\" content=\"DATA:,two words\">\
+         <meta name=\"d\" content=\"javascript:alert(1); steal()\">\
+         <meta property=\"og:title\" content=\"JavaScript: the good parts\">\
+         <meta name=\"e\" content=\"data: the new oil, they say\">\
+         <meta name=\"f\" content=\"Note: see https://u:pw@e.org/x\">\
+         <meta name=\"g\" content=\"mailto:jo@e.org\"></head>",
+    );
+    let dbg = format!("{:?}", h.meta);
+    for bad in ["pw@e.org/my", "hi there", "two words", "steal"] {
+        assert!(!dbg.contains(bad), "{bad} in {dbg}");
+    }
+    assert_eq!(h.meta[0], pair("a", "https://e.org/my page"));
+    assert!(h.meta[1].1.starts_with("data:text/html;"), "{dbg}");
+    assert!(h.meta[2].1.starts_with("data:text/plain;"), "{dbg}");
+    assert_eq!(h.meta[3], pair("d", "javascript:"));
+    // Text stays text: a title that starts with the word, data as a word, an address inside a
+    // sentence.
+    assert_eq!(
+        h.open_graph,
+        vec![pair("og:title", "JavaScript: the good parts")]
+    );
+    assert_eq!(h.meta[4], pair("e", "data: the new oil, they say"));
+    assert_eq!(h.meta[5], pair("f", "Note: see https://u:pw@e.org/x"));
+    assert_eq!(h.meta[6], pair("g", "mailto:jo@e.org"));
+}
+
+#[test]
+fn a_data_link_is_measured_in_its_stored_form() {
+    // A 10 KiB `data:` address is stored short, as in a meta value: the link is kept.
+    let data = format!("data:application/rss+xml;base64,{}", "A".repeat(10 << 10));
+    let h = read(&format!(
+        "<head><link rel=\"alternate\" href=\"{data}\">\
+         <meta http-equiv=\"refresh\" content=\"1; url={data}\">\
+         <meta property=\"og:image\" content=\"{data}\"></head>"
+    ));
+    assert_eq!(h.links.len(), 1);
+    assert!(h.refresh.is_some());
+    assert_eq!(h.open_graph.len(), 1);
+    assert_eq!(h.long_addresses, 0);
+    // A long address that stays long is left out everywhere.
+    let long = format!("https://e.org/{}", "a".repeat(10 << 10));
+    let h = read(&format!(
+        "<head><link rel=\"alternate\" href=\"{long}\">\
+         <meta http-equiv=\"refresh\" content=\"1; url={long}\">\
+         <meta property=\"og:image\" content=\"{long}\"></head>"
+    ));
+    assert!(h.links.is_empty() && h.refresh.is_none() && h.open_graph.is_empty());
+    assert_eq!(h.long_addresses, 3);
+}
+
+#[test]
+fn content_language_takes_the_first_meta_with_a_tag_and_is_capped() {
+    let h = read(
+        "<head><meta http-equiv=\"Content-Language\" content=\" , \">\
+         <meta http-equiv=\"Content-Language\" content=\"sv, da\"></head>",
+    );
+    assert_eq!(h.content_language, vec!["sv".to_string(), "da".to_string()]);
+    let caps = Caps {
+        max_meta: 1,
+        ..Caps::default()
+    };
+    let h = read_caps(
+        "<head><meta http-equiv=\"Content-Language\" content=\"sv, da\"></head>",
+        &caps,
+    );
+    assert_eq!(h.content_language, vec!["sv".to_string()]);
+    assert_eq!(h.left_out, 1);
+}
+
+#[test]
+fn head_elements_lifted_out_of_a_shadow_tree_are_no_page_facts() {
+    let page = "<html><head></head><body><div><template shadowrootmode=\"open\"><div><div><div>\
+                <meta name=\"author\" content=\"Shadow\"><link rel=\"license\" href=\"/s\">\
+                </div></div></div></template></div></body></html>";
+    // At this depth the cap lifts the meta and link out of the shadow tree.
+    let caps = Caps {
+        max_depth: 4,
+        ..Caps::default()
+    };
+    let t = parse_page(page, false, &caps, &mut || true).0.tree;
+    let lifted = (0..t.len())
+        .filter(|&i| t.lifted_from_shadow(htmlparts::NodeId(i as u32)))
+        .count();
+    assert!(lifted > 0, "the cap lifts nothing out of the shadow tree");
+    let h = head(&t, &caps);
+    assert!(h.meta.is_empty(), "{:?}", h.meta);
+    assert!(h.links.is_empty(), "{:?}", h.links);
+    // Without the cap they stay inside the shadow tree, which is not read either.
+    let h = read(page);
+    assert!(h.meta.is_empty() && h.links.is_empty());
+}

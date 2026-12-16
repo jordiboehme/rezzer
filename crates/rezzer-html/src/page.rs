@@ -187,13 +187,15 @@ pub(crate) fn head_facts(
             .find(|(k, _)| k.eq_ignore_ascii_case("og:url"))
             .map(|(_, v)| v.clone());
     }
+    let n = |v: u32| v as usize;
     if head.left_out > 0 {
         l.info(
             losses::HEAD,
             format!(
-                "{} meta, Open Graph, Twitter card and head link entries were left out: each list \
-                 holds at most {}",
-                head.left_out, caps.max_meta
+                "{} left out: each of the meta, Open Graph, Twitter card, head link and \
+                 Content-Language lists holds at most {}",
+                were(n(head.left_out), "entry", "entries"),
+                caps.max_meta
             ),
             LossReason::Limit,
         );
@@ -201,13 +203,19 @@ pub(crate) fn head_facts(
     let mut cut = Vec::new();
     if head.cut_values > 0 {
         cut.push(format!(
-            "{} text values were cut at {} characters",
-            head.cut_values, caps.max_value_chars
+            "{} cut at {} characters",
+            were(n(head.cut_values), "text value", "text values"),
+            caps.max_value_chars
         ));
     }
     if head.long_addresses > 0 {
+        let (one, many) = if head.long_addresses == 1 {
+            ("address", "was")
+        } else {
+            ("addresses", "were")
+        };
         cut.push(format!(
-            "{} addresses longer than {} bytes were left out",
+            "{} {one} longer than {} bytes {many} left out",
             head.long_addresses, caps.max_link_bytes
         ));
     }
@@ -222,12 +230,21 @@ pub(crate) fn head_facts(
         l.info(
             losses::MARKUP,
             format!(
-                "the page is marked up with RDFa (vocab or prefix on {} elements); RDFa is not \
-                 read, only the Open Graph meta tags",
-                head.rdfa_marks
+                "the page is marked up with RDFa (vocab or prefix on {}); RDFa is not read, only \
+                 the Open Graph meta tags",
+                crate::assets::count_of(n(head.rdfa_marks), "element")
             ),
             LossReason::NotImplemented,
         );
+    }
+}
+
+/// `1 <one> was` or `<n> <many> were`.
+fn were(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one} was")
+    } else {
+        format!("{n} {many} were")
     }
 }
 

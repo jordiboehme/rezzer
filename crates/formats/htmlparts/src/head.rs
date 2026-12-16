@@ -138,7 +138,8 @@ pub fn head(tree: &Tree, caps: &Caps) -> Head {
         if tree.attr(id, "vocab").is_some() || tree.attr(id, "prefix").is_some() {
             out.rdfa_marks = out.rdfa_marks.saturating_add(1);
         }
-        if e.ns != Ns::Html || tree.from_noframes(id) {
+        // A node the depth cap lifted out of a shadow tree is still of that tree: no page fact.
+        if e.ns != Ns::Html || tree.from_noframes(id) || tree.lifted_from_shadow(id) {
             continue;
         }
         match e.local.as_str() {
@@ -213,7 +214,7 @@ impl Head {
         let Some(content) = tree.attr(id, "content") else {
             return;
         };
-        let starts = |n: &str, p: &str| n.len() >= p.len() && n[..p.len()].eq_ignore_ascii_case(p);
+        let starts = |n: &str, p: &str| n.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p));
         let og = |n: &&str| OPEN_GRAPH.iter().any(|p| starts(n, p));
         let tw = |n: &&str| starts(n, "twitter:");
         let (kind, key) = if let Some(k) = property.filter(og).or(name.filter(og)) {
@@ -227,7 +228,7 @@ impl Head {
                 if !*refresh_seen {
                     *refresh_seen = true;
                     self.refresh = refresh(content).and_then(|r| match r.1 {
-                        Some(t) if t.len() > caps.max_link_bytes => {
+                        Some(t) if stored_len(&t) > caps.max_link_bytes => {
                             self.long_addresses = self.long_addresses.saturating_add(1);
                             None
                         }
@@ -236,14 +237,18 @@ impl Head {
                 }
                 return;
             }
+            // The first one that names a tag counts; its tags are a list like the others,
+            // capped at `max_meta`.
             if k.eq_ignore_ascii_case("content-language") && !*content_language_seen {
-                *content_language_seen = true;
-                self.content_language = content
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_owned)
-                    .collect();
+                for tag in content.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+                    work::add(1);
+                    *content_language_seen = true;
+                    if self.content_language.len() >= caps.max_meta {
+                        self.left_out = self.left_out.saturating_add(1);
+                    } else {
+                        self.content_language.push(tag.to_owned());
+                    }
+                }
             }
             (Kind::Meta, k)
         } else {
@@ -251,18 +256,24 @@ impl Head {
             return;
         };
         work::add(content.len() as u64 / 64 + 1);
-        let Some(value) = text(content) else {
+        let raw = content.trim_matches(|c: char| c.is_ascii_whitespace());
+        if raw.is_empty() {
             return;
-        };
-        let value = if is_address(&value) {
-            let stored = crate::stored_href(&value);
+        }
+        // An address is stored as an `href` is, from the value as written (a `data:` payload
+        // is read in place, never copied): never folded and never cut.
+        let value = if address_key(key) || address_form(raw) {
+            let stored = crate::stored_href(raw);
             if stored.len() > caps.max_link_bytes {
                 self.long_addresses = self.long_addresses.saturating_add(1);
                 return;
             }
             stored
         } else {
-            self.cut(value, caps)
+            match text(raw) {
+                Some(v) => self.cut(v, caps),
+                None => return,
+            }
         };
         self.push_meta(kind, key, value, caps);
     }
@@ -305,7 +316,7 @@ impl Head {
             self.counted_links = self.counted_links.saturating_add(1);
             return;
         }
-        if href.len() > caps.max_link_bytes {
+        if stored_len(href) > caps.max_link_bytes {
             self.long_addresses = self.long_addresses.saturating_add(1);
             return;
         }
@@ -375,10 +386,89 @@ fn fold(raw: &str) -> String {
     out
 }
 
-/// True for a value that is one address: it has a scheme and no space. Text with a space
-/// ("JavaScript: the good parts") is never an address, as an address holds no space.
-fn is_address(value: &str) -> bool {
-    !value.contains(' ') && crate::scheme(value).is_some()
+/// Open Graph and Twitter card keys whose value is an address by the protocols that define
+/// them: always stored as an address, white space or not (any case).
+const ADDRESS_KEYS: [&str; 15] = [
+    "og:url",
+    "og:image",
+    "og:image:url",
+    "og:image:secure_url",
+    "og:video",
+    "og:video:url",
+    "og:video:secure_url",
+    "og:audio",
+    "og:audio:url",
+    "og:audio:secure_url",
+    "twitter:url",
+    "twitter:image",
+    "twitter:image:src",
+    "twitter:player",
+    "twitter:player:stream",
+];
+
+/// True for a key whose value is an address (see [`ADDRESS_KEYS`]).
+fn address_key(key: &str) -> bool {
+    ADDRESS_KEYS.iter().any(|k| key.eq_ignore_ascii_case(k))
+}
+
+/// True for a text value that has the form of an address, white space or not: it starts with
+/// `scheme://`, with `data:` and a header up to a comma (no white space in the header), or
+/// with a script scheme (`javascript:`, `vbscript:`, `livescript:`) not followed by white
+/// space. "JavaScript: the good parts" and "data: the new oil, they say" stay text; an address
+/// inside a sentence is text too.
+fn address_form(raw: &str) -> bool {
+    // Tabs and line breaks do not hide a scheme from a browser.
+    let start: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take(MAX_SCHEME_CHARS + 3)
+        .collect();
+    let Some((scheme, rest)) = start.split_once(':') else {
+        return false;
+    };
+    let scheme_ok = scheme
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if !scheme_ok {
+        return false;
+    }
+    let scheme = scheme.to_ascii_lowercase();
+    if rest.starts_with("//") {
+        return true;
+    }
+    match scheme.as_str() {
+        "data" => {
+            let after = &raw[raw.find(':').map_or(0, |i| i + 1)..];
+            after
+                .split_once(',')
+                .is_some_and(|(header, _)| !header.contains(|c: char| c.is_ascii_whitespace()))
+        }
+        "javascript" | "vbscript" | "livescript" => {
+            !rest.starts_with(|c: char| c.is_ascii_whitespace())
+        }
+        _ => false,
+    }
+}
+
+/// The longest scheme [`address_form`] looks for. Reason: the schemes it acts on are at most
+/// 10 characters (`livescript`), and any `scheme://` a page uses is far shorter than 32; a
+/// longer run before the first colon is text.
+const MAX_SCHEME_CHARS: usize = 32;
+
+/// The length of an address in its stored form, without copying it: a `data:` address is
+/// stored short (its header and size, see [`crate::stored_href`]) and is measured that way, any
+/// other address as written.
+fn stored_len(href: &str) -> usize {
+    let t = href.trim_start_matches(|c: char| c <= ' ');
+    if t.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("data:")) {
+        crate::stored_href(href).len()
+    } else {
+        href.len()
+    }
 }
 
 /// A `meta http-equiv=refresh` content as a browser reads it (HTML "shared declarative refresh

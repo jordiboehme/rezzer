@@ -112,12 +112,9 @@ fn authors(meta: &[(String, String)]) -> Vec<String> {
     Vec::new()
 }
 
-/// True for an absolute address (`scheme://...` or `mailto:`) or a mail address: none is the
-/// name of a person.
+/// True for an absolute address (`scheme://...`, white space or not, `mailto:` or `data:`) or
+/// a mail address: none is the name of a person.
 fn is_address(v: &str) -> bool {
-    if v.contains(char::is_whitespace) {
-        return false;
-    }
     if let Some((scheme, rest)) = v.split_once(':') {
         let scheme_ok = scheme
             .chars()
@@ -126,11 +123,16 @@ fn is_address(v: &str) -> bool {
             && scheme
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-        if scheme_ok && (rest.starts_with("//") || scheme.eq_ignore_ascii_case("mailto")) {
+        if scheme_ok
+            && (rest.starts_with("//")
+                || scheme.eq_ignore_ascii_case("mailto")
+                || scheme.eq_ignore_ascii_case("data"))
+        {
             return true;
         }
     }
-    matches!(v.split_once('@'), Some((local, domain)) if !local.is_empty() && domain.contains('.'))
+    !v.contains(char::is_whitespace)
+        && matches!(v.split_once('@'), Some((local, domain)) if !local.is_empty() && domain.contains('.'))
 }
 
 /// The `keywords` meta values split at commas, then the `article:tag` values, each once (any
@@ -311,7 +313,15 @@ mod tests {
         ] {
             assert!(is_address(a), "{a}");
         }
-        for n in ["Jo Doe", "@jo", "Doe: John", "Note:x", "jo@localhost"] {
+        assert!(is_address("https://e.org/my page"));
+        for n in [
+            "Jo Doe",
+            "@jo",
+            "Doe: John",
+            "Note:x",
+            "jo@localhost",
+            "Jo at e.org",
+        ] {
             assert!(!is_address(n), "{n}");
         }
     }

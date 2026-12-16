@@ -154,9 +154,12 @@ fn frameset_pages_take_no_title_from_noframes_content() {
     ));
     assert_eq!(doc.properties.title.as_deref(), Some("Frames og"));
     assert_eq!(doc.properties.title_from.as_deref(), Some("og:title"));
-    // The same heading on a page without frames is the title.
+    // On a page without frames the same heading in the body is the title.
     let doc = read("<html><body><noframes><p>n</p></noframes><h1>NF heading</h1></body></html>");
     assert_eq!(doc.properties.title.as_deref(), Some("NF heading"));
+    // There a heading inside `noframes` is raw text a browser never shows: no title either.
+    let doc = read("<html><body><noframes><h1>NF heading</h1></noframes><p>x</p></body></html>");
+    assert_eq!(doc.properties.title, None);
 }
 
 #[test]
@@ -453,6 +456,15 @@ fn rdfa_loss_only_with_vocab_or_prefix() {
     assert_eq!(losses[0].why, LossReason::NotImplemented);
     assert_eq!(losses[0].severity, Severity::Info);
     assert!(losses[0].what.contains("2 elements"), "{}", losses[0].what);
+    // One element is said in the singular.
+    let doc = read("<html prefix=\"og: https://ogp.me/ns#\"><body><p>x</p></body></html>");
+    let losses = rdfa(&doc);
+    assert_eq!(losses.len(), 1, "{:?}", doc.losses);
+    assert!(
+        losses[0].what.contains("on 1 element)"),
+        "{}",
+        losses[0].what
+    );
     // `typeof`, `property` and `about` alone (Wikipedia's own markup) give no loss.
     let doc = read(
         "<html><body><span typeof=\"mw:Extension/math\" about=\"#mwt1\" property=\"x\">m</span>\
@@ -510,4 +522,52 @@ fn head_caps_give_info_limit_losses() {
         "{:?}",
         doc.losses
     );
+}
+
+#[test]
+fn an_address_with_a_space_is_no_author_and_loses_its_login() {
+    let doc = read(&head(
+        "<meta name=\"author\" content=\"https://u:pw@e.org/my page\">\
+         <meta name=\"author\" content=\"Jo Doe\">\
+         <meta property=\"og:url\" content=\"https://u:pw@e.org/my page\">",
+    ));
+    assert_eq!(doc.properties.authors, vec!["Jo Doe"]);
+    // The `og:url` fallback of the canonical address has no login.
+    assert_eq!(
+        page(&doc).canonical.as_deref(),
+        Some("https://e.org/my page")
+    );
+    let json = serde_json::to_string(&doc).unwrap();
+    assert!(!json.contains("pw@"), "{json}");
+    // A name with a colon is still a name.
+    let doc = read(&head("<meta name=\"author\" content=\"Doe: John\">"));
+    assert_eq!(doc.properties.authors, vec!["Doe: John"]);
+}
+
+#[test]
+fn head_losses_are_singular_for_one() {
+    let caps = htmlparts::Caps {
+        max_meta: 1,
+        max_value_chars: 3,
+        max_link_bytes: 24,
+        ..htmlparts::Caps::default()
+    };
+    let doc = read_caps(
+        &head(
+            "<meta name=\"a\" content=\"abcd\"><meta name=\"b\" content=\"x\">\
+             <meta property=\"og:url\" content=\"https://e.org/a/long/address\">",
+        ),
+        &caps,
+    );
+    let whats: Vec<_> = doc
+        .losses
+        .iter()
+        .filter(|l| l.location == "head")
+        .map(|l| l.what.clone())
+        .collect();
+    let all = whats.join(" | ");
+    assert!(all.contains("1 entry was left out"), "{all}");
+    assert!(all.contains("1 text value was cut"), "{all}");
+    assert!(all.contains("1 address longer than"), "{all}");
+    assert!(all.contains("was left out"), "{all}");
 }

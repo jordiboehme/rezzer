@@ -59,7 +59,7 @@ pub(crate) const PICTURES: &str = "pictures";
 const MAX_NUMBERS: usize = 10;
 
 /// `n` and `word`, with an `s` for more than one.
-fn count_of(n: usize, word: &str) -> String {
+pub(crate) fn count_of(n: usize, word: &str) -> String {
     if n == 1 {
         format!("1 {word}")
     } else {

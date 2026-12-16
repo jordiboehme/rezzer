@@ -336,9 +336,10 @@ pub struct Caps {
     pub max_meta: usize,
     /// Characters of one text value of the head (a `meta` content, the title, a link title).
     /// Reason: the spec's own cap (6); real descriptions and titles stay below a few hundred
-    /// characters, and 2,000 times [`Caps::max_meta`] bounds what the head lists hold. A longer
-    /// text is cut there and a loss counts it; an address is never cut (a cut address is a
-    /// wrong address): one over [`Caps::max_link_bytes`] is left out.
+    /// characters. A longer text is cut there and a loss counts it. An address is never cut (a
+    /// cut address is a wrong address): one whose stored form is over [`Caps::max_link_bytes`]
+    /// is left out. So each head list holds at most [`Caps::max_meta`] entries of at most
+    /// 2,000 characters or [`Caps::max_link_bytes`] bytes each.
     pub max_value_chars: usize,
 }
 

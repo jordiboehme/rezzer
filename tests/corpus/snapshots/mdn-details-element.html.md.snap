@@ -903,7 +903,7 @@ Portions of this content are ©1998–2026 by individual mozilla.org contributor
 
 | Where | What | Why | Severity |
 | --- | --- | --- | --- |
-| markup | the page is marked up with RDFa (vocab or prefix on 1 elements); RDFa is not read, only the Open Graph meta tags | not implemented | info |
+| markup | the page is marked up with RDFa (vocab or prefix on 1 element); RDFa is not read, only the Open Graph meta tags | not implemented | info |
 | style sheets | 13 hiding rules of the page's style sheets were not applied (selectors or conditions Rezzer does not read, or rules that would hide the whole page); content they may hide is kept | uncertain | info |
 | style sheets | 3 rules of the page's style sheets position elements (absolute or fixed); they are read in document order | uncertain | info |
 | links | 1 links have no text and no name (no aria-label or title); their address is shown as their text | damaged | info |

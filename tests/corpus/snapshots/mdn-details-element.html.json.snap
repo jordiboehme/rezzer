@@ -1120,7 +1120,7 @@ source: crates/rezzer/tests/corpus.rs
     {
       "location": "markup",
       "severity": "info",
-      "what": "the page is marked up with RDFa (vocab or prefix on 1 elements); RDFa is not read, only the Open Graph meta tags",
+      "what": "the page is marked up with RDFa (vocab or prefix on 1 element); RDFa is not read, only the Open Graph meta tags",
       "why": "not_implemented"
     },
     {
