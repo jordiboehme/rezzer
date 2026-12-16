@@ -326,8 +326,13 @@ struct Agg<'a> {
     formats: BTreeMap<String, u64>,
     first: Option<&'a str>,
     last: Option<&'a str>,
-    /// The largest units, at most [`LIST_CAP`], size descending, then address bytes.
+    /// The largest units, at most [`LIST_CAP`], size descending, then address bytes; a mail
+    /// key once, by its largest unit (a read line and its copy lines are one mail).
     largest: Vec<&'a Entry>,
+    /// The units that are no mail unit: with `mail_keys` the units `largest` picks from.
+    plain_units: u64,
+    /// The keys of the mail units, copy lines too, each once.
+    mail_keys: BTreeSet<&'a str>,
     newest: Option<&'a Entry>,
     oldest: Option<&'a Entry>,
     mail: MailAgg<'a>,
@@ -365,10 +370,31 @@ impl<'a> Agg<'a> {
                 self.oldest = Some(e);
             }
         }
-        let at = self.largest.partition_point(|x| size_key(x) < size_key(e));
-        if at < LIST_CAP {
-            self.largest.insert(at, e);
-            self.largest.truncate(LIST_CAP);
+        let key = e.mail.as_ref().map(|m| m.key.as_str());
+        match key {
+            Some(key) => {
+                self.mail_keys.insert(key);
+            }
+            None => self.plain_units += 1,
+        }
+        // A mail key is listed once, by its largest unit: a smaller unit of a listed key stays
+        // out, a larger one takes its place. The pick does not depend on the line order: a unit
+        // cut from the list had LIST_CAP larger units of other keys before it.
+        let listed = key.and_then(|key| {
+            self.largest
+                .iter()
+                .position(|x| x.mail.as_ref().is_some_and(|m| m.key == key))
+        });
+        let wins = listed.is_none_or(|i| size_key(e) < size_key(self.largest[i]));
+        if wins {
+            if let Some(i) = listed {
+                self.largest.remove(i);
+            }
+            let at = self.largest.partition_point(|x| size_key(x) < size_key(e));
+            if at < LIST_CAP {
+                self.largest.insert(at, e);
+                self.largest.truncate(LIST_CAP);
+            }
         }
         if let Some((_, copies)) = mail_count(e) {
             self.mail.add(read, copies);
@@ -575,6 +601,7 @@ impl<'a> Index<'a> {
                 .iter()
                 .map(|e| self.unit_ref(level, e))
                 .collect(),
+            largest_total: agg.plain_units + agg.mail_keys.len() as u64,
             newest: agg.newest.map(|e| self.unit_ref(level, e)),
             oldest: agg.oldest.map(|e| self.unit_ref(level, e)),
             children,

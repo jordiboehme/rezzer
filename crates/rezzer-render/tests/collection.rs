@@ -43,6 +43,7 @@ fn facts() -> LevelFacts {
             unit("deep/valve.pdf", 200),
             unit("notes.txt", 100),
         ],
+        largest_total: 3,
         newest: Some(unit("pump.pdf", 300)),
         oldest: Some(unit("deep/valve.pdf", 200)),
         children: vec![
@@ -189,8 +190,9 @@ fn lists_are_capped_at_20_with_a_count() {
     let md = render_level_overview(&f, true, AT, "0.2.0");
     assert_eq!(rows(&md), 20);
     assert!(!md.lines().any(|l| l.starts_with("and ")), "{md}");
-    // The largest list counts the units it leaves out.
+    // The largest list counts the units it leaves out (each mail once: `largest_total`).
     f.units = 30;
+    f.largest_total = 30;
     f.largest = (0..20)
         .map(|i| unit(&format!("u{i:02}"), 1000 - i))
         .collect();
@@ -335,6 +337,7 @@ fn worst_case() -> LevelFacts {
         first_date: Some("2000-01-01".to_string()),
         last_date: Some("2026-01-01".to_string()),
         largest: (0..20).map(|i| child(deep(i))).collect(),
+        largest_total: 1_000_000,
         newest: Some(child(deep(1))),
         oldest: Some(child(deep(2))),
         children: (0..100).map(|i| child(name(i))).collect(),
@@ -1001,4 +1004,58 @@ fn thread_overview_stays_under_the_part_size() {
     let md = render_thread_overview(&f, false, AT, "0.2.0");
     let tokens = estimate_tokens(&md);
     assert!(tokens < rezzer_limits::DEFAULT_PART_SIZE, "{tokens}");
+}
+
+/// Final wave C (Task 21a leftovers): Largest and Newest and oldest link a mail by its
+/// wikilink, as the contents do, never by a relative path to `mail/`.
+#[test]
+fn largest_and_newest_link_mails_by_wikilink() {
+    let mut f = mailbox();
+    let mail = |key: &str, size: u64| ChildRef {
+        name: format!("{key}.eml"),
+        href: format!("../../mail/{key}.md"),
+        kind: "unit",
+        size,
+        date: Some("2024-01-02T10:00:00+01:00".to_string()),
+        losses: 0,
+        mail: Some(MailChild {
+            key: key.to_string(),
+            subject: Some("The plan".to_string()),
+        }),
+    };
+    f.largest = vec![mail("k1", 30), unit("notes.txt", 20)];
+    f.largest_total = 2;
+    f.newest = Some(mail("k1", 30));
+    f.oldest = Some(unit("notes.txt", 20));
+    let md = render_level_overview(&f, true, AT, "0.2.0");
+    assert!(!md.contains("../../mail/"), "{md}");
+    assert!(md.contains("| [[mail/k1]] The plan | 30 |"), "{md}");
+    assert!(md.contains("| [notes.txt](notes.txt.md) | 20 |"), "{md}");
+    assert!(
+        md.contains("| Newest | [[mail/k1]] The plan | 2024-01-02T10:00:00+01:00 |"),
+        "{md}"
+    );
+}
+
+/// Final wave C (Task 21a leftovers): a level with mail whose units have no date of their own
+/// shows no general time range and no newest and oldest beside the mail time range; a level
+/// without mail still says "None." there, and a level with mail and dated files shows them.
+#[test]
+fn an_empty_time_range_is_left_out_only_beside_mail() {
+    let mut f = mailbox();
+    f.first_date = None;
+    f.last_date = None;
+    f.newest = None;
+    f.oldest = None;
+    let md = render_level_overview(&f, true, AT, "0.2.0");
+    assert!(md.contains("\n## Mail time range\n"), "{md}");
+    assert!(!md.contains("\n## Time range\n"), "{md}");
+    assert!(!md.contains("\n## Newest and oldest\n"), "{md}");
+    f.mail = None;
+    let md = render_level_overview(&f, true, AT, "0.2.0");
+    assert!(md.contains("\n## Time range\n\nNone.\n"), "{md}");
+    assert!(md.contains("\n## Newest and oldest\n\nNone.\n"), "{md}");
+    let md = render_level_overview(&mailbox(), true, AT, "0.2.0");
+    assert!(md.contains("\n## Time range\n\n| First date |"), "{md}");
+    assert!(md.contains("\n## Newest and oldest\n\n| Which |"), "{md}");
 }

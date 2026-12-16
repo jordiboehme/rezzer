@@ -717,6 +717,63 @@ mod mail_counts {
         (r.summary.mails, r.summary.attachments, r.summary.copies)
     }
 
+    /// The rows of the table after the heading `## <section>` of the overview `md`.
+    fn rows<'a>(md: &'a str, section: &str) -> Vec<&'a str> {
+        let head = format!("\n## {section}\n");
+        let Some(at) = md.find(&head) else {
+            return Vec::new();
+        };
+        md[at + head.len()..]
+            .lines()
+            .skip_while(|l| l.is_empty())
+            .take_while(|l| l.starts_with('|'))
+            .skip(2)
+            .collect()
+    }
+
+    /// Final wave C (Task 21a leftovers): every overview of a mail store lists a mail once in
+    /// Largest, links mails by wikilink only (no relative `mail/` link), and shows no general
+    /// time range or newest and oldest beside the mail time range when its units have no date
+    /// of their own.
+    #[test]
+    fn mail_overviews_list_a_mail_once_by_wikilink() {
+        for workers in [1, 4] {
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            store(&src, true);
+            let r = run(&src, &out, workers);
+            for level in [
+                "_overview.md",
+                "Mail/_overview.md",
+                "Mail/Sent/_overview.md",
+            ] {
+                let md = std::fs::read_to_string(r.run_dir.join(level)).unwrap();
+                let tag = format!("{workers} {level}");
+                assert!(!md.contains("../mail/"), "{tag}\n{md}");
+                assert!(md.contains("\n## Mail time range\n"), "{tag}\n{md}");
+                assert!(!md.contains("\n## Time range\n"), "{tag}\n{md}");
+                assert!(!md.contains("\n## Newest and oldest\n"), "{tag}\n{md}");
+                let largest = rows(&md, "Largest");
+                assert!(!largest.is_empty(), "{tag}\n{md}");
+                let mut keys: Vec<&str> = largest
+                    .iter()
+                    .map(|row| {
+                        let at = row.find("[[mail/").expect("a wikilink");
+                        let rest = &row[at + 7..];
+                        &rest[..rest.find("]]").unwrap()]
+                    })
+                    .collect();
+                let listed = keys.len();
+                keys.sort_unstable();
+                keys.dedup();
+                assert_eq!(keys.len(), listed, "{tag}\n{md}");
+            }
+            // The root lists every mail once: plan by its larger Sent copy.
+            let md = std::fs::read_to_string(r.run_dir.join("_overview.md")).unwrap();
+            assert_eq!(rows(&md, "Largest").len() as u64, r.summary.mails, "{md}");
+        }
+    }
+
     /// The counts are those of the run folder as the run leaves it: a fresh run at 1 and 4
     /// workers, a run that adds to an earlier one and a run that finds nothing new give the
     /// same mails, attachments and copies. The summary line names them; one without mail

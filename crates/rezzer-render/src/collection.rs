@@ -230,8 +230,11 @@ pub struct LevelFacts {
     pub by_format: Vec<(String, u64)>,
     pub first_date: Option<String>,
     pub last_date: Option<String>,
-    /// The largest units, size descending, then name bytes; at most [`LIST_CAP`].
+    /// The largest units, size descending, then name bytes; at most [`LIST_CAP`]. A mail is
+    /// listed once, by its largest unit.
     pub largest: Vec<ChildRef>,
+    /// How many units `largest` picks from: each mail once (its copies are one mail).
+    pub largest_total: u64,
     pub newest: Option<ChildRef>,
     pub oldest: Option<ChildRef>,
     /// The first page of the direct children, in the order of `rezzer list`: levels and other
@@ -567,17 +570,25 @@ pub fn render_level_overview(
         more(&mut out, (f.by_format.len() - rows.len()) as u64);
     }
 
-    section(&mut out, SECTION_TIME_RANGE);
+    // A mail unit has no date of its own: on a level with mail, an empty time range is left
+    // out, since the mail time range above holds the dates of its mails.
     match (&f.first_date, &f.last_date) {
-        (None, None) => none(&mut out),
-        (first, last) => table(
-            &mut out,
-            &[COL_FIRST_DATE, COL_LAST_DATE],
-            &[vec![
-                cell(first.as_deref().unwrap_or_default()),
-                cell(last.as_deref().unwrap_or_default()),
-            ]],
-        ),
+        (None, None) if f.mail.is_some() => {}
+        (None, None) => {
+            section(&mut out, SECTION_TIME_RANGE);
+            none(&mut out);
+        }
+        (first, last) => {
+            section(&mut out, SECTION_TIME_RANGE);
+            table(
+                &mut out,
+                &[COL_FIRST_DATE, COL_LAST_DATE],
+                &[vec![
+                    cell(first.as_deref().unwrap_or_default()),
+                    cell(last.as_deref().unwrap_or_default()),
+                ]],
+            );
+        }
     }
 
     section(&mut out, SECTION_LARGEST);
@@ -588,30 +599,32 @@ pub fn render_level_overview(
             .largest
             .iter()
             .take(LIST_CAP)
-            .map(|c| vec![child_link(c), c.size.to_string()])
+            .map(|c| vec![contents_link(c), c.size.to_string()])
             .collect();
         table(&mut out, &[COL_UNIT, COL_SIZE], &rows);
-        let all = f.units.max(f.largest.len() as u64);
+        let all = f.largest_total.max(f.largest.len() as u64);
         more(&mut out, all - rows.len() as u64);
     }
 
-    section(&mut out, SECTION_NEWEST_OLDEST);
     let dated: Vec<Vec<String>> = [(ROW_NEWEST, &f.newest), (ROW_OLDEST, &f.oldest)]
         .into_iter()
         .filter_map(|(which, c)| {
             c.as_ref().map(|c| {
                 vec![
                     which.to_string(),
-                    child_link(c),
+                    contents_link(c),
                     cell(c.date.as_deref().unwrap_or_default()),
                 ]
             })
         })
         .collect();
-    if dated.is_empty() {
-        none(&mut out);
-    } else {
+    // Left out on a level with mail when empty, as the time range is.
+    if !dated.is_empty() {
+        section(&mut out, SECTION_NEWEST_OLDEST);
         table(&mut out, &[COL_WHICH, COL_UNIT, COL_DATE], &dated);
+    } else if f.mail.is_none() {
+        section(&mut out, SECTION_NEWEST_OLDEST);
+        none(&mut out);
     }
 
     section(&mut out, SECTION_CONTENTS);

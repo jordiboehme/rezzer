@@ -263,12 +263,10 @@ fn mail_outputs_are_journalled_root_relative() {
     assert_eq!(line.forwards.len(), 1, "{:?}", line.forwards);
     assert!(named.contains(&format!("mail/{}.md", line.forwards[0])));
     assert_eq!(note.format, Some(rezzer_model::FormatId::Eml));
-    // The level's overview points into mail/ from its folder.
+    // The level's overview links the mail by its wikilink (final wave C: also in Largest).
     let overview = std::fs::read_to_string(r.run_dir.join("inbox/_overview.md")).unwrap();
-    assert!(
-        overview.contains(&format!("(../../mail/{key}.md)")),
-        "{overview}"
-    );
+    assert!(overview.contains(&format!("[[mail/{key}]]")), "{overview}");
+    assert!(!overview.contains("../../mail/"), "{overview}");
     // A second run reads nothing again and keeps the lines.
     let again = convert(&mail_pipeline(), &mail_opts(&src, &output, None)).unwrap();
     assert_eq!(
@@ -306,12 +304,14 @@ fn same_bytes_under_two_names_are_one_line_attachment_with_every_name_kept() {
     assert_eq!(line.attachments.len(), 1, "{:?}", line.attachments);
     let a = &line.attachments[0];
     assert_eq!(a.name.as_deref(), Some("zeta.txt"));
-    // A mail at the run root links one folder up from the root overview.
+    // A mail at the run root is linked by its wikilink from the root overview (final wave C:
+    // also in Largest, which linked one folder up before).
     let overview = std::fs::read_to_string(r.run_dir.join("_overview.md")).unwrap();
     assert!(
-        overview.contains(&format!("(../mail/{}.md)", line.key)),
+        overview.contains(&format!("[[mail/{}]]", line.key)),
         "{overview}"
     );
+    assert!(!overview.contains("../mail/"), "{overview}");
     let doc = std::fs::read_to_string(output.join(format!("attachment/{}.md", a.key))).unwrap();
     let names = doc
         .lines()

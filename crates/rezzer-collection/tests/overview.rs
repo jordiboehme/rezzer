@@ -1977,3 +1977,68 @@ mod mail_runs {
         assert_eq!(super::files(&same.run_dir.join(".rezzer/removed")), removed);
     }
 }
+
+/// Final wave C (Task 21a leftovers): Largest lists each mail key once, by its largest unit (a
+/// read line and its copy lines are one mail), whatever the address order of the lines, and
+/// "and N more" counts each mail once. The list links a mail by its wikilink.
+#[test]
+fn largest_lists_each_mail_once() {
+    // 21 mails, each read in INBOX (size 100 + i) with a copy line in Sent. Copies of even
+    // mails are larger (size 300 + i); their addresses sort before or after the read line.
+    for copy_box in ["A-Sent", "Z-Sent"] {
+        let mut list = vec![
+            level("src", ""),
+            level("src/INBOX", "src"),
+            level(&format!("src/{copy_box}"), "src"),
+        ];
+        for i in 0..21u64 {
+            let key = format!("k{i:02}");
+            let read = format!("src/INBOX/{i:02}.eml");
+            let mut e = mail_unit(&read, Some("Notes"), mail_line(&key, &key, &[], &[]));
+            e.size = 100 + i;
+            e.date = None;
+            list.push(e);
+            let copy = MailLine {
+                key: key.clone(),
+                same_as: Some(read),
+                ..MailLine::default()
+            };
+            let mut c = mail_unit(&format!("src/{copy_box}/{i:02}.eml"), None, copy);
+            c.outputs.clear();
+            c.size = if i % 2 == 0 { 300 + i } else { 50 + i };
+            c.date = None;
+            list.push(c);
+        }
+        let entries = map(list);
+        let f = facts(&entries, "src", PAGE_ITEMS);
+        assert_eq!(f.units, 42, "{copy_box}");
+        assert_eq!(f.largest_total, 21, "{copy_box}");
+        let keys: Vec<&str> = f
+            .largest
+            .iter()
+            .map(|c| c.mail.as_ref().expect("a linked mail").key.as_str())
+            .collect();
+        assert_eq!(keys.len(), LIST_CAP, "{copy_box}");
+        let mut seen = keys.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), keys.len(), "{copy_box}: {keys:?}");
+        // The even mails by their copies (300 + i, largest first), then the odd mails by
+        // their read lines (100 + i); k01 is the one left out.
+        let sizes: Vec<u64> = f.largest.iter().map(|c| c.size).collect();
+        let mut want: Vec<u64> = (0..21).filter(|i| i % 2 == 0).map(|i| 300 + i).collect();
+        want.reverse();
+        want.extend((3..21).rev().filter(|i| i % 2 == 1).map(|i| 100 + i));
+        assert_eq!(sizes, want, "{copy_box}");
+        assert!(!keys.contains(&"k01"), "{copy_box}");
+        let md = rezzer_render::render_level_overview(&f, true, AT, "0.2.0");
+        let at = md.find("\n## Largest\n").unwrap();
+        let section = &md[at..md[at + 1..].find("\n## ").map_or(md.len(), |n| at + 1 + n)];
+        assert!(
+            section.contains("| [[mail/k20]] Notes | 320 |"),
+            "{section}"
+        );
+        assert!(!section.contains("../"), "{section}");
+        assert!(section.contains("1 more"), "{section}");
+    }
+}
