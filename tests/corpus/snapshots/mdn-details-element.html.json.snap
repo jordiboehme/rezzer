@@ -855,6 +855,7 @@ source: crates/rezzer/tests/corpus.rs
     "page": {
       "canonical": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details",
       "counts": {
+        "browser_links": 5,
         "comments": 306,
         "custom_elements": [
           [

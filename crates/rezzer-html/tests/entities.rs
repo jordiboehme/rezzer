@@ -547,3 +547,37 @@ fn itemprop_outside_every_item_is_one_info_loss_with_a_count() {
     ));
     assert!(ld_losses(&none).is_empty(), "{:?}", none.losses);
 }
+
+/// A node label of the entities graph holds at most 80 characters; a longer one is cut there
+/// and ends in "...", and a name cut by the reader ends in "..." too.
+#[test]
+fn graph_labels_are_capped_and_marked() {
+    let label = |name: &str| {
+        let html = page(&[&format!(
+            "{{\"@type\":\"Thing\",\"name\":\"{name}\",\"about\":{{\"@type\":\"Place\"}}}}"
+        )]);
+        let b = read(&html);
+        b.graphs
+            .iter()
+            .find(|g| g.id == "entities")
+            .map(|g| g.nodes[0].label.clone())
+            .unwrap()
+    };
+    // "Thing: " and 73 characters: 80, kept whole.
+    let whole = "n".repeat(73);
+    assert_eq!(label(&whole), format!("Thing: {whole}"));
+    // One more: cut at 80, marked.
+    let long = "n".repeat(74);
+    assert_eq!(label(&long), format!("Thing: {}...", "n".repeat(73)));
+    // A name the reader cut is marked.
+    let caps = Caps {
+        max_value_chars: 8,
+        ..Caps::default()
+    };
+    let b = read_caps(
+        &page(&["{\"@type\":\"Thing\",\"name\":\"abcdefghij\",\"about\":{\"@type\":\"Place\"}}"]),
+        &caps,
+    );
+    let g = b.graphs.iter().find(|g| g.id == "entities").unwrap();
+    assert_eq!(g.nodes[0].label, "Thing: abcdefgh...");
+}

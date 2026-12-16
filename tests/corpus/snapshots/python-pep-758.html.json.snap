@@ -631,6 +631,7 @@ source: crates/rezzer/tests/corpus.rs
     "page": {
       "canonical": "https://peps.python.org/pep-0758/",
       "counts": {
+        "browser_links": 1,
         "custom_elements": [
           [
             "pagefind-searchbox",

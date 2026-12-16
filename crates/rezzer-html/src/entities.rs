@@ -26,6 +26,23 @@ pub(crate) const STRUCTURED: &str = "structured data";
 const GRAPH_ID: &str = "entities";
 const GRAPH_KIND: &str = "entity";
 
+/// Characters of a node label of the entities graph. Reason: the label names the entity in a
+/// drawing, where a box of a few hundred characters (an entity with many types, a long
+/// headline) hides the edges; eighty keep a box readable and the type with the start of the
+/// name. The page facet and the Entities table keep the whole name.
+const GRAPH_LABEL_CHARS: usize = 80;
+
+/// The mark after a text that was cut, as the Entities table writes it.
+const CUT_MARK: &str = "...";
+
+/// The label cut at [`GRAPH_LABEL_CHARS`] characters and marked when cut.
+fn capped_label(label: String) -> String {
+    match label.char_indices().nth(GRAPH_LABEL_CHARS) {
+        Some((at, _)) => format!("{}{CUT_MARK}", &label[..at]),
+        None => label,
+    }
+}
+
 /// Moves what [`htmlparts::json_ld`] and [`htmlparts::microdata`] read into the page facet,
 /// the graphs and the losses.
 pub(crate) fn map(
@@ -71,12 +88,20 @@ pub(crate) fn map(
             .map(|(i, e)| {
                 work::add(1);
                 let types = e.types.join(", ");
-                let label = match (&e.name, types.is_empty()) {
+                let name = e.name.as_ref().map(|n| {
+                    if e.name_cut {
+                        format!("{n}{CUT_MARK}")
+                    } else {
+                        n.clone()
+                    }
+                });
+                let label = match (name, types.is_empty()) {
                     (Some(n), false) => format!("{types}: {n}"),
-                    (Some(n), true) => n.clone(),
+                    (Some(n), true) => n,
                     (None, false) => types,
                     (None, true) => "entity".to_owned(),
                 };
+                let label = capped_label(label);
                 Node {
                     id: node_id(i),
                     label,

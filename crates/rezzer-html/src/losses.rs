@@ -597,25 +597,38 @@ pub(crate) fn forms(f: &htmlparts::Forms, l: &mut Losses) {
     }
 }
 
-/// The one loss that counts the form values withheld (spec 10.4): never a value, never a
-/// length.
-pub(crate) fn withheld(n: u64, l: &mut Losses) {
-    if n == 0 {
-        return;
-    }
-    l.info(
-        FORMS,
-        format!(
-            "{} withheld: password, hidden and other secret form fields are listed without \
-             their values",
-            if n == 1 {
-                "1 form value was".to_owned()
-            } else {
-                format!("{n} form values were")
-            }
+/// The one loss of a page that counts the values withheld (spec 10.4, Global Constraints):
+/// the secret form values (`form`) and the secret `meta` values (`meta`: CSRF tokens and
+/// `set-cookie`), each counted. Never a value, never a length.
+pub(crate) fn withheld(form: u64, meta: u64, l: &mut Losses) {
+    const FORM_WHY: &str =
+        "password, hidden and other secret form fields are listed without their values";
+    const META_WHY: &str = "CSRF token and set-cookie meta tags are listed without their values";
+    let what = match (form, meta) {
+        (0, 0) => return,
+        (n, 0) => format!("{}: {FORM_WHY}", were(n, "form value", "form values")),
+        (0, n) => format!("{}: {META_WHY}", were(n, "meta value", "meta values")),
+        (f, m) => format!(
+            "{} values were withheld: {} ({FORM_WHY}) and {} ({META_WHY})",
+            f.saturating_add(m),
+            counted(f, "form value", "form values"),
+            counted(m, "meta value", "meta values")
         ),
-        LossReason::Unsupported,
-    );
+    };
+    l.info(FORMS, what, LossReason::Unsupported);
+}
+
+/// `1 form value was withheld`, `2 form values were withheld`.
+fn were(n: u64, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one} was withheld")
+    } else {
+        format!("{n} {many} were withheld")
+    }
+}
+
+fn counted(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// The losses of the walk's counts. Every field is named (no `..`), so a field added to

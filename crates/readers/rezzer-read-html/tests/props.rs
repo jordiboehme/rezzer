@@ -789,9 +789,13 @@ fn json_ld_main_entity_comes_before_microdata() {
              <time itemprop="datePublished" datetime="2026-10-01">x</time></article>"#,
     ));
     assert_eq!(doc.properties.created, date("2026-09-30"));
+    // The microdata date is listed after it (the Overview shows both), never used.
     assert_eq!(
         page(&doc).dates,
-        vec![pd("published", "2026-09-30", "json-ld")]
+        vec![
+            pd("published", "2026-09-30", "json-ld"),
+            pd("published", "2026-10-01", "microdata"),
+        ]
     );
 }
 
@@ -830,4 +834,90 @@ fn only_a_schema_org_address_makes_a_microdata_main_entity() {
              <time itemprop="datePublished" datetime="2026-10-01">y</time></div>"#,
     ));
     assert_eq!(doc.properties.created, date("2026-10-01"));
+}
+
+/// Withheld values give one loss per page: the secret form values and the secret meta values
+/// together, each counted, no value and no length.
+#[test]
+fn one_withheld_loss_covers_form_and_meta_values() {
+    let withheld = |doc: &Document| -> Vec<String> {
+        doc.losses
+            .iter()
+            .filter(|l| l.what.contains("withheld"))
+            .map(|l| l.what.clone())
+            .collect()
+    };
+    let html = head(
+        "<meta name=\"csrf-token\" content=\"TOKENaaa\">\
+         <meta http-equiv=\"set-cookie\" content=\"COOKIEbbb\">",
+    )
+    .replace(
+        "</body>",
+        "<form><input type=password value=PASSccc><input type=hidden name=h value=HIDddd>\
+         </form></body>",
+    );
+    let doc = read(&html);
+    let found = withheld(&doc);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with(
+            "4 values were withheld: 2 form values (password, hidden and other secret form \
+             fields are listed without their values) and 2 meta values (CSRF token and \
+             set-cookie meta tags are listed without their values)"
+        ),
+        "{found:?}"
+    );
+    assert_eq!(page(&doc).counts.withheld, 4);
+    // Meta values alone.
+    let doc = read(&head("<meta name=\"csrf-param\" content=\"x\">"));
+    assert_eq!(
+        withheld(&doc),
+        [
+            "1 meta value was withheld: CSRF token and set-cookie meta tags are listed without \
+          their values"
+        ]
+    );
+    // Form values alone keep their sentence.
+    let doc = read("<!doctype html><body><form><input type=password value=p></form></body>");
+    assert_eq!(
+        withheld(&doc),
+        [
+            "1 form value was withheld: password, hidden and other secret form fields are listed \
+          without their values"
+        ]
+    );
+}
+
+/// When the page has a main entity in JSON-LD and another in microdata, the dates of the other
+/// one are listed too (source `microdata`), so the Overview shows where they differ; only the
+/// main entity's date gives `created`.
+#[test]
+fn microdata_dates_beside_json_ld_dates_are_listed_not_used() {
+    let doc = read(
+        "<html><head><script type=\"application/ld+json\">\
+         {\"@context\":\"https://schema.org\",\"@type\":\"Article\",\"datePublished\":\"2026-09-30\"}\
+         </script></head><body><main><article itemscope itemtype=\"https://schema.org/Article\">\
+         <h1 itemprop=headline>H</h1><time itemprop=datePublished datetime=2026-10-01>1 Oct</time>\
+         <meta itemprop=dateModified content=2026-10-05></article></main></body></html>",
+    );
+    assert_eq!(doc.properties.created, date("2026-09-30"));
+    assert_eq!(doc.properties.modified, None);
+    assert_eq!(
+        page(&doc).dates,
+        vec![
+            pd("published", "2026-09-30", "json-ld"),
+            pd("published", "2026-10-01", "microdata"),
+            pd("modified", "2026-10-05", "microdata"),
+        ]
+    );
+    // A microdata main entity alone gives the dates as before.
+    let doc = read(
+        "<html><body><main><article itemscope itemtype=\"https://schema.org/Article\">\
+         <time itemprop=datePublished datetime=2026-10-01>1 Oct</time></article></main></body></html>",
+    );
+    assert_eq!(doc.properties.created, date("2026-10-01"));
+    assert_eq!(
+        page(&doc).dates,
+        vec![pd("published", "2026-10-01", "microdata")]
+    );
 }

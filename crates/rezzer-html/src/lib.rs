@@ -429,6 +429,13 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         .base
         .as_ref()
         .map(|b| htmlparts::stored_href(b.as_str()));
+    out.page.base_target = page_prop(
+        "the base target of the page",
+        head.base_target.as_deref(),
+        budget,
+        &mut l,
+    );
+    out.page.counts.browser_links = u64::from(head.counted_links);
     // One sheet per scope: the `style` elements and the style sheet parts the page links or
     // imports (spec 14, 13.5).
     let styles = styles::build(
@@ -520,7 +527,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         }
     }
     let late = late || form_out.stopped;
-    losses::withheld(form_out.withheld, &mut l);
+    // One loss for the page's withheld values: the form's and the head's secret metas.
+    losses::withheld(form_out.withheld, u64::from(head.withheld), &mut l);
     out.page.counts.withheld = out.page.counts.withheld.saturating_add(form_out.withheld);
     // Regions are read only when the chrome moves: with it off the page reads as it did.
     let regions = input.chrome == Chrome::Move;
@@ -673,6 +681,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     };
     out.page.counts.scripts = u64::from(listing.met("script"));
     out.page.counts.data_blocks = u64::from(listing.met("data-block"));
+    out.page.counts.largest_data_block = mapper.largest_data_block.take();
     out.page.counts.frames = ["iframe", "frame", "portal", "fencedframe"]
         .iter()
         .map(|k| u64::from(listing.met(k)))

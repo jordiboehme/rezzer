@@ -844,3 +844,45 @@ fn a_style_in_noframes_content_styles_that_content_only() {
         assert!(!md.contains("GONE"), "{md}");
     }
 }
+
+/// The largest listed data block with a known size is kept by its entry's name and size, as a
+/// typed fact for the Overview (not read back from the entry's detail); the first of equal
+/// sizes wins.
+#[test]
+fn largest_data_block_is_named_with_its_size() {
+    let html = format!(
+        "<body><script type=application/json id=small>{}</script>\
+         <script type=application/json id=__NEXT_DATA__>{}</script>\
+         <script type=application/json>{}</script><p>x</p></body>",
+        "a".repeat(10),
+        "b".repeat(300),
+        "c".repeat(300)
+    );
+    let b = read(&html);
+    assert_eq!(b.page.counts.data_blocks, 3);
+    assert_eq!(
+        b.page.counts.largest_data_block,
+        Some(("__NEXT_DATA__".to_string(), 300))
+    );
+    // No data block, no fact.
+    assert_eq!(
+        read("<body><p>x</p></body>").page.counts.largest_data_block,
+        None
+    );
+}
+
+/// The base target and the head links that only serve the browser (spec 6.1) are facts of the
+/// page facet: the target as written, the links counted.
+#[test]
+fn base_target_and_browser_links_are_kept() {
+    let b = read(
+        "<head><base target=_blank><link rel=icon href=/f.ico>\
+         <link rel=preconnect href=https://cdn.example><link rel=alternate href=/x></head>\
+         <body><p>x</p></body>",
+    );
+    assert_eq!(b.page.base_target.as_deref(), Some("_blank"));
+    assert_eq!(b.page.counts.browser_links, 2);
+    let b = read("<body><p>x</p></body>");
+    assert_eq!(b.page.base_target, None);
+    assert_eq!(b.page.counts.browser_links, 0);
+}

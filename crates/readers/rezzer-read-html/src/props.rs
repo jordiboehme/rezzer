@@ -137,9 +137,15 @@ pub(crate) fn fill(
     props.authors = authors(page, main);
     props.keywords = keywords(page);
 
+    // The main entity of the other structured data source (microdata beside a JSON-LD main
+    // entity, or JSON-LD beside a microdata one): its dates are listed after all others, so
+    // the Overview shows where the two sources disagree, but never used.
+    let beside = main.and_then(|m| main_entity_of(&page.entities, Some(other_source(&m.source))));
     let mut dates = Vec::new();
     props.created = dates_of(page, main, "published", &PUBLISHED, &mut dates);
+    listed_only(beside, "published", &PUBLISHED, &mut dates);
     props.modified = dates_of(page, main, "modified", &MODIFIED, &mut dates);
+    listed_only(beside, "modified", &MODIFIED, &mut dates);
     page.dates = dates;
 }
 
@@ -158,15 +164,31 @@ pub(crate) fn fill(
 /// ([`Entity::type_addresses`]) is a schema.org address: the `Article` of another vocabulary
 /// is not schema.org's.
 fn main_entity(entities: &[Entity]) -> Option<&Entity> {
+    main_entity_of(entities, None)
+}
+
+/// The other structured data source of `source`: `microdata` for `json-ld` and the reverse.
+fn other_source(source: &str) -> &'static str {
+    if source == "microdata" {
+        "json-ld"
+    } else {
+        "microdata"
+    }
+}
+
+/// [`main_entity`] among the entities of one source (`json-ld` or `microdata`), or of all.
+/// References from any entity count for the rule.
+fn main_entity_of<'e>(entities: &'e [Entity], source: Option<&str>) -> Option<&'e Entity> {
     let main = |e: &Entity| {
         work::add(1);
-        e.types.iter().enumerate().any(|(i, t)| {
-            MAIN_TYPES.contains(&htmlparts::schema_term(t))
-                && (e.source != "microdata"
-                    || e.type_addresses
-                        .get(i)
-                        .is_some_and(|a| schema_org_address(a)))
-        })
+        source.is_none_or(|s| e.source == s)
+            && e.types.iter().enumerate().any(|(i, t)| {
+                MAIN_TYPES.contains(&htmlparts::schema_term(t))
+                    && (e.source != "microdata"
+                        || e.type_addresses
+                            .get(i)
+                            .is_some_and(|a| schema_org_address(a)))
+            })
     };
     let mut referred = vec![false; entities.len()];
     let mut named_main = vec![false; entities.len()];
@@ -373,6 +395,31 @@ fn dates_of(
         }
     }
     first
+}
+
+/// Lists the dates of `entity` for `key` (the structured data step of `sources`) after the
+/// others, with the entity's source; they give no property.
+fn listed_only(
+    entity: Option<&Entity>,
+    key: &str,
+    sources: &[(List, &str)],
+    out: &mut Vec<PageDate>,
+) {
+    let Some(e) = entity else {
+        return;
+    };
+    for (list, name) in sources {
+        if matches!(list, List::JsonLd) {
+            for v in entity_text(e, name) {
+                work::add(1);
+                out.push(PageDate {
+                    key: key.to_string(),
+                    value: v.to_string(),
+                    source: e.source.clone(),
+                });
+            }
+        }
+    }
 }
 
 /// An ISO 8601 or RFC 3339 date (`2026-10-01`) or date and time (`2026-10-01T08:00`, with

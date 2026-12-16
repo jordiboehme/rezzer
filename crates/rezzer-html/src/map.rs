@@ -331,6 +331,9 @@ pub(crate) struct Mapper<'a> {
     pub(crate) script_addresses: u32,
     /// `iframe` elements with a `srcdoc` document (not read).
     pub(crate) srcdocs: u32,
+    /// The largest listed data block whose size is known, as (its entry's name, bytes); the
+    /// first of equal sizes.
+    pub(crate) largest_data_block: Option<(String, u64)>,
     /// Addresses of listed entries resolved so far, for the clock ([`LINK_TIME_EVERY`]).
     listing_resolves: u64,
     /// The limit (`time` or `cancelled`) that stopped the listing.
@@ -420,6 +423,7 @@ impl<'a> Mapper<'a> {
             tallies: std::collections::BTreeMap::new(),
             script_addresses: 0,
             srcdocs: 0,
+            largest_data_block: None,
             listing_resolves: 0,
             listing_stop: None,
             note_plan: notes::Plan::default(),
@@ -1826,6 +1830,10 @@ impl<'a> Mapper<'a> {
             Listed::Frame { kind, .. } => (*kind, *kind),
         };
         let n = self.met(key);
+        let block_bytes = match &l {
+            Listed::DataBlock { bytes, .. } => *bytes,
+            _ => None,
+        };
         // Counted whatever happens to the entry: the script addresses of frames and objects,
         // and the srcdoc documents.
         if let Listed::Frame {
@@ -1962,6 +1970,11 @@ impl<'a> Mapper<'a> {
         }
         let t = self.tallies.entry(key).or_default();
         t.listed = t.listed.saturating_add(1);
+        if let Some(b) = block_bytes
+            && self.largest_data_block.as_ref().is_none_or(|(_, m)| b > *m)
+        {
+            self.largest_data_block = Some((name.clone(), b));
+        }
         self.picture_embedded.push(Embedded {
             kind: kind.into(),
             name,
