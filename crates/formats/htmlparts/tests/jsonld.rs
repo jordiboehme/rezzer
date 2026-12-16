@@ -150,6 +150,7 @@ fn values_keywords_and_untyped_objects() {
             "zeta",
             "alpha",
             "description",
+            "description.@language",
             "color",
             "color",
             "offers.price",
@@ -159,6 +160,8 @@ fn values_keywords_and_untyped_objects() {
         ]
     );
     assert_eq!(prop(e, "description"), [&text("Ein Ding")]);
+    // The language of a value is kept next to it (spec 6.3 reads `@language`).
+    assert_eq!(prop(e, "description.@language"), [&text("de")]);
     assert_eq!(prop(e, "offers.price"), [&text("10.5")]);
     assert_eq!(prop(e, "offers.seller"), [&HValue::Ref(1)]);
     // An `@id` that names no entity of the page stays its text.
@@ -506,4 +509,112 @@ fn entity_bytes_cap_both_ways() {
     assert_eq!(less.entities[0].more_properties, 1);
     assert!(has_cap(&less, "entity_bytes"), "{:?}", less.cut);
     assert_eq!(Caps::default().max_entity_bytes, 16 << 20);
+}
+
+#[test]
+fn a_typed_value_is_a_literal_not_an_entity() {
+    let ld = read(&[r##"{"@type": "Article",
+        "datePublished": {"@value": "2020-01-01", "@type": "Date"}}"##]);
+    assert_eq!(ld.entities.len(), 1, "{ld:#?}");
+    let e = &ld.entities[0];
+    assert_eq!(prop(e, "datePublished"), [&text("2020-01-01")]);
+    // Its datatype stays with it, as the language does.
+    assert_eq!(prop(e, "datePublished.@type"), [&text("Date")]);
+}
+
+#[test]
+fn a_second_type_key_joins_the_types() {
+    let ld = read(&[r##"{"@type": "A", "@type": ["B"], "x": 1}"##]);
+    assert_eq!(ld.entities[0].types, ["A", "B"]);
+    assert_eq!(keys(&ld.entities[0]), ["x"]);
+}
+
+#[test]
+fn numbers_keep_their_digits_short() {
+    let ld = read(&[
+        r##"{"@type": "T", "big": 123456789012345678901234, "huge": 1e300,
+        "int": 42, "neg": -7, "frac": 0.5}"##,
+    ]);
+    let e = &ld.entities[0];
+    // No zeros made up past the float's digits: the short exponent form (serde_json's float
+    // parse may round the last digit).
+    let [HValue::Text(big)] = prop(e, "big")[..] else {
+        panic!("{e:?}");
+    };
+    assert!(
+        big.starts_with("1.23456789012345") && big.ends_with("e23"),
+        "{big}"
+    );
+    assert_eq!(prop(e, "huge"), [&text("1e300")]);
+    assert_eq!(prop(e, "int"), [&text("42")]);
+    assert_eq!(prop(e, "neg"), [&text("-7")]);
+    assert_eq!(prop(e, "frac"), [&text("0.5")]);
+}
+
+/// A block of one entity with `n` distinct contexts.
+fn contexts_block(n: usize) -> String {
+    let list: Vec<String> = (0..n)
+        .map(|i| format!("\"https://example.org/ctx/{i}\""))
+        .collect();
+    format!(
+        r##"{{"@context": [{}], "@type": "T", "a": "1"}}"##,
+        list.join(",")
+    )
+}
+
+#[test]
+fn many_contexts_never_panic() {
+    // More contexts than the property cap allows.
+    let ld = read(&[&contexts_block(203)]);
+    let e = &ld.entities[0];
+    assert_eq!(e.properties.len(), 200);
+    assert_eq!(e.more_properties, 4);
+    assert_eq!(ld.contexts, 203);
+    // An entity already full, and contexts after the byte total is spent.
+    for caps in [
+        Caps {
+            max_properties: 1,
+            ..Caps::default()
+        },
+        Caps {
+            max_entity_bytes: 200,
+            ..Caps::default()
+        },
+    ] {
+        for n in [1, 2, 3, 10, 300] {
+            let ld = read_caps(&[&contexts_block(n)], &caps);
+            let e = &ld.entities[0];
+            assert!(e.properties.len() <= caps.max_properties);
+            assert_eq!(
+                e.properties.len() as u32 + e.more_properties,
+                n as u32 + 1,
+                "{n}: {e:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn contexts_cost_linear_work_and_ask_the_clock() {
+    let steps = |n: usize| -> Option<u64> {
+        let block = contexts_block(n);
+        let before = work_steps()?;
+        let ld = read(&[&block]);
+        assert_eq!(ld.contexts as usize, n);
+        Some(work_steps()? - before)
+    };
+    if let (Some(small), Some(large)) = (steps(5_000), steps(20_000)) {
+        assert!(
+            large < small * 5,
+            "{small} steps for 5,000 contexts, {large} for 20,000"
+        );
+    }
+    let mut asked = 0;
+    let blocks = vec![contexts_block(20_000)];
+    json_ld(&blocks, &Caps::default(), &mut || {
+        asked += 1;
+        true
+    });
+    // One reading for the block, one for the entity, and one per 4,096 values.
+    assert!(asked >= 6, "{asked}");
 }

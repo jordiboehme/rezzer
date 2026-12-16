@@ -18,12 +18,11 @@ pub(crate) const FIRST_HEADING: &str = "first heading";
 pub(crate) const OG_TITLE: &str = "og:title";
 
 /// The sources of the date a page was published, in the order they count (spec 6.6): Open
-/// Graph, then the main entity's `datePublished` and `dateCreated`, then Highwire, Dublin Core
-/// and the plain `date` name.
-const PUBLISHED: [(List, &str); 8] = [
+/// Graph, then the main entity's `datePublished`, then Highwire, Dublin Core and the plain
+/// `date` name.
+const PUBLISHED: [(List, &str); 7] = [
     (List::OpenGraph, "article:published_time"),
     (List::JsonLd, "datePublished"),
-    (List::JsonLd, "dateCreated"),
     (List::Meta, "citation_publication_date"),
     (List::Meta, "citation_date"),
     (List::Meta, "DC.date"),
@@ -131,14 +130,59 @@ pub(crate) fn fill(props: &mut Properties, page: &mut Page, pp: PageProps, parse
     page.dates = dates;
 }
 
-/// The page's main entity: the first entity with a type of [`MAIN_TYPES`] (spec 6.6).
+/// The page's main entity (spec 6.6: the first entity whose type is a `CreativeWork` type of
+/// [`MAIN_TYPES`]), read so that a thing the page only mentions is never taken for the page:
+///
+/// 1. the first such entity no other entity refers to (a top entity of a block), and when it
+///    names a `mainEntity` of such a type, that one (a page whose main entity is the article);
+/// 2. else the first such entity some entity names as its `mainEntity` (a graph where the page
+///    and the article name each other);
+/// 3. else none. A review inside a product or a posting inside a list is about what holds it,
+///    not about the page: a wrong author or date is worse than none.
 fn main_entity(entities: &[Entity]) -> Option<&Entity> {
-    entities.iter().find(|e| {
+    let main = |e: &Entity| {
         work::add(1);
         e.types
             .iter()
             .any(|t| MAIN_TYPES.contains(&htmlparts::schema_term(t)))
-    })
+    };
+    let mut referred = vec![false; entities.len()];
+    let mut named_main = vec![false; entities.len()];
+    for e in entities {
+        for p in &e.properties {
+            work::add(1);
+            if let Some(j) = p.entity.and_then(|j| usize::try_from(j).ok())
+                && j < entities.len()
+            {
+                referred[j] = true;
+                if htmlparts::schema_term(&p.key) == "mainEntity" {
+                    named_main[j] = true;
+                }
+            }
+        }
+    }
+    let named = |e: &Entity| {
+        e.properties.iter().find_map(|p| {
+            let j = usize::try_from(p.entity?).ok()?;
+            (htmlparts::schema_term(&p.key) == "mainEntity")
+                .then(|| entities.get(j))
+                .flatten()
+                .filter(|t| main(t))
+        })
+    };
+    if let Some(top) = entities
+        .iter()
+        .zip(&referred)
+        .find(|(e, r)| !**r && main(e))
+        .map(|(e, _)| e)
+    {
+        return Some(named(top).unwrap_or(top));
+    }
+    entities
+        .iter()
+        .zip(&named_main)
+        .find(|(e, n)| **n && main(e))
+        .map(|(e, _)| e)
 }
 
 /// The text values of an entity's property `term` (a schema.org term, with or without the

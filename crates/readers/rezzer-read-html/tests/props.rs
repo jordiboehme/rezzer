@@ -603,12 +603,12 @@ fn json_ld_dates_join_the_head_dates() {
     )));
     assert_eq!(doc.properties.created, date("2026-10-01"));
     assert_eq!(doc.properties.modified, date_time("2026-10-05T10:00:00Z"));
+    // Spec 6.6 names `datePublished` and `dateModified` only: `dateCreated` is no source.
     assert_eq!(
         page(&doc).dates,
         vec![
             pd("published", "2026-10-01", "article:published_time"),
             pd("published", "2026-09-30", "json-ld"),
-            pd("published", "2026-09-28", "json-ld"),
             pd("published", "2026-09-29", "citation_publication_date"),
             pd("modified", "2026-10-05T10:00:00Z", "json-ld"),
         ]
@@ -687,4 +687,61 @@ fn json_ld_description_comes_after_open_graph() {
         "<meta property=\"og:description\" content=\"OG d\">{block}"
     )));
     assert_eq!(doc.properties.description.as_deref(), Some("OG d"));
+}
+
+#[test]
+fn a_typed_literal_date_reaches_the_page_dates() {
+    let doc = read(&head(&ld(
+        r#"{"@type": "Article", "datePublished": {"@value": "2020-01-01", "@type": "Date"}}"#,
+    )));
+    assert_eq!(doc.properties.created, date("2020-01-01"));
+    assert_eq!(
+        page(&doc).dates,
+        vec![pd("published", "2020-01-01", "json-ld")]
+    );
+}
+
+#[test]
+fn a_nested_creative_work_is_not_the_main_entity() {
+    // A product page: the review is about the product, not the page.
+    let doc = read(&head(&ld(
+        r#"{"@type": "Product", "name": "Kettle", "review": [{"@type": "Review",
+            "author": {"@type": "Person", "name": "Reviewer"}, "datePublished": "2026-01-02"}]}"#,
+    )));
+    assert!(
+        doc.properties.authors.is_empty(),
+        "{:?}",
+        doc.properties.authors
+    );
+    assert_eq!(doc.properties.created, None);
+    assert!(page(&doc).dates.is_empty());
+    // A blog index: the first posting of the list is not the page.
+    let doc = read(&head(&ld(
+        r#"{"@type": "ItemList", "itemListElement": [{"@type": "BlogPosting",
+            "author": "Poster", "datePublished": "2026-02-03"}]}"#,
+    )));
+    assert!(
+        doc.properties.authors.is_empty(),
+        "{:?}",
+        doc.properties.authors
+    );
+    assert_eq!(doc.properties.created, None);
+    // A top entity wins over a nested one that comes first.
+    let doc = read(&head(&ld(
+        r#"[{"@type": "Product", "review": {"@type": "Review", "datePublished": "2026-01-02"}},
+            {"@type": "Article", "datePublished": "2026-03-04"}]"#,
+    )));
+    assert_eq!(doc.properties.created, date("2026-03-04"));
+}
+
+#[test]
+fn a_main_entity_named_by_the_page_counts() {
+    // A graph where the page and the article name each other: the page's mainEntity is the
+    // article.
+    let doc = read(&head(&ld(r##"{"@graph": [
+            {"@type": "WebPage", "@id": "#page", "mainEntity": {"@id": "#article"}},
+            {"@type": "Article", "@id": "#article", "mainEntityOfPage": {"@id": "#page"},
+             "author": "Writer", "datePublished": "2026-04-05"}]}"##)));
+    assert_eq!(doc.properties.authors, vec!["Writer"]);
+    assert_eq!(doc.properties.created, date("2026-04-05"));
 }

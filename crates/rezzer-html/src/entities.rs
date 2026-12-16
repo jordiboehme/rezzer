@@ -6,8 +6,8 @@
 //!
 //! Each [`htmlparts::HEntity`] becomes an [`Entity`]; a reference becomes a property with the
 //! index of the entity it names and an edge from the holder to it, its kind the property key.
-//! The graph holds the entities that take part in an edge, and is made only when there is one:
-//! a page of unrelated entities lists them in the facet alone. Blocks that are not JSON go to
+//! Spec 6.3: "The entities and edges form `Graph { id: "entities", kind: "entity" }`": every
+//! entity is a node, and the graph is made when the page has an entity. Blocks that are not JSON go to
 //! `page.json_ld_raw` with one Info Damaged loss per page. Every loss here is Info: structured
 //! data is not content the page shows (spec 18). No loss holds a value of a block.
 
@@ -34,14 +34,11 @@ pub(crate) fn map(
 ) {
     losses(&ld, caps, l);
     page.json_ld_raw = ld.raw;
-    let mut in_graph = vec![false; ld.entities.len()];
     let mut edges = Vec::new();
     for (i, e) in ld.entities.iter().enumerate() {
         for (key, v) in &e.properties {
             if let HValue::Ref(j) = v {
                 work::add(1);
-                in_graph[i] = true;
-                in_graph[*j as usize] = true;
                 edges.push(Edge {
                     from: node_id(i),
                     to: node_id(*j as usize),
@@ -51,12 +48,11 @@ pub(crate) fn map(
             }
         }
     }
-    if !edges.is_empty() {
+    if !ld.entities.is_empty() {
         let nodes = ld
             .entities
             .iter()
             .enumerate()
-            .filter(|(i, _)| in_graph[*i])
             .map(|(i, e)| {
                 work::add(1);
                 let types = e.types.join(", ");

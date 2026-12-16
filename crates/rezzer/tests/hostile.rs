@@ -2562,6 +2562,52 @@ fn hostile_html_pages_end_within_their_caps() {
     );
     assert!(r.json.len() < 64 * 1024, "{}", r.json.len());
 
+    // One JSON-LD block of 5 MiB (spec 21): over the byte cap, not parsed and not kept.
+    let big = format!("[{}0]", "0,".repeat((5 * MB - 3) / 2));
+    let r = hostile_read(
+        "big_json_ld",
+        "big.html",
+        page(
+            &format!("<script type=\"application/ld+json\">{big}</script>"),
+            "",
+        ),
+        None,
+        102,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.page().entities.is_empty() && r.page().json_ld_raw.is_empty());
+    assert!(
+        r.has_loss("JSON-LD blocks larger than the cap of 4194304 bytes were not read"),
+        "{:?}",
+        r.losses
+    );
+    assert!(r.json.len() < 64 * 1024, "{}", r.json.len());
+
+    // One block of about 4 MiB of short distinct contexts on one entity: the contexts are
+    // checked against a set, the clock is asked every 4,096 of them, the entity keeps 200
+    // properties and counts the rest.
+    let list: Vec<String> = (0..380_000).map(|i| format!("\"c:{i}\"")).collect();
+    let block = format!("{{\"@context\":[{}],\"@type\":\"T\"}}", list.join(","));
+    assert!(block.len() < 4 * MB, "{}", block.len());
+    let r = hostile_read(
+        "many_json_ld_contexts",
+        "contexts.html",
+        page(
+            &format!("<script type=\"application/ld+json\">{block}</script>"),
+            "",
+        ),
+        None,
+        177,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert_eq!(r.page().entities.len(), 1);
+    assert_eq!(r.page().entities[0].properties.len(), 200);
+    assert!(
+        r.has_loss("JSON-LD entities with more than 200 properties"),
+        "{:?}",
+        r.losses
+    );
+
     // Six blocks under the byte cap of 10,200 entities, each with 200 values under one key of
     // 2,000 characters: every value holds its own copy of the key, so without the page total
     // of entity bytes some 24 MB of blocks would make 4 GB. The total stops the copies at

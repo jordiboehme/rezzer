@@ -120,6 +120,7 @@ pub fn json_ld(blocks: &[String], caps: &Caps, tick: &mut dyn FnMut() -> bool) -
         cut: Vec::new(),
         tops: Vec::new(),
         block_contexts: Vec::new(),
+        block_seen: BTreeSet::new(),
         contexts: BTreeSet::new(),
         inline_contexts: 0,
     };
@@ -267,7 +268,10 @@ impl fmt::Display for Num {
         match self {
             Num::I(n) => n.fmt(f),
             Num::U(n) => n.fmt(f),
-            Num::F(n) => n.fmt(f),
+            // The debug form is the shortest that reads back the same number, and keeps an
+            // exponent short (`1e300`, `1.2345678901234568e23`) where the plain form writes
+            // every digit.
+            Num::F(n) => write!(f, "{n:?}"),
         }
     }
 }
@@ -404,8 +408,10 @@ struct Reader<'a> {
     cut: Vec<CapHit>,
     /// The entities of the current block that no entity holds.
     tops: Vec<usize>,
-    /// The contexts of the current block, stored, each once.
+    /// The contexts of the current block, stored, each once, in the order written.
     block_contexts: Vec<String>,
+    /// The same contexts as a set, for the check for one already seen.
+    block_seen: BTreeSet<String>,
     /// Every context of the page, stored.
     contexts: BTreeSet<String>,
     inline_contexts: u32,
@@ -426,18 +432,30 @@ impl Reader<'_> {
         let inline_before = self.inline_contexts;
         self.tops.clear();
         self.block_contexts.clear();
+        self.block_seen.clear();
         if let Err(stop) = self.node(json, None) {
             self.built.truncate(start);
             self.inline_contexts = inline_before;
             return Err(stop);
         }
         let contexts = std::mem::take(&mut self.block_contexts);
+        work::add(contexts.iter().map(|c| 1 + c.len() as u64).sum());
         self.contexts.extend(contexts.iter().cloned());
         for &top in &self.tops {
             let max = self.caps.max_properties;
             let b = &mut self.built[top];
+            // The contexts go to the front, in order, at the place after the ones already put
+            // there; once the entity holds the cap, the rest are counted in one step.
+            let mut put = 0;
             for (i, c) in contexts.iter().enumerate() {
                 work::add(1);
+                if put >= max {
+                    let rest = u32::try_from(contexts.len() - i).unwrap_or(u32::MAX);
+                    b.more_properties = b.more_properties.saturating_add(rest);
+                    let asked = (b.properties.len() as u64) + u64::from(b.more_properties);
+                    record(&mut self.cut, "properties", asked, max as u64);
+                    break;
+                }
                 let cost = "@context".len() + c.len() + 2 * STORED_COST;
                 if self.stored.saturating_add(cost) > self.caps.max_entity_bytes {
                     record(
@@ -451,7 +469,8 @@ impl Reader<'_> {
                 }
                 self.stored += cost;
                 b.properties
-                    .insert(i, ("@context".to_owned(), Pend::Text(c.clone())));
+                    .insert(put, ("@context".to_owned(), Pend::Text(c.clone())));
+                put += 1;
                 if b.properties.len() > max {
                     b.properties.pop();
                     b.more_properties = b.more_properties.saturating_add(1);
@@ -669,24 +688,32 @@ impl Reader<'_> {
         k
     }
 
-    fn context(&mut self, v: &J) {
+    /// The contexts of an `@context` value. Each counts as a value for the clock; the set
+    /// keeps the check for one already seen in the block logarithmic.
+    fn context(&mut self, v: &J) -> Result<(), Stop> {
+        self.values += 1;
+        if self.values.is_multiple_of(4096) {
+            self.check()?;
+        }
         match v {
             J::Str(s) if !schema_org(s) => {
-                work::add(1);
+                // The set compares the text a few times per level: charged by its length.
+                work::add(1 + s.len() as u64);
                 if let Some(c) = self.ident(s)
-                    && !self.block_contexts.contains(&c)
+                    && self.block_seen.insert(c.clone())
                 {
                     self.block_contexts.push(c);
                 }
             }
             J::Arr(items) => {
                 for item in items {
-                    self.context(item);
+                    self.context(item)?;
                 }
             }
             J::Obj(_) => self.inline_contexts = self.inline_contexts.saturating_add(1),
             _ => {}
         }
+        Ok(())
     }
 
     fn object(
@@ -695,13 +722,39 @@ impl Reader<'_> {
         holder: Option<(usize, &str)>,
     ) -> Result<(), Stop> {
         if let Some(c) = take(&mut entries, "@context") {
-            self.context(&c);
+            self.context(&c)?;
         }
-        if let Some(types) = take(&mut entries, "@type") {
-            return self.entity(types, entries, holder);
-        }
+        // A value object is a literal: its `@type` is the datatype, never an entity type.
         if let Some(v) = take(&mut entries, "@value") {
-            return self.node(v, holder);
+            let language = take(&mut entries, "@language");
+            let datatype = take(&mut entries, "@type");
+            self.node(v, holder)?;
+            if let Some((e, key)) = holder
+                && !key.is_empty()
+            {
+                for (keyword, x) in [("@language", language), ("@type", datatype)] {
+                    if let Some(J::Str(t)) = x
+                        && self.room(e)
+                    {
+                        let joined = self.joined(key, keyword);
+                        self.scalar(Some((e, &joined)), &t);
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if let Some(first) = take(&mut entries, "@type") {
+            // A second `@type` key adds its types.
+            let mut types = Vec::new();
+            for t in
+                std::iter::once(first).chain(std::iter::from_fn(|| take(&mut entries, "@type")))
+            {
+                match t {
+                    J::Arr(items) => types.extend(items),
+                    one => types.push(one),
+                }
+            }
+            return self.entity(J::Arr(types), entries, holder);
         }
         if let Some(items) = take(&mut entries, "@list").or_else(|| take(&mut entries, "@set")) {
             return self.node(items, holder);

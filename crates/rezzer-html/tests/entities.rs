@@ -135,10 +135,23 @@ fn id_cycle_is_two_edges() {
 }
 
 #[test]
-fn entities_without_relations_make_no_graph() {
+fn every_entity_is_a_node_of_the_graph() {
+    // Spec 6.3: "The entities and edges form Graph { id: entities, kind: entity }": an entity
+    // without a relation is a node too.
+    let body = read(&page(&[
+        r#"{"@type": "Thing", "name": "Alone"}"#,
+        r#"{"@type": "Article", "author": {"@type": "Person", "name": "Jo"}}"#,
+    ]));
+    assert_eq!(body.page.entities.len(), 3);
+    let g = &body.graphs[0];
+    let nodes: Vec<_> = g.nodes.iter().map(|n| n.label.as_str()).collect();
+    assert_eq!(nodes, ["Thing: Alone", "Article", "Person: Jo"]);
+    assert_eq!(g.edges.len(), 1);
     let body = read(&page(&[r#"{"@type": "Thing", "name": "Alone"}"#]));
-    assert_eq!(body.page.entities.len(), 1);
-    assert!(body.graphs.is_empty());
+    assert_eq!(body.graphs.len(), 1);
+    assert_eq!(body.graphs[0].nodes.len(), 1);
+    assert!(body.graphs[0].edges.is_empty());
+    // No entity, no graph.
     let body = read(&page(&[]));
     assert!(body.page.entities.is_empty() && body.page.json_ld_raw.is_empty());
     assert!(body.graphs.is_empty());
