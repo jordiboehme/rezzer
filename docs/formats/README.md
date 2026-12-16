@@ -40,7 +40,8 @@ Release 0.2.0 brings PowerPoint (PPTX) first, then EPUB, then HTML. With it, Rez
 | [ADF](adf.md) | Atlassian Document Format (Jira and Confluence) | 📝 Planned |
 | [CAD](cad.md) | FreeCAD, STEP, IGES, IFC, DXF, 3MF, STL, OBJ, glTF, G-code, KiCad, Gerber, OpenSCAD; DWG and closed native formats after that | 🔭 Later |
 | [PostScript](postscript.md) | PostScript, EPS | 🔭 Later |
-| [Mail](mail.md) | EML, MBOX, MSG, Outlook PST and OST | 🔭 Later |
+| [Mail](mail.md) | EML, Apple Mail (EMLX and mailboxes), MBOX, Maildir | 🗓️ 0.2.0 |
+| [Mail](mail.md) | Outlook MSG, PST and OST | 🔭 Later |
 | [Mathcad](mathcad.md) | Mathcad Prime, Mathcad 12-15, SMath | 🔭 Later |
 | Lotus Notes | NSF mail databases | 🔭 Later |
 | Calendars and contacts | iCalendar (ICS), vCard (VCF) | 🔭 Later |

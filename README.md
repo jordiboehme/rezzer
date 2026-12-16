@@ -282,6 +282,7 @@ Each format has its own page with what Rezzer extracts and the known limitations
 | [Text](docs/formats/text.md) | ✅ | Any encoding, language | [chardetng](https://crates.io/crates/chardetng), [encoding_rs](https://crates.io/crates/encoding_rs), [whatlang](https://crates.io/crates/whatlang) |
 | [Markdown](docs/formats/markdown.md) | ✅ | Structure and existing frontmatter | [pulldown-cmark](https://crates.io/crates/pulldown-cmark) |
 | [HTML](docs/formats/html.md) | 🗓️ | Main content, landmarks, tables, forms, structured data, link graph | [scraper](https://crates.io/crates/scraper), [dom_smoothie](https://crates.io/crates/dom_smoothie) |
+| [Mail](docs/formats/mail.md) | 🗓️ | Single mails (EML, Apple Mail EMLX) and mailboxes (mbox, Maildir, Apple Mail): senders, recipients, dates, threads, attachments read as documents of their own | [mail-parser](https://crates.io/crates/mail-parser), own reader |
 | [DOCX](docs/formats/docx.md) | 📝 | Styles as structure, comments with replies, tracked changes, footnotes, fields, content controls | own reader |
 | [PPTX](docs/formats/pptx.md) | 🗓️ | Slides, speaker notes, comments, sections, chart data | own reader |
 | [ODT](docs/formats/odt.md) | 📝 | Structure, comments, tracked changes, footnotes | own reader |
@@ -303,7 +304,7 @@ Planned after that:
 
 | Group | Status | Formats |
 |---|---|---|
-| [Mail](docs/formats/mail.md) | 🔭 | EML, MBOX, MSG, Outlook PST and OST |
+| [Outlook mail](docs/formats/mail.md) | 🔭 | MSG, Outlook PST and OST |
 | Lotus Notes | 🔭 | NSF mail databases |
 | Calendars and contacts | 🔭 | iCalendar (ICS) and vCard (VCF): events, tasks, recurrence, attendees and contacts |
 | Photos and scans | 🔭 | JPEG, PNG, TIFF, HEIC: metadata, pages and barcodes. Text comes with OCR |
