@@ -431,23 +431,31 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.note_stop(s);
     }
     losses::walk(&walked.facts, &mut l);
-    // The JSON-LD blocks the walk kept (spec 6.3). A page without one asks the clock nothing
-    // more.
-    if !walked.json_ld.is_empty() {
-        let ld = htmlparts::json_ld(
+    // The JSON-LD blocks the walk kept (spec 6.3), then the microdata items (6.4), which share
+    // the page's total of entity bytes. A page without either asks the clock nothing more.
+    let ld = if walked.json_ld.is_empty() {
+        htmlparts::JsonLd::default()
+    } else {
+        htmlparts::json_ld(
             &walked.json_ld,
             caps,
             if late { &mut cancel_only } else { &mut tick },
-        );
-        if ld.stopped {
-            if budget.is_cancelled() {
-                l.note_stop("cancelled");
-            } else if let Some(s) = stop.get() {
-                l.note_stop(s);
-            }
+        )
+    };
+    let md = htmlparts::microdata(
+        tree,
+        caps,
+        ld.entity_bytes,
+        if late { &mut cancel_only } else { &mut tick },
+    );
+    if ld.stopped || md.stopped {
+        if budget.is_cancelled() {
+            l.note_stop("cancelled");
+        } else if let Some(s) = stop.get() {
+            l.note_stop(s);
         }
-        entities::map(ld, caps, &mut out.page, &mut out.graphs, &mut l);
     }
+    entities::map(ld, md, caps, &mut out.page, &mut out.graphs, &mut l);
     let chrome_plan = regions.then(|| chrome::plan(&walked.blocks, &walked.facts));
 
     // The ids the page's in-page links point at: only these get anchors.

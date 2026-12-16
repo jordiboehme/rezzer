@@ -25,10 +25,10 @@ pub const WITHHELD: &str = "value withheld";
 /// `meta name` values whose `content` is a secret (any case): the CSRF tokens of Rails,
 /// Laravel, Django and Express pages. A saved page keeps the token of the session it was saved
 /// in.
-const SECRET_NAMES: [&str; 3] = ["csrf-token", "csrf-param", "_csrf"];
+pub(crate) const SECRET_NAMES: [&str; 3] = ["csrf-token", "csrf-param", "_csrf"];
 
 /// `meta http-equiv` values whose `content` is a secret: a cookie of the session.
-const SECRET_EQUIV: [&str; 1] = ["set-cookie"];
+pub(crate) const SECRET_EQUIV: [&str; 1] = ["set-cookie"];
 
 /// The prefixes of Open Graph properties (the Open Graph protocol: the `og:` names and the
 /// object types `article`, `book`, `profile`, `music` and `video`).

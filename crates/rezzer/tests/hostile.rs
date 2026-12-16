@@ -2649,4 +2649,57 @@ fn hostile_html_pages_end_within_their_caps() {
     );
     assert_eq!(r.completeness(), Completeness::Complete);
     assert!(r.page().entities.is_empty() && r.page().json_ld_raw.is_empty());
+
+    // 20,000 microdata items inside one element, each naming it in `itemref`: every item
+    // reaches itself again (the loop is cut, one Info loss), reads at most 1,000 elements
+    // through the reference, and the item cap stops at 10,000.
+    let items = "<div itemscope itemref=\"all\"><b itemprop=\"n\">v</b></div>".repeat(20_000);
+    let r = hostile_read(
+        "itemref_to_ancestor",
+        "ancestor.html",
+        page("", &format!("<div id=\"all\">{items}</div>")),
+        None,
+        MICRODATA_ANCESTOR_READS,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert_eq!(r.page().entities.len(), 10_000);
+    for loss in [
+        "a microdata item reached one of its own elements again",
+        "the page has more than 10000 microdata items, the cap",
+        "microdata items that reach more than 1000 element through itemref",
+    ] {
+        assert!(r.has_loss(loss), "{loss}: {:?}", r.losses);
+    }
+
+    // A ring of 20,000 items, each the property of the one before through `itemref`, the last
+    // naming the first: each item is built once, the ring is edges, and the item cap stops it.
+    let ring: String = (0..20_000)
+        .map(|i| {
+            format!(
+                "<div id=\"i{i}\" itemscope itemprop=\"next\" itemref=\"i{}\"></div>",
+                (i + 1) % 20_000
+            )
+        })
+        .collect();
+    let r = hostile_read(
+        "itemref_cycle",
+        "ring.html",
+        page(
+            "",
+            &format!("<div itemscope itemref=\"i0\"></div><div hidden>{ring}</div>"),
+        ),
+        None,
+        MICRODATA_RING_READS,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert_eq!(r.page().entities.len(), 10_000);
+    assert!(
+        r.has_loss("the page has more than 10000 microdata items, the cap"),
+        "{:?}",
+        r.losses
+    );
 }
+
+/// The clock readings of the two microdata pages, measured once (see [`hostile_read`]).
+const MICRODATA_ANCESTOR_READS: u64 = 152_508;
+const MICRODATA_RING_READS: u64 = 50_071;

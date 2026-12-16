@@ -37,6 +37,7 @@ mod head;
 mod hidden;
 mod jsonld;
 mod landmarks;
+mod microdata;
 mod page_ids;
 mod parse;
 mod probe;
@@ -63,6 +64,7 @@ pub use head::{Head, HeadLinkRaw, WITHHELD, address_form, head};
 pub use hidden::{Hidden, ScopedSheet, frameset_page, hidden, hidden_with};
 pub use jsonld::{HEntity, HValue, JsonLd, json_ld, schema_term};
 pub use landmarks::{LABEL_CHARS, LABEL_READ, LABEL_TARGETS, LandmarkKind, Landmarks, landmark};
+pub use microdata::{MICRODATA_VALUE_CHARS, MICRODATA_VALUE_NODES, Microdata, microdata};
 pub use parse::{
     ParseFacts, Parsed, ParserUsed, WORK_ALLOWANCE, parse_html, parse_page, token_work_bound,
 };
@@ -402,6 +404,20 @@ pub struct Caps {
     /// KiB of structured data; 16 MiB keeps them whole many times over and, as
     /// [`Caps::max_address_bytes`], is the most a page can make the entities hold.
     pub max_entity_bytes: usize,
+    /// Microdata items read per page, in the order they are reached (`CapHit "items"`; an item
+    /// over it is no entity, and a property whose value it is gives no value). Reason: the
+    /// spec's own cap (21), equal to [`Caps::max_entities`] for JSON-LD: a real page marks up
+    /// a few to some hundred things (a product list with its offers and ratings), 10,000 keeps
+    /// those whole and bounds the item list.
+    pub max_items: usize,
+    /// Elements one microdata item reaches through its `itemref` (each element below a named
+    /// one counted; `CapHit "itemref_steps"`; the rest of what the references reach is not
+    /// read, the item's own elements still are). Reason: the spec's own cap (21); real pages
+    /// point `itemref` at a few small blocks (a shared author box, a price), while every item
+    /// of a page may name the same large element, so without a cap the work would be the items
+    /// times that element. 1,000 keeps real references whole and bounds the work of a page to
+    /// [`Caps::max_items`] times this.
+    pub max_itemref_steps: usize,
 }
 
 impl Default for Caps {
@@ -450,6 +466,8 @@ impl Default for Caps {
             max_entities: 10_000,
             max_properties: 200,
             max_entity_bytes: 16 << 20,
+            max_items: 10_000,
+            max_itemref_steps: 1_000,
         }
     }
 }

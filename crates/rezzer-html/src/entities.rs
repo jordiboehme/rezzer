@@ -2,16 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The entities of a page into the page facet and the `entities` graph (spec 6.3, 19.3).
+//! The entities of a page into the page facet and the `entities` graph (spec 6.3, 6.4, 19.3).
 //!
-//! Each [`htmlparts::HEntity`] becomes an [`Entity`]; a reference becomes a property with the
+//! The JSON-LD entities come first, then the microdata items (their references moved by the
+//! number of JSON-LD entities, so they index the joined list). Each [`htmlparts::HEntity`]
+//! becomes an [`Entity`]; a reference becomes a property with the
 //! index of the entity it names and an edge from the holder to it, its kind the property key.
 //! Spec 6.3: "The entities and edges form `Graph { id: "entities", kind: "entity" }`": every
 //! entity is a node, and the graph is made when the page has an entity. Blocks that are not JSON go to
 //! `page.json_ld_raw` with one Info Damaged loss per page. Every loss here is Info: structured
 //! data is not content the page shows (spec 18). No loss holds a value of a block.
 
-use htmlparts::{Caps, HValue, JsonLd};
+use htmlparts::{Caps, HValue, JsonLd, Microdata};
 use rezzer_model::{Edge, Entity, EntityProperty, Graph, LossReason, Node, Page};
 
 use crate::losses::Losses;
@@ -24,18 +26,32 @@ pub(crate) const STRUCTURED: &str = "structured data";
 const GRAPH_ID: &str = "entities";
 const GRAPH_KIND: &str = "entity";
 
-/// Moves what [`htmlparts::json_ld`] read into the page facet, the graphs and the losses.
+/// Moves what [`htmlparts::json_ld`] and [`htmlparts::microdata`] read into the page facet,
+/// the graphs and the losses.
 pub(crate) fn map(
-    ld: JsonLd,
+    mut ld: JsonLd,
+    md: Microdata,
     caps: &Caps,
     page: &mut Page,
     graphs: &mut Vec<Graph>,
     l: &mut Losses,
 ) {
     losses(&ld, caps, l);
-    page.json_ld_raw = ld.raw;
+    microdata_losses(&md, l);
+    page.json_ld_raw = std::mem::take(&mut ld.raw);
+    let shift = u32::try_from(ld.entities.len()).unwrap_or(u32::MAX);
+    let mut entities = ld.entities;
+    entities.extend(md.entities.into_iter().map(|mut e| {
+        for (_, v) in &mut e.properties {
+            work::add(1);
+            if let HValue::Ref(j) = v {
+                *j = j.saturating_add(shift);
+            }
+        }
+        e
+    }));
     let mut edges = Vec::new();
-    for (i, e) in ld.entities.iter().enumerate() {
+    for (i, e) in entities.iter().enumerate() {
         for (key, v) in &e.properties {
             if let HValue::Ref(j) = v {
                 work::add(1);
@@ -48,9 +64,8 @@ pub(crate) fn map(
             }
         }
     }
-    if !ld.entities.is_empty() {
-        let nodes = ld
-            .entities
+    if !entities.is_empty() {
+        let nodes = entities
             .iter()
             .enumerate()
             .map(|(i, e)| {
@@ -77,8 +92,7 @@ pub(crate) fn map(
             edges,
         });
     }
-    page.entities = ld
-        .entities
+    page.entities = entities
         .into_iter()
         .map(|e| Entity {
             types: e.types,
@@ -104,6 +118,81 @@ pub(crate) fn map(
             more_properties: e.more_properties,
         })
         .collect();
+}
+
+/// The losses of the microdata read: one Damaged loss for a cut `itemref` loop, one Limit loss
+/// per cap reached. None holds a value of the page.
+fn microdata_losses(md: &Microdata, l: &mut Losses) {
+    if md.cycle_cut {
+        l.info(
+            STRUCTURED,
+            "a microdata item reached one of its own elements again (an itemref loop, an \
+             itemref to the item or its ancestor, or overlapping itemref targets); that path \
+             was cut and each element read once per item"
+                .to_owned(),
+            LossReason::Damaged,
+        );
+    }
+    for hit in &md.cut {
+        let what = match hit.cap {
+            "items" => format!(
+                "the page has more than {} microdata items, the cap; the others were not read \
+                 and the properties whose values they are were left out",
+                hit.max
+            ),
+            "itemref_steps" => format!(
+                "microdata items that reach more than {} element through itemref read only the \
+                 first {}; the rest of what itemref names was not read",
+                hit.max, hit.max
+            ),
+            "properties" => format!(
+                "microdata items with more than {} properties keep the first {}; the others \
+                 are counted",
+                hit.max, hit.max
+            ),
+            "types" => format!(
+                "microdata items with more than {} types keep the first {}",
+                hit.max, hit.max
+            ),
+            "key_chars" => format!(
+                "microdata property names or types longer than {} characters were cut",
+                hit.max
+            ),
+            "value_chars" => format!(
+                "microdata values longer than {} characters were cut (a text value stays whole \
+                 in the body)",
+                hit.max
+            ),
+            "value_nodes" => format!(
+                "microdata text values that lie past {} nodes of their element were cut or \
+                 left out (the text stays in the body)",
+                hit.max
+            ),
+            "entity_bytes" => format!(
+                "the entities' keys and values reached the cap of {} bytes for a page; later \
+                 microdata properties are counted, not kept, and later types and ids are left \
+                 out",
+                hit.max
+            ),
+            "link_bytes" => format!(
+                "microdata addresses longer than {} bytes were left out",
+                hit.max
+            ),
+            other => format!("a microdata cap was reached ({other})"),
+        };
+        l.info(STRUCTURED, what, LossReason::Limit);
+    }
+    if md.stopped {
+        l.info(
+            STRUCTURED,
+            format!(
+                "{} while reading the microdata items; the items from that point on were not \
+                 read",
+                l.stop_reason()
+            ),
+            LossReason::Limit,
+        );
+    }
 }
 
 /// The node id of the entity at `index` in the graph: `e1`, `e2` and so on.

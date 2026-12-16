@@ -745,3 +745,65 @@ fn a_main_entity_named_by_the_page_counts() {
     assert_eq!(doc.properties.authors, vec!["Writer"]);
     assert_eq!(doc.properties.created, date("2026-04-05"));
 }
+
+/// A page with `body` in its main content and `head_inner` in its head.
+fn body_page(head_inner: &str, body: &str) -> String {
+    format!("<html><head>{head_inner}</head><body><main>{body}</main></body></html>")
+}
+
+#[test]
+fn microdata_main_entity_gives_dates_authors_and_description() {
+    let doc = read(&body_page(
+        "",
+        r#"<article itemscope itemtype="https://schema.org/BlogPosting">
+             <h1 itemprop="headline">Post</h1>
+             <p>By <span itemprop="author" itemscope itemtype="https://schema.org/Person">
+               <span itemprop="name">Jo Doe</span></span>
+             on <time itemprop="datePublished" datetime="2026-10-01">1 Oct</time>,
+             changed <time itemprop="dateModified">10 October 2026</time></p>
+             <meta itemprop="description" content="About microdata">
+           </article>"#,
+    ));
+    assert_eq!(doc.properties.created, date("2026-10-01"));
+    // A date in another form stays text in the list and is not used.
+    assert_eq!(doc.properties.modified, None);
+    assert_eq!(
+        page(&doc).dates,
+        vec![
+            pd("published", "2026-10-01", "microdata"),
+            pd("modified", "10 October 2026", "microdata"),
+        ]
+    );
+    assert_eq!(doc.properties.authors, vec!["Jo Doe"]);
+    assert_eq!(
+        doc.properties.description.as_deref(),
+        Some("About microdata")
+    );
+}
+
+#[test]
+fn json_ld_main_entity_comes_before_microdata() {
+    let doc = read(&body_page(
+        &ld(r#"{"@type": "Article", "datePublished": "2026-09-30"}"#),
+        r#"<article itemscope itemtype="https://schema.org/Article">
+             <time itemprop="datePublished" datetime="2026-10-01">x</time></article>"#,
+    ));
+    assert_eq!(doc.properties.created, date("2026-09-30"));
+    assert_eq!(
+        page(&doc).dates,
+        vec![pd("published", "2026-09-30", "json-ld")]
+    );
+}
+
+#[test]
+fn a_microdata_item_of_another_vocabulary_is_no_main_entity() {
+    // `Article` of another vocabulary is not schema.org's: its date is not the page's.
+    let doc = read(&body_page(
+        "",
+        r#"<div itemscope itemtype="https://example.org/vocab/Article">
+             <time itemprop="datePublished" datetime="2026-10-01">x</time></div>"#,
+    ));
+    assert_eq!(doc.properties.created, None);
+    assert!(page(&doc).dates.is_empty());
+    assert_eq!(page(&doc).entities[0].types, ["Article"]);
+}

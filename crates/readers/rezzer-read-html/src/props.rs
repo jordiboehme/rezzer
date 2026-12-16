@@ -90,7 +90,7 @@ const MAIN_TYPES: [&str; 36] = [
 enum List {
     Meta,
     OpenGraph,
-    /// The main entity's properties (the key a schema.org term).
+    /// The main entity's properties (the key a schema.org term), JSON-LD or microdata.
     JsonLd,
 }
 
@@ -139,12 +139,18 @@ pub(crate) fn fill(props: &mut Properties, page: &mut Page, pp: PageProps, parse
 ///    and the article name each other);
 /// 3. else none. A review inside a product or a posting inside a list is about what holds it,
 ///    not about the page: a wrong author or date is worse than none.
+///
+/// The list holds the JSON-LD entities before the microdata items, so a JSON-LD main entity
+/// comes first. A microdata item of another vocabulary than schema.org (it keeps its full type
+/// address in an `itemtype` property) is never the main entity: its `Article` is not
+/// schema.org's.
 fn main_entity(entities: &[Entity]) -> Option<&Entity> {
     let main = |e: &Entity| {
         work::add(1);
         e.types
             .iter()
             .any(|t| MAIN_TYPES.contains(&htmlparts::schema_term(t)))
+            && !(e.source == "microdata" && e.properties.iter().any(|p| p.key == "itemtype"))
     };
     let mut referred = vec![false; entities.len()];
     let mut named_main = vec![false; entities.len()];
@@ -304,9 +310,10 @@ fn keywords(page: &Page) -> Vec<String> {
     out
 }
 
-/// Lists every date of one key with its source (the name as the page writes it, `json-ld` for
-/// the main entity), in source order and document order within a source, and gives the first
-/// that is an ISO 8601 or RFC 3339 date. A date in another form stays text in the list.
+/// Lists every date of one key with its source (the name as the page writes it, for the main
+/// entity its source: `json-ld` or `microdata`), in source order and document order within a
+/// source, and gives the first that is an ISO 8601 or RFC 3339 date. A date in another form
+/// stays text in the list.
 fn dates_of(
     page: &Page,
     main: Option<&Entity>,
@@ -331,8 +338,10 @@ fn dates_of(
             List::Meta => &page.meta,
             List::OpenGraph => &page.open_graph,
             List::JsonLd => {
-                for v in main.into_iter().flat_map(|e| entity_text(e, name)) {
-                    add(v, "json-ld");
+                if let Some(e) = main {
+                    for v in entity_text(e, name) {
+                        add(v, &e.source);
+                    }
                 }
                 continue;
             }

@@ -294,3 +294,107 @@ fn markdown(body: Body) -> String {
     };
     rezzer_render::render(&d, Completeness::Complete, &opts)
 }
+
+/// A page with these JSON-LD blocks in its head and `body` in its body.
+fn page_with(blocks: &[&str], body: &str) -> String {
+    page(blocks).replace("<p>Text.</p>", body)
+}
+
+#[test]
+fn microdata_items_join_the_entities_after_json_ld() {
+    let body = read(&page_with(
+        &[r#"{"@type": "Thing", "name": "From JSON-LD"}"#],
+        r#"<article itemscope itemtype="https://schema.org/BlogPosting">
+             <h1 itemprop="headline">Post</h1>
+             <span itemprop="author" itemscope itemtype="https://schema.org/Person">
+               <span itemprop="name">Jo</span></span></article>"#,
+    ));
+    let e = &body.page.entities;
+    assert_eq!(e.len(), 3);
+    assert_eq!(e[0].source, "json-ld");
+    assert_eq!(e[1].source, "microdata");
+    assert_eq!(e[1].types, ["BlogPosting"]);
+    assert_eq!(e[1].name.as_deref(), Some("Post"));
+    // The reference counts in the joined list: the person is the third entity.
+    assert_eq!(e[1].properties, [prop("author", "", Some(2))]);
+    let g = &body.graphs[0];
+    let nodes: Vec<_> = g.nodes.iter().map(|n| n.label.as_str()).collect();
+    assert_eq!(
+        nodes,
+        ["Thing: From JSON-LD", "BlogPosting: Post", "Person: Jo"]
+    );
+    assert_eq!(
+        g.edges,
+        [Edge {
+            from: "e2".into(),
+            to: "e3".into(),
+            kind: "author".into(),
+            anchor: None,
+        }]
+    );
+    assert!(ld_losses(&body).is_empty(), "{:?}", body.losses);
+    // The item's text stays in the body.
+    assert!(markdown(body).contains("# Post"));
+}
+
+#[test]
+fn microdata_without_json_ld_is_read() {
+    let body = read(&page_with(
+        &[],
+        r#"<div itemscope itemtype="https://schema.org/Thing"><b itemprop="name">Only</b></div>"#,
+    ));
+    assert_eq!(body.page.entities.len(), 1);
+    assert_eq!(body.page.entities[0].name.as_deref(), Some("Only"));
+    assert_eq!(body.graphs.len(), 1);
+}
+
+#[test]
+fn a_cut_itemref_loop_is_one_info_loss_without_values() {
+    let body = read(&page_with(
+        &[],
+        r#"<div id="w"><div itemscope itemref="w x"><b itemprop="a">SECRETA</b></div></div>
+           <div id="x" itemscope itemprop="b" itemref="x"><i itemprop="c">SECRETC</i></div>"#,
+    ));
+    let losses = ld_losses(&body);
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert_eq!(losses[0].severity, Severity::Info);
+    assert_eq!(losses[0].why, LossReason::Damaged);
+    assert!(losses[0].what.contains("itemref"), "{}", losses[0].what);
+    assert!(!losses[0].what.contains("SECRET"));
+    assert!(!body.cut);
+}
+
+#[test]
+fn microdata_caps_are_info_losses_without_values() {
+    let caps = Caps {
+        max_items: 1,
+        max_itemref_steps: 1,
+        ..Caps::default()
+    };
+    let body = read_caps(
+        &page_with(
+            &[],
+            r#"<div itemscope itemref="l"><b itemprop="n">VALUE1</b></div>
+               <ul id="l"><li itemprop="a">VALUE2</li></ul>
+               <div itemscope><b itemprop="n">VALUE3</b></div>"#,
+        ),
+        &caps,
+    );
+    let text: Vec<String> = ld_losses(&body).iter().map(|l| l.what.clone()).collect();
+    assert!(!text.iter().any(|t| t.contains("VALUE")), "{text:?}");
+    assert!(
+        text.iter()
+            .any(|t| t.contains("more than 1 microdata items, the cap")),
+        "{text:?}"
+    );
+    assert!(
+        text.iter()
+            .any(|t| t.contains("more than 1 element through itemref")),
+        "{text:?}"
+    );
+    assert!(
+        ld_losses(&body)
+            .iter()
+            .all(|l| l.severity == Severity::Info && l.why == LossReason::Limit)
+    );
+}

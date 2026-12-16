@@ -91,6 +91,9 @@ pub struct JsonLd {
     pub cut: Vec<CapHit>,
     /// The clock stopped the reading: the entities are those of the blocks read before.
     pub stopped: bool,
+    /// The bytes of [`Caps::max_entity_bytes`] the entities hold, by the cost the total counts:
+    /// what is left of the page's total is microdata's ([`crate::microdata`]).
+    pub entity_bytes: usize,
 }
 
 /// A schema.org term without its `https://schema.org/` or `http://schema.org/` prefix (any
@@ -218,6 +221,7 @@ pub fn json_ld(blocks: &[String], caps: &Caps, tick: &mut dyn FnMut() -> bool) -
         inline_contexts: r.inline_contexts,
         cut: r.cut,
         stopped: r.stopped,
+        entity_bytes: r.stored,
     }
 }
 
@@ -384,7 +388,7 @@ struct Built {
 }
 
 /// The keys that may name an entity, in the order they count.
-const NAME_KEYS: [&str; 3] = ["name", "headline", "alternateName"];
+pub(crate) const NAME_KEYS: [&str; 3] = ["name", "headline", "alternateName"];
 
 /// The clock stopped the reading.
 struct Stop;
@@ -394,7 +398,7 @@ struct Stop;
 /// 16 bytes). Reason: the total bounds what the entities make the reader hold, and a one-byte
 /// key holds about 40 bytes, so counting the length alone would let many short texts hold 40
 /// times the total. The same cost as the stored addresses of the body.
-const STORED_COST: usize = 40;
+pub(crate) const STORED_COST: usize = 40;
 
 struct Reader<'a> {
     caps: &'a Caps,
