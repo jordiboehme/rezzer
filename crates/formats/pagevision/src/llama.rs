@@ -26,10 +26,10 @@ use crate::error::PageError;
 pub use crate::model::LLAMA_CPP_2_VERSION;
 use crate::model::{ModelSpec, PREPROCESS_VERSION, prompt_sha256};
 use crate::prepare::{Prepared, expected_image_tokens};
+use crate::stop::StopHook;
 use crate::types::{Fingerprint, Stats};
 
-/// Context size cap, prompt plus output.
-const MAX_CTX: u32 = 16384;
+use crate::model::MAX_CONTEXT_TOKENS as MAX_CTX;
 const N_BATCH: u32 = 2048;
 const MAX_DEFAULT_THREADS: usize = 8;
 
@@ -214,6 +214,27 @@ impl VisionModel {
         prompt: &str,
         max_tokens: u32,
     ) -> Result<Generation, PageError> {
+        self.generate_stoppable(image, prompt, max_tokens, &StopHook::never())
+    }
+
+    /// [`generate_with`](Self::generate_with) with a stop hook. The hook is checked before the
+    /// image encode, after `eval_chunks` returns and once per generated token; a stop gives
+    /// `PageError::Stopped`.
+    ///
+    /// The image encode itself cannot be interrupted. llama.cpp has `llama_set_abort_callback`,
+    /// but llama-cpp-2 0.1.161 keeps the context pointer `pub(crate)` (`src/context.rs`) and
+    /// `LlamaContextParams` has no abort field, so the safe API cannot reach it. A stop during
+    /// `eval_chunks` acts when it returns.
+    pub fn generate_stoppable(
+        &mut self,
+        image: &Prepared,
+        prompt: &str,
+        max_tokens: u32,
+        stop: &StopHook,
+    ) -> Result<Generation, PageError> {
+        if let Some(reason) = stop.check() {
+            return Err(PageError::Stopped(reason));
+        }
         let (width, height) = (image.width, image.height);
         let expected = expected_image_tokens(width, height, &self.spec.image)
             .ok_or(PageError::UnknownImageSize { width, height })?;
@@ -278,6 +299,9 @@ impl VisionModel {
             .eval_chunks(&mut self.mtmd, &mut ctx, 0, 0, N_BATCH as i32, true)
             .map_err(|e| engine_err("evaluating prompt", e))?;
         let encode_ms = millis(encode_start);
+        if let Some(reason) = stop.check() {
+            return Err(PageError::Stopped(reason));
+        }
 
         let decode_start = Instant::now();
         let vocab = self.model.vocab();
@@ -288,6 +312,9 @@ impl VisionModel {
         let mut truncated = true;
         let budget = max_tokens.min(n_ctx.saturating_sub(prompt_tokens));
         while output_tokens < budget {
+            if let Some(reason) = stop.check() {
+                return Err(PageError::Stopped(reason));
+            }
             // `sample` also accepts the token into the sampler.
             let token = sampler.sample(&ctx, -1);
             if vocab.is_eog(token) {

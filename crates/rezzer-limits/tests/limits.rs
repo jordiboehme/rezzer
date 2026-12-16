@@ -412,3 +412,25 @@ fn a_token_cancels_itself_after_its_questions() {
     let now = rezzer_limits::CancelToken::after(0);
     assert!(now.is_cancelled());
 }
+
+#[test]
+fn a_cancel_runs_the_registered_wakers_until_they_are_dropped() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let token = CancelToken::default();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let count = woken.clone();
+    let waker = token.clone().on_cancel(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    token.cancel();
+    assert!(token.is_cancelled());
+    assert_eq!(woken.load(Ordering::SeqCst), 1);
+    drop(waker);
+    token.cancel();
+    assert_eq!(
+        woken.load(Ordering::SeqCst),
+        1,
+        "a dropped waker does not run"
+    );
+}

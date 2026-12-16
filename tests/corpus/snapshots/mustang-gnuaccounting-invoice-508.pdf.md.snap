@@ -4,7 +4,7 @@ source: crates/rezzer/tests/corpus.rs
 ---
 type: source
 title: "mustang-gnuaccounting-invoice-508.pdf"
-description: "PDF, 1 page, 2020-11-21. 3 tables, 6 parts not read."
+description: "PDF, 1 page, 2020-11-21. 3 tables, 1 picture that needs no vision, 6 parts not read."
 resource: "<corpus>/pdf/mustang-gnuaccounting-invoice-508.pdf"
 tags: ["rezzer", "pdf"]
 generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
@@ -54,7 +54,7 @@ created: "2020-11-21T18:21:23+01:00"
 | --- | --- |
 |  | 2020-11-21 |
 
-Picture page-1-pic-1 (image/png, logo or small picture, box 451, 724 to 522, 795) is not extracted.
+Picture page-1-pic-1 (image/png, logo or small picture, box 451, 724 to 522, 795) is not extracted. :status[No vision needed]{grey} (logo)
 
 **Bei Spiel GmbH**
 

@@ -189,13 +189,38 @@ impl fmt::Display for LimitHit {
 impl std::error::Error for LimitHit {}
 
 /// A cancel flag shared between the one who may cancel (a server, a signal handler) and a
-/// [`Budget`]. Clones share the flag.
-#[derive(Debug, Clone, Default)]
-pub struct CancelToken {
-    flag: Arc<AtomicBool>,
+/// [`Budget`]. Clones share the flag. Someone who sleeps until something else happens can ask
+/// to be woken by a cancel too ([`CancelToken::on_cancel`]).
+#[derive(Clone, Default)]
+pub struct CancelToken(Arc<CancelInner>);
+
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct CancelInner {
+    flag: AtomicBool,
     /// Questions answered "not cancelled" before the token cancels itself: see
     /// [`CancelToken::after`]. `None` for a token only [`CancelToken::cancel`] cancels.
-    left: Option<Arc<AtomicU64>>,
+    left: Option<AtomicU64>,
+    next: AtomicU64,
+    wakers: std::sync::Mutex<Vec<(u64, Wake)>>,
+}
+
+impl CancelInner {
+    fn wakers(&self) -> std::sync::MutexGuard<'_, Vec<(u64, Wake)>> {
+        self.wakers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl fmt::Debug for CancelToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The flag itself: asking `is_cancelled` would count a question of an `after` token.
+        f.debug_tuple("CancelToken")
+            .field(&self.0.flag.load(Ordering::Relaxed))
+            .finish()
+    }
 }
 
 impl CancelToken {
@@ -205,25 +230,57 @@ impl CancelToken {
     /// documentation, as no reader or caller needs it.
     #[doc(hidden)]
     pub fn after(questions: u64) -> CancelToken {
-        CancelToken {
-            flag: Arc::default(),
-            left: Some(Arc::new(AtomicU64::new(questions))),
-        }
+        CancelToken(Arc::new(CancelInner {
+            left: Some(AtomicU64::new(questions)),
+            ..CancelInner::default()
+        }))
     }
 
+    /// Sets the flag, then runs every waker that is registered.
     pub fn cancel(&self) {
-        self.flag.store(true, Ordering::Relaxed);
+        self.0.flag.store(true, Ordering::Relaxed);
+        // The wakers run outside the lock, so one may register or drop another.
+        let wakers: Vec<Wake> = self.0.wakers().iter().map(|(_, w)| w.clone()).collect();
+        for wake in wakers {
+            wake();
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {
-        if let Some(left) = &self.left
+        if let Some(left) = &self.0.left
             && left
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
                 .is_err()
+            && !self.0.flag.load(Ordering::Relaxed)
         {
             self.cancel();
         }
-        self.flag.load(Ordering::Relaxed)
+        self.0.flag.load(Ordering::Relaxed)
+    }
+
+    /// Runs `wake` at each later [`CancelToken::cancel`], until the returned guard is dropped.
+    /// It does not run for a cancel that came before: check [`CancelToken::is_cancelled`]
+    /// after this call.
+    pub fn on_cancel(&self, wake: impl Fn() + Send + Sync + 'static) -> CancelWaker {
+        let id = self.0.next.fetch_add(1, Ordering::Relaxed);
+        self.0.wakers().push((id, Arc::new(wake)));
+        CancelWaker {
+            token: self.clone(),
+            id,
+        }
+    }
+}
+
+/// Keeps a waker of [`CancelToken::on_cancel`] registered; dropping it removes the waker.
+#[must_use = "the waker is removed when this guard is dropped"]
+pub struct CancelWaker {
+    token: CancelToken,
+    id: u64,
+}
+
+impl Drop for CancelWaker {
+    fn drop(&mut self) {
+        self.token.0.wakers().retain(|(id, _)| *id != self.id);
     }
 }
 

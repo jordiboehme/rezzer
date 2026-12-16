@@ -123,6 +123,7 @@ fn anchors(blocks: &[Block]) -> Vec<String> {
             | Block::Media { anchor, .. }
             | Block::Callout { anchor, .. }
             | Block::Rule { anchor, .. }
+            | Block::ModelRead { anchor, .. }
             | Block::Task { anchor, .. } => anchor,
         };
         if let Some(a) = anchor {

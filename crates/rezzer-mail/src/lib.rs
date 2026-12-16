@@ -458,6 +458,7 @@ fn write_stub(
             document,
             completeness: Completeness::Failed,
             blobs: Vec::new(),
+            targets: Vec::new(),
         }
     };
     let place = Place {
@@ -1253,6 +1254,7 @@ fn zip_members(
                 document,
                 completeness: Completeness::Failed,
                 blobs: Vec::new(),
+                targets: Vec::new(),
             };
         }
     };
@@ -1460,6 +1462,7 @@ fn zip_members(
         document,
         completeness,
         blobs: Vec::new(),
+        targets: Vec::new(),
     }
 }
 
@@ -1708,6 +1711,7 @@ mod tests {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         }
     }
 
@@ -1751,6 +1755,7 @@ mod tests {
                     bytes: bytes.to_vec(),
                 })
                 .collect(),
+            targets: Vec::new(),
         };
         let budget = Budget::new(p.config().limits.clone());
         let mut parts = Vec::new();
@@ -1804,6 +1809,7 @@ mod tests {
                 asset: "attachment-1".to_string(),
                 bytes: copy.to_vec(),
             }],
+            targets: Vec::new(),
         };
         let budget = Budget::new(p.config().limits.clone());
         let mut parts = Vec::new();
@@ -1844,6 +1850,7 @@ mod tests {
                 asset: "attachment-1".to_string(),
                 bytes: copy.to_vec(),
             }],
+            targets: Vec::new(),
         };
         again
             .document

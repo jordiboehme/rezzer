@@ -2,7 +2,8 @@
 # Writes THIRD-PARTY-NOTICES.txt for the release archives: the licenses of the
 # crates built into the rezzer binary (cargo-about with about.toml and
 # about.hbs), then the notices of data bundled inside crates
-# (licenses/bundled-data.txt).
+# (licenses/bundled-data.txt) and of the C and C++ code that llama-cpp-sys-2
+# compiles into the vision builds (licenses/vendored-native-code.txt).
 #
 # Usage: scripts/third-party-notices.sh <out-file>
 #
@@ -23,6 +24,8 @@ out="$1"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 bundled="$root/licenses/bundled-data.txt"
 [ -s "$bundled" ] || { echo "error: $bundled is missing or empty" >&2; exit 1; }
+native="$root/licenses/vendored-native-code.txt"
+[ -s "$native" ] || { echo "error: $native is missing or empty" >&2; exit 1; }
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -81,6 +84,8 @@ fi
   cat "$listed"
   echo
   cat "$bundled"
+  echo
+  cat "$native"
 } > "$out"
 
 echo "wrote $out ($crates crate entries)"

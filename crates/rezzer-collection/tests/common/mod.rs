@@ -61,6 +61,7 @@ impl Reader for Counting {
                 document: doc,
                 completeness: Completeness::Failed,
                 blobs: Vec::new(),
+                targets: Vec::new(),
             };
         }
         if text.contains("SLOW") {
@@ -80,6 +81,7 @@ impl Reader for Counting {
                 codes: Vec::new(),
                 code_unread: false,
                 shows: None,
+                vision_note: None,
             });
             blobs.push(Blob {
                 asset: "pic-1".to_string(),
@@ -102,6 +104,7 @@ impl Reader for Counting {
             document: doc,
             completeness: Completeness::Complete,
             blobs,
+            targets: Vec::new(),
         }
     }
 }

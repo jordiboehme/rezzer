@@ -473,6 +473,7 @@ pub fn render(doc: &Document, completeness: Completeness, opts: &RenderOptions) 
         table_style: opts.table_style,
         column_numbers: column_numbers(doc),
         level: opts.notes,
+        vision: crate::blocks::Vision::of(doc),
     };
     if want(OutputSection::Annotations) {
         parts.extend(facets::annotations(
@@ -741,6 +742,7 @@ fn content(
         table_style: opts.table_style,
         column_numbers: column_numbers(doc),
         level: opts.notes,
+        vision: crate::blocks::Vision::of(doc),
     };
     let Some(selection) = selection else {
         return blocks::blocks(body, &ctx, 0, 2, false);

@@ -225,6 +225,7 @@ fn block_anchor(b: &Block) -> Option<&str> {
         | Block::Media { anchor, .. }
         | Block::Callout { anchor, .. }
         | Block::Rule { anchor, .. }
+        | Block::ModelRead { anchor, .. }
         | Block::Task { anchor, .. } => anchor.as_ref().map(|a| a.0.as_str()),
     }
 }

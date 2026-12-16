@@ -1835,10 +1835,13 @@ fn append_section(
     tag: &str,
     part: ReadOutcome,
 ) {
+    // The part's vision targets are not carried into the mail: their IDs and anchors are the
+    // part's own, without the tag. Its pictures stay listed as needing vision.
     let ReadOutcome {
         document,
         completeness,
         blobs,
+        targets: _,
     } = part;
     let mut blocks = document.body;
     rename_media(&mut blocks, tag);

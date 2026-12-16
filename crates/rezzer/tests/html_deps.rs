@@ -228,9 +228,24 @@ fn the_walk_finds_a_network_crate_two_levels_down() {
     assert_eq!(network_below(&clean, "htmlparts"), None);
 }
 
+/// The lock graph with the edges of the four crates cut down to what their manifests declare
+/// for the build: Cargo.lock lists the dev-dependencies of a workspace member too, and those
+/// (rezzer-pipeline, rezzer-render and through them the optional download client of
+/// rezzer-vision) are never linked into the crates.
+fn build_graph() -> BTreeMap<String, BTreeSet<String>> {
+    let mut graph = lock_graph();
+    for (name, manifest, _) in MANIFESTS {
+        let declared = declared(manifest);
+        if let Some(deps) = graph.get_mut(name) {
+            deps.retain(|d| declared.contains(d));
+        }
+    }
+    graph
+}
+
 #[test]
 fn no_network_crate_below_the_html_crates() {
-    let graph = lock_graph();
+    let graph = build_graph();
     for (name, _, _) in MANIFESTS {
         assert!(graph.contains_key(name), "{name} is not in Cargo.lock");
         assert_eq!(

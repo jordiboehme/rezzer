@@ -145,6 +145,10 @@ pub(crate) struct Counts {
     pub(crate) headings: usize,
     /// Pictures of the file (assets) that need a look by the calling agent.
     pub(crate) vision: usize,
+    /// Pictures a vision model read whole.
+    pub(crate) vision_read: usize,
+    /// Pictures that need no vision, with the reader's reason (a logo, a code read).
+    pub(crate) no_vision: usize,
     /// Pictures of regions of text kept as laid out ([`rezzer_model::Asset::shows`]): the
     /// text is read, the picture shows how it stands.
     pub(crate) regions: usize,
@@ -173,6 +177,22 @@ pub(crate) fn counts(doc: &Document) -> Counts {
             .iter()
             .filter(|a| a.needs_vision && a.shows.is_some())
             .count(),
+        vision_read: doc
+            .assets
+            .iter()
+            .filter(|a| read_by_model(doc, &a.id))
+            .count(),
+        no_vision: doc
+            .assets
+            .iter()
+            .filter(|a| {
+                !a.needs_vision
+                    && a.vision_note
+                        .as_deref()
+                        .is_some_and(|n| !n.trim().is_empty())
+                    && !read_by_model(doc, &a.id)
+            })
+            .count(),
         not_read: doc.losses.iter().filter(|l| l.is_not_read()).count(),
         ..Counts::default()
     };
@@ -181,6 +201,13 @@ pub(crate) fn counts(doc: &Document) -> Counts {
         counts.headings = rezzer_model::main_content(doc).heading_count();
     }
     counts
+}
+
+/// True when a vision model read the asset `id` whole.
+fn read_by_model(doc: &Document, id: &str) -> bool {
+    doc.vision
+        .as_ref()
+        .is_some_and(|v| v.read.iter().any(|r| r == id))
 }
 
 /// The top-level sheet sections of a document.
@@ -305,6 +332,16 @@ pub(crate) fn description(doc: &Document) -> String {
             c.vision,
             "picture that needs vision",
             "pictures that need vision",
+        ),
+        (
+            c.vision_read,
+            "picture read by the model",
+            "pictures read by the model",
+        ),
+        (
+            c.no_vision,
+            "picture that needs no vision",
+            "pictures that need no vision",
         ),
         (c.regions, "region to look at", "regions to look at"),
         (c.not_read, "part not read", "parts not read"),

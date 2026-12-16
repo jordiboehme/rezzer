@@ -1188,6 +1188,7 @@ impl<'a, 'b> Writer<'a, 'b> {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         });
         self.out.blocks.push(Block::Media {
             asset: id.clone(),

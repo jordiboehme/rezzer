@@ -23,6 +23,15 @@ use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 
+/// A vision service of a build without vision: it never looks at a model folder.
+fn no_vision() -> Arc<rezzer_vision::VisionService> {
+    Arc::new(rezzer_vision::VisionService::new(
+        None,
+        rezzer_vision::VisionConfig::default(),
+        rezzer_vision::VisionClock::real(),
+    ))
+}
+
 /// How long one poll step of a test waits. The loops count steps, so a test that goes wrong
 /// ends after `steps * STEP` at the latest instead of hanging.
 const STEP: Duration = Duration::from_millis(20);
@@ -89,6 +98,7 @@ impl Reader for Gate {
             blobs: Vec::new(),
             document: Document::new(source_info(src)),
             completeness,
+            targets: Vec::new(),
         }
     }
 }
@@ -135,7 +145,7 @@ async fn connect(pipeline: Pipeline) -> RunningService<RoleClient, ()> {
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     let (read, write) = tokio::io::split(server_io);
     tokio::spawn(async move {
-        rezzer_mcp::serve_io(pipeline, read, write)
+        rezzer_mcp::serve_io(pipeline, no_vision(), read, write)
             .await
             .expect("the server runs");
     });
@@ -330,7 +340,7 @@ impl Raw {
         let (server_io, client_io) = tokio::io::duplex(64 * 1024);
         let (server_read, server_write) = tokio::io::split(server_io);
         tokio::spawn(async move {
-            let _ = rezzer_mcp::serve_io(pipeline, server_read, server_write).await;
+            let _ = rezzer_mcp::serve_io(pipeline, no_vision(), server_read, server_write).await;
         });
         let (read, write) = tokio::io::split(client_io);
         let mut raw = Raw {
@@ -594,7 +604,7 @@ async fn the_server_ends_after_its_jobs_stored_their_state() {
     let pipeline = Arc::new(setup.pipeline);
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     let (read, write) = tokio::io::split(server_io);
-    let server = tokio::spawn(rezzer_mcp::serve_io(pipeline, read, write));
+    let server = tokio::spawn(rezzer_mcp::serve_io(pipeline, no_vision(), read, write));
     let client = ().serve(client_io).await.expect("the client connects");
     start(&client, &src, &out).await;
     let mut steps = 0;

@@ -106,6 +106,7 @@ fn failed(src: &Source, what: String, why: LossReason) -> ReadOutcome {
         document: doc,
         completeness: Completeness::Failed,
         blobs: Vec::new(),
+        targets: Vec::new(),
     }
 }
 
@@ -141,6 +142,7 @@ fn outcome(src: &Source, body: Body, subject: Option<String>) -> ReadOutcome {
         document: doc,
         completeness,
         blobs: body.blobs,
+        targets: Vec::new(),
     }
 }
 

@@ -324,6 +324,7 @@ fn outcome(document: Document, completeness: Completeness) -> MailRead {
             document,
             completeness,
             blobs: Vec::new(),
+            targets: Vec::new(),
         },
         derived: Vec::new(),
     }

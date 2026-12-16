@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The `rezzer` command line: `read` (alias `rez`), `convert`, `overview`, `list`, `inspect`, `formats` and `mcp`.
+//! The `rezzer` command line: `read` (alias `rez`), `convert`, `overview`, `list`, `inspect`,
+//! `formats`, `model`, `mcp` and `skill`.
 //!
 //! `convert` turns a folder, a ZIP archive or an mbox file into a collection in an output
 //! folder: one Markdown file per source file (per mail for a mailbox), an overview per folder
@@ -22,8 +23,10 @@ mod convert;
 mod derez;
 mod formats;
 mod inspect;
+mod model;
 mod nav;
 mod read;
+mod skill;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -31,8 +34,9 @@ use std::process::ExitCode;
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use rezzer_model::Registry;
+use rezzer_model::{Registry, VisionSelection};
 use rezzer_pipeline::{Config, NoteLevel, OutputSection, TableStyle};
+use rezzer_vision::EngineLoader;
 
 /// What `-V` and `--version` print: the version, the copyright with the license and the
 /// source link, in the same three lines as Crystalline. clap puts the program name in front
@@ -78,13 +82,38 @@ enum Command {
     },
     /// List the formats this build can read.
     Formats,
+    /// Show or manage the vision model files.
+    Model {
+        #[command(subcommand)]
+        command: Option<ModelCommand>,
+    },
     /// Run the MCP server on stdio. A file sent inline as a data: URI may be up to
     /// limits.max_inline_bytes (32 MiB by default); give a larger file by path.
     Mcp,
+    /// Print the skill for AI agents: how to read Rezzer's output and when vision is worth it.
+    Skill,
     // A hidden command that runs programs on the grid of a read file.
     // Hidden on purpose (Jordi, 2026-10-27): it stays out of help, docs and release notes.
     #[command(hide = true)]
     Derez(DerezArgs),
+}
+
+#[derive(Debug, Clone, Copy, Subcommand)]
+enum ModelCommand {
+    /// Say whether the model is installed and verified (the default).
+    Status,
+    /// Download the model files (about 3.6 GB) after you accept their licences.
+    Pull {
+        /// Accept the licences without the question. The list is still printed.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Check all model files against their SHA-256 sums.
+    Verify,
+    /// Print the model folder.
+    Path,
+    /// Delete the model files.
+    Remove,
 }
 
 #[derive(Debug, Args)]
@@ -188,6 +217,19 @@ struct ReadArgs {
     /// key mail.account_addresses is not used.
     #[arg(long = "account-address", value_name = "ADDR")]
     account_addresses: Vec<Address>,
+    /// Let the local vision model read scans, pictures, charts and tables. Without a value
+    /// it reads what Rezzer cannot read itself (needs). all reads every part. A list of IDs
+    /// such as page-3,page-7-pic-2 reads only those parts. Put the file path first, or write
+    /// --vision=needs, so the path is not taken as the value. The model is not installed by
+    /// this flag: run `rezzer model pull` once in a terminal.
+    #[arg(
+        long,
+        value_name = "needs|all|IDS",
+        num_args = 0..=1,
+        default_missing_value = "needs",
+        value_parser = VisionSelection::parse
+    )]
+    vision: Option<VisionSelection>,
 }
 
 #[derive(Debug, Args)]
@@ -295,12 +337,17 @@ fn part_size(text: &str) -> Result<usize, String> {
 
 /// Runs the command line with the readers of this build.
 pub fn main(registry: Registry) -> ExitCode {
-    main_with(registry, |_| {})
+    main_with(registry, |_| {}, None)
 }
 
 /// Like [`main`], and `after_read` gets the path of a file once `rezzer read` has finished
-/// with it, as the last thing the command does.
-pub fn main_with(registry: Registry, after_read: fn(&std::path::Path)) -> ExitCode {
+/// with it, as the last thing the command does. `vision` loads the vision engine; a build
+/// without vision gives `None`.
+pub fn main_with(
+    registry: Registry,
+    after_read: fn(&std::path::Path),
+    vision: Option<EngineLoader>,
+) -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
@@ -316,7 +363,7 @@ pub fn main_with(registry: Registry, after_read: fn(&std::path::Path)) -> ExitCo
     // A panic outside the pipeline's contained stages goes through the normal panic hook,
     // then ends as one `rezzer: internal error` line and exit 1.
     match rezzer_limits::contain(std::panic::AssertUnwindSafe(|| {
-        run(cli, registry, after_read)
+        run(cli, registry, after_read, vision)
     })) {
         Ok(Ok(code)) => code,
         Ok(Err(message)) => fail(&message),
@@ -363,7 +410,12 @@ fn hide_suggestion(e: clap::Error) -> clap::Error {
     out
 }
 
-fn run(cli: Cli, registry: Registry, after_read: fn(&std::path::Path)) -> Result<ExitCode, String> {
+fn run(
+    cli: Cli,
+    registry: Registry,
+    after_read: fn(&std::path::Path),
+    vision: Option<EngineLoader>,
+) -> Result<ExitCode, String> {
     match cli.command {
         Command::Read(args) => {
             let mut config = load_config()?;
@@ -373,7 +425,7 @@ fn run(cli: Cli, registry: Registry, after_read: fn(&std::path::Path)) -> Result
             if let Some(address) = &args.address {
                 return read::navigate(&config, &args, address).map(|()| ExitCode::SUCCESS);
             }
-            let code = read::run(config, registry, &args)?;
+            let code = read::run(config, registry, &args, vision)?;
             after_read(&args.path);
             Ok(code)
         }
@@ -388,7 +440,9 @@ fn run(cli: Cli, registry: Registry, after_read: fn(&std::path::Path)) -> Result
         }
         Command::Inspect { path } => inspect::run(load_config()?, registry, &path),
         Command::Formats => formats::run(&registry),
-        Command::Mcp => mcp(load_config()?, registry),
+        Command::Model { command } => model::run(command, &load_config()?, vision.is_some()),
+        Command::Mcp => mcp(load_config()?, registry, vision),
+        Command::Skill => skill::run(),
         Command::Derez(args) => {
             derez::check(&args)?;
             derez::run(load_config()?, registry, &args)
@@ -400,14 +454,26 @@ fn run(cli: Cli, registry: Registry, after_read: fn(&std::path::Path)) -> Result
 const MCP_SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Serves MCP on stdio until the client closes stdin. Errors go to stderr; stdout carries
-/// only the protocol.
-fn mcp(config: Config, registry: Registry) -> Result<ExitCode, String> {
-    let pipeline = std::sync::Arc::new(rezzer_pipeline::Pipeline::new(config, registry));
+/// only the protocol. One vision service serves the whole process: it loads the model on the
+/// first vision call (a build without vision has no loader, and the option is never listed).
+fn mcp(
+    config: Config,
+    registry: Registry,
+    vision: Option<EngineLoader>,
+) -> Result<ExitCode, String> {
+    let service = std::sync::Arc::new(rezzer_pipeline::VisionService::new(
+        vision,
+        config.vision.clone(),
+        rezzer_vision::VisionClock::real(),
+    ));
+    let pipeline = std::sync::Arc::new(
+        rezzer_pipeline::Pipeline::new(config, registry).with_vision(service.clone()),
+    );
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("cannot start the MCP server: {e}"))?;
-    let served = runtime.block_on(rezzer_mcp::serve_stdio(pipeline));
+    let served = runtime.block_on(rezzer_mcp::serve_stdio(pipeline, service));
     // Reads still running were told to stop; give them a short time, then exit anyway.
     runtime.shutdown_timeout(MCP_SHUTDOWN_WAIT);
     served.map_err(|e| format!("MCP server: {e}"))?;

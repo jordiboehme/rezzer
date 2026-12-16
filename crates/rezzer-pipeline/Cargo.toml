@@ -12,6 +12,9 @@ rezzer-limits = { path = "../rezzer-limits" }
 rezzer-detect = { path = "../rezzer-detect" }
 rezzer-enrich = { path = "../rezzer-enrich" }
 rezzer-render = { path = "../rezzer-render" }
+rezzer-vision = { path = "../rezzer-vision" }
+# The engine fingerprint is part of the vision part of the cache key.
+pagevision = { path = "../formats/pagevision", features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
@@ -32,6 +35,9 @@ rezzer-read-csv = { path = "../readers/rezzer-read-csv" }
 rezzer-read-sheet = { path = "../readers/rezzer-read-sheet" }
 rezzer-read-pdf = { path = "../readers/rezzer-read-pdf" }
 percent-encoding.workspace = true
+# The vision step with the scripted engine, and the blocks and pictures it is fed.
+rezzer-vision = { path = "../rezzer-vision", features = ["fake"] }
+image.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true

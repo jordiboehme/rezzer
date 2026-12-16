@@ -4,11 +4,15 @@
 
 //! `rezzer read <PATH>`.
 
-use std::io::BufRead;
+use std::io::{BufRead, IsTerminal};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use rezzer_model::{Completeness, Registry};
-use rezzer_pipeline::{Config, OutputKind, Pipeline, Request, RunResult};
+use rezzer_pipeline::{
+    Config, OutputKind, Pipeline, ProgressFn, Request, RunResult, VisionService,
+};
+use rezzer_vision::{EngineLoader, NO_VISION_BUILD, VisionClock};
 
 use crate::{ReadArgs, print};
 
@@ -27,6 +31,7 @@ pub(crate) fn navigate(config: &Config, args: &ReadArgs, address: &str) -> Resul
         ("--notes", args.notes.is_some()),
         ("--sheet", !args.sheets.is_empty()),
         ("--account-address", !args.account_addresses.is_empty()),
+        ("--vision", args.vision.is_some()),
     ] {
         if set {
             given.push(name);
@@ -42,7 +47,12 @@ pub(crate) fn navigate(config: &Config, args: &ReadArgs, address: &str) -> Resul
     crate::nav::read(config, &args.path, address, args.page.unwrap_or(1)).map(|_| ())
 }
 
-pub(crate) fn run(config: Config, registry: Registry, args: &ReadArgs) -> Result<ExitCode, String> {
+pub(crate) fn run(
+    config: Config,
+    registry: Registry,
+    args: &ReadArgs,
+    vision: Option<EngineLoader>,
+) -> Result<ExitCode, String> {
     // Never a request: the page is given as a file. Checked first, before a password is read,
     // with leading white space trimmed as MCP does.
     let path = args.path.as_os_str().as_encoded_bytes();
@@ -57,7 +67,18 @@ pub(crate) fn run(config: Config, registry: Registry, args: &ReadArgs) -> Result
             "{dir} is a folder: give an address to read (rezzer list {dir}), or convert it with rezzer convert"
         ));
     }
-    let pipeline = Pipeline::new(config, registry);
+    let mut pipeline = Pipeline::new(config.clone(), registry);
+    if args.vision.is_some() {
+        // A build without vision fails at once, before the file is read.
+        let Some(loader) = vision else {
+            return Err(NO_VISION_BUILD.to_string());
+        };
+        let service = VisionService::new(Some(loader), config.vision, VisionClock::real());
+        // The install is checked before the file is read, as over MCP: a missing model fails
+        // at once, not after the whole file was read and rendered.
+        service.check().map_err(|e| e.to_string())?;
+        pipeline = pipeline.with_vision(Arc::new(service));
+    }
     let password = if args.password_stdin {
         if args.path.as_os_str() == "-" {
             return Err("--password-stdin needs a file path".to_string());
@@ -81,6 +102,8 @@ pub(crate) fn run(config: Config, registry: Registry, args: &ReadArgs) -> Result
         notes: args.notes,
         sheets: args.sheets.clone(),
         account_addresses: crate::account_addresses(&args.account_addresses),
+        vision: args.vision.clone(),
+        progress: progress_to_stderr(),
         ..Request::default()
     };
     #[cfg(feature = "mail")]
@@ -137,6 +160,14 @@ fn read_mail(pipeline: &Pipeline, args: &ReadArgs, req: &Request) -> Result<Exit
         eprintln!("rezzer: {message}");
     }
     Ok(exit_code(result.completeness))
+}
+
+/// Prints each progress message on stderr, only when stderr is a terminal: never in a pipe.
+fn progress_to_stderr() -> Option<ProgressFn> {
+    if !std::io::stderr().is_terminal() {
+        return None;
+    }
+    Some(Arc::new(|p| eprintln!("{}", p.message)))
 }
 
 /// Prints the JSON, one page with its count on stderr, or the whole Markdown.

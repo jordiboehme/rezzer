@@ -96,6 +96,7 @@ fn read(src: &Source, opts: &ReadOptions, budget: &Budget, html: bool) -> ReadOu
     };
     ReadOutcome {
         blobs,
+        targets: Vec::new(),
         document: doc,
         completeness,
     }

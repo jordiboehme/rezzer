@@ -22,13 +22,15 @@ use std::cell::RefCell;
 use std::fmt;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use rezzer_detect::OpenError;
 use rezzer_limits::Budget;
 use rezzer_model::{
     Blob, Block, Completeness, Confidence, Detection, Document, FormatId, Inline, Loss, LossReason,
-    ReadOptions, ReadOutcome, ReaderInfo, Registry, Severity, Source, source_info,
+    ReadOptions, ReadOutcome, ReaderInfo, Registry, Severity, Source, VisionSelection,
+    VisionTarget, source_info,
 };
 use rezzer_render::{RenderOptions, UnitMeta};
 
@@ -47,6 +49,7 @@ pub use panics::contained;
 pub use rezzer_detect::MimeRefused;
 pub use rezzer_limits::{CancelToken, Clock, check_part_size};
 pub use rezzer_render::{NoteLevel, OutputSection, TableStyle};
+pub use rezzer_vision::{ProgressFn, VisionConfig, VisionProgress, VisionService};
 
 use crate::cache::Cache;
 use crate::config::one_line;
@@ -143,6 +146,12 @@ pub struct Request {
     /// past [`rezzer_limits::MAX_MIME_BYTES`] without copying it). The read then names it in a
     /// note, as it names a type it refuses itself.
     pub refused_type: Option<MimeRefused>,
+    /// Read these parts of the file with the local vision model, between the read and the
+    /// enrich passes (see [`Pipeline::with_vision`]). Such a run neither looks up nor stores
+    /// the result cache.
+    pub vision: Option<VisionSelection>,
+    /// Where the vision step reports its progress; `None` reports nowhere.
+    pub progress: Option<ProgressFn>,
 }
 
 impl Default for Request {
@@ -163,6 +172,8 @@ impl Default for Request {
             account_addresses: None,
             include_hidden: false,
             refused_type: None,
+            vision: None,
+            progress: None,
         }
     }
 }
@@ -187,6 +198,8 @@ impl fmt::Debug for Request {
                 &self.account_addresses.as_ref().map(|a| a.len()),
             )
             .field("include_hidden", &self.include_hidden)
+            .field("vision", &self.vision)
+            .field("progress", &self.progress.is_some())
             .finish()
     }
 }
@@ -312,6 +325,7 @@ pub struct Pipeline {
     cache: Option<Cache>,
     detector: DetectFn,
     clock: Clock,
+    vision: Option<Arc<VisionService>>,
 }
 
 /// A format detector as a plain function, see [`Pipeline::set_detector`].
@@ -331,6 +345,7 @@ impl Pipeline {
             cache,
             detector: rezzer_detect::detect_with_hints,
             clock: Clock::Real,
+            vision: None,
         }
     }
 
@@ -339,6 +354,15 @@ impl Pipeline {
     /// not on the machine's load.
     pub fn with_clock(self, clock: Clock) -> Pipeline {
         Pipeline { clock, ..self }
+    }
+
+    /// The pipeline with a vision service: a request with [`Request::vision`] runs the vision
+    /// step with it. Without one such a request fails with the install message.
+    pub fn with_vision(self, service: Arc<VisionService>) -> Pipeline {
+        Pipeline {
+            vision: Some(service),
+            ..self
+        }
     }
 
     pub fn config(&self) -> &Config {
@@ -653,6 +677,7 @@ impl Pipeline {
                 document,
                 completeness: Completeness::Complete,
                 blobs: Vec::new(),
+                targets: Vec::new(),
             };
         }
         match self.registry.for_format(src.format) {
@@ -661,6 +686,7 @@ impl Pipeline {
                 document: unsupported(src, self.registry.read_elsewhere(src.format)),
                 completeness: Completeness::Partial,
                 blobs: Vec::new(),
+                targets: Vec::new(),
             },
         }
     }
@@ -797,13 +823,16 @@ impl Pipeline {
                     false,
                 )
             }
-            None => self.document(
+            None => match self.document(
                 src,
                 req,
                 writes,
                 &stem_of(src, unit.as_ref(), main_leaf.as_deref()),
                 custom,
-            ),
+            ) {
+                Ok(found) => found,
+                Err(message) => return RunResult::failed(message),
+            },
         };
         // Added after the cache: the cached read keeps no note about this request's type.
         if let Some(refused) = refused {
@@ -1087,7 +1116,7 @@ impl Pipeline {
 
     /// The enriched document, from the cache or freshly read.
     /// With an output directory the pictures are planned, not written yet (see
-    /// [`files::plan_assets`]).
+    /// [`files::plan_assets`]). Fails only when a vision run cannot get its engine.
     fn document(
         &self,
         src: &Source,
@@ -1095,16 +1124,21 @@ impl Pipeline {
         writes: bool,
         stem: &str,
         custom: Option<ReadFn<'_>>,
-    ) -> DocumentResult {
+    ) -> Result<DocumentResult, String> {
         let reader = self
             .registry
             .for_format(src.format)
             .map(|r| (r.id(), r.version()));
-        let cache = self
-            .cache
-            .as_ref()
-            .filter(|_| req.password.is_none() && !writes && !req.geometry && custom.is_none());
-        let key = cache.map(|_| cache::key(src, reader, &self.config));
+        // A vision run is not cached: its readings depend on the model, and the vision cache
+        // keeps them per call.
+        let cache = self.cache.as_ref().filter(|_| {
+            req.password.is_none()
+                && !writes
+                && !req.geometry
+                && custom.is_none()
+                && req.vision.is_none()
+        });
+        let key = cache.map(|_| cache::key(src, reader, &self.config, None));
         if let (Some(cache), Some(key)) = (cache, &key)
             && let Some((mut document, completeness)) = cache.get(key, src)
         {
@@ -1116,10 +1150,33 @@ impl Pipeline {
             document.source.downloaded_from = fresh.downloaded_from;
             document.source.file_tags = fresh.file_tags;
             document.source.detection = fresh.detection;
-            return (document, completeness, None, Vec::new(), false);
+            return Ok((document, completeness, None, Vec::new(), false));
         }
-        let (mut document, mut completeness, message, cacheable, blobs, time_cut) =
+        let (mut document, mut completeness, message, cacheable, blobs, time_cut, targets) =
             self.read(src, req, writes, custom);
+        if let Some(selection) = &req.vision
+            && completeness != Completeness::Failed
+        {
+            // A panic in the step (an engine, the merge) is a bug in Rezzer: the read stays
+            // and the loss says so, as for the enrich passes.
+            match panics::contained(|| self.see(&mut document, targets, selection, req)) {
+                Ok(Ok(false)) => {}
+                Ok(Ok(true)) => completeness = at_most_partial(completeness),
+                Ok(Err(message)) => return Err(message),
+                Err(panic) => {
+                    document.losses.push(Loss {
+                        location: "document".into(),
+                        what: format!(
+                            "the vision step stopped with an internal error: {}",
+                            one_line(&panic)
+                        ),
+                        why: LossReason::Internal,
+                        severity: Severity::Warning,
+                    });
+                    completeness = at_most_partial(completeness);
+                }
+            }
+        }
         let enriched =
             panics::contained(|| rezzer_enrich::enrich(&mut document, &self.config.enrich));
         if let Err(panic) = enriched {
@@ -1152,7 +1209,59 @@ impl Pipeline {
                 completeness = at_most_partial(completeness);
             }
         }
-        (document, completeness, message, planned, time_cut)
+        Ok((document, completeness, message, planned, time_cut))
+    }
+
+    /// The vision step: the targets `selection` asks for read by the engine, their readings
+    /// put into `document`. True when a target was not read. Fails when there is no service
+    /// or it cannot give its engine.
+    fn see(
+        &self,
+        document: &mut Document,
+        targets: Vec<VisionTarget>,
+        selection: &VisionSelection,
+        req: &Request,
+    ) -> Result<bool, String> {
+        let Some(service) = &self.vision else {
+            return Err(rezzer_vision::NOT_INSTALLED.to_string());
+        };
+        let selected = rezzer_vision::select(targets, selection);
+        if selected.read.is_empty() {
+            // Nothing for the model: the install is checked, but no model is loaded, so a
+            // file without pictures costs no load and no memory. No model ran, so none is named.
+            service.check().map_err(|e| e.to_string())?;
+            let report = rezzer_vision::StepReport {
+                model: String::new(),
+                outcomes: Vec::new(),
+                skipped: selected.skipped,
+                unknown: selected.unknown,
+                needed: selected.needed,
+            };
+            return Ok(rezzer_vision::apply(document, report));
+        }
+        let progress: ProgressFn = req.progress.clone().unwrap_or_else(|| Arc::new(|_| {}));
+        // The read is done; the model calls (or the wait for another job) begin.
+        progress(rezzer_vision::VisionProgress {
+            progress: 0.0,
+            total: selected.read.len(),
+            message: rezzer_vision::READ_DONE.to_string(),
+        });
+        let opts = service.step_options(req.cancel.clone());
+        // The model readings are cached per call unless caching is off. A run with a password
+        // works on decrypted content, which is never cached.
+        let cache = self.cache.as_ref().filter(|_| req.password.is_none());
+        let readings = cache.map(Cache::vision);
+        let report = service
+            .run(&req.cancel, &progress, |engine| {
+                rezzer_vision::run_step(selected, engine, &opts, readings.as_ref(), &progress)
+            })
+            .map_err(|e| e.to_string());
+        // The step wrote entries of its own: keep the cache under its cap.
+        if let Some(cache) = cache {
+            cache.trim();
+        }
+        let report = report?;
+        Ok(rezzer_vision::apply(document, report))
     }
 
     /// Reads `src`. The fourth value says whether the result may be cached: not when a time
@@ -1174,6 +1283,7 @@ impl Pipeline {
             extract_assets: writes,
             password: req.password.clone(),
             geometry: req.geometry,
+            vision: req.vision.clone(),
         };
         // The registry's reader, named in a panic message; none for a caller's function.
         let reader = match custom {
@@ -1192,6 +1302,7 @@ impl Pipeline {
                 !budget.time_stopped(),
                 outcome.blobs,
                 budget.time_stopped(),
+                outcome.targets,
             ),
             Err(panic) => {
                 let message = format!(
@@ -1218,6 +1329,7 @@ impl Pipeline {
                     false,
                     Vec::new(),
                     budget.time_stopped(),
+                    Vec::new(),
                 )
             }
         }
@@ -1268,7 +1380,8 @@ fn stem_of(src: &Source, unit: Option<&UnitMeta>, main: Option<&str>) -> String 
 }
 
 /// What a read gives: the document, its completeness, a failure message, whether the result
-/// may be cached, the asset blobs and whether a time stop cut it (see [`RunResult::time_cut`]).
+/// may be cached, the asset blobs, whether a time stop cut it (see [`RunResult::time_cut`]) and
+/// the vision targets.
 type ReadResult = (
     Document,
     Completeness,
@@ -1276,6 +1389,7 @@ type ReadResult = (
     bool,
     Vec<Blob>,
     bool,
+    Vec<VisionTarget>,
 );
 
 /// The enriched document, its completeness, a failure message, the pictures to write and

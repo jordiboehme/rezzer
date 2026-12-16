@@ -11,6 +11,9 @@ publish = false
 default = ["mail"]
 # A mail file given by path is read into the mail layout.
 mail = ["dep:rezzer-mail", "rezzer-mcp/mail", "rezzer-collection/mail"]
+# `rezzer model pull`. Off by default: its TLS stack (ring) compiles C. rezzer's `vision`
+# feature turns it on.
+pull = ["rezzer-vision/pull"]
 
 [dependencies]
 rezzer-model = { path = "../rezzer-model" }
@@ -20,6 +23,8 @@ rezzer-pipeline = { path = "../rezzer-pipeline" }
 rezzer-collection = { path = "../rezzer-collection", default-features = false }
 rezzer-render = { path = "../rezzer-render" }
 rezzer-derez = { path = "../rezzer-derez" }
+pagevision = { path = "../formats/pagevision" }
+rezzer-vision = { path = "../rezzer-vision" }
 clap = { workspace = true, features = ["derive"] }
 rezzer-mcp = { path = "../rezzer-mcp", default-features = false }
 tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }

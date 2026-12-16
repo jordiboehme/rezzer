@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rezzer_collection::{ConvertOptions, ConvertSource, ProgressCell, default_workers};
-use rezzer_model::{Completeness, Confidence, FormatId};
+use rezzer_model::{Completeness, Confidence, FormatId, VisionSelection};
 use rezzer_pipeline::{
-    CancelToken, NoteLevel, OutputKind, OutputSection, Pipeline, Request, RunResult, TableStyle,
+    CancelToken, NoteLevel, OutputKind, OutputSection, Pipeline, ProgressFn, Request, RunResult,
+    TableStyle,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -137,6 +138,12 @@ pub struct RezParams {
     /// mail.account_addresses. An empty list means none.
     #[serde(default)]
     pub account_addresses: Option<Vec<String>>,
+    /// Read these parts with the local vision model: `needs`, `all` or a list of IDs. Read by
+    /// hand ([`RezParams::from_arguments`]); the schema property is added only while the model
+    /// is installed (see [`crate::vision::vision_property`]).
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub vision: Option<VisionSelection>,
 }
 
 fn table_style_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -189,6 +196,7 @@ impl std::fmt::Debug for RezParams {
                 "account_addresses",
                 &self.account_addresses.as_ref().map(Vec::len),
             )
+            .field("vision", &self.vision)
             .finish()
     }
 }
@@ -273,6 +281,10 @@ impl RezParams {
         };
         let math = boolean(&mut args, "math")?;
         let include_hidden = boolean(&mut args, "include_hidden")?;
+        let vision = match take(&mut args, "vision") {
+            None => None,
+            Some(value) => Some(vision_selection(value)?),
+        };
         Ok(RezParams {
             path: string(&mut args, "path")?,
             file: string(&mut args, "file")?,
@@ -289,7 +301,31 @@ impl RezParams {
             sheets,
             include_hidden,
             account_addresses,
+            vision,
         })
+    }
+}
+
+/// The rule for the `vision` value, as a failed result says it.
+pub const VISION_RULE: &str = "vision must be needs, all or a list of IDs";
+
+/// The `vision` value: `needs`, `all` or a non-empty list of non-empty ID strings.
+fn vision_selection(value: Value) -> Result<VisionSelection, String> {
+    match value {
+        Value::String(s) if s.trim() == "needs" => Ok(VisionSelection::Needs),
+        Value::String(s) if s.trim() == "all" => Ok(VisionSelection::All),
+        Value::Array(items) if !items.is_empty() => items
+            .into_iter()
+            .map(|item| match item {
+                Value::String(id) if !id.trim().is_empty() => Ok(id.trim().to_string()),
+                other => Err(format!(
+                    "{VISION_RULE}, but the list holds {}",
+                    shown(&other)
+                )),
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(VisionSelection::Ids),
+        other => Err(format!("{VISION_RULE}, not {}", shown(&other))),
     }
 }
 
@@ -390,18 +426,30 @@ pub struct Answer {
     pub failed: bool,
 }
 
-/// The `rez` tool. `cancel` stops a running read at its next budget check. A folder or a ZIP
-/// archive starts a job in `jobs` instead; the job has a cancel of its own.
+/// The `rez` tool. `cancel` stops a running read at its next budget check (and a vision job
+/// at its next model call or token); `progress` gets the progress of a vision run. A folder or
+/// a ZIP archive starts a job in `jobs` instead; the job has a cancel of its own.
 pub fn rez(
     pipeline: &Arc<Pipeline>,
     jobs: &Jobs,
     args: Map<String, Value>,
     cancel: CancelToken,
+    progress: Option<ProgressFn>,
 ) -> Answer {
-    let mut params = match RezParams::from_arguments(args) {
-        Ok(params) => params,
-        Err(message) => return rez_failed(message),
-    };
+    match RezParams::from_arguments(args) {
+        Ok(params) => rez_with(pipeline, jobs, params, cancel, progress),
+        Err(message) => rez_failed(message),
+    }
+}
+
+/// The `rez` tool with its arguments read.
+pub fn rez_with(
+    pipeline: &Arc<Pipeline>,
+    jobs: &Jobs,
+    mut params: RezParams,
+    cancel: CancelToken,
+    progress: Option<ProgressFn>,
+) -> Answer {
     let inputs = [&params.path, &params.file, &params.source]
         .iter()
         .filter(|input| input.is_some())
@@ -448,6 +496,14 @@ pub fn rez(
                 kind.noun()
             ));
         }
+    }
+    // A job outlives the call, and the vision step reports to the call: a job runs without it.
+    if (container.is_some() || inline_zip) && params.vision.is_some() {
+        return rez_failed(
+            "vision applies to one file, not to a folder or a ZIP archive that is converted as a \
+             job"
+            .to_string(),
+        );
     }
     let output = match params.format.as_deref().map(str::trim) {
         None | Some("markdown") => OutputKind::Markdown,
@@ -523,6 +579,8 @@ pub fn rez(
         notes,
         sheets: params.sheets.take().unwrap_or_default(),
         account_addresses: params.account_addresses.take(),
+        vision: params.vision.take(),
+        progress,
         ..Request::default()
     };
     let job_source = match (container, &params.path) {
@@ -668,6 +726,8 @@ fn rez_mail(
         losses: usize::try_from(report.losses).unwrap_or(usize::MAX),
         assets: report.assets,
         needs_vision: report.needs_vision.clone(),
+        vision_read: Vec::new(),
+        vision_failed: Vec::new(),
         message: report.message.clone(),
         parts: Vec::new(),
         main_file,
@@ -747,6 +807,8 @@ fn job_started(path: &str, output_dir: &str, started: JobStarted) -> Answer {
         losses: 0,
         assets: 0,
         needs_vision: Vec::new(),
+        vision_read: Vec::new(),
+        vision_failed: Vec::new(),
         message: None,
         parts: Vec::new(),
         main_file: None,
@@ -786,6 +848,18 @@ pub struct RezOutput {
     /// id: the mails of one mbox file reuse the same picture ids, so an id alone would not say
     /// which mail's picture it is.
     pub needs_vision: Vec<String>,
+    /// Ids of the pictures and pages the local vision model read in this call (`page-3`,
+    /// `page-3-pic-1`): an id is read when every part of it in the file that needs vision was
+    /// read in this call, so one part read on its own leaves its page out. A picture named by
+    /// its own id counts even when it needs no vision. A table or figure Rezzer read itself is
+    /// no picture: its reading adds no id here. A mail read with `path` and `output_dir` lists
+    /// none: its readings are in the mail and attachment files.
+    pub vision_read: Vec<String>,
+    /// The parts the local vision model could not read in this call, with the reason. The id
+    /// is the picture or page, or a part of a page (`page-3/table-1`); each id can be asked
+    /// for again in `vision`. A mail read with `path` and `output_dir` lists none: see the mail
+    /// and attachment files.
+    pub vision_failed: Vec<RezVisionFailure>,
     /// Why the call failed or what went wrong, in one line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
@@ -805,6 +879,15 @@ pub struct RezOutput {
     /// The job's run address: the name of its run folder in output_dir (status started).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
+}
+
+/// A part the vision model could not read, in the `rez` structured content.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct RezVisionFailure {
+    /// The picture or page (`page-3-pic-1`), or a part of a page (`page-3/table-1`).
+    pub id: String,
+    /// Why it was not read, for example that the model call ran past its time limit.
+    pub reason: String,
 }
 
 /// One part file in the `rez` structured content.
@@ -865,6 +948,8 @@ fn rez_answer(result: RunResult, output: OutputKind, page: usize) -> Answer {
             losses: document.losses.len(),
             assets: pictures(document),
             needs_vision: needs_vision(document),
+            vision_read: vision_read(document),
+            vision_failed: vision_failed(document),
             message: Some(message.clone()),
             parts,
             main_file,
@@ -899,6 +984,8 @@ fn rez_answer(result: RunResult, output: OutputKind, page: usize) -> Answer {
         losses: document.losses.len(),
         assets: pictures(document),
         needs_vision: needs_vision(document),
+        vision_read: vision_read(document),
+        vision_failed: vision_failed(document),
         message: result.message.clone(),
         parts,
         main_file,
@@ -947,7 +1034,7 @@ pub(crate) fn with_paging_line(markdown: &str, page: usize, pages: usize, tool: 
 }
 
 /// A failed `rez` answer without a document: the message is the text.
-fn rez_failed(message: String) -> Answer {
+pub fn rez_failed(message: String) -> Answer {
     let structured = RezOutput {
         status: "failed",
         page: None,
@@ -957,6 +1044,8 @@ fn rez_failed(message: String) -> Answer {
         losses: 0,
         assets: 0,
         needs_vision: Vec::new(),
+        vision_read: Vec::new(),
+        vision_failed: Vec::new(),
         message: Some(message.clone()),
         parts: Vec::new(),
         main_file: None,
@@ -983,6 +1072,26 @@ fn needs_vision(document: &rezzer_model::Document) -> Vec<String> {
         .iter()
         .filter(|a| a.needs_vision)
         .map(|a| a.id.clone())
+        .collect()
+}
+
+fn vision_read(document: &rezzer_model::Document) -> Vec<String> {
+    document
+        .vision
+        .as_ref()
+        .map(|v| v.read.clone())
+        .unwrap_or_default()
+}
+
+fn vision_failed(document: &rezzer_model::Document) -> Vec<RezVisionFailure> {
+    document
+        .vision
+        .iter()
+        .flat_map(|v| &v.failed)
+        .map(|f| RezVisionFailure {
+            id: f.id.clone(),
+            reason: f.reason.clone(),
+        })
         .collect()
 }
 

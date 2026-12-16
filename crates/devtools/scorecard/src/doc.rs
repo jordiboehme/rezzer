@@ -309,7 +309,8 @@ impl View {
                     self.links.push((target.trim().to_string(), unit));
                 }
             }
-            Block::Media { .. } | Block::Rule { .. } => {}
+            // A model's reading is no text of the file.
+            Block::Media { .. } | Block::Rule { .. } | Block::ModelRead { .. } => {}
         }
     }
 

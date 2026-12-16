@@ -747,6 +747,7 @@ fn extract(
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     });
     out.blobs.push(Blob { asset: id, bytes });
     Ok(())

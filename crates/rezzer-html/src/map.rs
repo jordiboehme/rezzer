@@ -2346,6 +2346,7 @@ fn anchor_slot(b: &mut Block) -> Option<&mut Option<Anchor>> {
         | Block::Media { anchor, .. }
         | Block::Callout { anchor, .. }
         | Block::Rule { anchor, .. }
+        | Block::ModelRead { anchor, .. }
         | Block::Task { anchor, .. } => Some(anchor),
     }
 }

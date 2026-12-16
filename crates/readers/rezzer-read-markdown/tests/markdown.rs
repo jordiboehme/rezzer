@@ -1503,6 +1503,7 @@ mod html_blocks {
                 | Block::Media { anchor, .. }
                 | Block::Callout { anchor, .. }
                 | Block::Rule { anchor, .. }
+                | Block::ModelRead { anchor, .. }
                 | Block::Task { anchor, .. } => anchor.as_ref().map(|a| a.0.clone()),
             })
             .collect();

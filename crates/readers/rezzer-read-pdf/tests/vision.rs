@@ -5493,3 +5493,456 @@ fn a_page_listed_whole_is_the_picture_of_its_regions() {
     assert_eq!(needing(&out), ["page-1"]);
     assert!(common::region_pictures(&out).is_empty());
 }
+
+// Vision targets: the parts of a file a vision model can read, reported beside the document
+// when a read asks for them.
+
+use rezzer_model::{TargetKind, VisionSelection, VisionTarget};
+
+/// Reads `bytes` without files, asking for the vision targets `sel` reaches.
+fn read_vision(bytes: &[u8], sel: Option<VisionSelection>, limits: Limits) -> ReadOutcome {
+    let opts = ReadOptions {
+        vision: sel,
+        ..ReadOptions::default()
+    };
+    common::read_in(bytes, &opts, &Budget::new(limits))
+}
+
+/// The targets of `out` as `(kind, id, part)`.
+fn target_parts(out: &ReadOutcome) -> Vec<(TargetKind, String, String)> {
+    out.targets
+        .iter()
+        .map(|t| (t.kind, t.id.clone(), t.part.clone()))
+        .collect()
+}
+
+fn target<'a>(out: &'a ReadOutcome, part: &str) -> &'a VisionTarget {
+    out.targets
+        .iter()
+        .find(|t| t.part == part)
+        .unwrap_or_else(|| panic!("no target {part} in {:#?}", out.targets))
+}
+
+/// An A4 page that is one gray picture and no text: a scan.
+fn scan_page() -> Vec<u8> {
+    image_page(
+        595,
+        842,
+        "q 595 0 0 842 0 0 cm /Im1 Do Q\n",
+        40,
+        40,
+        &[128u8; 1600],
+    )
+}
+
+/// An A4 page with a ruled table of three columns and three rows between two paragraphs, and
+/// no picture: it needs no vision.
+fn ruled_table_page() -> Vec<u8> {
+    let rows = [
+        ["Fruit", "Count", "Price"],
+        ["Apples", "3", "1.20"],
+        ["Pears", "12", "0.80"],
+    ];
+    let (left, top) = (72.0f32, 700.0f32);
+    let mut c = common::show("F1", 10.0, 72.0, 760.0, "A paragraph before the table.");
+    c += "0.5 w ";
+    let height = 30.0 * rows.len() as f32;
+    for k in 0..=rows.len() {
+        let y = top - 30.0 * k as f32;
+        c += &format!("{left} {y} m {} {y} l S ", left + 360.0);
+    }
+    for k in 0..=3 {
+        let x = left + 120.0 * k as f32;
+        c += &format!("{x} {top} m {x} {} l S ", top - height);
+    }
+    for (r, row) in rows.iter().enumerate() {
+        for (k, text) in row.iter().enumerate() {
+            let x = left + 6.0 + 120.0 * k as f32;
+            let y = top - 30.0 * r as f32 - 20.0;
+            c += &common::show("F1", 10.0, x, y, text);
+        }
+    }
+    c += &common::show("F1", 10.0, 72.0, 520.0, "A paragraph after the table.");
+    common::pdf(&[common::Page::text(c)], "")
+}
+
+#[test]
+fn without_vision_no_targets() {
+    let out = read_vision(&scan_page(), None, Limits::default());
+    assert!(asset(&out, "page-1").needs_vision);
+    assert!(out.targets.is_empty(), "{:#?}", out.targets);
+}
+
+#[test]
+fn a_scanned_page_is_one_scan_target() {
+    let out = read_vision(
+        &scan_page(),
+        Some(VisionSelection::Needs),
+        Limits::default(),
+    );
+    assert_eq!(
+        target_parts(&out),
+        [(TargetKind::ScanPage, "page-1".into(), "page-1".into())]
+    );
+    let t = &out.targets[0];
+    assert_eq!(t.page, 1);
+    assert_eq!(t.bbox_px, None);
+    assert!(t.needs_vision);
+    assert_eq!(t.skip, None);
+    assert_eq!(t.after, Some(Anchor("p1:m1".into())));
+    assert!(t.render.0.starts_with(PNG_SIGNATURE));
+    // At 144 dpi.
+    assert_eq!(png_size(&t.render.0), (1190, 1684));
+    // The render is no blob: without files nothing is written.
+    assert!(out.blobs.is_empty());
+    assert!(asset(&out, "page-1").sha256.is_empty());
+}
+
+#[test]
+fn a_text_page_with_a_large_picture_gives_a_crop_target() {
+    let out = read_vision(
+        &figure_page(),
+        Some(VisionSelection::Needs),
+        Limits::default(),
+    );
+    assert_eq!(
+        target_parts(&out),
+        [(
+            TargetKind::Picture,
+            "page-1".into(),
+            "page-1/picture-1".into()
+        )]
+    );
+    let t = target(&out, "page-1/picture-1");
+    assert!(t.needs_vision);
+    assert_eq!(t.after, Some(Anchor("p1:m1".into())));
+    // The picture's box, 72, 300 to 523, 721 in points, at 144 dpi from the top left corner
+    // of the page render.
+    let b = t.bbox_px.expect("a box");
+    let want = [144u32, (842 - 721) * 2, 523 * 2, (842 - 300) * 2];
+    for (got, want) in b.iter().zip(want) {
+        assert!(got.abs_diff(want) <= 2, "{b:?} against {want:?}");
+    }
+    assert_eq!(png_size(&t.render.0), (1190, 1684));
+}
+
+#[test]
+fn a_page_id_on_a_text_page_reaches_its_tables() {
+    let file = ruled_table_page();
+    // The page needs no vision: asking for what needs it reaches nothing.
+    let needs = read_vision(&file, Some(VisionSelection::Needs), Limits::default());
+    assert!(needs.targets.is_empty(), "{:#?}", needs.targets);
+    let out = read_vision(
+        &file,
+        Some(VisionSelection::Ids(vec!["page-1".into()])),
+        Limits::default(),
+    );
+    assert_eq!(
+        target_parts(&out),
+        [(TargetKind::Table, "page-1".into(), "page-1/table-1".into())]
+    );
+    let t = target(&out, "page-1/table-1");
+    assert!(!t.needs_vision);
+    assert_eq!(t.skip, None);
+    let table = page(&out, 1)
+        .iter()
+        .find_map(|b| match b {
+            Block::Table { anchor, .. } => anchor.clone(),
+            _ => None,
+        })
+        .expect("a table");
+    assert_eq!(t.after, Some(table));
+    // The page is rendered although it needs no vision, and the box lies around the grid:
+    // 72, 610 to 432, 700 in points.
+    assert!(t.render.0.starts_with(PNG_SIGNATURE));
+    let b = t.bbox_px.expect("a box");
+    assert!(b[0] <= 146 && b[2] >= 862, "{b:?}");
+    assert!(
+        b[1] <= (842 - 700) * 2 + 2 && b[3] + 2 >= (842 - 610) * 2,
+        "{b:?}"
+    );
+    // Another page's ID reaches nothing here.
+    let other = read_vision(
+        &file,
+        Some(VisionSelection::Ids(vec!["page-2".into()])),
+        Limits::default(),
+    );
+    assert!(other.targets.is_empty(), "{:#?}", other.targets);
+}
+
+/// The part ID that `vision_failed` prints for a table reaches its page: the page is rendered
+/// and the table is offered, so the ID can be asked for again.
+#[test]
+fn a_part_id_reaches_its_page() {
+    let file = ruled_table_page();
+    let out = read_vision(
+        &file,
+        Some(VisionSelection::Ids(vec!["page-1/table-1".into()])),
+        Limits::default(),
+    );
+    assert_eq!(
+        target_parts(&out),
+        [(TargetKind::Table, "page-1".into(), "page-1/table-1".into())]
+    );
+    // A part of another page reaches nothing here, and neither does a look-alike ID.
+    for id in ["page-2/table-1", "page-1x/table-1", "page-12/table-1"] {
+        let other = read_vision(
+            &file,
+            Some(VisionSelection::Ids(vec![id.into()])),
+            Limits::default(),
+        );
+        assert!(other.targets.is_empty(), "{id}: {:#?}", other.targets);
+    }
+}
+
+#[test]
+fn a_logo_gets_a_note_and_a_skip() {
+    // A small picture in the bottom right corner, on one page only: a logo, no page
+    // furniture.
+    let file = picture_pages(&[vec![(500.0, 130.0, 60.0, 35.0, 0)]], &[gray(10)]);
+    let out = read_vision(&file, Some(VisionSelection::All), Limits::default());
+    let a = asset(&out, "page-1-pic-1");
+    assert!(!a.needs_vision, "{a:#?}");
+    assert_eq!(a.vision_note.as_deref(), Some("logo"));
+    let t = target(&out, "page-1-pic-1");
+    assert_eq!(t.kind, TargetKind::Picture);
+    assert_eq!(t.id, "page-1-pic-1");
+    assert!(!t.needs_vision);
+    assert_eq!(t.skip.as_deref(), Some("logo"));
+    // Its own crop: the box at 144 dpi plus 8 pixels on each side.
+    assert_eq!(t.bbox_px, None);
+    assert_eq!(png_size(&t.render.0), (136, 86));
+    // A logo on every page is page furniture: repeated.
+    let out = read_vision(
+        &logo_pages([(10, 10); 3]),
+        Some(VisionSelection::All),
+        Limits::default(),
+    );
+    assert_eq!(
+        asset(&out, "page-1-pic-1").vision_note.as_deref(),
+        Some("repeated on 3 pages")
+    );
+    // A picture that needs vision has no note.
+    let out = read(&figure_page());
+    assert_eq!(asset(&out, "page-1").vision_note, None);
+}
+
+#[test]
+fn a_read_code_gets_a_note() {
+    let m = modules(Symbology::QrCode, TICKET_URL);
+    let content = format!("{INVOICE}q 90 0 0 90 480 40 cm /P0 Do Q\n");
+    let file = code_page(&content, &[code_picture(&m, 4, 4)]);
+    let out = read_vision(&file, Some(VisionSelection::All), Limits::default());
+    let a = asset(&out, "page-1-pic-1");
+    assert!(!a.needs_vision, "{a:#?}");
+    assert_eq!(a.vision_note.as_deref(), Some("code read"));
+    let t = target(&out, "page-1-pic-1");
+    assert!(!t.needs_vision);
+    assert_eq!(t.skip.as_deref(), Some("code read"));
+}
+
+#[test]
+fn a_region_kept_as_laid_out_is_a_region_target() {
+    let file = common::pdf(&[common::Page::text(unsure_rows(600.0, &UNSURE))], "");
+    let out = read_vision(&file, Some(VisionSelection::Needs), Limits::default());
+    assert_eq!(
+        target_parts(&out),
+        [(
+            TargetKind::Region,
+            "page-1-region-1".into(),
+            "page-1-region-1".into()
+        )]
+    );
+    let t = &out.targets[0];
+    assert!(t.needs_vision);
+    // Its result goes after the region's media block, on the page render at the region's
+    // box: the lines from 40 points from the left, 600 points from the bottom.
+    assert_eq!(t.after, Some(Anchor("p1:m1".into())));
+    assert_eq!(png_size(&t.render.0), (1190, 1684));
+    let b = t.bbox_px.expect("a box");
+    assert!(b[0].abs_diff(80) <= 2 && b[0] < b[2], "{b:?}");
+    assert!(b[1] < b[3] && b[3] <= (842 - 580) * 2, "{b:?}");
+    assert!(out.blobs.is_empty());
+}
+
+#[test]
+fn target_renders_count_against_the_blob_room() {
+    // Noise does not pack: twelve scanned pages of it take more than the eighth of the memory
+    // limit that kept renders may take.
+    let mut state = 12345u32;
+    let noise: Vec<u8> = (0..1000 * 1000)
+        .map(|_| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (state >> 16) as u8
+        })
+        .collect();
+    let mut b = Builder::default();
+    let catalog = b.reserve();
+    let tree = b.reserve();
+    let image = b.stream(
+        "/Type /XObject /Subtype /Image /Width 1000 /Height 1000 /ColorSpace /DeviceGray \
+         /BitsPerComponent 8 /Filter /FlateDecode",
+        &deflate(&noise),
+    );
+    let c = b.stream("", b"q 595 0 0 842 0 0 cm /Im1 Do Q\n");
+    let mut kids = String::new();
+    for _ in 0..12 {
+        let kid = b.add(format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+             /Resources << /XObject << /Im1 {image} 0 R >> >> /Contents {c} 0 R >>"
+        ));
+        kids.push_str(&format!("{kid} 0 R "));
+    }
+    b.set(tree, format!("<< /Type /Pages /Kids [{kids}] /Count 12 >>"));
+    b.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    let limits = Limits {
+        max_memory_bytes: 128 << 20,
+        ..Limits::default()
+    };
+    let out = read_vision(&b.finish(catalog), Some(VisionSelection::Needs), limits);
+    assert!(out.blobs.is_empty());
+    let n = out.targets.len();
+    assert!(n > 0 && n < 12, "{n}");
+    // The pages kept come first, with no gap.
+    let pages: Vec<u32> = out.targets.iter().map(|t| t.page).collect();
+    assert_eq!(pages, (1..=n as u32).collect::<Vec<_>>());
+    let held: usize = out.targets.iter().map(|t| t.render.0.len()).sum();
+    assert!(held as u64 <= (128u64 << 20) / 8, "{held}");
+    let loss = out
+        .document
+        .losses
+        .iter()
+        .find(|l| l.why == LossReason::Limit && l.what.contains("vision"))
+        .unwrap_or_else(|| panic!("{:#?}", out.document.losses));
+    assert_eq!(loss.location, format!("p{}", n + 1));
+    assert!(loss.what.contains("bytes left"), "{loss:?}");
+}
+
+#[test]
+fn asking_for_targets_leaves_the_document_as_it_is() {
+    // Pages rendered only for targets are not read for codes, and nothing is written.
+    let m = modules(Symbology::QrCode, TICKET_URL);
+    let content = format!("{INVOICE}q 90 0 0 90 480 40 cm /P0 Do Q\n");
+    let files = [
+        figure_page(),
+        scan_page(),
+        ruled_table_page(),
+        logo_pages([(10, 10); 3]),
+        code_page(&content, &[code_picture(&m, 4, 4)]),
+        common::pdf(&[common::Page::text(unsure_rows(600.0, &UNSURE))], ""),
+    ];
+    for file in files {
+        let plain = read_vision(&file, None, Limits::default());
+        for sel in [
+            VisionSelection::Needs,
+            VisionSelection::All,
+            VisionSelection::Ids(vec!["page-1".into()]),
+        ] {
+            let out = read_vision(&file, Some(sel.clone()), Limits::default());
+            assert_eq!(out.document, plain.document, "{sel:?}");
+            assert_eq!(out.completeness, plain.completeness, "{sel:?}");
+            assert!(out.blobs.is_empty());
+        }
+    }
+}
+
+#[test]
+fn pictures_that_touch_are_one_target_and_apart_two() {
+    // Two pictures of 200 by 150 points: side by side they are one figure, apart two.
+    let pictures = [gray(10), gray(90)];
+    let touching = vec![vec![
+        (100.0, 400.0, 200.0, 150.0, 0),
+        (300.0, 400.0, 200.0, 150.0, 1),
+    ]];
+    let out = read_vision(
+        &picture_pages(&touching, &pictures),
+        Some(VisionSelection::Needs),
+        Limits::default(),
+    );
+    assert_eq!(
+        target_parts(&out),
+        [(
+            TargetKind::Picture,
+            "page-1".into(),
+            "page-1/picture-1".into()
+        )]
+    );
+    // One box around both: 100, 400 to 500, 550 in points.
+    let b = out.targets[0].bbox_px.expect("a box");
+    let want = [200u32, (842 - 550) * 2, 1000, (842 - 400) * 2];
+    for (got, want) in b.iter().zip(want) {
+        assert!(got.abs_diff(want) <= 2, "{b:?} against {want:?}");
+    }
+    // 100 points apart, far past the gap of a figure (1 % of the page).
+    let apart = vec![vec![
+        (100.0, 400.0, 200.0, 150.0, 0),
+        (100.0, 100.0, 200.0, 150.0, 1),
+    ]];
+    let out = read_vision(
+        &picture_pages(&apart, &pictures),
+        Some(VisionSelection::Needs),
+        Limits::default(),
+    );
+    let parts: Vec<String> = out.targets.iter().map(|t| t.part.clone()).collect();
+    assert_eq!(parts, ["page-1/picture-1", "page-1/picture-2"]);
+    assert!(
+        out.targets
+            .iter()
+            .all(|t| t.needs_vision && t.skip.is_none())
+    );
+}
+
+#[test]
+fn a_page_of_glyphs_without_a_mapping_is_a_scan_target() {
+    // Rezzer cannot read the text of a page whose glyphs have no Unicode mapping: a model
+    // reads it whole.
+    let out = read_vision(
+        &corpus("pdfjs-simpletype3font.pdf"),
+        Some(VisionSelection::Needs),
+        Limits::default(),
+    );
+    let a = asset(&out, "page-1");
+    assert!(
+        a.alt
+            .as_deref()
+            .is_some_and(|t| t.contains("glyphs without a Unicode mapping")),
+        "{a:?}"
+    );
+    assert_eq!(
+        target_parts(&out),
+        [(TargetKind::ScanPage, "page-1".into(), "page-1".into())]
+    );
+}
+
+#[test]
+fn a_lone_picture_under_the_size_floor_is_a_small_icon() {
+    // A large picture makes the page need vision; a second picture far from it is a small
+    // icon below 1 cm2 (803.6 square points) and needs vision from it on: 28 by 28 points
+    // (784) is under, 29 by 29 (841) over.
+    let pictures = [gray(10), gray(90)];
+    let targets_with = |side: f32| {
+        let draws = vec![vec![
+            (100.0, 400.0, 200.0, 150.0, 0),
+            (400.0, 300.0, side, side, 1),
+        ]];
+        read_vision(
+            &picture_pages(&draws, &pictures),
+            Some(VisionSelection::All),
+            Limits::default(),
+        )
+        .targets
+    };
+    let under = targets_with(28.0);
+    let parts: Vec<&str> = under.iter().map(|t| t.part.as_str()).collect();
+    assert_eq!(parts, ["page-1/picture-1", "page-1/picture-2"]);
+    assert!(under[0].needs_vision && under[0].skip.is_none());
+    assert!(!under[1].needs_vision, "{:?}", under[1]);
+    assert_eq!(under[1].skip.as_deref(), Some("small icon"));
+    let over = targets_with(29.0);
+    assert_eq!(over.len(), 2, "{over:#?}");
+    assert!(
+        over[1].needs_vision && over[1].skip.is_none(),
+        "{:?}",
+        over[1]
+    );
+}

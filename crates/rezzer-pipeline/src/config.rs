@@ -41,6 +41,7 @@ use std::path::{Path, PathBuf};
 use rezzer_enrich::EnrichOptions;
 use rezzer_limits::Limits;
 use rezzer_render::{NoteLevel, TableStyle};
+use rezzer_vision::VisionConfig;
 use serde::Deserialize;
 
 /// Settings for every run of the pipeline.
@@ -60,6 +61,8 @@ pub struct Config {
     pub enrich: EnrichOptions,
     pub read: ReadDefaults,
     pub mail: MailConfig,
+    /// The `[vision]` table: the model folder and the call time limit.
+    pub vision: VisionConfig,
 }
 
 /// Settings for reading mail, from the `[mail]` table.
@@ -113,6 +116,7 @@ impl Default for Config {
             enrich: EnrichOptions::default(),
             read: ReadDefaults::default(),
             mail: MailConfig::default(),
+            vision: VisionConfig::default(),
         }
     }
 }
@@ -138,6 +142,7 @@ struct ConfigFile {
     read: ReadFile,
     /// Any type, so that a wrong one gives a message without the value (it may be an address).
     mail: Option<toml::Value>,
+    vision: VisionFile,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -146,6 +151,13 @@ struct ReadFile {
     /// Any type, so that a wrong one gives a message that names the key.
     table_style: Option<toml::Value>,
     notes: Option<toml::Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct VisionFile {
+    model_dir: Option<PathBuf>,
+    call_timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -198,6 +210,19 @@ impl Config {
                 dir.display()
             )));
         }
+        if let Some(dir) = &file.vision.model_dir
+            && !dir.is_absolute()
+        {
+            return Err(invalid(format!(
+                "vision.model_dir must be an absolute path, got {}",
+                dir.display()
+            )));
+        }
+        if file.vision.call_timeout_secs == Some(0) {
+            return Err(invalid(
+                "vision.call_timeout_secs must be at least 1".to_string(),
+            ));
+        }
         rezzer_limits::check_part_size(file.limits.part_size)
             .map_err(|e| invalid(format!("limits.{e}")))?;
         rezzer_limits::check_inline_bytes(file.limits.max_inline_bytes)
@@ -247,6 +272,13 @@ impl Config {
             },
             read: ReadDefaults { table_style, notes },
             mail,
+            vision: VisionConfig {
+                model_dir: file.vision.model_dir,
+                call_timeout_secs: file
+                    .vision
+                    .call_timeout_secs
+                    .unwrap_or(rezzer_vision::DEFAULT_CALL_TIMEOUT_SECS),
+            },
         })
     }
 }

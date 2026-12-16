@@ -1,0 +1,72 @@
+[package]
+name = "rezzer-vision"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+# A scripted engine for tests, here and in the crates that run the vision step.
+fake = []
+# The real engine: pagevision's detectors and Qwen through llama.cpp. Native code, off by
+# default; only the `rezzer` binary turns it on.
+engine = ["pagevision/engine"]
+# `rezzer model pull`: the HTTP client, TLS with ring and the operating system's certificates.
+# ring compiles C and assembly, so only vision builds turn this on (through rezzer's `vision`).
+pull = ["dep:ureq", "dep:rustls", "dep:rustls-native-certs"]
+# Builds tests/real.rs, which loads the real model files from `PAGEVISION_MODEL_DIR`. No CI job
+# and no workspace run turns it on; `scripts/vision-model-tests.sh` does, when asked.
+model-tests = ["engine"]
+
+[dependencies]
+# The types, the model facts and the crop helpers. The serde feature is for the Fingerprint
+# in the install marker.
+pagevision = { path = "../formats/pagevision", features = ["serde"] }
+rezzer-limits = { path = "../rezzer-limits" }
+rezzer-model = { path = "../rezzer-model" }
+image.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tempfile.workspace = true
+# `rezzer model pull`, behind the `pull` feature.
+ureq = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
+
+# The memory check reads hw.memsize through sysctlbyname.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+# tests/real.rs: the whole pipeline with the PDF reader, a generated PDF with a picture and the
+# peak memory of the process.
+rezzer-pipeline = { path = "../rezzer-pipeline" }
+rezzer-read-pdf = { path = "../readers/rezzer-read-pdf" }
+flate2 = { workspace = true, features = ["zlib-rs"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
+
+[[test]]
+name = "step"
+required-features = ["fake"]
+
+[[test]]
+name = "cache"
+required-features = ["fake"]
+
+[[test]]
+name = "service"
+required-features = ["fake"]
+
+[[test]]
+name = "pull"
+required-features = ["pull"]
+
+[[test]]
+name = "real"
+required-features = ["model-tests"]

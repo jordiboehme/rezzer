@@ -5,7 +5,7 @@ expression: md
 ---
 type: source
 title: "Rechnung"
-description: "PDF, 2 pages, \"Rechnung\", 2026-02-01. 4 tables."
+description: "PDF, 2 pages, \"Rechnung\", 2026-02-01. 4 tables, 2 pictures that need no vision."
 resource: "file.pdf"
 tags: ["rezzer", "pdf"]
 generated: { by: rezzer/, at: "" }
@@ -40,7 +40,7 @@ document_date_from: "date label \"Datum\" on page 1"
 
 :status[Page 1]{grey}
 
-Picture page-1-pic-1 (image/png, logo or small picture, box 40, 770 to 140, 820) is not extracted.
+Picture page-1-pic-1 (image/png, logo or small picture, box 40, 770 to 140, 820) is not extracted. :status[No vision needed]{grey} (logo)
 
 **Erika Mustermann**\
 **Musterweg 1**\
@@ -48,7 +48,7 @@ Picture page-1-pic-1 (image/png, logo or small picture, box 40, 770 to 140, 820)
 
 ## Rechnung
 
-Picture page-1-pic-1 (image/png, logo or small picture, box 455, 692 to 555, 732) is not extracted.
+Picture page-1-pic-1 (image/png, logo or small picture, box 455, 692 to 555, 732) is not extracted. :status[No vision needed]{grey} (logo)
 
 |  |  |
 | --- | --- |
@@ -77,7 +77,7 @@ Picture page-1-pic-1 (image/png, logo or small picture, box 455, 692 to 555, 732
 
 Lieferbedingungen: die Muster GmbH liefert die bestellte Ware frei Haus an die genannte Anschrift, sofern nichts anderes vereinbart ist. Teillieferungen sind zulaessig und werden einzeln berechnet. Die Ware bleibt bis zur vollstaendigen Bezahlung Eigentum der Muster GmbH. Zahlungsbedingungen: der Betrag ist ohne Abzug innerhalb von vierzehn Tagen nach Erhalt der Rechnung zu zahlen. Bei Zahlung innerhalb von sieben Tagen gewaehren wir zwei Prozent Skonto auf den Warenwert. Mahnungen werden mit einer Gebuehr berechnet. Bitte geben Sie bei jeder Zahlung die Rechnungsnummer an, damit wir den Betrag richtig zuordnen koennen. Fragen zur Rechnung beantwortet Ihnen gern unser Kundenservice an allen Werktagen. Es gelten unsere allgemeinen Bedingungen.
 
-Picture page-1-code-1 (image/png, Code 128, box 100, 120 to 172, 140) is not extracted.
+Picture page-1-code-1 (image/png, Code 128, box 100, 120 to 172, 140) is not extracted. :status[No vision needed]{grey} (code read)
 
 Code 128: 0000000001
 
@@ -85,7 +85,7 @@ Muster GmbH\
 Musterweg 1\
 12345 Musterstadt
 
-Picture page-1-pic-1 (image/png, logo or small picture, box 40, 30 to 100, 60) is not extracted.
+Picture page-1-pic-1 (image/png, logo or small picture, box 40, 30 to 100, 60) is not extracted. :status[No vision needed]{grey} (logo)
 
 Musterbank\
 IBAN DE00 0000 0000 0000 0000 00\
@@ -97,9 +97,9 @@ Geschäftsführung Erika Mustermann
 
 :status[Page 2]{grey}
 
-Picture page-1-pic-1 (image/png, logo or small picture, box 40, 770 to 140, 820) is not extracted.
+Picture page-1-pic-1 (image/png, logo or small picture, box 40, 770 to 140, 820) is not extracted. :status[No vision needed]{grey} (logo)
 
-Picture page-1-pic-1 (image/png, logo or small picture, box 455, 692 to 555, 732) is not extracted.
+Picture page-1-pic-1 (image/png, logo or small picture, box 455, 692 to 555, 732) is not extracted. :status[No vision needed]{grey} (logo)
 
 Zahlbar bis 01.03.2026 ohne Abzug.
 
@@ -107,7 +107,7 @@ Muster GmbH\
 Musterweg 1\
 12345 Musterstadt
 
-Picture page-1-pic-1 (image/png, logo or small picture, box 40, 30 to 100, 60) is not extracted.
+Picture page-1-pic-1 (image/png, logo or small picture, box 40, 30 to 100, 60) is not extracted. :status[No vision needed]{grey} (logo)
 
 Musterbank\
 IBAN DE00 0000 0000 0000 0000 00\
