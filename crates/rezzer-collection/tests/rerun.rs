@@ -289,6 +289,7 @@ fn hand_made(run: &Path, address: &str, outputs: &[&str]) {
             .map(|p| Output {
                 path: p.to_string(),
                 sha256: "0".repeat(64),
+                size: None,
             })
             .collect(),
         what: None,
@@ -1255,6 +1256,71 @@ mod shared {
         assert!(out.join("mail").is_dir() && out.join("attachment").is_dir());
     }
 
+    /// Final wave B: a mail whose source is gone, with its document `mail/<key>.md` replaced by
+    /// another file (`case`): longer, of the same size, or longer with a journal of an older
+    /// Rezzer whose output records have no size. Gives whether the document moved, the recorded
+    /// files hashed by the removal, and the size the first run recorded for the document.
+    fn size_case(case: &str) -> (bool, u64, Option<u64>) {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let src = source(dir.path(), "src1", &mail(MAIL_ONE, SHARED));
+        let p = mail_pipeline(Config::default());
+        let r = convert(&p, &opts(&src, &out)).unwrap();
+        let (_, doc) = mail_outputs(&r.run_dir);
+        let journal = r.run_dir.join(".rezzer/journal.jsonl");
+        let text = std::fs::read_to_string(&journal).unwrap();
+        let recorded = text
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .flat_map(|v| v["outputs"].as_array().cloned().unwrap_or_default())
+            .find(|o| o["path"] == doc.as_str())
+            .and_then(|o| o["size"].as_u64());
+        if case == "old" {
+            let old: String = text
+                .lines()
+                .map(|l| {
+                    let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
+                    if let Some(outputs) = v["outputs"].as_array_mut() {
+                        for o in outputs {
+                            o.as_object_mut().unwrap().remove("size");
+                        }
+                    }
+                    format!("{}\n", serde_json::to_string(&v).unwrap())
+                })
+                .collect();
+            std::fs::write(&journal, old).unwrap();
+        }
+        let len = std::fs::metadata(out.join(&doc)).unwrap().len() as usize;
+        let other = match case {
+            "same" => "x".repeat(len),
+            _ => "x".repeat(len + 7),
+        };
+        std::fs::write(out.join(&doc), other).unwrap();
+        std::fs::remove_file(src.join("m.eml")).unwrap();
+        let before = rezzer_collection::recorded_hashes().expect("counted in a debug build");
+        let r = convert(&p, &opts(&src, &out)).unwrap();
+        assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+        let hashed = rezzer_collection::recorded_hashes().unwrap() - before;
+        let moved = r.run_dir.join(".rezzer/removed").join(&doc).exists();
+        assert_eq!(moved, !out.join(&doc).exists(), "{case}");
+        (moved, hashed, recorded)
+    }
+
+    /// The size of each output is recorded next to its hash, so a recorded shared file of
+    /// another size is not the recorded file without hashing it: it stays and only the
+    /// attachment, which is the recorded file, is hashed (and moved). A file of the same size is
+    /// hashed; a record of an older Rezzer without a size is hashed as before.
+    #[test]
+    fn a_recorded_file_of_another_size_stays_without_a_hash() {
+        let (moved, hashed, recorded) = size_case("longer");
+        assert_eq!((moved, hashed), (false, 1));
+        assert!(recorded.is_some(), "no size recorded");
+        let (moved, hashed, _) = size_case("same");
+        assert_eq!((moved, hashed), (false, 2));
+        let (moved, hashed, _) = size_case("old");
+        assert_eq!((moved, hashed), (false, 2));
+    }
+
     /// Holds the lock of the run folder `run` (as a working run does) until dropped.
     fn hold_lock(run: &Path) -> rezzer_collection::RunLock {
         std::fs::create_dir_all(run.join(".rezzer")).unwrap();
@@ -1375,6 +1441,7 @@ mod shared {
                 e.outputs.push(Output {
                     path: attachment.clone(),
                     sha256: "0".repeat(64),
+                    size: None,
                 });
             }
             lines.push(serde_json::to_string(&e).unwrap());
@@ -1504,6 +1571,7 @@ mod shared {
             outputs: vec![Output {
                 path: path.to_string(),
                 sha256: "0".repeat(64),
+                size: None,
             }],
             what: None,
             why: None,

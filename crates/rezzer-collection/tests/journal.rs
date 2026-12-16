@@ -54,6 +54,7 @@ fn with_outputs(address: &str, paths: &[&str]) -> Entry {
         .map(|p| Output {
             path: p.to_string(),
             sha256: "00".to_string(),
+            size: None,
         })
         .collect();
     entry
@@ -500,8 +501,8 @@ fn mail_line_round_trips_and_old_lines_read() {
     assert_eq!(loaded.entries["a"].mail, None);
 }
 
-fn out(path: &str) -> (String, String) {
-    (path.to_string(), "0".repeat(64))
+fn out(path: &str) -> (String, String, Option<u64>) {
+    (path.to_string(), "0".repeat(64), Some(7))
 }
 
 #[test]

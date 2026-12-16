@@ -218,6 +218,8 @@ pub struct WrittenFile {
     pub path: String,
     /// SHA-256 of the bytes the file holds, lowercase hex.
     pub sha256: String,
+    /// The number of bytes the file holds (the bytes `sha256` is of).
+    pub size: u64,
     /// Whether the file was made, replaced or already held these bytes.
     pub written: Written,
 }

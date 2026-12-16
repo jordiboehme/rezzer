@@ -511,6 +511,7 @@ fn own_on_disk(root: &Folder, key: &str) -> Vec<WrittenFile> {
     let made = |path: String| WrittenFile {
         path,
         sha256: String::new(),
+        size: 0,
         written: Written::Created,
     };
     let mut found = Vec::new();
@@ -781,9 +782,9 @@ impl Ctx<'_> {
         if cut {
             return unclaimed(address, own, left, Done::Cut);
         }
-        let pairs: Vec<(String, String)> = written
+        let pairs: Vec<(String, String, Option<u64>)> = written
             .iter()
-            .map(|w| (w.path.clone(), w.sha256.clone()))
+            .map(|w| (w.path.clone(), w.sha256.clone(), super::known_size(w)))
             .collect();
         let (mut outputs, refused) = unit_outputs(&item.parent, true, &pairs);
         // What the mail's own document adds to its line; the derived parts add theirs when the
@@ -2451,7 +2452,7 @@ fn finish_line(
     let address = read.entry.address.clone();
     let mut docs = Vec::new();
     let mut messages = Vec::new();
-    let mut written: Vec<(String, String)> = Vec::new();
+    let mut written: Vec<(String, String, Option<u64>)> = Vec::new();
     let mut time_cut = false;
     let mut parts = Vec::new();
     let mut forward_keys: BTreeSet<String> = m.skipped.iter().cloned().collect();
@@ -2465,7 +2466,11 @@ fn finish_line(
         docs.push((p.losses, p.completeness));
         messages.extend(p.message.iter().cloned());
         time_cut |= p.time_cut;
-        written.extend(p.written.iter().map(|w| (w.path.clone(), w.sha256.clone())));
+        written.extend(
+            p.written
+                .iter()
+                .map(|w| (w.path.clone(), w.sha256.clone(), super::known_size(w))),
+        );
         forward_keys.extend(p.skipped.iter().cloned());
         // What the mail's own holders (itself and its parts) give the part.
         let Some(c) = claims.get(id) else {
@@ -3015,19 +3020,23 @@ impl Run<'_> {
         held: &HashSet<String>,
         done: &BTreeMap<String, Part>,
     ) -> Result<(), String> {
-        let fresh: HashMap<&str, &str> = done
+        // The hash and the size of each file written anew: a record names both, as the file
+        // holds them now.
+        let fresh: HashMap<&str, (&str, Option<u64>)> = done
             .values()
             .flat_map(|p| p.written.iter())
-            .map(|w| (w.path.as_str(), w.sha256.as_str()))
+            .map(|w| (w.path.as_str(), (w.sha256.as_str(), super::known_size(w))))
             .collect();
+        let restamp = |o: &mut crate::journal::Output| {
+            if let Some((sha, size)) = fresh.get(o.path.as_str()).filter(|(s, _)| !s.is_empty()) {
+                o.sha256 = (*sha).to_string();
+                o.size = *size;
+            }
+        };
         // A held not-read line keeps the outputs of the unit's last line: it names the files
         // as they are now.
         for e in &mut self.held_lines {
-            for o in &mut e.outputs {
-                if let Some(sha) = fresh.get(o.path.as_str()).filter(|s| !s.is_empty()) {
-                    o.sha256 = (*sha).to_string();
-                }
-            }
+            e.outputs.iter_mut().for_each(restamp);
         }
         let Some(seen) = &self.seen else {
             return Ok(());
@@ -3039,19 +3048,16 @@ impl Run<'_> {
                 continue;
             }
             let stale = |o: &crate::journal::Output| {
+                // The same hash is the same bytes, so the same size: no line changes for it.
                 fresh
                     .get(o.path.as_str())
-                    .is_some_and(|sha| !sha.is_empty() && o.sha256 != *sha)
+                    .is_some_and(|(sha, _)| !sha.is_empty() && o.sha256 != *sha)
             };
             if !e.outputs.iter().any(stale) {
                 continue;
             }
             let mut line = e.clone();
-            for o in &mut line.outputs {
-                if let Some(sha) = fresh.get(o.path.as_str()).filter(|s| !s.is_empty()) {
-                    o.sha256 = (*sha).to_string();
-                }
-            }
+            line.outputs.iter_mut().for_each(restamp);
             lines.push(line);
         }
         for line in lines {
@@ -3408,6 +3414,7 @@ mod tests {
                 .map(|p| crate::journal::Output {
                     path: p.to_string(),
                     sha256: String::new(),
+                    size: None,
                 })
                 .collect(),
             what: None,

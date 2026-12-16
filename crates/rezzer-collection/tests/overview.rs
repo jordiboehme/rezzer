@@ -152,6 +152,7 @@ fn unit(address: &str, size: u64, format: FormatId, date: Option<&str>) -> Entry
     e.outputs = vec![Output {
         path: format!("{address}.md"),
         sha256: "0".repeat(64),
+        size: None,
     }];
     e
 }
@@ -176,6 +177,7 @@ fn overviews_are_written_for_every_level_and_stay_byte_stable() {
         [Output {
             path: "src/_overview.md".to_string(),
             sha256: sha(&std::fs::read(&root).unwrap()),
+            size: None,
         }]
     );
     assert_eq!(
@@ -183,6 +185,7 @@ fn overviews_are_written_for_every_level_and_stay_byte_stable() {
         [Output {
             path: "src/sub/_overview.md".to_string(),
             sha256: sha(&std::fs::read(&sub).unwrap()),
+            size: None,
         }]
     );
     // Nothing was not read: no not-read page.
@@ -946,6 +949,7 @@ fn mail_unit(address: &str, subject: Option<&str>, line: MailLine) -> Entry {
     e.outputs = vec![Output {
         path: format!("mail/{}.md", line.key),
         sha256: "0".repeat(64),
+        size: None,
     }];
     e.mail = Some(line);
     e

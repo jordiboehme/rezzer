@@ -68,6 +68,8 @@ mod archive;
 pub(crate) mod mail;
 mod removal;
 
+pub use removal::recorded_hashes;
+
 /// The run's message when the walk was cut by the entry limit.
 const CUT_WALK_NOTE: &str = "the walk stopped at the entry limit (max_container_entries), so \
                              nothing was removed: a file the walk did not reach may still be there";
@@ -1856,12 +1858,12 @@ fn generated_at(request: &Request) -> String {
 /// SHA-256, as `/`-joined paths relative to `out`: `<leaf>.md`, `<leaf>.json` and the files in
 /// `<stem>.assets/` and `<stem>.parts/` (one level, as the pipeline writes them). Only what is
 /// there now, never through a link. Used when a read stopped before it could say what it wrote.
-fn slots_on_disk(out: &Folder, leaf: &str) -> Vec<(String, String)> {
+fn slots_on_disk(out: &Folder, leaf: &str) -> Vec<(String, String, Option<u64>)> {
     let stem = folder_stem(leaf);
     let mut found = Vec::new();
     for name in [format!("{leaf}.md"), format!("{leaf}.json")] {
         if let Some(sha) = file_sha256(out, OsStr::new(&name)) {
-            found.push((name, sha));
+            found.push((name, sha, None));
         }
     }
     for dir in [format!("{stem}.assets"), parts_folder(&stem)] {
@@ -1880,7 +1882,7 @@ fn slots_on_disk(out: &Folder, leaf: &str) -> Vec<(String, String)> {
                 continue;
             };
             if let Some(sha) = file_sha256(&folder, &name) {
-                found.push((format!("{dir}/{text}"), sha));
+                found.push((format!("{dir}/{text}"), sha, None));
             }
         }
     }
@@ -2136,10 +2138,10 @@ impl Ctx<'_> {
         let cut = self.request.cancel.is_cancelled();
         let (written, result) = match result {
             Ok(result) => {
-                let written: Vec<(String, String)> = result
+                let written: Vec<(String, String, Option<u64>)> = result
                     .written
                     .iter()
-                    .map(|w| (w.path.clone(), w.sha256.clone()))
+                    .map(|w| (w.path.clone(), w.sha256.clone(), known_size(w)))
                     .collect();
                 (written, Some(result))
             }
@@ -2188,7 +2190,7 @@ impl Ctx<'_> {
         let folders = folders_of(
             written
                 .iter()
-                .map(|(path, _)| path.as_str())
+                .map(|(path, _, _)| path.as_str())
                 .filter(|path| !refused.iter().any(|r| r == path)),
         );
         // Make every written file durable before a journal line claims it: the folders it
@@ -2477,6 +2479,12 @@ fn folders_of<'p>(paths: impl Iterator<Item = &'p str>) -> BTreeSet<Vec<&'p str>
 /// Best effort: a file left behind is written again by the next read of the unit.
 fn remove_created(out: &Folder, written: &[WrittenFile]) {
     remove_files(out, written, false);
+}
+
+/// The size of a written file for its journal record: known when its hash is (a file found on
+/// disk without a hash has neither).
+pub(crate) fn known_size(w: &WrittenFile) -> Option<u64> {
+    (!w.sha256.is_empty()).then_some(w.size)
 }
 
 /// As [`remove_created`], for files a mail unit made under the output root: the shared
@@ -4143,6 +4151,7 @@ impl Run<'_> {
                 .map(|path| Output {
                     path,
                     sha256: String::new(),
+                    size: None,
                 })
                 .collect();
             if new.is_empty() {
@@ -4226,6 +4235,7 @@ impl Run<'_> {
             e.pending = vec![Output {
                 path: path.clone(),
                 sha256: String::new(),
+                size: None,
             }];
             lines.push(e);
         }
@@ -4320,6 +4330,7 @@ impl Run<'_> {
             root.pending.push(Output {
                 path: w.path.clone(),
                 sha256: w.sha256.clone(),
+                size: known_size(w),
             });
             added = true;
         }

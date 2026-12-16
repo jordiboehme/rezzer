@@ -61,6 +61,11 @@ pub enum JournalKind {
 pub struct Output {
     pub path: String,
     pub sha256: String,
+    /// The bytes of the file `sha256` is of, when the run that wrote it knew them: a file of
+    /// another size is not the recorded file, without a hash. Written only when known, so a
+    /// line of an older Rezzer reads as before (no size: the file is hashed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 
 /// One journal line.
@@ -242,8 +247,9 @@ pub struct LineAttachment {
     pub mime: String,
 }
 
-/// The output paths a unit's read wrote (`written`: path and SHA-256, relative to where the
-/// read wrote) as its journal line names them, and the paths that are refused, in order.
+/// The output paths a unit's read wrote (`written`: path, SHA-256 and size when known, relative
+/// to where the read wrote) as its journal line names them, and the paths that are refused, in
+/// order.
 ///
 /// Any other unit writes into its level folder `parent`: a plain relative path, journalled as
 /// `<parent>/<path>`. A mail unit (`mail`) writes under the output root: exactly the folders
@@ -252,11 +258,11 @@ pub struct LineAttachment {
 pub fn unit_outputs(
     parent: &str,
     mail: bool,
-    written: &[(String, String)],
+    written: &[(String, String, Option<u64>)],
 ) -> (Vec<Output>, Vec<String>) {
     let mut outputs = Vec::new();
     let mut refused = Vec::new();
-    for (path, sha256) in written {
+    for (path, sha256, size) in written {
         let parts: Vec<&str> = path.split('/').collect();
         let plain = parts.iter().all(|p| is_plain_component(OsStr::new(p)));
         let at_root = |first: &str| first == MAIL_DIR || first == ATTACHMENT_DIR;
@@ -273,6 +279,7 @@ pub fn unit_outputs(
         outputs.push(Output {
             path,
             sha256: sha256.clone(),
+            size: *size,
         });
     }
     (outputs, refused)

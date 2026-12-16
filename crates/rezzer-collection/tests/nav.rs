@@ -57,6 +57,7 @@ fn unit(address: &str, parent: &str, paths: &[&str]) -> Entry {
         .map(|p| Output {
             path: (*p).to_string(),
             sha256: "0".repeat(64),
+            size: None,
         })
         .collect();
     e

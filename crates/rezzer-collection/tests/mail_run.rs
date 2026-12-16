@@ -3083,13 +3083,10 @@ fn a_donor_keeps_its_document_and_its_line() {
     let mut expected = before.clone();
     for o in &mut expected.outputs {
         if o.path == shared {
-            o.sha256 = after
-                .outputs
-                .iter()
-                .find(|x| x.path == shared)
-                .unwrap()
-                .sha256
-                .clone();
+            // The record names the file as it is now: its hash and its size.
+            let now = after.outputs.iter().find(|x| x.path == shared).unwrap();
+            o.sha256.clone_from(&now.sha256);
+            o.size = now.size;
         }
     }
     assert_eq!(after, expected);

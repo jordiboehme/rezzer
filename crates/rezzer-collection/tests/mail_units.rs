@@ -527,6 +527,7 @@ fn an_old_level_line_of_a_mail_is_read_again() {
     line.outputs = vec![Output {
         path: "src/note.eml.md".to_string(),
         sha256: "0".repeat(64),
+        size: None,
     }];
     std::fs::write(r.run_dir.join("note.eml.md"), "an old read\n").unwrap();
     let text: String = lines
@@ -612,6 +613,7 @@ fn a_mail_unit_writing_elsewhere_fails_and_leaves_no_file() {
         written.push(rezzer_pipeline::WrittenFile {
             path: "x/y.md".to_string(),
             sha256: sha256_hex(b"elsewhere\n"),
+            size: 10,
             written: rezzer_pipeline::Written::Created,
         });
     }));

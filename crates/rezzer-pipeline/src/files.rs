@@ -528,8 +528,8 @@ pub(crate) fn write_assets(
             )),
         };
         match result {
-            Ok((how, hash)) => {
-                record(list, format!("{stem}.assets/{}", p.file), hash, how);
+            Ok((how, hash, size)) => {
+                record(list, format!("{stem}.assets/{}", p.file), (hash, size), how);
                 written.insert(OsString::from(&p.file));
             }
             Err(e) => {
@@ -705,9 +705,9 @@ pub(crate) fn write_files(
      -> Result<(), WriteFail> {
         let owned = files.owned.contains(&shown_path);
         let replace = decide(at, OsStr::new(name), &source, what, owned)?;
-        let (how, hash) = write_new(at, name, bytes, replace, tmp)
+        let (how, hash, size) = write_new(at, name, bytes, replace, tmp)
             .map_err(|e| shown(&at.path().join(name), e))?;
-        record(list, shown_path, hash, how);
+        record(list, shown_path, (hash, size), how);
         Ok(())
     };
     let mut keep: HashSet<OsString> = HashSet::new();
@@ -1126,7 +1126,7 @@ fn write_new(
     bytes: &[u8],
     replace: bool,
     tmp: Option<&Folder>,
-) -> std::io::Result<(Written, String)> {
+) -> std::io::Result<(Written, String, u64)> {
     match folder.kind(OsStr::new(name))? {
         Some(EntryKind::Dir) => {
             return Err(std::io::Error::other("a directory is in the way"));
@@ -1145,35 +1145,46 @@ fn write_new(
     };
     let how = folder.write_atomic(name, bytes, mode, tmp)?;
     // A Markdown file kept for a changed `generated:` line holds the old bytes: the hash
-    // is of what is on disk.
-    let hash = if how == Written::Unchanged && name.ends_with(".md") {
+    // and the size are of what is on disk.
+    let (hash, size) = if how == Written::Unchanged && name.ends_with(".md") {
         let mut kept = folder
             .open_file(OsStr::new(name))?
             .ok_or_else(|| std::io::Error::other("the kept file is gone"))?;
         let mut hasher = Sha256::new();
         let mut buf = [0u8; 8192];
+        let mut size: u64 = 0;
         loop {
             let n = kept.read(&mut buf)?;
             if n == 0 {
                 break;
             }
             hasher.update(&buf[..n]);
+            size += n as u64;
         }
-        rezzer_model::text::hex(&hasher.finalize())
+        (rezzer_model::text::hex(&hasher.finalize()), size)
     } else {
-        rezzer_model::text::hex(&Sha256::digest(bytes))
+        (
+            rezzer_model::text::hex(&Sha256::digest(bytes)),
+            bytes.len() as u64,
+        )
     };
-    Ok((how, hash))
+    Ok((how, hash, size))
 }
 
-/// Notes a file of this run: `path` relative to the output folder, with the SHA-256 of the
-/// bytes the file holds now. A file written again in the same run (the Markdown after a
-/// late loss) replaces its first entry, so every path is listed once; a file this run made
-/// stays `Created`.
-fn record(list: &mut Vec<WrittenFile>, path: String, sha256: String, written: Written) {
+/// Notes a file of this run: `path` relative to the output folder, with the SHA-256 and the
+/// size of the bytes the file holds now. A file written again in the same run (the Markdown
+/// after a late loss) replaces its first entry, so every path is listed once; a file this run
+/// made stays `Created`.
+fn record(
+    list: &mut Vec<WrittenFile>,
+    path: String,
+    (sha256, size): (String, u64),
+    written: Written,
+) {
     let mut entry = WrittenFile {
         path,
         sha256,
+        size,
         written,
     };
     match list.iter_mut().find(|f| f.path == entry.path) {

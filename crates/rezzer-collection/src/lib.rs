@@ -45,7 +45,7 @@ mod walk;
 pub use engine::mail::{derived_reads, mails_read_again};
 pub use engine::{
     ConvertOptions, ConvertSource, RunReport, TestHooks, convert, mbox_handles_most, output_looks,
-    plan_run,
+    plan_run, recorded_hashes,
 };
 
 pub use error::ConvertError;

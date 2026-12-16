@@ -381,12 +381,13 @@ impl Run<'_> {
             gone.insert(address.clone(), g);
         }
         let paths = removals(&gone, &self.entries);
-        // The hash each record gives a file: a shared file moves only while it still has it.
-        let mut shas: BTreeMap<String, String> = BTreeMap::new();
+        // The hash (and size, when recorded) each record gives a file: a shared file moves
+        // only while it still has them.
+        let mut shas: BTreeMap<String, Recorded> = BTreeMap::new();
         for o in gone.values().flat_map(|e| &e.outputs) {
             if !o.sha256.is_empty() {
                 shas.entry(o.path.clone())
-                    .or_insert_with(|| o.sha256.clone());
+                    .or_insert_with(|| (o.sha256.clone(), o.size));
             }
         }
         drop(gone);
@@ -469,9 +470,11 @@ impl Run<'_> {
         {
             for path in &shared {
                 if !root.pending.iter().any(|o| o.path == *path) {
+                    let (sha256, size) = shas.get(*path).cloned().unwrap_or_default();
                     root.pending.push(Output {
                         path: (*path).to_string(),
-                        sha256: shas.get(*path).cloned().unwrap_or_default(),
+                        sha256,
+                        size,
                     });
                 }
             }
@@ -666,7 +669,7 @@ impl Run<'_> {
         state: &Folder,
         seen: &Seen,
         paths: &'p [String],
-        shas: &BTreeMap<String, String>,
+        shas: &BTreeMap<String, Recorded>,
         others: &mut Option<Others>,
     ) -> Result<BTreeMap<&'p str, Outcome>, String> {
         let blind = self.ctx.opts.hooks.no_file_identity;
@@ -692,11 +695,24 @@ impl Run<'_> {
                         Outcome::Shared
                     }
                     Ok(Ok((file, folder))) => {
-                        // A recorded shared file moves only while it is the recorded file.
-                        let check = shas
-                            .get(path.as_str())
-                            .filter(|_| shared)
-                            .map(|sha| (sha, file_sha(out_root, dirs, name, cap)));
+                        // A recorded shared file moves only while it is the recorded file. With
+                        // a recorded size, a file of another size is not, without a hash, and
+                        // the hash reads no more than that size.
+                        let check =
+                            shas.get(path.as_str())
+                                .filter(|_| shared)
+                                .map(|(sha, size)| {
+                                    (
+                                        sha,
+                                        file_sha(
+                                            out_root,
+                                            dirs,
+                                            name,
+                                            size.unwrap_or(cap),
+                                            size.is_some(),
+                                        ),
+                                    )
+                                });
                         match check {
                             Some((_, Err(e))) => Outcome::Stayed(format!(
                                 "cannot check it is the recorded file ({e})"
@@ -844,10 +860,17 @@ impl Run<'_> {
 
 /// The SHA-256 (lower case hex) of the file `name` in the folder `dirs` of `root`, read never
 /// through a link; `None` when the file has more than `cap` bytes, which the recorded file
-/// cannot have (so it differs). The work is at most `cap + 1` bytes, read only for a recorded
-/// shared file about to move. Journal records hold no size, so `cap` is the most bytes such a
-/// file can have, not its recorded size.
-fn file_sha(root: &Folder, dirs: &[&str], name: &str, cap: u64) -> io::Result<Option<String>> {
+/// cannot have (so it differs), or, with `exact` (`cap` is the recorded size), any other
+/// number of bytes: then nothing is read. The work is at most `cap + 1` bytes, read only for a
+/// recorded shared file about to move. A record of an older Rezzer holds no size: then `cap`
+/// is the most bytes such a file can have.
+fn file_sha(
+    root: &Folder,
+    dirs: &[&str],
+    name: &str,
+    cap: u64,
+    exact: bool,
+) -> io::Result<Option<String>> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let folder = open_dirs(root, dirs)?;
@@ -856,9 +879,11 @@ fn file_sha(root: &Folder, dirs: &[&str], name: &str, cap: u64) -> io::Result<Op
         .unwrap_or(root)
         .open_file(OsStr::new(name))?
         .ok_or_else(|| io::Error::other(NOT_A_FILE))?;
-    if file.metadata()?.len() > cap {
+    let len = file.metadata()?.len();
+    if len > cap || (exact && len != cap) {
         return Ok(None);
     }
+    count_recorded_hash();
     let mut hasher = Sha256::new();
     // One byte past the cap tells a file that grew since its length was read.
     let mut reader = io::BufReader::new(file.take(cap.saturating_add(1)));
@@ -883,6 +908,34 @@ fn file_sha(root: &Folder, dirs: &[&str], name: &str, cap: u64) -> io::Result<Op
             .collect(),
     ))
 }
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static RECORDED_HASHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one hash of a recorded shared file on this thread.
+fn count_recorded_hash() {
+    #[cfg(debug_assertions)]
+    RECORDED_HASHES.with(|n| n.set(n.get().saturating_add(1)));
+}
+
+/// How many recorded shared files the removal steps of this thread hashed so far to check they
+/// are the files their records name; `None` in a release build, which does not count them. A
+/// test reads it before and after a run.
+pub fn recorded_hashes() -> Option<u64> {
+    #[cfg(debug_assertions)]
+    {
+        Some(RECORDED_HASHES.with(std::cell::Cell::get))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
+}
+
+/// The hash and, when the record has it, the size a record gives a shared file.
+type Recorded = (String, Option<u64>);
 
 /// The identities of an output that may move and of its folder.
 type Ids = ((u64, u64), (u64, u64));
@@ -973,11 +1026,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("f"), b"0123456789").unwrap();
         let root = Folder::open(dir.path()).unwrap().unwrap();
-        let whole = file_sha(&root, &[], "f", 10).unwrap();
+        let whole = file_sha(&root, &[], "f", 10, false).unwrap();
         assert_eq!(whole.as_deref().map(str::len), Some(64));
-        assert_eq!(file_sha(&root, &[], "f", 11).unwrap(), whole);
-        assert_eq!(file_sha(&root, &[], "f", 9).unwrap(), None);
-        assert_eq!(file_sha(&root, &[], "f", 0).unwrap(), None);
+        assert_eq!(file_sha(&root, &[], "f", 11, false).unwrap(), whole);
+        assert_eq!(file_sha(&root, &[], "f", 9, false).unwrap(), None);
+        assert_eq!(file_sha(&root, &[], "f", 0, false).unwrap(), None);
+        // A recorded size: only that size is the recorded file, and another is not hashed.
+        let before = recorded_hashes().unwrap();
+        assert_eq!(file_sha(&root, &[], "f", 10, true).unwrap(), whole);
+        assert_eq!(file_sha(&root, &[], "f", 11, true).unwrap(), None);
+        assert_eq!(file_sha(&root, &[], "f", 9, true).unwrap(), None);
+        assert_eq!(recorded_hashes().unwrap() - before, 1);
     }
 
     #[test]

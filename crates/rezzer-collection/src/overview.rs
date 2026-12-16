@@ -915,6 +915,7 @@ fn place(
     Ok(Output {
         path: format!("{address}/{name}"),
         sha256,
+        size: None,
     })
 }
 

@@ -3435,6 +3435,7 @@ fn run_into_writes_under_the_given_handle_with_the_leaf_as_name() {
         [WrittenFile {
             path: "report.pdf-1a2b3c4d.md".to_string(),
             sha256: sha256_hex(&bytes),
+            size: bytes.len() as u64,
             written: Written::Created,
         }]
     );
