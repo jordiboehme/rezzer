@@ -5568,3 +5568,156 @@ fn pipeline_with_file_bytes(max: u64) -> Pipeline {
     config.limits.max_file_bytes = max;
     Pipeline::new(config, registry)
 }
+
+// Final wave B: an archive that holds mail is carried whole while it is unchanged.
+
+/// An outer archive with a mail, a text file and an inner archive with another mail.
+fn archive_with_mail(inner_holder: &str) -> Vec<u8> {
+    let (inbox, _, _) = review_copies("zipped@example.org");
+    let inner = zip_stored(&[("in.eml", inner_holder.as_bytes())]);
+    zip_stored(&[
+        ("m.eml", inbox.as_bytes()),
+        ("t.txt", b"text\n"),
+        ("inner.zip", &inner),
+    ])
+}
+
+/// An unchanged archive that holds mail, also in an archive nested in it, is carried whole:
+/// the next run lists none of its members and unpacks none (also not the nested archive), and
+/// the output equals a fresh run's.
+#[test]
+fn an_unchanged_archive_with_mail_is_carried_whole() {
+    use std::sync::Mutex;
+    let mut fails = Vec::new();
+    for (workers, swap) in [(1, false), (4, true), (1, true), (4, false)] {
+        let tag = format!("w{workers} swap {swap}");
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        sw_put(&src, swap, "Arch.zip", &archive_with_mail(&inner_mail()));
+        sw_put(
+            &src,
+            swap,
+            "Box/a.eml",
+            mail_ab("a@example.org", "a.txt").as_bytes(),
+        );
+        convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        // Something else changes, so the run is no run with nothing to do.
+        sw_put(&src, swap, "Box/note.txt", b"a note\n");
+        let mut o = opts(&src, &out, workers);
+        let events: Arc<Mutex<Vec<String>>> = Arc::default();
+        {
+            let events = events.clone();
+            o.hooks.events = Some(Arc::new(move |w: &str| {
+                // A member of an archive (the folder walk classifies the archive file itself).
+                if w.starts_with("classify ") && w.contains(".zip/") {
+                    events.lock().unwrap().push(w.to_string());
+                }
+            }));
+        }
+        let (r, unpacked) = counted(members_unpacked, || convert(&mail_pipeline(), &o).unwrap());
+        let classified = events.lock().unwrap().clone();
+        if r.summary.read != 1 || unpacked.unwrap_or(0) != 0 || !classified.is_empty() {
+            fails.push(format!(
+                "{tag}: read {} unpacked {unpacked:?} classified {classified:?}",
+                r.summary.read
+            ));
+        }
+        if let Err(e) = owned_check(&r, &out) {
+            fails.push(format!("{tag}: {e}"));
+        }
+        let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+        if !d.is_empty() {
+            fails.push(format!("{tag}: differs from fresh:\n{}", short(&d)));
+        }
+        fails.extend(stable_run(&src, &out, &r.run_dir, workers, &tag));
+        fails.extend(all_gone(&src, &out, workers, &tag));
+    }
+    assert_no_failures(fails);
+}
+
+/// A copy of a mail in a carried archive comes and goes outside it: the copy choice walks the
+/// archive after all, and each run equals a fresh run.
+#[test]
+fn a_copy_next_to_a_carried_archive_comes_and_goes() {
+    let (inbox, sent, list) = review_copies("zipped@example.org");
+    let _ = inbox;
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            sw_put(src, swap, "Arch.zip", &archive_with_mail(&inner_mail()));
+        }),
+        &[
+            // A later copy: the archive's copy stays the one read.
+            Box::new(move |src: &Path, swap: bool| {
+                sw_put(src, swap, "Lists/l.eml", list.as_bytes());
+            }),
+            // The sent copy: it is read in the archive copy's place.
+            Box::new(move |src: &Path, swap: bool| {
+                sw_put(src, swap, "Sent/s.eml", sent.as_bytes());
+            }),
+            Box::new(|src: &Path, swap: bool| {
+                sw_rm(src, swap, "Sent/s.eml");
+                sw_rm(src, swap, "Lists/l.eml");
+            }),
+        ],
+    );
+}
+
+/// A copy of the mail of the nested archive comes and goes outside it.
+#[test]
+fn a_copy_of_a_nested_archive_mail_comes_and_goes() {
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            sw_put(src, swap, "Arch.zip", &archive_with_mail(&inner_mail()));
+        }),
+        &[
+            Box::new(|src: &Path, swap: bool| {
+                sw_put(src, swap, "Box/in.eml", inner_mail().as_bytes());
+            }),
+            Box::new(|src: &Path, swap: bool| sw_rm(src, swap, "Box/in.eml")),
+        ],
+    );
+}
+
+/// a.eml drops the attachment; the other holder sits in an archive carried whole.
+#[test]
+fn a_dropped_name_with_the_holder_in_a_carried_archive() {
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            sw_put(
+                src,
+                swap,
+                "Box/a.eml",
+                mail_ab("a@example.org", "a.txt").as_bytes(),
+            );
+            let b = mail_ab("b@example.org", "b.txt");
+            sw_put(
+                src,
+                swap,
+                "Arch.zip",
+                &zip_stored(&[("b.eml", b.as_bytes())]),
+            );
+        }),
+        &[Box::new(a_drops_its_attachment)],
+    );
+}
+
+/// The same with the other holder in an archive nested in the carried one.
+#[test]
+fn a_dropped_name_with_the_holder_in_a_nested_carried_archive() {
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            sw_put(
+                src,
+                swap,
+                "Box/a.eml",
+                mail_ab("a@example.org", "a.txt").as_bytes(),
+            );
+            let b = mail_ab("b@example.org", "b.txt");
+            sw_put(src, swap, "Arch.zip", &archive_with_mail(&b));
+        }),
+        &[
+            Box::new(a_drops_its_attachment),
+            Box::new(|src: &Path, swap: bool| sw_rm(src, swap, "Box/a.eml")),
+        ],
+    );
+}

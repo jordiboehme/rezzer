@@ -34,6 +34,7 @@ use super::{Ctx, changed};
 use crate::walk::{ZipContainer, ZipPlace, encrypted_why, file_stamp, member_stamp};
 
 /// Where a run finds an archive again.
+#[derive(Clone)]
 pub(super) enum Origin {
     /// A file of the source folder: its folders from the root and its name.
     Folder { dirs: Vec<OsString>, name: OsString },
@@ -52,6 +53,7 @@ pub(super) enum Top {
 }
 
 /// An archive of the run, by its number in [`crate::At::Member`].
+#[derive(Clone)]
 pub(super) struct Archive {
     /// The archive's level address.
     pub address: String,

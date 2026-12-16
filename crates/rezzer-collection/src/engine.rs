@@ -1064,6 +1064,11 @@ struct Run<'a> {
     /// side walk of it (see `mail::Run::side_walk`).
     #[cfg(feature = "mail")]
     carried_boxes: BTreeMap<String, crate::walk::CarriedBox>,
+    /// The outermost archives that hold a mail and were carried whole, by level address: the
+    /// copy choice walks one after all when a group with a mail in it does not stand, and a
+    /// donor in one is read from a side walk of it (see `mail::Run::walk_again`).
+    #[cfg(feature = "mail")]
+    carried_archives: BTreeMap<String, Archive>,
 }
 
 /// What the copy choice gives the work of a run (see `mail::Run::plan_copies`).
@@ -1776,6 +1781,8 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         held_lines: Vec::new(),
         #[cfg(feature = "mail")]
         carried_boxes: BTreeMap::new(),
+        #[cfg(feature = "mail")]
+        carried_archives: BTreeMap::new(),
     };
     let ended = r.work();
     // The derived parts' spills are of this run only.
@@ -2819,47 +2826,12 @@ impl Run<'_> {
         }
 
         let mut carried = mailbox_carried;
-        // What the journal knows of a member at its stamp: a unit or an archive of its own.
-        let known: HashMap<String, (JournalKind, String)> = self
-            .entries
-            .values()
-            .filter(|e| {
-                e.stamp.starts_with("z:")
-                    && (e.kind != JournalKind::NotRead || (e.settled && e.settings == ctx.settings))
-            })
-            .map(|e| (e.source.clone(), (e.kind, e.stamp.clone())))
-            .collect();
+        let known = self.known_members();
         for archive in found {
             if walked.cancelled {
                 break;
             }
-            // Each outermost archive has its own total and entry count, shared with the
-            // archives nested in it.
-            let mut shared = Shared {
-                total: Total::new(limits),
-                lines_left: limits.max_container_entries,
-                unreadable: Vec::new(),
-            };
-            self.walk_archive(
-                archive,
-                None,
-                None,
-                &mut shared,
-                &known,
-                walk_opts,
-                &mut walked,
-                &mut carried,
-            )?;
-            // A nested archive that could not be read may be read next time: no archive
-            // around it is stored as unchanged, so the next run opens them and tries again.
-            if !shared.unreadable.is_empty() {
-                self.containers.retain(|(address, _, _)| {
-                    !shared
-                        .unreadable
-                        .iter()
-                        .any(|lost| at_or_under(lost, address))
-                });
-            }
+            self.walk_outermost(archive, &known, walk_opts, &mut walked, &mut carried)?;
         }
         walked
             .units
@@ -3206,6 +3178,59 @@ impl Run<'_> {
         });
     }
 
+    /// What the journal knows of an archive member at its stamp: a unit or an archive of its
+    /// own, by source path.
+    fn known_members(&self) -> HashMap<String, (JournalKind, String)> {
+        let settings = &self.ctx.settings;
+        self.entries
+            .values()
+            .filter(|e| {
+                e.stamp.starts_with("z:")
+                    && (e.kind != JournalKind::NotRead || (e.settled && e.settings == *settings))
+            })
+            .map(|e| (e.source.clone(), (e.kind, e.stamp.clone())))
+            .collect()
+    }
+
+    /// Walks the outermost archive `archive` ([`Run::walk_archive`]) with its own total and
+    /// entry count, shared with the archives nested in it.
+    fn walk_outermost(
+        &mut self,
+        archive: Archive,
+        known: &HashMap<String, (JournalKind, String)>,
+        walk_opts: &WalkOptions,
+        walked: &mut Walked,
+        carried: &mut Carried,
+    ) -> Result<(), String> {
+        let limits = &self.ctx.pipeline.config().limits;
+        let mut shared = Shared {
+            total: Total::new(limits),
+            lines_left: limits.max_container_entries,
+            unreadable: Vec::new(),
+        };
+        self.walk_archive(
+            archive,
+            None,
+            None,
+            &mut shared,
+            known,
+            walk_opts,
+            walked,
+            carried,
+        )?;
+        // A nested archive that could not be read may be read next time: no archive around it
+        // is stored as unchanged, so the next run opens them and tries again.
+        if !shared.unreadable.is_empty() {
+            self.containers.retain(|(address, _, _)| {
+                !shared
+                    .unreadable
+                    .iter()
+                    .any(|lost| at_or_under(lost, address))
+            });
+        }
+        Ok(())
+    }
+
     /// Walks one archive: skipped as unchanged (its lines carried), or opened (from the source,
     /// or for a nested one from its open `parent`) and listed, then the archives nested in it,
     /// in archive order and depth first, so at most `max_container_depth` archives are open
@@ -3241,21 +3266,32 @@ impl Run<'_> {
             lose_archive(&archive, OpenFail::Why(why), shared, walked);
             return Ok(());
         }
-        // An archive that holds a mail is walked on every run, never carried whole: its mail
-        // members join the copy choice with the copies outside it (their lines give their keys,
-        // so an unchanged member is not unpacked).
-        if !stamp.is_empty()
-            && self.container_unchanged(&archive.address, &stamp)
-            && !self.holds_mail(&archive.address)
-        {
-            if !nested {
+        #[cfg(feature = "mail")]
+        let forced = self.force_walk.contains(&archive.address);
+        #[cfg(not(feature = "mail"))]
+        let forced = false;
+        if !stamp.is_empty() && !forced && self.container_unchanged(&archive.address, &stamp) {
+            let mail = self.holds_mail(&archive.address);
+            // An outermost archive that holds a mail is carried whole too: its mail lines join
+            // the copy choice from the journal (each holds its key), and a group of them that
+            // does not stand walks it after all (`mail::Run::walk_again`), from its own file,
+            // with nothing else open. Without the mail feature such an archive is walked.
+            if !nested && (!mail || cfg!(feature = "mail")) {
                 self.carry(&archive.address, carried);
+                #[cfg(feature = "mail")]
+                if mail {
+                    self.carried_archives
+                        .insert(archive.address.clone(), archive);
+                }
                 return Ok(());
             }
-            // A nested archive spends the total and the entry count of its outermost one: it
-            // is carried only when it was walked whole and still fits, so the cut is the one a
-            // fresh walk makes.
-            if let Some((bytes, lines)) = self.carry_charge(&archive.address)
+            // A nested archive that holds a mail is walked whenever its outer archive is: a
+            // walk after all would need the outer one open again, so it is never carried.
+            // Another nested archive spends the total and the entry count of its outermost
+            // one: it is carried only when it was walked whole and still fits, so the cut is
+            // the one a fresh walk makes.
+            if !mail
+                && let Some((bytes, lines)) = self.carry_charge(&archive.address)
                 && !shared.total.over
                 && bytes <= shared.total.bytes_left
                 && lines <= shared.lines_left

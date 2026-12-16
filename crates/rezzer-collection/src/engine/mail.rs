@@ -1683,7 +1683,9 @@ impl Run<'_> {
                 continue;
             };
             if e.kind != JournalKind::Unit
-                || !(boxes.contains_key(&e.parent) || self.carried_mboxes.contains_key(&e.parent))
+                || !(boxes.contains_key(&e.parent)
+                    || self.carried_mboxes.contains_key(&e.parent)
+                    || self.carried_archive_of(k).is_some())
             {
                 continue;
             }
@@ -1890,6 +1892,23 @@ impl Run<'_> {
                 }
             }
             walked.unknown_levels.extend(unknown);
+        } else if let Some(top) = self.carried_archive_of(level).map(str::to_string) {
+            // An archive carried whole: it is walked from its own file, as the walk would
+            // have walked it, archives nested in it included.
+            let archive = self
+                .carried_archives
+                .remove(&top)
+                .expect("a carried archive");
+            for k in &carried.keys {
+                if super::at_or_under(k, &top) {
+                    gone.push(k.clone());
+                }
+            }
+            self.force_walk.insert(top);
+            let known = self.known_members();
+            let mut ignored = Carried::default();
+            // The walk of an archive gives no error of its own.
+            let _ = self.walk_outermost(archive, &known, walk_opts, walked, &mut ignored);
         } else if let Some((item, place, suffix)) = self.carried_mboxes.remove(level) {
             for k in &carried.keys {
                 if super::at_or_under(k, level) {
@@ -3098,9 +3117,22 @@ impl Run<'_> {
     /// The mailbox carried whole (a Maildir or Apple Mail mailbox, or an mbox file) the line
     /// `address` sits in: a donor there is read from a side walk of it.
     fn side_level(&self, address: &str) -> Option<String> {
+        if let Some(top) = self.carried_archive_of(address) {
+            return Some(top.to_string());
+        }
         let e = self.entries.get(address)?;
         (self.carried_boxes.contains_key(&e.parent) || self.carried_mboxes.contains_key(&e.parent))
             .then(|| e.parent.clone())
+    }
+
+    /// The outermost archive carried whole (see `Run::carried_archives`) that `address` is at
+    /// or under.
+    pub(super) fn carried_archive_of(&self, address: &str) -> Option<&str> {
+        // Outermost archives do not nest, so at most one holds `address`.
+        self.carried_archives
+            .keys()
+            .find(|top| super::at_or_under(address, top))
+            .map(String::as_str)
     }
 
     /// The units of the mailbox `level` carried whole, from a walk of that one level for a
@@ -3120,6 +3152,22 @@ impl Run<'_> {
             };
             let limits = &ctx.pipeline.config().limits;
             return crate::walk::walk_box(folder, b, limits, walk_opts).units;
+        }
+        if let Some(archive) = self.carried_archives.get(level).cloned() {
+            // Its archives join the run's list (the donor's member is read through them); the
+            // container stamps and the counts stay as they are.
+            let forced = self.force_walk.insert(level.to_string());
+            let containers = self.containers.len();
+            let known = self.known_members();
+            let mut aside = Walked::default();
+            let mut ignored = Carried::default();
+            // The walk of an archive gives no error of its own.
+            let _ = self.walk_outermost(archive, &known, walk_opts, &mut aside, &mut ignored);
+            if forced {
+                self.force_walk.remove(level);
+            }
+            self.containers.truncate(containers);
+            return aside.units;
         }
         let Some((item, place, suffix)) = self.carried_mboxes.get(level).cloned() else {
             return Vec::new();
