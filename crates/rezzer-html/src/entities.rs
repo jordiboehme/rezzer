@@ -145,6 +145,7 @@ pub(crate) fn map(
                 })
                 .collect(),
             more_properties: e.more_properties,
+            foreign_context: e.foreign_context,
         })
         .collect();
 }

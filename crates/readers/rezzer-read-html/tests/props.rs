@@ -1119,3 +1119,85 @@ fn figures_are_counted_in_the_whole_page() {
     let (_, md) = json_and_markdown(&titled(""));
     assert_eq!(overview_line(&md, "Figures"), None, "{md}");
 }
+
+fn ld_page(block: &str) -> String {
+    format!(
+        "<!doctype html><html><head><meta charset=utf-8><title>T</title>\
+         <script type=\"application/ld+json\">{block}</script></head>\
+         <body><main><h1>H</h1><p>Text.</p></main></body></html>"
+    )
+}
+
+/// Probes p15 to p17: an entity whose context names another vocabulary, or holds an inline
+/// context Rezzer does not read, is no schema.org entity: no main entity, no author or
+/// publisher, no frontmatter authors and no dates from it.
+#[test]
+fn another_vocabulary_gives_no_main_entity_and_no_authors() {
+    for block in [
+        // p15: another @vocab, inline.
+        r#"{"@context":{"@vocab":"https://example.org/v/"},"@type":"Article","name":"A","author":{"@type":"Person","name":"X"},"datePublished":"2020-01-02"}"#,
+        // p16: schema.org with an inline object of term definitions, not read.
+        r#"{"@context":["https://schema.org",{"ex":"https://example.org/"}],"@type":"WebPage","mainEntity":{"@type":"Article","name":"A","author":{"@type":"Person","name":"X"}}}"#,
+        // p17: a string context of another vocabulary, the article in a @graph.
+        r##"{"@context":"https://example.org/ctx","@graph":[{"@type":"WebPage","mainEntity":{"@id":"#a"}},{"@id":"#a","@type":"Article","name":"A","author":{"@type":"Person","name":"X"}}]}"##,
+    ] {
+        let html = ld_page(block);
+        let doc = read(&html);
+        assert_eq!(page(&doc).main_entity, None, "{block}");
+        assert!(doc.properties.authors.is_empty(), "{block}");
+        assert_eq!(doc.properties.created, None, "{block}");
+        let (_, md) = json_and_markdown(&html);
+        assert_eq!(overview_line(&md, "Main entity"), None, "{md}");
+        assert!(!md.contains("authors:"), "{md}");
+    }
+}
+
+/// Probe p18 and an inline context that keeps schema.org as its @vocab: schema.org.
+#[test]
+fn schema_org_contexts_give_the_main_entity_and_its_authors() {
+    for block in [
+        r#"{"@context":"https://schema.org","@type":"Article","name":"A","author":{"@type":"Person","name":"X"},"publisher":{"@type":"Organization","name":"P"}}"#,
+        r#"{"@context":{"@vocab":"https://schema.org/"},"@type":"Article","name":"A","author":{"@type":"Person","name":"X"},"publisher":{"@type":"Organization","name":"P"}}"#,
+    ] {
+        let html = ld_page(block);
+        let doc = read(&html);
+        assert_eq!(page(&doc).main_entity, Some(0), "{block}");
+        assert_eq!(doc.properties.authors, vec!["X"], "{block}");
+        let (_, md) = json_and_markdown(&html);
+        assert_eq!(
+            overview_line(&md, "Main entity").as_deref(),
+            Some("Article: A, author X, publisher P"),
+            "{md}"
+        );
+    }
+}
+
+/// A code block whose element has a class Rezzer does not read for a language (`brush: js`,
+/// spec 8.3) is counted, and the Overview says "language not read" then; "no language" only
+/// where no code block had such a class. An empty `pre` gives no block and is not counted.
+#[test]
+fn code_blocks_with_a_class_not_read_say_so() {
+    let html = "<!doctype html><html><head><title>T</title></head><body><main>\
+                <pre class=\"brush: js\">a()</pre>\
+                <pre><code class=\"hljs\">b()</code></pre>\
+                <pre>c()</pre>\
+                <pre class=\"language-rust\">d()</pre>\
+                <pre class=\"brush: js\"> </pre>\
+                </main></body></html>";
+    assert_eq!(page(&read(html)).counts.code_language_unread, 2);
+    let (_, md) = json_and_markdown(html);
+    assert_eq!(
+        overview_line(&md, "Code blocks").as_deref(),
+        Some("4 (language not read 3, rust 1)"),
+        "{md}"
+    );
+    let html = "<!doctype html><html><head><title>T</title></head><body><main>\
+                <pre>c()</pre></main></body></html>";
+    assert_eq!(page(&read(html)).counts.code_language_unread, 0);
+    let (_, md) = json_and_markdown(html);
+    assert_eq!(
+        overview_line(&md, "Code blocks").as_deref(),
+        Some("1 (no language 1)"),
+        "{md}"
+    );
+}

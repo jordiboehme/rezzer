@@ -616,6 +616,11 @@ pub struct Entity {
     /// The properties kept, in document order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<EntityProperty>,
+    /// True when the entity's keys and types are not known to be schema.org terms: its JSON-LD
+    /// block names a context of another vocabulary, or holds an inline context that was not
+    /// read. Such an entity gives no schema.org author, publisher, date or main entity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub foreign_context: bool,
     /// How many more properties the entity had than the cap kept.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub more_properties: u32,
@@ -838,6 +843,10 @@ pub struct PageCounts {
     /// own (its pictures and caption stand in the flow), so the reader counts them.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub figures: u64,
+    /// Code blocks with no language whose element has a class the reader does not read for
+    /// one (`brush: js`; the HTML reader reads only `language-*`), in the whole page.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub code_language_unread: u64,
     /// Frames (`iframe`, `frame`).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub frames: u64,

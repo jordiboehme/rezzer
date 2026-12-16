@@ -726,7 +726,7 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Lists",
-        "1 bulleted"
+        "1 unordered"
       ],
       [
         "Code blocks",

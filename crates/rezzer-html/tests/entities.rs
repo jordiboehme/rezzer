@@ -88,6 +88,7 @@ fn entities_map_into_the_page_facet_and_the_graph() {
                     prop("author", "", Some(1)),
                 ],
                 more_properties: 0,
+                foreign_context: false,
             },
             Entity {
                 types: vec!["Person".into()],
@@ -98,6 +99,7 @@ fn entities_map_into_the_page_facet_and_the_graph() {
                 source: "json-ld".into(),
                 properties: Vec::new(),
                 more_properties: 0,
+                foreign_context: false,
             },
         ]
     );

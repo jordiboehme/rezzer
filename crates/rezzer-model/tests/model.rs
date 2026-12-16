@@ -1721,6 +1721,7 @@ fn full_page() -> Page {
                     },
                 ],
                 more_properties: 3,
+                foreign_context: true,
             },
             Entity {
                 types: vec!["Person".into()],
@@ -1791,6 +1792,7 @@ fn full_page() -> Page {
             templates: 1,
             layout_tables: 2,
             figures: 3,
+            code_language_unread: 4,
             frames: 1,
             tracking_pixels: 1,
             spacers: 2,

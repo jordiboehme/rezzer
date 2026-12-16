@@ -55,7 +55,7 @@ pub(crate) fn facts(doc: &Document, page: &Page, out: &mut Vec<(String, String)>
         "Figures",
         nonzero(page.counts.figures, || " in the whole page".into()),
     );
-    put("Code blocks", code_blocks(&mc));
+    put("Code blocks", code_blocks(&mc, page));
     put("Encoding", encoding(doc, page));
     put("Parser", parser(page));
     put("Site name", first(&page.open_graph, "og:site_name"));
@@ -207,15 +207,16 @@ fn tables(mc: &MainContent<'_>, page: &Page) -> String {
     parts.join(", ")
 }
 
-/// The lists of the main content, a nested one too: bulleted and numbered.
+/// The lists of the main content, a nested one too: unordered and numbered. "Unordered", not
+/// "bulleted": the model also makes such a list of a definition list or a list of fields.
 fn lists(mc: &MainContent<'_>) -> String {
-    let [bulleted, numbered] = mc.lists.map(|n| n as u64);
-    match (bulleted, numbered) {
+    let [unordered, numbered] = mc.lists.map(|n| n as u64);
+    match (unordered, numbered) {
         (0, 0) => String::new(),
-        (b, 0) => format!("{} bulleted", grouped(b)),
+        (b, 0) => format!("{} unordered", grouped(b)),
         (0, n) => format!("{} numbered", grouped(n)),
         (b, n) => format!(
-            "{} ({} bulleted, {} numbered)",
+            "{} ({} unordered, {} numbered)",
             grouped(b + n),
             grouped(b),
             grouped(n)
@@ -224,15 +225,23 @@ fn lists(mc: &MainContent<'_>) -> String {
 }
 
 /// The code blocks of the main content by language: by count, then by language, those
-/// without one last; at most [`LINE_NAMES`] languages, the rest counted.
-fn code_blocks(mc: &MainContent<'_>) -> String {
+/// without one last; at most [`LINE_NAMES`] languages, the rest counted. Blocks without a
+/// language are "no language" only when the reader found no code block whose class it did not
+/// read ([`rezzer_model::PageCounts::code_language_unread`], whole page); else "language not
+/// read", which is true of a block without a class too.
+fn code_blocks(mc: &MainContent<'_>, page: &Page) -> String {
     if mc.code.is_empty() {
         return String::new();
     }
+    let none = if page.counts.code_language_unread > 0 {
+        "language not read"
+    } else {
+        "no language"
+    };
     let total: usize = mc.code.iter().map(|(_, n)| n).sum();
     let each = mc.code.iter().map(|(lang, n)| {
         if lang.is_empty() {
-            format!("no language {n}")
+            format!("{none} {n}")
         } else {
             format!("{lang} {n}")
         }
@@ -361,8 +370,9 @@ fn schema_term(key: &str, bare: bool) -> Option<&str> {
 }
 
 /// True when an entity's bare keys are schema.org terms: a microdata item whose types are all
-/// schema.org addresses, or a JSON-LD entity without a context of another vocabulary (the
-/// reader keeps such a context as an `@context` property; a schema.org context is not kept).
+/// schema.org addresses, or a JSON-LD entity the reader did not mark as of another vocabulary
+/// ([`rezzer_model::Entity::foreign_context`]: a context of another vocabulary, or an inline
+/// one not read) and without an `@context` property of one.
 fn bare_keys_are_schema_org(e: &rezzer_model::Entity) -> bool {
     if e.source == "microdata" {
         return !e.type_addresses.is_empty()
@@ -370,10 +380,11 @@ fn bare_keys_are_schema_org(e: &rezzer_model::Entity) -> bool {
                 .iter()
                 .all(|a| schema_term(a, false).is_some());
     }
-    !e.properties.iter().any(|p| {
-        work::add(1);
-        p.key == "@context"
-    })
+    !e.foreign_context
+        && !e.properties.iter().any(|p| {
+            work::add(1);
+            p.key == "@context"
+        })
 }
 
 /// A name, with the cut mark when the reader cut it.

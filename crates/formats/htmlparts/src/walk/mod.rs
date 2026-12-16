@@ -281,6 +281,10 @@ pub struct WalkFacts {
     /// `figure` elements given as [`HBlock::Figure`], nested ones too: a consumer that
     /// flattens a figure into its pictures and caption keeps the count.
     pub figures: u32,
+    /// Code blocks given with no language whose `pre` or `code` child has a class: a class
+    /// that names no language this walk reads (only `language-*` is read, spec 8.3), such as
+    /// `brush: js`. A code block without any class is not counted.
+    pub code_language_unread: u32,
     /// Data tables inside a cell of a data table, flattened into that cell (cells joined
     /// with " / ", rows with "; ").
     pub nested_tables: u32,
@@ -605,6 +609,9 @@ enum Kind {
     // Raw text.
     Code {
         lang: Option<String>,
+        /// No language was read, but the `pre` or its `code` child has a class
+        /// ([`WalkFacts::code_language_unread`]).
+        class_unread: bool,
         id: Option<String>,
         text: String,
         /// A line-breaking element started or ended since the last text.
@@ -840,6 +847,8 @@ struct Walker<'a> {
     table_facts_left_out: u32,
     /// [`WalkFacts::figures`].
     figures: u32,
+    /// [`WalkFacts::code_language_unread`].
+    code_language_unread: u32,
     /// Marked `data` values written into cells, and those their tables took.
     values_made: u32,
     values_taken: u32,
@@ -1030,6 +1039,7 @@ pub fn walk(
         nested_tables: 0,
         table_facts_left_out: 0,
         figures: 0,
+        code_language_unread: 0,
         values_made: 0,
         values_taken: 0,
         inls: Inls::default(),
@@ -1352,6 +1362,7 @@ pub fn walk(
             table_stray_text: w.table_stray,
             layout_tables: w.layout_tables,
             figures: w.figures,
+            code_language_unread: w.code_language_unread,
             nested_tables: w.nested_tables,
             table_facts_left_out: w.table_facts_left_out,
             landmarks_in_place: w.landmarks_in_place,
@@ -2181,10 +2192,23 @@ impl Walker<'_> {
                                 .flatten()
                         });
                         let lang = from_code.or_else(|| language(tree.attr(id, "class")));
+                        // A class that names no language Rezzer reads (`brush: js`, `hljs`).
+                        let has_class = |n| {
+                            tree.attr(n, "class")
+                                .is_some_and(|c: &str| !c.trim().is_empty())
+                        };
+                        let class_unread = lang.is_none()
+                            && (has_class(id)
+                                || tree.children(id).iter().any(|&c| {
+                                    tree.element(c)
+                                        .is_some_and(|e| e.ns == Ns::Html && e.local == "code")
+                                        && has_class(c)
+                                }));
                         self.push_frame(
                             id,
                             Kind::Code {
                                 lang,
+                                class_unread,
                                 id: own.clone(),
                                 text: String::new(),
                                 brk: false,
@@ -2568,6 +2592,16 @@ impl Walker<'_> {
             && (!blocks.is_empty() || caption.as_ref().is_some_and(|c| !c.is_empty()))
         {
             self.figures = self.figures.saturating_add(1);
+        }
+        // A code block that gives a block with a class not read, counted the same way.
+        if let Kind::Code {
+            class_unread: true,
+            text,
+            ..
+        } = &kind
+            && !text.trim().is_empty()
+        {
+            self.code_language_unread = self.code_language_unread.saturating_add(1);
         }
         let parent = self.top();
         match kind {

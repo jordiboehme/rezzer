@@ -701,3 +701,72 @@ fn contexts_on_many_tops_cost_linear_work_once_the_total_is_spent() {
     // One for the block, one per entity while it is read, one per entity for its contexts.
     assert_eq!(asked, 1 + 10 + 10);
 }
+
+/// An entity is marked as of another vocabulary when its block names a context other than
+/// schema.org, or holds an inline context Rezzer does not read: its bare keys are then not
+/// schema.org terms. Every entity of the block is marked, a nested or `@graph` one too. An
+/// inline context that only keeps schema.org as its `@vocab` is read as schema.org.
+#[test]
+fn entities_under_another_vocabulary_are_marked() {
+    let foreign = |block: &str| -> Vec<bool> {
+        read(&[block])
+            .entities
+            .iter()
+            .map(|e| e.foreign_context)
+            .collect()
+    };
+    // Probe p15: an inline @vocab of another vocabulary.
+    assert_eq!(
+        foreign(
+            r#"{"@context":{"@vocab":"https://example.org/v/"},"@type":"Article","name":"A",
+               "author":{"@type":"Person","name":"X"}}"#
+        ),
+        [true, true]
+    );
+    // Probe p16: schema.org with an inline object of term definitions, not read.
+    assert_eq!(
+        foreign(
+            r#"{"@context":["https://schema.org",{"ex":"https://example.org/"}],
+               "@type":"WebPage","mainEntity":{"@type":"Article","name":"A"}}"#
+        ),
+        [true, true]
+    );
+    // Probe p17: a string context of another vocabulary with a @graph: the article is no
+    // top entity, and is marked too.
+    assert_eq!(
+        foreign(
+            r##"{"@context":"https://example.org/ctx","@graph":[
+                {"@type":"WebPage","mainEntity":{"@id":"#a"}},
+                {"@id":"#a","@type":"Article","name":"A"}]}"##
+        ),
+        [true, true]
+    );
+    // A nested context of another vocabulary marks the block.
+    assert_eq!(
+        foreign(
+            r#"{"@context":"https://schema.org","@type":"Article",
+               "author":{"@context":"https://example.org/v","@type":"Person","name":"X"}}"#
+        ),
+        [true, true]
+    );
+    // schema.org kept: probe p18, no context, and an inline @vocab of schema.org.
+    for block in [
+        r#"{"@context":"https://schema.org","@type":"Article","name":"A",
+            "author":{"@type":"Person","name":"X"}}"#,
+        r#"{"@type":"Article","name":"A"}"#,
+        r#"{"@context":{"@vocab":"https://schema.org/"},"@type":"Article","name":"A"}"#,
+        r#"{"@context":{"@vocab":"http://schema.org/","@language":"de"},"@type":"Article"}"#,
+    ] {
+        assert!(foreign(block).iter().all(|f| !f), "{block}");
+    }
+    // The schema.org @vocab object is read, not counted as an inline context not read.
+    let ld = read(&[r#"{"@context":{"@vocab":"https://schema.org/"},"@type":"Article"}"#]);
+    assert_eq!(ld.inline_contexts, 0);
+    // One block's mark does not reach the next block.
+    let ld = read(&[
+        r#"{"@context":{"@vocab":"https://example.org/v/"},"@type":"Article"}"#,
+        r#"{"@context":"https://schema.org","@type":"Article"}"#,
+    ]);
+    let marks: Vec<bool> = ld.entities.iter().map(|e| e.foreign_context).collect();
+    assert_eq!(marks, [true, false]);
+}

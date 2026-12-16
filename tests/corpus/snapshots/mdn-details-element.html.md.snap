@@ -36,9 +36,9 @@ language: "en-US"
 - Moved after it: 1 run of other content, 1 header, 1 aside, 1 footer (4,952 characters)
 - Headings: 23 (h1 1, h2 10, h3 6, h4 6)
 - Tables: 2 data tables
-- Lists: 4 bulleted
+- Lists: 4 unordered
 - Figures: 1 in the whole page
-- Code blocks: 8 (no language 8)
+- Code blocks: 8 (language not read 8)
 - Encoding: UTF-8 (meta)
 - Parser: html, doctype html
 - Site name: MDN Web Docs

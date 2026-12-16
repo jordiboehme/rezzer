@@ -35,7 +35,7 @@ language: "en"
 - Moved after it: 2 runs of other content, 3 navigation regions (286 characters)
 - Headings: 13 (h2 1, h3 2, h4 9, h5 1)
 - Tables: 2 data tables
-- Lists: 1 bulleted
+- Lists: 1 unordered
 - Code blocks: 16 (rust 14, console 2)
 - Encoding: UTF-8 (meta)
 - Parser: html, doctype html

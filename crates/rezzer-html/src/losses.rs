@@ -648,6 +648,8 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         layout_tables,
         // Counted in the page facet (`PageCounts::figures`): a figure's content is read.
         figures: _,
+        // Counted in the page facet (`PageCounts::code_language_unread`): the code is read.
+        code_language_unread: _,
         nested_tables,
         table_facts_left_out,
         landmarks_in_place,
@@ -877,6 +879,7 @@ mod tests {
             table_stray_text: 1,
             layout_tables: 1,
             figures: 1,
+            code_language_unread: 1,
             nested_tables: 1,
             table_facts_left_out: 1,
             landmarks_in_place: 1,

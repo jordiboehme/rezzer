@@ -912,7 +912,7 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Lists",
-        "5 (2 bulleted, 3 numbered)"
+        "5 (2 unordered, 3 numbered)"
       ],
       [
         "Code blocks",

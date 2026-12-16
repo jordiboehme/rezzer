@@ -856,6 +856,7 @@ source: crates/rezzer/tests/corpus.rs
       "canonical": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details",
       "counts": {
         "browser_links": 5,
+        "code_language_unread": 8,
         "comments": 306,
         "custom_elements": [
           [
@@ -1304,7 +1305,7 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Lists",
-        "4 bulleted"
+        "4 unordered"
       ],
       [
         "Figures",
@@ -1312,7 +1313,7 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Code blocks",
-        "8 (no language 8)"
+        "8 (language not read 8)"
       ],
       [
         "Encoding",

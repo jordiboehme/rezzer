@@ -35,7 +35,7 @@ language: "en"
 - Main content: the main region (6,843 characters, 63 paragraphs)
 - Moved after it: 2 runs of other content, 1 navigation region (396 characters)
 - Headings: 13 (h1 1, h2 12)
-- Lists: 5 (2 bulleted, 3 numbered)
+- Lists: 5 (2 unordered, 3 numbered)
 - Code blocks: 9 (no language 9)
 - Encoding: UTF-8 (meta)
 - Parser: html, doctype html

@@ -165,8 +165,9 @@ pub(crate) fn fill(
 ///
 /// The list holds the JSON-LD entities before the microdata items, so a JSON-LD main entity
 /// comes first. A microdata type counts only when its full address
-/// ([`Entity::type_addresses`]) is a schema.org address: the `Article` of another vocabulary
-/// is not schema.org's.
+/// ([`Entity::type_addresses`]) is a schema.org address, and a JSON-LD type only when its block
+/// is not under another vocabulary ([`Entity::foreign_context`]): the `Article` of another
+/// vocabulary is not schema.org's.
 fn main_entity(entities: &[Entity]) -> Option<&Entity> {
     main_entity_of(entities, None)
 }
@@ -185,7 +186,10 @@ fn other_source(source: &str) -> &'static str {
 fn main_entity_of<'e>(entities: &'e [Entity], source: Option<&str>) -> Option<&'e Entity> {
     let main = |e: &Entity| {
         work::add(1);
+        // An entity under another vocabulary ([`Entity::foreign_context`]) has no schema.org
+        // type, even when a type is written `Article`.
         source.is_none_or(|s| e.source == s)
+            && !e.foreign_context
             && e.types.iter().enumerate().any(|(i, t)| {
                 MAIN_TYPES.contains(&htmlparts::schema_term(t))
                     && (e.source != "microdata"

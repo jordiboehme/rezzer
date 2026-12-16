@@ -1722,7 +1722,7 @@ fn overview_html_facts_in_order() {
         v("Tables"),
         "1 data table, 1 layout table in the whole page (unwrapped, read as text)"
     );
-    assert_eq!(v("Lists"), "2 (1 bulleted, 1 numbered)");
+    assert_eq!(v("Lists"), "2 (1 unordered, 1 numbered)");
     assert_eq!(v("Figures"), "2 in the whole page");
     assert_eq!(v("Code blocks"), "3 (rust 2, no language 1)");
     assert_eq!(v("Site name"), "Example");
@@ -2318,10 +2318,29 @@ fn overview_main_entity_names_only_schema_org_author_and_publisher() {
     let mut foreign = main("microdata", vec![refers("author", 1)]);
     foreign.type_addresses = vec!["https://example.org/vocab/Article".into()];
     assert_eq!(line(foreign).as_deref(), Some("Article: A"));
+    // A JSON-LD entity the reader marked as of another vocabulary (probe p15: an inline
+    // context it did not read): its bare keys are not schema.org's.
+    let mut marked = main("json-ld", vec![refers("author", 1)]);
+    marked.foreign_context = true;
+    assert_eq!(line(marked).as_deref(), Some("Article: A"));
+}
+
+/// Code blocks without a language say "no language" only when the page has no code block
+/// whose class Rezzer did not read (a `brush:` class, spec 8.3); else "language not read",
+/// which is true of both.
+#[test]
+fn overview_code_blocks_say_when_a_language_was_not_read() {
+    let mut d = html_doc();
+    d.facets.page.as_mut().unwrap().counts.code_language_unread = 1;
+    enrich(&mut d, &only(&["language"]));
+    assert_eq!(
+        fact(&facts_of(&d), "Code blocks"),
+        Some("3 (rust 2, language not read 1)")
+    );
 }
 
 /// The structure counts stop at what holds something: a page without lists, figures or code
-/// blocks has no such line, and a page of only bulleted lists says so without a breakdown.
+/// blocks has no such line, and a page of only unordered lists says so without a breakdown.
 #[test]
 fn overview_structure_lines_only_when_there_is_something() {
     let mut d = html_doc();
@@ -2330,7 +2349,7 @@ fn overview_structure_lines_only_when_there_is_something() {
     d.facets.page.as_mut().unwrap().counts.layout_tables = 0;
     enrich(&mut d, &only(&["language"]));
     let facts = facts_of(&d);
-    assert_eq!(fact(&facts, "Lists"), Some("1 bulleted"));
+    assert_eq!(fact(&facts, "Lists"), Some("1 unordered"));
     for gone in ["Tables", "Figures", "Code blocks", "Headings"] {
         assert_eq!(fact(&facts, gone), None, "{gone}");
     }
