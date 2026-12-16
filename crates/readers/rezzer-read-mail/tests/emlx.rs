@@ -655,3 +655,38 @@ fn an_used_up_budget_stops_asking_the_files() {
     assert_eq!(l[0].why, LossReason::Limit);
     assert!(l[0].what.contains("3, 4"), "{}", l[0].what);
 }
+
+/// A picture of a partial message comes from Apple Mail's own file: filled before the body is
+/// read, so it is shown for vision as a picture sent whole is, and is no document of its own.
+#[test]
+fn a_picture_of_a_partial_message_is_shown_for_vision() {
+    // A GIF header and its screen descriptor, 40 bytes as the stored size of the part says.
+    let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0".to_vec();
+    gif.resize(40, 0);
+    let want = gif.clone();
+    let stub = Stub::new(move |_| Ok(want.clone()));
+    let mut ctx = MessageContext::alone(SourceFormat::Emlx);
+    ctx.partial = Some(&stub);
+    let opts = ReadOptions {
+        extract_assets: true,
+        ..ReadOptions::default()
+    };
+    let r = read_message(
+        &source(&emlx(&partial_message()), "77.partial.emlx"),
+        &ctx,
+        &opts,
+        &Budget::new(Limits::default()),
+    );
+    assert_eq!(stub.ids(), ["2"]);
+    let doc = &r.outcome.document;
+    let assets: Vec<(&str, &str, bool)> = doc
+        .assets
+        .iter()
+        .map(|a| (a.id.as_str(), a.mime.as_str(), a.needs_vision))
+        .collect();
+    assert_eq!(assets, vec![("mail-2", "image/gif", true)]);
+    assert_eq!(r.outcome.blobs.len(), 1);
+    assert_eq!(r.outcome.blobs[0].bytes, gif);
+    assert!(r.derived.is_empty(), "{:?}", r.derived.len());
+    assert!(doc.losses.is_empty(), "{:?}", doc.losses);
+}

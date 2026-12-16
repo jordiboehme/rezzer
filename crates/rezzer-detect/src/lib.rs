@@ -24,7 +24,7 @@ use rezzer_limits::Limits;
 use rezzer_model::{Confidence, Detection, FormatId, Source};
 
 pub use source::IN_MEMORY_MAX;
-pub use text::SNIFF_BYTES;
+pub use text::{MAIL_HEAD_BYTES, SNIFF_BYTES};
 
 /// Why a file could not be opened.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

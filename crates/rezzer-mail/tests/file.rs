@@ -1908,7 +1908,7 @@ fn takeout_labels_need_support_in_the_file() {
 
 /// Re-review N3: in the stateless path a message over the file limit counts as a message of
 /// the file. Two labelled messages and one over the limit: no support, and each document says
-/// why its labels are not read. A forwarded mail's planted Sent label (depth 1) gives nothing.
+/// why its labels are not used. A forwarded mail's planted Sent label (depth 1) gives nothing.
 #[test]
 fn a_message_over_the_limit_takes_the_labels_with_a_note() {
     let dir = tempfile::tempdir().unwrap();

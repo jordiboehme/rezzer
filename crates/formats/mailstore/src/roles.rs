@@ -149,7 +149,7 @@ pub fn labels_unknown(messages: u64, read: u64, labelled: u64, cut: bool) -> boo
 
 /// The note of a message whose file loses its labels ([`labels_unknown`]). No count is in it:
 /// the note stays the same while the file's support stays unknown.
-pub const LABELS_UNKNOWN: &str = "the X-Gmail-Labels of this mbox file are not read: not every \
+pub const LABELS_UNKNOWN: &str = "the X-Gmail-Labels of this mbox file are not used: not every \
                                   message of the file was read, so it is not known to be a \
                                   Google Takeout export";
 

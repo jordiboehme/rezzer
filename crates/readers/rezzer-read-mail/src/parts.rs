@@ -933,6 +933,16 @@ fn derive(
 mod tests {
     use super::*;
 
+    /// Detection looks at as many header bytes as the read parses
+    /// (`rezzer_detect::MAIL_HEAD_BYTES`): a field the read cannot see is no evidence for the
+    /// detection either, and the two can never drift apart.
+    #[test]
+    fn detection_and_read_share_the_header_cap() {
+        let read = caps(&Limits::default()).max_header_bytes;
+        assert_eq!(rezzer_detect::MAIL_HEAD_BYTES, read);
+        assert_eq!(crate::envelope::key_caps().max_header_bytes, read);
+    }
+
     #[test]
     fn holder_drops_the_last_segment() {
         assert_eq!(holder("1"), None);

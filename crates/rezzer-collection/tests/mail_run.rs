@@ -5427,7 +5427,7 @@ fn thunderbird_all_labelled_is_no_takeout() {
 }
 
 /// Re-review N2: a walk cut by the entry limit sees part of the file: no support, even when
-/// every walked message is labelled. The documents say why their labels are not read.
+/// every walked message is labelled. The documents say why their labels are not used.
 #[test]
 fn a_cut_walk_has_no_support_and_says_so() {
     let sent = msg(

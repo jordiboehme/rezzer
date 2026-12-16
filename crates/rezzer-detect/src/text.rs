@@ -666,7 +666,7 @@ fn emlx(text: &str) -> Option<Found> {
 /// is judged on the fields before it ([`eml`]). The block is scanned by bytes, not lines: one
 /// field folded over thousands of lines (100,000 addresses in To) must not hide the Subject
 /// and Date after it.
-const MAIL_HEAD_BYTES: usize = 256 * 1024;
+pub const MAIL_HEAD_BYTES: usize = 256 * 1024;
 
 /// The header names of the block at the start of `text`, looked at up to `bound` bytes, and
 /// whether the block is still going at the bound. None when a line is no field or fold, or a
@@ -1371,11 +1371,6 @@ mod prolog_tests {
 #[cfg(test)]
 mod mail_tests {
     use super::*;
-
-    #[test]
-    fn mail_head_bytes_is_the_reader_header_cap() {
-        assert_eq!(MAIL_HEAD_BYTES, 256 << 10);
-    }
 
     #[test]
     fn the_mail_bound_moves_both_ways_with_a_small_value() {
