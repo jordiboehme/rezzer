@@ -248,3 +248,109 @@ fn the_inner_index_stays_bounded_at_two_sizes() {
         assert!(large <= small * 9 / 4, "{small} -> {large}");
     }
 }
+
+/// One multipart nested 5 deep (so not opened) whose `n` header blocks each open a nested
+/// multipart with a new boundary `n{k}`, and hold one part named `<j{k}@x>` under it.
+fn deep_boundaries(n: usize) -> Vec<u8> {
+    let mut rest = String::from("--B\r\n");
+    for l in 1..=4 {
+        rest.push_str(&format!(
+            "Content-Type: multipart/related; boundary=\"b{l}\"\r\n\r\n--b{l}\r\n"
+        ));
+    }
+    for k in 0..n {
+        if k > 0 {
+            rest.push_str("--b4\r\n");
+        }
+        rest.push_str(&format!(
+            "Content-Type: multipart/related; boundary=\"n{k}\"\r\n\r\n--n{k}\r\n\
+             Content-Type: image/png\r\nContent-ID: <j{k}@x>\r\n\r\nPNG\r\n--n{k}--\r\n"
+        ));
+    }
+    for l in (1..=4).rev() {
+        rest.push_str(&format!("--b{l}--\r\n"));
+    }
+    related(&rest)
+}
+
+#[test]
+fn the_boundaries_learned_inside_unopened_multiparts_are_capped_at_max_parts() {
+    // The set a scan learns holds the multipart's own boundary (`b4`) and those its blocks
+    // declare (`n0`, `n1` ...), at most `max_parts`; a name under a boundary past it is not
+    // found, and the cut is named.
+    let caps = Caps {
+        max_parts: 8,
+        ..Caps::default()
+    };
+    // `b4` and 7 declared: 8, at the cap.
+    let read = parse(&deep_boundaries(7), &caps).unwrap();
+    assert!(read.lookup("cid:j6@x", "cid:j6@x").is_some());
+    assert!(
+        !read
+            .problems
+            .iter()
+            .any(|p| matches!(p, Problem::InnerBoundariesCut { .. })),
+        "{:?}",
+        read.problems
+    );
+    let read = parse(&deep_boundaries(8), &caps).unwrap();
+    assert!(read.lookup("cid:j6@x", "cid:j6@x").is_some());
+    assert!(read.lookup("cid:j7@x", "cid:j7@x").is_none());
+    assert!(
+        read.problems
+            .contains(&Problem::InnerBoundariesCut { kept: 8, more: 1 }),
+        "{:?}",
+        read.problems
+    );
+}
+
+#[test]
+fn the_learned_boundaries_stay_bounded_at_two_sizes() {
+    let cap = Caps::default().max_parts;
+    let work = |n: usize| {
+        let m = deep_boundaries(n);
+        let before = mimeparts::work_steps().unwrap_or(0);
+        let read = parse(&m, &Caps::default()).unwrap();
+        let more = read.problems.iter().find_map(|p| match p {
+            Problem::InnerBoundariesCut { more, .. } => Some(*more),
+            _ => None,
+        });
+        (mimeparts::work_steps().unwrap_or(0) - before, more)
+    };
+    let (small, small_more) = work(cap * 2);
+    let (large, large_more) = work(cap * 4);
+    assert_eq!(small_more, Some(cap as u64 + 1));
+    assert_eq!(large_more, Some(3 * cap as u64 + 1));
+    if mimeparts::work_steps().is_some() {
+        assert!(large <= small * 9 / 4, "{small} -> {large}");
+    }
+}
+
+#[test]
+fn each_header_block_inside_an_unopened_multipart_is_its_own_part() {
+    // Two names in one block (a Content-ID and a Content-Location) are one part; two blocks
+    // are two parts, though both sit in the one multipart that was not opened.
+    let mut rest = String::from("--B\r\n");
+    for l in 1..=4 {
+        rest.push_str(&format!(
+            "Content-Type: multipart/related; boundary=\"b{l}\"\r\n\r\n--b{l}\r\n"
+        ));
+    }
+    rest.push_str(
+        "Content-Type: image/png\r\nContent-ID: <a@x>\r\n\
+         Content-Location: https://example.org/a.png\r\n\r\nPNG\r\n--b4\r\n\
+         Content-Type: image/png\r\nContent-ID: <b@x>\r\n\r\nPNG\r\n",
+    );
+    for l in (1..=4).rev() {
+        rest.push_str(&format!("--b{l}--\r\n"));
+    }
+    let read = parse(&related(&rest), &Caps::default()).unwrap();
+    let a = read.find("cid:a@x", "cid:a@x").unwrap();
+    let a_loc = read.find("a.png", "https://example.org/a.png").unwrap();
+    let b = read.find("cid:b@x", "cid:b@x").unwrap();
+    assert_eq!(a.part.id, b.part.id);
+    assert_eq!(a.part.cut, Some(Cut::TooDeep));
+    assert_eq!((a.inner, a_loc.inner, b.inner), (Some(1), Some(1), Some(2)));
+    // A part that was opened has no inner block.
+    assert_eq!(read.find("x", "nowhere"), None);
+}

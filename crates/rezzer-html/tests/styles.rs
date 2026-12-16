@@ -44,7 +44,10 @@ impl PartResolver for Parts {
     fn resolve(&self, written: &str, resolved: &str) -> Result<PartRef<'_>, PartMiss> {
         self.calls.set(self.calls.get() + 1);
         if let Some(&size) = self.cut.get(resolved) {
-            return Err(PartMiss::Cut { size });
+            return Err(PartMiss::Cut {
+                size,
+                part: resolved.to_owned(),
+            });
         }
         let (id, bytes) = self
             .by_address
@@ -75,6 +78,7 @@ fn read_with(html: &str, parts: Option<&Parts>, caps: &Caps) -> Body {
         declared_mime: None,
         base: parts.map(|_| BASE),
         resolver: parts.map(|p| p as &dyn PartResolver),
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -571,6 +575,7 @@ fn a_part_without_a_label_takes_the_page_encoding() {
         declared_mime: None,
         base: Some(BASE),
         resolver: Some(&parts),
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
@@ -685,6 +690,7 @@ fn quirks_mode_needs_the_page_origin() {
             declared_mime: None,
             base,
             resolver: Some(&parts),
+            container: "archive",
             anchor_prefix: "",
             asset_prefix: "",
             loss_prefix: "",

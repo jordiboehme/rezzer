@@ -18,6 +18,7 @@ fn read_with(html: &str, caps: &Caps) -> Body {
         declared_mime: None,
         base: None,
         resolver: None,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",

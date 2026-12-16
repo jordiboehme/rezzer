@@ -64,6 +64,7 @@ fn input<'a>(bytes: &'a [u8], caps: &'a Caps) -> BodyInput<'a> {
         declared_mime: None,
         base: None,
         resolver: None,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",

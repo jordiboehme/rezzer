@@ -127,6 +127,9 @@ pub(crate) struct Styles {
     /// Sheet parts without bytes for another reason: by reason, the count and the first
     /// few addresses.
     unread: std::collections::BTreeMap<crate::PartCut, (u32, Vec<String>)>,
+    /// The ids of the parts counted in `cut_n` and `unread`: two addresses of one part
+    /// count once.
+    part_ids: BTreeSet<String>,
     over_total: Named,
     missing: Named,
     unusable: u32,
@@ -375,18 +378,22 @@ fn load_one(
             let text = take(part.id.clone(), true, part.bytes, part.charset.as_deref())?;
             Some((text, resolved))
         }
-        Err(PartMiss::Cut { size }) => {
-            out.cut_n = out.cut_n.saturating_add(1);
-            if out.cut.len() < MAX_NAMED {
-                out.cut.push((stored, size));
+        Err(PartMiss::Cut { size, part }) => {
+            if out.part_ids.insert(part) {
+                out.cut_n = out.cut_n.saturating_add(1);
+                if out.cut.len() < MAX_NAMED {
+                    out.cut.push((stored, size));
+                }
             }
             None
         }
-        Err(PartMiss::Unread { why, .. }) => {
-            let (n, named) = out.unread.entry(why).or_default();
-            *n = n.saturating_add(1);
-            if named.len() < MAX_NAMED {
-                named.push(stored);
+        Err(PartMiss::Unread { why, part }) => {
+            if out.part_ids.insert(part) {
+                let (n, named) = out.unread.entry(why).or_default();
+                *n = n.saturating_add(1);
+                if named.len() < MAX_NAMED {
+                    named.push(stored);
+                }
             }
             None
         }
@@ -475,7 +482,8 @@ fn sheets(n: u32) -> String {
 impl Styles {
     /// The losses of the sheets that were not read. `over` counts the addresses of
     /// [`Styles::listed`] the page's address total left out of the list.
-    pub(crate) fn losses(&self, over: u32, caps: &Caps, l: &mut Losses) {
+    /// `container` names what holds the page's parts (`archive`, `mail`).
+    pub(crate) fn losses(&self, over: u32, caps: &Caps, container: &str, l: &mut Losses) {
         let not_listed = |n: u32| {
             if n > 0 {
                 format!(" ({n} were not listed: the addresses the page stores reached their limit)")
@@ -541,9 +549,16 @@ impl Styles {
             l.info(
                 losses::STYLES,
                 format!(
-                    "{} are parts over the part size limit and were not read; their hiding rules \
-                     are not applied: {}",
+                    "{} {} over the part size limit and {} not read; {} hiding rules are not \
+                     applied: {}",
                     sheets(self.cut_n),
+                    if self.cut_n == 1 {
+                        "is a part"
+                    } else {
+                        "are parts"
+                    },
+                    if self.cut_n == 1 { "was" } else { "were" },
+                    if self.cut_n == 1 { "its" } else { "their" },
                     named.join(", ")
                 ),
                 LossReason::Limit,
@@ -558,9 +573,11 @@ impl Styles {
             l.info(
                 losses::STYLES,
                 format!(
-                    "{} not read, as parts {}; their hiding rules are not applied: {}",
+                    "{} not read, as {} {}; {} hiding rules are not applied: {}",
                     sheets(*n),
-                    why.says(),
+                    if *n == 1 { "a part" } else { "parts" },
+                    why.says(*n == 1, container),
+                    if *n == 1 { "its" } else { "their" },
                     named.join(", ")
                 ),
                 why.reason(),

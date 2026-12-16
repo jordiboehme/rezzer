@@ -59,8 +59,11 @@ fn peak_heap<T>(f: impl FnOnce() -> T) -> (T, usize) {
 struct CutAll;
 
 impl PartResolver for CutAll {
-    fn resolve(&self, _: &str, _: &str) -> Result<PartRef<'_>, PartMiss> {
-        Err(PartMiss::Cut { size: 99_000_000 })
+    fn resolve(&self, written: &str, _: &str) -> Result<PartRef<'_>, PartMiss> {
+        Err(PartMiss::Cut {
+            size: 99_000_000,
+            part: written.to_owned(),
+        })
     }
 }
 
@@ -73,6 +76,7 @@ fn run(html: &str, base: Option<&str>, resolver: Option<&dyn PartResolver>) -> B
         declared_mime: None,
         base,
         resolver,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",

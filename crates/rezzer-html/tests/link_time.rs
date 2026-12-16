@@ -30,6 +30,7 @@ fn timed_with(html: &str, max_steps: u64, caps: &Caps) -> (Body, u64) {
         declared_mime: None,
         base: Some("https://e.org/d/p"),
         resolver: None,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",

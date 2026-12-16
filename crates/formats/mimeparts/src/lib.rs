@@ -24,7 +24,7 @@ mod qp;
 mod work;
 
 pub use cid::cid_matches;
-pub use mhtml::location_key;
+pub use mhtml::{Found, MAX_HOST_LABEL_CHARS, location_key};
 pub use work::work_steps;
 
 use std::collections::HashSet;
@@ -38,7 +38,9 @@ pub struct Caps {
     /// parts of nested messages included (the message's own body, listed as part `1` when
     /// it is not a multipart, is not counted). 10,000: a saved page with every picture, font and
     /// frame of a large site has a few hundred; the parts after the cap are counted in
-    /// [`Problem::PartsCut`], not read.
+    /// [`Problem::PartsCut`], not read. It also bounds what the scans of multiparts that were
+    /// not opened keep: the part names in all ([`Problem::InnerNamesCut`]) and the boundaries
+    /// one scan learns ([`Problem::InnerBoundariesCut`]), each a part or more.
     pub max_parts: usize,
     /// The deepest nesting of containers (multiparts and nested messages) read below the
     /// message's own body. 4: MHTML writers nest one `multipart/related` (two with frames
@@ -152,6 +154,11 @@ pub enum Problem {
     /// (cut by depth or by the search budget) passed [`Caps::max_parts`] in all: `kept`
     /// names were indexed for lookup, `more` past them were not.
     InnerNamesCut { kept: u64, more: u64 },
+    /// A scan of a multipart that was not opened learns the boundaries its header blocks
+    /// declare, to find the header blocks of the parts nested in them; it keeps at most
+    /// [`Caps::max_parts`] of them (`kept`, its own boundary included). `more` were not
+    /// learned (in all scans together), so the names under them are not indexed.
+    InnerBoundariesCut { kept: u64, more: u64 },
 }
 
 /// A parsed message: its top header fields, its leaf parts in document order, and what was
@@ -230,11 +237,12 @@ pub enum Cut {
     TooDeep,
 }
 
-/// A header value found inside a multipart that was not opened.
+/// A header value found inside a multipart that was not opened, with the header block that
+/// holds it, counted from 1 in that multipart: the names of one block name one part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Inner {
-    Id(String),
-    Location(String),
+    Id(String, u32),
+    Location(String, u32),
 }
 
 impl Part {
@@ -343,6 +351,7 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
         total_cut: None,
         inner_left: caps.max_parts,
         inner_dropped: 0,
+        boundaries_dropped: 0,
     };
     if root_cut {
         walk.header_cut("0", &root);
@@ -375,6 +384,12 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
             more: walk.inner_dropped,
         });
     }
+    if walk.boundaries_dropped > 0 {
+        walk.problems.push(Problem::InnerBoundariesCut {
+            kept: caps.max_parts as u64,
+            more: walk.boundaries_dropped,
+        });
+    }
     let root_param = |name: &str| {
         root.is_multipart()
             .then(|| root.content_type())
@@ -394,11 +409,18 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
 /// multipart that was not opened. A header block starts after a delimiter line of a known
 /// boundary (`boundary`, the multipart's own, and the boundaries the blocks inside declare
 /// in their Content-Type) and ends at the first empty line, so a line in a part's body is
-/// never taken for a field. Folded fields are unfolded. At most `left` names are kept; the
-/// return value is the names and how many were dropped past that. One pass over the body;
+/// never taken for a field. Folded fields are unfolded. At most `left` names are kept, and at
+/// most `max_boundaries` boundaries (the own one included) are learned: the set grows with the
+/// input otherwise. The return value is the names, how many names were dropped past `left`
+/// and how many boundaries were not learned. One pass over the body;
 /// the bodies of the parts cut this way do not overlap, so all the passes together read each
 /// byte of the input once at most.
-fn inner_fields(body: &[u8], boundary: Option<&str>, left: usize) -> (Vec<Inner>, u64) {
+fn inner_fields(
+    body: &[u8],
+    boundary: Option<&str>,
+    left: usize,
+    max_boundaries: usize,
+) -> (Vec<Inner>, u64, u64) {
     work::add(body.len() as u64);
     let mut boundaries: HashSet<Vec<u8>> = boundary
         .map(|b| b.as_bytes().to_vec())
@@ -406,43 +428,53 @@ fn inner_fields(body: &[u8], boundary: Option<&str>, left: usize) -> (Vec<Inner>
         .collect();
     let mut out = Vec::new();
     let mut dropped = 0u64;
+    let mut unlearned = 0u64;
     let mut in_header = false;
+    // The header block being read, counted from 1.
+    let mut block = 0u32;
     // The header block's current field, joined over its fold lines.
     let mut field: Vec<u8> = Vec::new();
-    let mut take = |field: &[u8], boundaries: &mut HashSet<Vec<u8>>, out: &mut Vec<Inner>| {
-        let value = |name: &[u8]| {
-            field
-                .get(..name.len())
-                .filter(|n| n.eq_ignore_ascii_case(name))
-                .map(|_| {
-                    String::from_utf8_lossy(&field[name.len()..])
-                        .trim()
-                        .to_string()
-                })
-                .filter(|v| !v.is_empty())
-        };
-        let name = if let Some(v) = value(b"content-id:") {
-            Some(Inner::Id(
-                v.strip_prefix('<')
-                    .and_then(|v| v.strip_suffix('>'))
-                    .map_or_else(|| v.clone(), str::to_string),
-            ))
-        } else if let Some(v) = value(b"content-location:") {
-            Some(Inner::Location(v))
-        } else {
-            if let Some(b) = value(b"content-type:").and_then(|v| boundary_param(&v)) {
-                boundaries.insert(b.into_bytes());
-            }
-            None
-        };
-        if let Some(name) = name {
-            if out.len() < left {
-                out.push(name);
+    let mut take =
+        |field: &[u8], block: u32, boundaries: &mut HashSet<Vec<u8>>, out: &mut Vec<Inner>| {
+            let value = |name: &[u8]| {
+                field
+                    .get(..name.len())
+                    .filter(|n| n.eq_ignore_ascii_case(name))
+                    .map(|_| {
+                        String::from_utf8_lossy(&field[name.len()..])
+                            .trim()
+                            .to_string()
+                    })
+                    .filter(|v| !v.is_empty())
+            };
+            let name = if let Some(v) = value(b"content-id:") {
+                Some(Inner::Id(
+                    v.strip_prefix('<')
+                        .and_then(|v| v.strip_suffix('>'))
+                        .map_or_else(|| v.clone(), str::to_string),
+                    block,
+                ))
+            } else if let Some(v) = value(b"content-location:") {
+                Some(Inner::Location(v, block))
             } else {
-                dropped += 1;
+                if let Some(b) = value(b"content-type:").and_then(|v| boundary_param(&v)) {
+                    let b = b.into_bytes();
+                    if boundaries.len() < max_boundaries || boundaries.contains(&b) {
+                        boundaries.insert(b);
+                    } else {
+                        unlearned += 1;
+                    }
+                }
+                None
+            };
+            if let Some(name) = name {
+                if out.len() < left {
+                    out.push(name);
+                } else {
+                    dropped += 1;
+                }
             }
-        }
-    };
+        };
     for line in body.split(|&b| b == b'\n') {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         if in_header {
@@ -450,7 +482,7 @@ fn inner_fields(body: &[u8], boundary: Option<&str>, left: usize) -> (Vec<Inner>
                 field.extend_from_slice(line);
                 continue;
             }
-            take(&field, &mut boundaries, &mut out);
+            take(&field, block, &mut boundaries, &mut out);
             field.clear();
             if line.iter().all(u8::is_ascii_whitespace) {
                 in_header = false;
@@ -463,13 +495,14 @@ fn inner_fields(body: &[u8], boundary: Option<&str>, left: usize) -> (Vec<Inner>
             let rest = trim_end(rest);
             if boundaries.contains(rest) {
                 in_header = true;
+                block = block.saturating_add(1);
             }
         }
     }
     if in_header {
-        take(&field, &mut boundaries, &mut out);
+        take(&field, block, &mut boundaries, &mut out);
     }
-    (out, dropped)
+    (out, dropped, unlearned)
 }
 
 /// The bytes without trailing spaces and tabs (a delimiter line may end in them).
@@ -513,6 +546,8 @@ struct Walk<'c> {
     inner_left: usize,
     /// How many such names were dropped past the cap.
     inner_dropped: u64,
+    /// How many boundaries the scans of those multiparts did not learn past the cap.
+    boundaries_dropped: u64,
 }
 
 fn child_id(prefix: &str, index: usize) -> String {
@@ -556,9 +591,15 @@ impl Walk<'_> {
     /// The names inside an unopened multipart, within what is left of the cap.
     fn inner_names(&mut self, part: &MessagePart<'_>) -> Vec<Inner> {
         let boundary = part.content_type().and_then(|ct| ct.attribute("boundary"));
-        let (names, dropped) = inner_fields(part.raw_body(), boundary, self.inner_left);
+        let (names, dropped, unlearned) = inner_fields(
+            part.raw_body(),
+            boundary,
+            self.inner_left,
+            self.caps.max_parts,
+        );
         self.inner_left -= names.len();
         self.inner_dropped += dropped;
+        self.boundaries_dropped += unlearned;
         names
     }
 

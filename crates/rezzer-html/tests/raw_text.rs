@@ -20,6 +20,7 @@ fn read(html: &str, caps: &Caps, xhtml: bool, chrome: Chrome) -> Body {
         declared_mime: xhtml.then_some("application/xhtml+xml"),
         base: None,
         resolver: None,
+        container: "archive",
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",

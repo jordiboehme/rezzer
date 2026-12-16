@@ -108,15 +108,16 @@ enum Lead {
 }
 
 impl Lead {
-    fn word(&self) -> &'static str {
+    /// The word of a listed entry; `container` names what holds the parts (`archive`).
+    fn word(&self, container: &str) -> String {
         match self {
-            Lead::Remote(_) => "remote",
-            Lead::Local(_) => "local",
-            Lead::Data(_) => "data",
-            Lead::Script => "script address, not run",
-            Lead::NoBase => "relative to a base address that was not used",
-            Lead::Unusable => "address not usable",
-            Lead::Part(_) => "archive part, not read",
+            Lead::Remote(_) => "remote".into(),
+            Lead::Local(_) => "local".into(),
+            Lead::Data(_) => "data".into(),
+            Lead::Script => "script address, not run".into(),
+            Lead::NoBase => "relative to a base address that was not used".into(),
+            Lead::Unusable => "address not usable".into(),
+            Lead::Part(_) => format!("{container} part, not read"),
         }
     }
 
@@ -1952,7 +1953,8 @@ impl<'a> Mapper<'a> {
             } else {
                 parts.len()
             };
-            parts.insert(at, l.word().to_string());
+            let container = self.pics.as_ref().map_or("", |p| p.container.as_str());
+            parts.insert(at, l.word(container));
         }
         let (target, names) = lead.map_or((None, false), Lead::target);
         let name = match (&target, names, id) {

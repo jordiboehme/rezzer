@@ -93,10 +93,12 @@ pub enum PartMiss {
     /// No part has this address.
     NotFound,
     /// The part exists but its bytes were not kept: it is over the part cap (`size` is its
-    /// decoded size).
-    Cut { size: u64 },
+    /// decoded size). `part` is its id, so two addresses of one part count as one part.
+    Cut { size: u64, part: String },
     /// The part exists but its bytes were not kept for another reason. `part` is its id, so
-    /// two addresses of one part count as one part.
+    /// two addresses of one part count as one part; a part inside a multipart that was not
+    /// opened has the multipart's id and its header block (`1.2/3`), so the parts of one such
+    /// multipart count apart.
     Unread { why: PartCut, part: String },
 }
 
@@ -114,21 +116,28 @@ pub enum PartCut {
 }
 
 impl PartCut {
-    /// What the reason says after "parts" in a loss ("3 pictures name 2 parts ...").
-    pub(crate) fn says(self) -> String {
+    /// What the reason says after "parts" in a loss ("3 pictures name 2 parts ..."), for one
+    /// part or more; `container` names what holds the parts (`archive`, `mail`).
+    pub(crate) fn says(self, one: bool, container: &str) -> String {
+        let (they, their) = if one {
+            ("it", "its body was")
+        } else {
+            ("they", "their bodies were")
+        };
         match self {
-            PartCut::Undecodable => {
-                "whose transfer encoding is unknown or damaged, so they cannot be decoded".into()
-            }
-            PartCut::NotOpened => "in a multipart that was not opened (the search for its \
-                                   boundaries reached its budget)"
+            PartCut::Undecodable => format!(
+                "whose transfer encoding is unknown or damaged, so {they} cannot be decoded"
+            ),
+            PartCut::NotOpened => "whose multipart was not opened (the search for boundaries \
+                                   reached its budget)"
                 .into(),
             PartCut::HeaderOver => {
-                "whose header block is over the header limit, so their bodies were not read".into()
+                format!("whose header block is over the header limit, so {their} not read")
             }
-            PartCut::TooDeep { levels } => {
-                format!("nested deeper than {levels} levels in the archive, which were not opened")
-            }
+            PartCut::TooDeep { levels } => format!(
+                "nested deeper than {levels} levels in the {container} (multiparts that deep are \
+                 not opened)"
+            ),
         }
     }
 
@@ -166,30 +175,29 @@ pub struct MimeResolver<'a> {
 
 impl PartResolver for MimeResolver<'_> {
     fn resolve(&self, written: &str, resolved: &str) -> Result<PartRef<'_>, PartMiss> {
-        let part = self
+        let found = self
             .message
-            .lookup(written, resolved)
+            .find(written, resolved)
             .ok_or(PartMiss::NotFound)?;
+        let part = found.part;
         let Some(bytes) = part.bytes() else {
+            // A part inside a multipart that was not opened is told apart by its header block.
+            let id = match found.inner {
+                Some(block) => format!("{}/{block}", part.id),
+                None => part.id.clone(),
+            };
+            let unread = |why| PartMiss::Unread {
+                why,
+                part: id.clone(),
+            };
             return Err(match part.cut {
-                Some(mimeparts::Cut::Undecodable) => PartMiss::Unread {
-                    why: PartCut::Undecodable,
-                    part: part.id.clone(),
-                },
-                Some(mimeparts::Cut::NotOpened) => PartMiss::Unread {
-                    why: PartCut::NotOpened,
-                    part: part.id.clone(),
-                },
-                Some(mimeparts::Cut::HeaderOver) => PartMiss::Unread {
-                    why: PartCut::HeaderOver,
-                    part: part.id.clone(),
-                },
-                Some(mimeparts::Cut::TooDeep) => PartMiss::Unread {
-                    why: PartCut::TooDeep { levels: part.depth },
-                    part: part.id.clone(),
-                },
+                Some(mimeparts::Cut::Undecodable) => unread(PartCut::Undecodable),
+                Some(mimeparts::Cut::NotOpened) => unread(PartCut::NotOpened),
+                Some(mimeparts::Cut::HeaderOver) => unread(PartCut::HeaderOver),
+                Some(mimeparts::Cut::TooDeep) => unread(PartCut::TooDeep { levels: part.depth }),
                 Some(mimeparts::Cut::TooLarge) | None => PartMiss::Cut {
                     size: part.decoded_len,
+                    part: id.clone(),
                 },
             });
         };
@@ -216,6 +224,9 @@ pub struct BodyInput<'a> {
     /// A part's `Content-Location`, else `None`.
     pub base: Option<&'a str>,
     pub resolver: Option<&'a dyn PartResolver>,
+    /// What holds the resolver's parts, as losses name it: `"archive"` for an MHTML file,
+    /// `"mail"` for a mail.
+    pub container: &'a str,
     /// `""` for a page; it goes before `id:`, `field:` and `fn:` anchors, never `h:` ones.
     pub anchor_prefix: &'a str,
     /// `""`, or `[a-z0-9-]+` ending in `-`: it goes before asset ids.
@@ -621,14 +632,16 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         .collect();
     mapper.max_addresses = caps.max_address_bytes;
     mapper.unknown_base = scan.unknown_base.take();
-    mapper.pics = Some(assets::Pictures::new(
+    let mut pics = assets::Pictures::new(
         input.resolver,
         caps,
         budget,
         input.asset_prefix,
         input.extract_assets,
         state.pictures,
-    ));
+    );
+    pics.container = input.container.to_string();
+    mapper.pics = Some(pics);
     if let Some(p) = &chrome_plan {
         mapper.region_nest = p.nest();
         mapper.region_place = *p == chrome::Plan::Move;
@@ -645,7 +658,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     for (remote, address) in &styles.listed {
         mapper.list_sheet(*remote, address.clone());
     }
-    styles.losses(mapper.sheets_over_total, caps, &mut l);
+    styles.losses(mapper.sheets_over_total, caps, input.container, &mut l);
     mapper.media_before = (state.videos, state.audios);
     mapper.listed_before = state.listed.clone();
     mapper.listing(walked.listed);

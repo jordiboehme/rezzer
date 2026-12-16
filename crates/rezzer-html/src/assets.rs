@@ -67,6 +67,15 @@ pub(crate) fn count_of(n: usize, word: &str) -> String {
     }
 }
 
+/// `n pictures name` or `1 picture names`.
+fn name(n: usize) -> String {
+    if n == 1 {
+        "1 picture names".to_string()
+    } else {
+        format!("{n} pictures name")
+    }
+}
+
 /// `n pictures were` or `1 picture was`.
 fn were(n: usize) -> String {
     if n == 1 {
@@ -599,6 +608,8 @@ impl ScanNote {
 /// The pictures of one body.
 pub(crate) struct Pictures<'a> {
     resolver: Option<&'a dyn PartResolver>,
+    /// What holds the resolver's parts, as losses name it (`archive`, `mail`).
+    pub(crate) container: String,
     caps: &'a Caps,
     budget: &'a Budget,
     prefix: String,
@@ -658,8 +669,9 @@ pub(crate) struct Pictures<'a> {
     /// Places of pictures that gave no asset, by why (each place counts, also of an address
     /// met before).
     cut_count: u32,
-    /// The distinct parts over the part cap.
+    /// The distinct parts over the part cap, and their ids.
     cut_parts: u32,
+    cut_ids: HashSet<String>,
     /// Parts without bytes for another reason: by reason, the places, the distinct parts and
     /// the first few addresses.
     unread_places: BTreeMap<PartCut, u32>,
@@ -718,6 +730,7 @@ impl<'a> Pictures<'a> {
     ) -> Self {
         Pictures {
             resolver,
+            container: String::new(),
             caps,
             budget,
             prefix: prefix.to_string(),
@@ -746,6 +759,7 @@ impl<'a> Pictures<'a> {
             cut: Vec::new(),
             cut_count: 0,
             cut_parts: 0,
+            cut_ids: HashSet::new(),
             unread_places: BTreeMap::new(),
             unread_parts: BTreeMap::new(),
             unread_ids: HashSet::new(),
@@ -1176,10 +1190,13 @@ impl<'a> Pictures<'a> {
         };
         let part = match got {
             Ok(part) => part,
-            Err(PartMiss::Cut { size }) => {
-                self.cut_parts = self.cut_parts.saturating_add(1);
-                if self.cut.len() < MAX_NAMED {
-                    self.cut.push((htmlparts::stored_href(resolved), size));
+            Err(PartMiss::Cut { size, part }) => {
+                // Two addresses of one part (its Content-ID and its location) name one part.
+                if self.cut_ids.insert(part) {
+                    self.cut_parts = self.cut_parts.saturating_add(1);
+                    if self.cut.len() < MAX_NAMED {
+                        self.cut.push((htmlparts::stored_href(resolved), size));
+                    }
                 }
                 return (Outcome::Cut, "part");
             }
@@ -1692,10 +1709,16 @@ impl<'a> Pictures<'a> {
             l.info(
                 &self.place(0),
                 format!(
-                    "{} pictures name {} parts over the part size limit; they were not \
-                     extracted, their alt text is kept: {}{tail}",
-                    self.cut_count,
-                    self.cut_parts,
+                    "{} {} over the part size limit; {} not extracted, {} alt text is kept: \
+                     {}{tail}",
+                    name(self.cut_count as usize),
+                    count_of(self.cut_parts as usize, "part"),
+                    if self.cut_count == 1 {
+                        "it was"
+                    } else {
+                        "they were"
+                    },
+                    if self.cut_count == 1 { "its" } else { "their" },
                     named.join(", ")
                 ),
                 LossReason::Limit,
@@ -1712,9 +1735,12 @@ impl<'a> Pictures<'a> {
             l.info(
                 &self.place(0),
                 format!(
-                    "{places} pictures name {parts} parts {}; they were not extracted, their alt \
-                     text is kept: {}{tail}",
-                    why.says(),
+                    "{} {} {}; {} not extracted, {} alt text is kept: {}{tail}",
+                    name(*places as usize),
+                    count_of(parts as usize, "part"),
+                    why.says(parts == 1, &self.container),
+                    if *places == 1 { "it was" } else { "they were" },
+                    if *places == 1 { "its" } else { "their" },
                     named.join(", ")
                 ),
                 why.reason(),
@@ -1736,10 +1762,20 @@ impl<'a> Pictures<'a> {
             l.info(
                 &self.place(9),
                 format!(
-                    "{} pictures name parts whose bytes contradict their declared type (plain \
-                     text, or an SVG file in a part declared as another picture type); they \
-                     were not extracted, their alt text is kept",
-                    self.contradicted
+                    "{} parts whose bytes contradict their declared type (plain text, or an SVG \
+                     file in a part declared as another picture type); {} not extracted, {} \
+                     alt text is kept",
+                    name(self.contradicted as usize),
+                    if self.contradicted == 1 {
+                        "it was"
+                    } else {
+                        "they were"
+                    },
+                    if self.contradicted == 1 {
+                        "its"
+                    } else {
+                        "their"
+                    },
                 ),
                 LossReason::Damaged,
             );
