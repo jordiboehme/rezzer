@@ -327,6 +327,13 @@ pub struct Part {
     /// (a message's own single part, the single part of a nested message). Multiparts are not
     /// listed, so this is how a reader knows, for example, that a part is encrypted (RFC 1847).
     pub multipart: Option<String>,
+    /// The multiparts the part is inside, outermost first: the id of each (`""` for the
+    /// message's own multipart; the id of its part, so `2` holds `2.1`) and its type
+    /// (lowercase, without parameters). The multipart of a nested message is named by the
+    /// forward's own id, as its children are. `multipart` is the type of the last one. A
+    /// reader that must know whether a part lies in a `multipart/alternative` at any depth
+    /// reads it here: multiparts are not listed as parts.
+    pub containers: Vec<(String, String)>,
     /// True when the part's header block was cut by a cap ([`Problem::HeaderTooLarge`] or
     /// [`Problem::HeadersTotalCut`]): the fields past the cut are not read. The body is still
     /// read when every `Content-*` field of the block was read (see `content_cut`).
@@ -508,6 +515,7 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
         problems: Vec::new(),
         unterminated: false,
         multipart: None,
+        containers: Vec::new(),
         total_cut: None,
         inner_left: caps.max_parts,
         inner_dropped: 0,
@@ -754,6 +762,9 @@ struct Walk<'c> {
     unterminated: bool,
     /// The type of the multipart whose children are being visited.
     multipart: Option<String>,
+    /// The multiparts whose children are being visited, outermost first (see
+    /// [`Part::containers`]).
+    containers: Vec<(String, String)>,
     /// The first part whose header block the total header cap cut, its offset, how many
     /// blocks it cut, and the first [`MAX_LISTED_CUTS`] ids.
     total_cut: Option<(String, u64, u64, Vec<String>)>,
@@ -907,11 +918,14 @@ impl Walk<'_> {
             None => ct.ctype().to_ascii_lowercase(),
         });
         self.outside_text(&part, prefix, "preamble");
+        self.containers
+            .push((prefix.to_string(), multipart.clone().unwrap_or_default()));
         let outer = std::mem::replace(&mut self.multipart, multipart);
         for (index, child) in part.children().enumerate() {
             self.visit(child, child_id(prefix, index + 1), depth, false, in_message);
         }
         self.multipart = outer;
+        self.containers.pop();
         self.outside_text(&part, prefix, "epilogue");
     }
 
@@ -1127,6 +1141,7 @@ impl Walk<'_> {
             headers: header_fields(&part),
             in_message: in_message.map(str::to_string),
             multipart: self.multipart.clone(),
+            containers: self.containers.clone(),
             header_cut: flags.contains(PartFlags::HEADER_LIMIT),
             content_cut,
             cut,

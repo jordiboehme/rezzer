@@ -717,3 +717,43 @@ fn a_cut_header_without_content_fields_past_the_cap_keeps_its_body() {
         assert_eq!(part.bytes(), None, "{field}");
     }
 }
+
+/// Each leaf names the multiparts it is inside, outermost first, with their ids and types:
+/// a part two levels below a `multipart/alternative` still knows it is in one. A forward's
+/// multipart is named by the forward's id.
+#[test]
+fn leaves_name_their_containers() {
+    let mail = b"From: a@example.com\r\n\
+Content-Type: multipart/alternative; boundary=A\r\n\r\n\
+--A\r\nContent-Type: multipart/mixed; boundary=T\r\n\r\n\
+--T\r\nContent-Type: text/plain\r\n\r\nOne.\r\n\
+--T\r\nContent-Type: message/rfc822\r\n\r\n\
+From: z@example.org\r\nContent-Type: multipart/related; boundary=R\r\n\r\n\
+--R\r\nContent-Type: text/html\r\n\r\n<p>In</p>\r\n--R--\r\n\
+--T--\r\n\
+--A\r\nContent-Type: text/html\r\n\r\n<p>Two.</p>\r\n--A--\r\n";
+    let message = parse(mail, &Caps::default()).expect("a message");
+    let chain = |id: &str| -> Vec<(String, String)> {
+        message
+            .parts
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap_or_else(|| panic!("part {id}"))
+            .containers
+            .clone()
+    };
+    let c = |id: &str, t: &str| (id.to_string(), t.to_string());
+    assert_eq!(
+        chain("1.1"),
+        vec![c("", "multipart/alternative"), c("1", "multipart/mixed")]
+    );
+    assert_eq!(
+        chain("1.2.1"),
+        vec![
+            c("", "multipart/alternative"),
+            c("1", "multipart/mixed"),
+            c("1.2", "multipart/related"),
+        ]
+    );
+    assert_eq!(chain("2"), vec![c("", "multipart/alternative")]);
+}

@@ -45,15 +45,15 @@ use rezzer_html::{
 use rezzer_limits::{Budget, DepthGuard};
 use rezzer_model::{
     Asset, Blob, Block, Cell, Embedded, FormField, Graph, Inline, Loss, LossReason, MailAddress,
-    MailFacts, Page, Severity,
+    MailFacts, Page, PageCounts, Severity,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::MessageContext;
 use crate::envelope::loss;
 use crate::parts::{
-    Shown, contradicted_by, declared_as, is_attached_picture, is_body_part, is_html, picture_type,
-    sha256_hex,
+    Shown, contradicted_by, declared_as, is_attached_picture, is_body_part, is_html,
+    is_related_picture, picture_type, sha256_hex,
 };
 
 /// The fields of the header table, in table order. Sender (RFC 5322 section 3.6.2: the
@@ -415,6 +415,15 @@ pub(crate) fn read_html(
         // `[a-z0-9-]+` ending in `-`, one to one: part 2.1 is `p2-1-`.
         let prefix = format!("p{}-", part.id.replace('.', "-"));
         let loss_prefix = format!("body/{}", part.id);
+        // Only a web address is a base. Any other (a `file:` path on the sender's machine)
+        // only finds parts: the page reads as if it had no address, so no link and no page
+        // fact holds it.
+        let location = part.content_location.as_deref();
+        let web_base = location.filter(|l| is_web_address(l));
+        let resolver = PrivateBase {
+            inner: &resolver,
+            private_base: location.filter(|_| web_base.is_none()),
+        };
         let input = BodyInput {
             bytes,
             // The name only breaks a tie towards XHTML by a `.xhtml` file name: a part's file
@@ -422,7 +431,7 @@ pub(crate) fn read_html(
             name: "",
             transport_charset: transport_charset(part),
             declared_mime: Some(&part.media_type),
-            base: part.content_location.as_deref(),
+            base: web_base,
             resolver: Some(&resolver),
             anchor_prefix: &prefix,
             asset_prefix: &prefix,
@@ -431,11 +440,53 @@ pub(crate) fn read_html(
             extract_assets: extract,
             caps: &caps,
         };
-        let body = rezzer_html::read_body(&input, &mut state, budget);
+        let mut body = rezzer_html::read_body(&input, &mut state, budget);
+        // A US-ASCII label is not applied, but it is what the transport declared.
+        if body.page.declared_encoding.is_none() && input.transport_charset.is_none() {
+            body.page.declared_encoding = part
+                .charset
+                .as_deref()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string);
+        }
         out.used.extend(body.used_parts.iter().cloned());
         out.bodies.insert(part.id.clone(), body);
     }
     out
+}
+
+/// Whether `address` is an absolute `http` or `https` address (the rule of
+/// `rezzer_model::is_web_address` on the HTML branch, which replaces this at the next merge).
+fn is_web_address(address: &str) -> bool {
+    let t = address.trim();
+    ["http://", "https://"].iter().any(|scheme| {
+        t.get(..scheme.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+            && t.len() > scheme.len()
+    })
+}
+
+/// The mail's own parts for an HTML part whose Content-Location is no web address: a relative
+/// reference that finds no part as written is looked up once more, resolved against that
+/// location (as the MHTML reader does). The resolved form is used for the lookup only, so it
+/// reaches no output.
+struct PrivateBase<'a> {
+    inner: &'a OwnParts<'a>,
+    private_base: Option<&'a str>,
+}
+
+impl PartResolver for PrivateBase<'_> {
+    fn resolve(&self, written: &str, resolved: &str) -> Result<PartRef<'_>, PartMiss> {
+        match (self.inner.resolve(written, resolved), self.private_base) {
+            (Err(PartMiss::NotFound), Some(base)) if htmlparts::scheme(written).is_none() => {
+                let full = htmlparts::resolve(Some(base), written);
+                let full = full.split('#').next().unwrap_or(&full);
+                self.inner.resolve(written, full)
+            }
+            (found, _) => found,
+        }
+    }
 }
 
 /// The `charset` of an HTML part as its transport charset. A US-ASCII label is read as no
@@ -571,7 +622,7 @@ pub(crate) fn read(
             if part.bytes().is_none() {
                 missing.push(part);
             }
-        } else if (is_inline_picture(part) || is_attached_picture(part))
+        } else if (is_inline_picture(part) || is_attached_picture(part) || is_related_picture(part))
             && !html.used.contains(&part.id)
         {
             placed.push(part);
@@ -582,6 +633,7 @@ pub(crate) fn read(
         cite,
         extract,
         lines_read: 0,
+        cid_refs: Vec::new(),
         forwarded: false,
         flattened: false,
         out: BodyRead {
@@ -628,6 +680,8 @@ struct Writer<'a, 'b> {
     extract: bool,
     /// The lines read so far in the whole body ([`push_paragraphs`]).
     lines_read: usize,
+    /// The `[cid:...]` references of the text parts read so far, at most [`MAX_CID_REFS`].
+    cid_refs: Vec<String>,
     /// A forward marker line stood in the writer's text: later quotes name no parent.
     forwarded: bool,
     /// The depth limit flattened a deeper quote of the part being read (one loss per part).
@@ -646,6 +700,7 @@ impl<'a, 'b> Writer<'a, 'b> {
     /// Reads one text part in place. Returns false when a limit stopped the read.
     fn text(&mut self, part: &Part, bytes: &[u8]) -> bool {
         let text = part_text(part, bytes, self.losses);
+        cid_refs(&text, &mut self.cid_refs);
         // `segments` is one linear pass over the text, not checked inside: the time is checked
         // before it, and every line again as its paragraphs are built.
         if self.budget.check_time().is_err() {
@@ -775,8 +830,9 @@ impl<'a, 'b> Writer<'a, 'b> {
 
     /// One HTML part, read by [`read_html`], in place: its blocks, pictures, losses and
     /// facts. Its elements were charged when it was read. The page facts of the first HTML
-    /// part are the document's; a later part's page facts are not kept, said by a loss when
-    /// they hold content (structured data, picture notes, links).
+    /// part are the document's, with the counts of every HTML part added. A later part's other
+    /// page facts are not kept; one Info loss names what it had. Its structured data goes
+    /// with its entities graph: a graph is never kept without the entities it indexes.
     fn html(&mut self, part: &str, body: rezzer_html::Body) -> bool {
         if self.out.title.is_none() {
             self.out.title = body.blocks.iter().find_map(title);
@@ -788,36 +844,33 @@ impl<'a, 'b> Writer<'a, 'b> {
         self.out.embedded.extend(body.embedded);
         self.out.fields.extend(body.fields);
         self.out.cut |= body.cut;
-        let mut dropped: Vec<&str> = Vec::new();
+        let Some(first) = self.out.page.as_mut() else {
+            self.out.page = Some(body.page);
+            self.out.graphs.extend(body.graphs);
+            return true;
+        };
+        let page = body.page;
+        add_counts(&mut first.counts, &page.counts);
+        let mut dropped = dropped_page_facts(&page);
         for graph in body.graphs {
+            if graph.id == ENTITY_GRAPH {
+                // Dropped with the page's entities, which `dropped_page_facts` names.
+                continue;
+            }
             if self.out.graphs.iter().any(|g| g.id == graph.id) {
-                dropped.push("graphs");
+                if !dropped.contains(&"graphs") {
+                    dropped.push("graphs");
+                }
             } else {
                 self.out.graphs.push(graph);
             }
         }
-        match &self.out.page {
-            None => self.out.page = Some(body.page),
-            Some(_) => {
-                let page = &body.page;
-                if !page.entities.is_empty() || !page.json_ld_raw.is_empty() {
-                    dropped.push("structured data");
-                }
-                if !page.pictures.is_empty() {
-                    dropped.push("picture notes");
-                }
-                if !page.link_list.is_empty() {
-                    dropped.push("link list");
-                }
-            }
-        }
-        dropped.dedup();
         if !dropped.is_empty() {
             self.losses.push(loss(
                 &format!("body/{part}"),
                 format!(
                     "the page facts of HTML part {part} ({}) are not kept: the document keeps \
-                     those of the first HTML part",
+                     those of the first HTML part, with the counts of every part added",
                     dropped.join(", ")
                 ),
                 LossReason::Unsupported,
@@ -876,6 +929,26 @@ impl<'a, 'b> Writer<'a, 'b> {
                 Severity::Info,
             ));
         }
+        // A text part names it by `[cid:...]`: the picture goes after the text, not at the
+        // reference, and a note says so.
+        if is_related_picture(part)
+            && let Some(cid) = part.content_id.as_deref()
+            && let Some(named) = self
+                .cid_refs
+                .iter()
+                .find(|r| mimeparts::cid_matches(r, cid))
+        {
+            self.losses.push(loss(
+                &format!("part/{}", part.id),
+                format!(
+                    "the text names part {} by [{named}]: its picture is placed after the \
+                     text, not at the reference",
+                    part.id
+                ),
+                LossReason::Unsupported,
+                Severity::Info,
+            ));
+        }
         self.out.assets.push(Asset {
             id: id.clone(),
             path: None,
@@ -920,6 +993,86 @@ fn close_level(quote: &mut OpenQuote<'_>) {
             cite: None,
             anchor: None,
         });
+    }
+}
+
+/// The id of the HTML reader's graph of the entities of a page's structured data (spec
+/// 19.3; `rezzer-html` keeps the constant private). It indexes the page's `entities`.
+const ENTITY_GRAPH: &str = "entities";
+
+/// Adds the counts of a later HTML part to the document's: every number, and each custom
+/// element name (a name met again adds to its count).
+fn add_counts(to: &mut PageCounts, from: &PageCounts) {
+    to.scripts += from.scripts;
+    to.data_blocks += from.data_blocks;
+    to.handlers += from.handlers;
+    to.comments += from.comments;
+    to.templates += from.templates;
+    to.frames += from.frames;
+    to.tracking_pixels += from.tracking_pixels;
+    to.spacers += from.spacers;
+    to.withheld += from.withheld;
+    for (name, n) in &from.custom_elements {
+        match to.custom_elements.iter_mut().find(|(m, _)| m == name) {
+            Some((_, count)) => *count += n,
+            None => to.custom_elements.push((name.clone(), *n)),
+        }
+    }
+}
+
+/// The page facts of a later HTML part that the document does not keep, by kind, in a fixed
+/// order. The counts are not among them: they are added.
+fn dropped_page_facts(page: &Page) -> Vec<&'static str> {
+    [
+        ("title", page.title.is_some()),
+        ("meta", !page.meta.is_empty()),
+        ("open graph", !page.open_graph.is_empty()),
+        ("twitter card", !page.twitter.is_empty()),
+        ("canonical address", page.canonical.is_some()),
+        ("refresh", page.refresh.is_some()),
+        ("head links", !page.links.is_empty()),
+        ("dates", !page.dates.is_empty()),
+        (
+            "structured data",
+            !page.entities.is_empty() || !page.json_ld_raw.is_empty(),
+        ),
+        ("regions", !page.landmarks.is_empty()),
+        (
+            "link list",
+            !page.link_list.is_empty() || page.more_links > 0,
+        ),
+        ("table notes", !page.tables.is_empty()),
+        ("picture notes", !page.pictures.is_empty()),
+    ]
+    .into_iter()
+    .filter_map(|(kind, has)| has.then_some(kind))
+    .collect()
+}
+
+/// The most `[cid:...]` references of the text parts kept for the notes of the pictures they
+/// name. 256: a mail names a few pictures in its text; the cap keeps the comparison of each
+/// picture against the references bounded. A picture past it is still placed, only without
+/// its note.
+const MAX_CID_REFS: usize = 256;
+
+/// The `[cid:...]` references in `text` (the form mail programs write for an inline picture in
+/// the text version), each as `cid:...`, added to `refs` up to [`MAX_CID_REFS`]. One pass.
+fn cid_refs(text: &str, refs: &mut Vec<String>) {
+    let mut rest = text;
+    while refs.len() < MAX_CID_REFS {
+        let Some(at) = rest.find("[cid:") else {
+            return;
+        };
+        rest = &rest[at + 1..];
+        // A reference has no white space and ends at the first `]`.
+        match rest.find(|c: char| c == ']' || c.is_whitespace()) {
+            Some(end) if rest[end..].starts_with(']') => {
+                refs.push(rest[..end].to_string());
+                rest = &rest[end..];
+            }
+            Some(end) => rest = &rest[end..],
+            None => return,
+        }
     }
 }
 
@@ -1319,6 +1472,33 @@ mod tests {
         ] {
             assert!(!is_forward_marker(line), "{line:?}");
         }
+    }
+
+    #[test]
+    fn cid_refs_are_bracketed_and_capped() {
+        let mut refs = Vec::new();
+        cid_refs(
+            "a [cid:x@y] b [cid:no end [cid:z@w]] [cid:sp ace]",
+            &mut refs,
+        );
+        assert_eq!(refs, vec!["cid:x@y".to_string(), "cid:z@w".to_string()]);
+        let many = "[cid:a@b] ".repeat(MAX_CID_REFS + 5);
+        let mut refs = Vec::new();
+        cid_refs(&many, &mut refs);
+        assert_eq!(refs.len(), MAX_CID_REFS);
+        let mut refs = Vec::new();
+        cid_refs(&"[cid:a@b] ".repeat(MAX_CID_REFS - 1), &mut refs);
+        assert_eq!(refs.len(), MAX_CID_REFS - 1);
+    }
+
+    #[test]
+    fn web_addresses_are_absolute_http() {
+        assert!(is_web_address("https://example.org/a"));
+        assert!(is_web_address(" HTTP://example.org"));
+        assert!(!is_web_address("file:///Users/a/b.html"));
+        assert!(!is_web_address("http://"));
+        assert!(!is_web_address("page.html"));
+        assert!(!is_web_address("cid:x@y"));
     }
 
     #[test]

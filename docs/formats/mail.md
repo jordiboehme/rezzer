@@ -25,9 +25,10 @@ Built on (versions as checked on 2026-12-16):
 
 ### Structure
 
-- The body of each message. A mail with a text and an HTML version shows the HTML version, because it keeps tables and lists. The text version is listed with the parts as `text version`. A mail with only an HTML body shows its HTML. A text part and an HTML part side by side (not versions of each other) are both shown, in their order
+- The body of each message. A mail with a text and an HTML version shows one version: the HTML version, because it keeps tables and lists. When there are several HTML versions, the last one is shown. The other versions are listed with the parts as `text version` or `html version`. A mail with only an HTML body shows its HTML. A text part and an HTML part side by side (not versions of each other) are both shown, in their order
 - Quoted lines of a text body are kept as quotes. An HTML `blockquote` is kept as a quote too, but it does not name the mail it quotes yet (see the limits below)
-- Pictures an HTML body shows by `cid:` are shown where they stand, written as files and listed as pictures that need vision. They are not listed again with the parts and are no attachments. An HTML body finds only the parts of its own mail, never a part of a forwarded mail
+- Pictures an HTML body shows by `cid:` are shown where they stand, written as files and listed as pictures that need vision. They are not listed again with the parts and are no attachments. An HTML body finds only the parts of its own mail, never a part of a forwarded mail. A web address in `Content-Location` is the base of the HTML links. Any other address (for example a `file:` path on the sender's computer) is used only to find parts and is not shown
+- A picture that a text body names by `[cid:...]` is written as a file and listed as a picture that needs vision. It is shown after the text, and the output says that it is not at its place in the text
 - The tree of parts, also forwarded mails. A forwarded mail becomes a mail document of its own
 - Attachments. Each one goes back through Rezzer's own readers and becomes its own document
 - Pictures sent as attachments. A picture is shown in the mail where it stands, written as a file and listed as a picture that needs vision, so the calling agent can look at it. It is not a document of its own. A picture sent as `application/octet-stream` is found by its bytes
@@ -189,7 +190,7 @@ Give pipeline output its own output folder. A store run into the same folder can
 - Outlook MSG, PST and OST files are not read yet
 - Encrypted mail (S/MIME and PGP) is not decrypted. The output says that the body is encrypted. A signature part is listed with the parts, but Rezzer does not check it
 - An HTML `blockquote` does not name the mail it quotes (`[[mail/<key>]]`), even when the mail client marked it as a quote (`type="cite"`). The HTML reader does not tell such a quote apart from any other quotation yet, and a wrong link is worse than none. Quotes in a text body do name it
-- When a mail has more than one HTML part, the page facts (structured data, picture notes, the link list) of the first one are kept. The output says when a later part had such facts
+- When a mail has more than one HTML part, the page facts (title, meta data, structured data, picture notes, the link list and more) of the first one are kept, and the counts of all parts are added. The output names the facts of a later part that are not kept
 - Threads come only from Message-ID, In-Reply-To and References. Mails are never joined into a thread by subject: a wrong link is worse than a missing one
 - `attachment_names` lists the names an attachment has in the mails of one run. Two runs into their own output folders each list only their own names
 - Rezzer shows only the parts that are really in the mail. It never makes up a text or HTML body

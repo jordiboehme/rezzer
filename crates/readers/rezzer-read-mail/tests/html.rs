@@ -696,11 +696,14 @@ Content-Type: text/html
 --M--
 ",
     ));
-    let html: Vec<&Loss> = losses(&r)
+    let at: Vec<&str> = losses(&r)
         .iter()
-        .filter(|l| l.location.starts_with("body/2"))
+        .filter(|l| l.location.starts_with("body/"))
+        .map(|l| l.location.as_str())
         .collect();
-    assert!(!html.is_empty(), "{:?}", losses(&r));
+    // The prefix `body/<part id>` and `": "`, then the HTML reader's place.
+    assert!(at.contains(&"body/2: body"), "{at:?}");
+    assert!(at.iter().all(|l| l.starts_with("body/2: ")), "{at:?}");
 }
 
 #[test]
@@ -792,12 +795,19 @@ fn steps(mail: &[u8]) -> Option<u64> {
     Some(mimeparts::work_steps()? + rezzer_html::work_steps()? - before)
 }
 
-/// A mail whose HTML names `n` pictures by `cid:`: every tenth one the mail's own part, the
-/// others a part of a forward (each lookup finds the forward's part first).
+/// A mail whose HTML names `n` pictures by `cid:`: the mail's own parts, a forward's parts,
+/// and Content-IDs both have (the forward comes first, so each lookup finds its part first).
 fn many_cids(n: usize) -> Vec<u8> {
     let mut html = String::new();
     for i in 0..n {
-        let id = if i % 10 == 0 { "own" } else { "fwd" };
+        // Every tenth a part of the mail itself; every tenth plus five a Content-ID that a
+        // forward's part has first and the mail's own part too (the shadow path); the rest a
+        // forward's part only.
+        let id = match i % 10 {
+            0 => "own",
+            5 => "both",
+            _ => "fwd",
+        };
         html.push_str(&format!(
             "<p>Row {i}</p><img src=\"cid:{id}{i}@example.org\" alt=\"{i}\">\n"
         ));
@@ -810,6 +820,16 @@ fn many_cids(n: usize) -> Vec<u8> {
             "--F\nContent-Type: image/png\nContent-ID: <fwd{i}@example.org>\n\
              Content-Transfer-Encoding: base64\n\n{picture}\n"
         ));
+        if i % 10 == 5 {
+            fwd.push_str(&format!(
+                "--F\nContent-Type: image/png\nContent-ID: <both{i}@example.org>\n\
+                 Content-Transfer-Encoding: base64\n\n{picture}\n"
+            ));
+            own.push_str(&format!(
+                "--R\nContent-Type: image/png\nContent-ID: <both{i}@example.org>\n\
+                 Content-Transfer-Encoding: base64\n\n{picture}\n"
+            ));
+        }
         if i % 10 == 0 {
             own.push_str(&format!(
                 "--R\nContent-Type: image/png\nContent-ID: <own{i}@example.org>\n\
@@ -906,11 +926,26 @@ Content-Type: text/html
         "{:?}",
         losses(&r)
     );
-    let doc = json(&r);
-    assert!(
-        doc.contains("part-missing"),
-        "the dropped name reads as missing"
+    let notes = &r
+        .outcome
+        .document
+        .facets
+        .page
+        .as_ref()
+        .expect("page facts")
+        .pictures;
+    let kind_of = |target: &str| {
+        notes
+            .iter()
+            .find(|n| n.target == target)
+            .map(|n| n.kind.as_str())
+    };
+    assert_eq!(
+        kind_of(&format!("cid:i{cap}@x")),
+        Some("part-missing"),
+        "the dropped name reads as missing: {notes:?}"
     );
+    assert_ne!(kind_of("cid:i0@x"), Some("part-missing"), "{notes:?}");
     // The HTML reader's words for a part in a multipart that was not opened.
     assert!(
         losses(&r)
@@ -918,5 +953,326 @@ Content-Type: text/html
             .any(|l| l.location.starts_with("body/1") && l.what.contains("nested deeper")),
         "the kept name says why it is unread: {:?}",
         losses(&r)
+    );
+}
+
+// Task 25 fix round 1.
+
+fn markdown(read: &MailRead) -> String {
+    rezzer_render::render(
+        &read.outcome.document,
+        read.outcome.completeness,
+        &rezzer_render::RenderOptions::default(),
+    )
+}
+
+/// A `file:` Content-Location names a path on the sender's machine: it is no base, so it
+/// reaches neither the page facts nor a link (review probe 1). A relative link stays as
+/// written, and a relative picture still finds its part by that location.
+#[test]
+fn a_file_content_location_reaches_no_output() {
+    let mail = crlf(&format!(
+        "From: a@example.com
+Subject: Local
+Message-ID: <p1@example.org>
+Content-Type: multipart/related; boundary=\"R\"
+
+--R
+Content-Type: text/html; charset=utf-8
+Content-Location: file:///Users/secret/Desktop/draft.html
+
+<p>Hi <a href=\"notes.html\">notes</a></p><img src=\"pic.png\" alt=\"x\">
+--R
+Content-Type: image/png
+Content-Location: file:///Users/secret/Desktop/pic.png
+Content-Transfer-Encoding: base64
+
+{}
+--R--
+",
+        base64(&png(40, 30))
+    ));
+    let r = read(&mail);
+    let (md, doc) = (markdown(&r), json(&r));
+    assert!(
+        !md.contains("file:") && !md.contains("/Users/secret"),
+        "{md}"
+    );
+    assert!(
+        !doc.contains("file:") && !doc.contains("/Users/secret"),
+        "{doc}"
+    );
+    assert!(md.contains("notes.html"), "the link stays as written: {md}");
+    let ids: Vec<&str> = r
+        .outcome
+        .document
+        .assets
+        .iter()
+        .map(|a| a.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["p1-pic1"],
+        "the picture is still found by its location"
+    );
+}
+
+/// A web Content-Location is the base, as before.
+#[test]
+fn a_web_content_location_is_the_base() {
+    let r = read(&crlf(
+        "From: a@example.com
+Subject: Web
+Content-Type: text/html; charset=utf-8
+Content-Location: https://example.org/a/page.html
+
+<p>Hi <a href=\"notes.html\">notes</a></p>
+",
+    ));
+    assert!(
+        json(&r).contains("https://example.org/a/notes.html"),
+        "{}",
+        json(&r)
+    );
+}
+
+/// `alternative(mixed(text, text), html)`: the text branch is one version (review probe 3).
+#[test]
+fn alternative_with_a_multipart_text_branch_shows_one_version() {
+    let r = read(&crlf(
+        "From: a@example.com
+Subject: P3
+Content-Type: multipart/alternative; boundary=A
+
+--A
+Content-Type: multipart/mixed; boundary=T
+
+--T
+Content-Type: text/plain
+
+Plain version words.
+--T
+Content-Type: text/plain
+
+Plain tail.
+--T--
+--A
+Content-Type: text/html
+
+<p>Html version words.</p>
+--A--
+",
+    ));
+    assert_eq!(
+        outline(&r),
+        vec!["T headers", "P Html version words.", "T parts"]
+    );
+    assert_eq!(
+        listed(&r),
+        vec![
+            ("1.1".to_string(), "text version".to_string()),
+            ("1.2".to_string(), "text version".to_string()),
+        ]
+    );
+}
+
+/// `alternative(text, html, html)`: the last version is shown (RFC 2046 section 5.1.4), the
+/// others are listed (review probe 4).
+#[test]
+fn two_html_branches_show_the_last() {
+    let mail = crlf(
+        "From: a@example.com
+Subject: P6
+Content-Type: multipart/alternative; boundary=A
+
+--A
+Content-Type: text/plain
+
+Plain.
+--A
+Content-Type: text/html
+
+<p>Html one.</p>
+--A
+Content-Type: text/html
+
+<p>Html two.</p>
+--A--
+",
+    );
+    let r = read(&mail);
+    assert_eq!(outline(&r), vec!["T headers", "P Html two.", "T parts"]);
+    assert_eq!(
+        listed(&r),
+        vec![
+            ("1".to_string(), "text version".to_string()),
+            ("2".to_string(), "html version".to_string()),
+        ]
+    );
+    assert!(read_all_readers(&mail).derived.is_empty());
+}
+
+/// Two HTML parts: the counts of both are summed; the title and meta of the second, which the
+/// document does not keep, are named (review probe 2).
+#[test]
+fn later_html_parts_add_their_counts_and_name_what_is_dropped() {
+    let r = read(&crlf(
+        "From: a@example.com
+Subject: P2
+Content-Type: multipart/mixed; boundary=M
+
+--M
+Content-Type: text/html
+
+<html><head><title>First</title></head><body><p>One.</p>\
+<img src=\"https://t.example.com/a.gif\" width=1 height=1></body></html>
+--M
+Content-Type: text/html
+
+<html><head><title>Second</title><meta name=author content=Zed></head><body><p>Two.</p>\
+<img src=\"https://t.example.com/p.gif\" width=1 height=1><script>x()</script></body></html>
+--M--
+",
+    ));
+    let page = r.outcome.document.facets.page.as_ref().expect("page facts");
+    assert_eq!(page.title.as_deref(), Some("First"));
+    assert_eq!(page.counts.tracking_pixels, 2);
+    assert_eq!(page.counts.scripts, 1);
+    let dropped: Vec<&Loss> = losses(&r)
+        .iter()
+        .filter(|l| l.location == "body/2" && l.what.contains("not kept"))
+        .collect();
+    assert_eq!(dropped.len(), 1, "{:?}", losses(&r));
+    assert!(dropped[0].what.contains("title"), "{}", dropped[0].what);
+    assert!(dropped[0].what.contains("meta"), "{}", dropped[0].what);
+}
+
+/// Structured data of a later HTML part: its entities graph goes with its entities, both
+/// named as not kept; the graph never stays without the entities it indexes.
+#[test]
+fn a_later_parts_entities_graph_goes_with_its_entities() {
+    let ld = "<script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\
+              \"@type\":\"Person\",\"name\":\"Zed\",\"knows\":{\"@type\":\"Person\",\
+              \"name\":\"Ann\"}}</script>";
+    let r = read(&crlf(&format!(
+        "From: a@example.com
+Subject: LD
+Content-Type: multipart/mixed; boundary=M
+
+--M
+Content-Type: text/html
+
+<p>One.</p>
+--M
+Content-Type: text/html
+
+<html><head>{ld}</head><body><p>Two.</p></body></html>
+--M--
+"
+    )));
+    let doc = &r.outcome.document;
+    let page = doc.facets.page.as_ref().expect("page facts");
+    assert!(page.entities.is_empty());
+    assert!(
+        doc.facets.graphs.iter().all(|g| g.id != "entities"),
+        "{:?}",
+        doc.facets.graphs
+    );
+    assert!(
+        losses(&r)
+            .iter()
+            .any(|l| l.location == "body/2" && l.what.contains("structured data")),
+        "{:?}",
+        losses(&r)
+    );
+}
+
+/// A plain-text body names its picture by `[cid:...]`, the picture is in the
+/// `multipart/related`: it is written for vision and placed after the text with a note
+/// (ruling 127(b), review probe 10).
+#[test]
+fn text_body_cid_picture_is_listed_for_vision() {
+    let mail = crlf(&format!(
+        "From: a@example.com
+Subject: P11
+Content-Type: multipart/related; boundary=R
+
+--R
+Content-Type: text/plain
+
+See [cid:pic@example.org] here.
+--R
+Content-Type: image/png
+Content-ID: <pic@example.org>
+Content-Transfer-Encoding: base64
+
+{}
+--R--
+",
+        base64(&png(40, 30))
+    ));
+    let r = read_full(
+        &mail,
+        &MessageContext::alone(SourceFormat::Eml),
+        true,
+        &Budget::new(Limits::default()),
+    );
+    assert_eq!(
+        outline(&r),
+        vec![
+            "T headers",
+            "P See [cid:pic@example.org] here.",
+            "M mail-2",
+            "T parts"
+        ]
+    );
+    let assets = &r.outcome.document.assets;
+    assert_eq!(assets.len(), 1);
+    assert!(assets[0].needs_vision);
+    assert_eq!(r.outcome.blobs.len(), 1);
+    assert_eq!(listed(&r), vec![("2".to_string(), "inline".to_string())]);
+    assert!(read_all_readers(&mail).derived.is_empty());
+    assert!(
+        losses(&r).iter().any(|l| l.location == "part/2"
+            && l.what.contains("[cid:pic@example.org]")
+            && l.what.contains("after the text")),
+        "{:?}",
+        losses(&r)
+    );
+}
+
+/// A part the HTML names only as a frame is not read in place (frames are listed, never
+/// loaded), so it keeps its row and is read as a document of its own (review M-1, probe 6).
+#[test]
+fn a_framed_part_is_still_listed_and_derived() {
+    let mail = crlf(
+        "From: a@example.com
+Subject: P4
+Content-Type: multipart/related; boundary=R
+
+--R
+Content-Type: text/html
+
+<p>Top.</p><iframe src=\"cid:inner@example.org\"></iframe>
+--R
+Content-Type: text/html
+Content-ID: <inner@example.org>
+
+<p>Framed words.</p>
+--R--
+",
+    );
+    let r = read_all_readers(&mail);
+    assert!(
+        listed(&r).iter().any(|(id, _)| id == "2"),
+        "{:?}",
+        listed(&r)
+    );
+    assert_eq!(
+        r.derived
+            .iter()
+            .map(|d| d.part.as_str())
+            .collect::<Vec<_>>(),
+        vec!["2"]
     );
 }

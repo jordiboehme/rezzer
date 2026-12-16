@@ -325,6 +325,7 @@ source: crates/rezzer/tests/corpus.rs
       ]
     },
     "page": {
+      "declared_encoding": "us-ascii",
       "encoding_from": "utf-8",
       "parser": "html"
     }

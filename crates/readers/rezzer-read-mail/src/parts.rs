@@ -12,7 +12,7 @@
 //! for them: the outer read never shows a part of a forward, and never reports its damage
 //! twice. This is the only place that derives parts.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mailstore::{attachment_key, is_key_safe};
 use mimeparts::{Caps, Message, Part, PartRole, Problem};
@@ -108,6 +108,21 @@ pub(crate) fn is_attached_picture(part: &Part) -> bool {
         && (part.filename.is_some() || part.disposition.as_deref() == Some("attachment"))
 }
 
+/// Whether `part` is a picture of a `multipart/related` of the mail itself that has a
+/// Content-ID (a page or a text names it by `cid:`), with its bytes, outside any
+/// `multipart/encrypted`, that is neither shown in the body by `mimeparts` (`MediaBody`) nor
+/// sent as an attachment ([`is_attached_picture`]). The body places it as an asset that needs
+/// vision unless an HTML part used it in place (ruling 127(b)); it is `inline` in the parts
+/// table and no document of its own.
+pub(crate) fn is_related_picture(part: &Part) -> bool {
+    in_scope(part)
+        && part.role != PartRole::MediaBody
+        && part.multipart.as_deref() == Some("multipart/related")
+        && part.content_id.is_some()
+        && !is_attached_picture(part)
+        && is_picture(part)
+}
+
 /// Whether `part`, which has its bytes, is a picture: its bytes confirm a picture type
 /// ([`picture_type`]), or it is declared `image/*` and its bytes do not contradict that
 /// ([`contradicted_by`]). A picture type Rezzer can't confirm (BMP, TIFF, HEIC) is still a
@@ -196,12 +211,16 @@ pub(crate) fn is_body_text(part: &Part) -> bool {
 /// exactly these parts, and the parts table lists every other part of the scope, so no part is
 /// both or neither.
 ///
-/// - An HTML body part with its bytes is shown: the HTML reader reads it in place (spec
-///   section 5: it keeps tables and lists).
-/// - A text body part with its bytes ([`is_body_text`]) is shown, unless it is a version of a
-///   `multipart/alternative` that holds a shown HTML part (the HTML part may sit deeper, in a
-///   `multipart/related` or `multipart/mixed` of the alternative): then it is the `text
-///   version`, listed and never derived.
+/// - A body part with its bytes, text ([`is_body_text`]) or HTML, is shown, unless it is a
+///   version of a `multipart/alternative` that is not chosen.
+/// - A `multipart/alternative` that holds a shown HTML part, in a branch at any depth, shows
+///   one branch: the last that holds one (RFC 2046 section 5.1.4: the last version is the
+///   preferred one; spec section 5: the HTML part, since it keeps tables and lists). Every
+///   body part of its other branches is a version, at any depth: a `text version` or an `html
+///   version`, listed and never derived. Inside the shown branch, its text and HTML parts are
+///   shown (Apple Mail's `alternative(text, mixed(html, picture, html))`).
+/// - A `multipart/alternative` without a shown HTML part chooses nothing here: its text parts
+///   are shown as `mimeparts` puts them in the body lists.
 /// - A body part without bytes (cut by a cap, a transfer encoding that is not known, or a
 ///   header block cut so that its type is not known) shows nothing: it is listed with its
 ///   loss. An HTML version without bytes leaves its text version shown.
@@ -209,35 +228,50 @@ pub(crate) fn is_body_text(part: &Part) -> bool {
 pub(crate) struct Shown {
     /// The ids of the shown parts, text and HTML.
     ids: BTreeSet<String>,
-    /// The ids of the text versions that are not shown.
+    /// The ids of the versions that are not shown.
     versions: BTreeSet<String>,
-    /// Whether an HTML part is shown.
-    html: bool,
+}
+
+/// The id of the branch of the multipart `container` (`""` for the mail's own) that holds part
+/// `id`: the container's id with one more segment of `id`.
+fn branch<'a>(container: &str, id: &'a str) -> &'a str {
+    let start = if container.is_empty() {
+        0
+    } else {
+        container.len() + 1
+    };
+    let end = id
+        .get(start..)
+        .and_then(|rest| rest.find('.'))
+        .map_or(id.len(), |dot| start + dot);
+    &id[..end]
 }
 
 impl Shown {
     pub(crate) fn of(message: &Message) -> Shown {
-        let mut shown = Shown::default();
-        // Every multipart that holds a shown HTML part, at any depth: a part id's prefixes.
-        let mut holds_html: BTreeSet<&str> = BTreeSet::new();
-        for part in message.parts.iter().filter(|p| is_body_part(p)) {
-            if is_html(part) && part.bytes().is_some() {
-                shown.ids.insert(part.id.clone());
-                shown.html = true;
-                let mut id = part.id.as_str();
-                while let Some(up) = holder(id) {
-                    holds_html.insert(up);
-                    id = up;
-                }
+        let candidate =
+            |p: &Part| is_body_part(p) && p.bytes().is_some() && (is_html(p) || is_body_text(p));
+        fn alternatives(p: &Part) -> impl Iterator<Item = &str> {
+            p.containers
+                .iter()
+                .filter(|(_, t)| t == "multipart/alternative")
+                .map(|(id, _)| id.as_str())
+        }
+        // Per alternative (by id), the branch it shows: the last that holds an HTML part.
+        // Parts come in document order, so the last one met wins.
+        let mut chosen: BTreeMap<&str, &str> = BTreeMap::new();
+        for part in message.parts.iter().filter(|p| candidate(p) && is_html(p)) {
+            for alternative in alternatives(part) {
+                chosen.insert(alternative, branch(alternative, &part.id));
             }
         }
-        for part in message.parts.iter().filter(|p| is_body_text(p)) {
-            let version = part.multipart.as_deref() == Some("multipart/alternative")
-                && match holder(&part.id) {
-                    // The mail's own multipart is the alternative: it holds every part.
-                    None => shown.html,
-                    Some(alternative) => holds_html.contains(alternative),
-                };
+        let mut shown = Shown::default();
+        for part in message.parts.iter().filter(|p| candidate(p)) {
+            let version = alternatives(part).any(|alternative| {
+                chosen
+                    .get(alternative)
+                    .is_some_and(|b| *b != branch(alternative, &part.id))
+            });
             if version {
                 shown.versions.insert(part.id.clone());
             } else {
@@ -503,6 +537,7 @@ enum Kind {
     MaybeEncrypted,
     HtmlBody,
     TextVersion,
+    HtmlVersion,
     Signature,
     Inline,
     Attachment,
@@ -518,6 +553,7 @@ impl Kind {
             Kind::MaybeEncrypted => "may be encrypted",
             Kind::HtmlBody => "html body",
             Kind::TextVersion => "text version",
+            Kind::HtmlVersion => "html version",
             Kind::Signature => "signature",
             Kind::Inline => "inline",
             Kind::Attachment => "attachment",
@@ -828,10 +864,10 @@ fn length_fits(declared: u64, got: &[u8], transfer_encoding: Option<&str>) -> bo
 /// encoding; their problem is the loss). A part without bytes has no size, hash or key:
 /// nothing is written in place of a value that is not known.
 ///
-/// Not listed: the parts the body shows ([`Shown`]) and the parts its HTML used (`used`): the
-/// body says them. A used picture or style sheet is no attachment either; a forward or a file
-/// attachment a frame names is still derived. A text version the body does not show is listed
-/// as `text version` and never derived.
+/// Not listed: the parts the body shows ([`Shown`]) and the pictures and style sheets its HTML
+/// used (`used`): the body says them, and they are no attachments. A part the HTML names only
+/// as a frame is listed and derived by the rules above. A version the body does not show is
+/// listed as `text version` or `html version` and never derived.
 pub(crate) fn read_parts(
     message: &Message,
     ctx: &MessageContext<'_>,
@@ -850,21 +886,18 @@ pub(crate) fn read_parts(
             continue;
         }
         let kind = kind(part, shown, &encrypted);
-        // A part the HTML body used (a picture in place, a style sheet, a spacer, a frame)
-        // is the body's: the body says it, so it is not listed again. A picture or a style
-        // sheet is no attachment either; a forward or a file attachment a frame names is
-        // still read as a document of its own.
-        let used = used.contains(&part.id);
-        if used && kind != Kind::Forward && !is_derived_attachment(part, kind) {
+        // A picture or a style sheet the HTML body used (a picture in place, a spacer, the
+        // page's style) is the body's: not listed again, and no attachment. A part the HTML
+        // names only as a frame is listed and derived as any other part: a frame is listed,
+        // never read, so its content would be in no output.
+        if used.contains(&part.id) && (is_picture(part) || part.media_type == "text/css") {
             continue;
         }
         let size = part
             .bytes()
             .map(|b| b.len() as u64)
             .or((part.decoded_len > 0).then_some(part.decoded_len));
-        if used {
-            // Listed by the body.
-        } else if unlisted > 0 || budget.add_elements(ROW_ELEMENTS).is_err() {
+        if unlisted > 0 || budget.add_elements(ROW_ELEMENTS).is_err() {
             unlisted += 1;
         } else {
             rows.push(row([
@@ -915,7 +948,8 @@ pub(crate) fn read_parts(
             | Kind::MaybeEncrypted
             | Kind::Signature
             | Kind::HtmlBody
-            | Kind::TextVersion => {}
+            | Kind::TextVersion
+            | Kind::HtmlVersion => {}
             // In the facts with its hash, but no key: it is no document of its own.
             Kind::Attachment if is_attached_picture(part) => {
                 out.attachments.push(MailAttachment {
@@ -929,6 +963,8 @@ pub(crate) fn read_parts(
                 });
             }
             Kind::Attachment => attachment(part, bytes, &mut out),
+            // Placed in the body for vision; no document of its own.
+            Kind::Inline if is_related_picture(part) => {}
             Kind::Inline | Kind::NotShown | Kind::Other => {
                 if (ctx.reads)(bytes, &part.media_type) {
                     attachment(part, bytes, &mut out);
@@ -958,12 +994,6 @@ pub(crate) fn read_parts(
     out
 }
 
-/// Whether `part` of kind `kind` is a file attachment read as a document of its own: an
-/// attachment that is no picture (a picture is shown in the body, [`is_attached_picture`]).
-fn is_derived_attachment(part: &Part, kind: Kind) -> bool {
-    kind == Kind::Attachment && !is_attached_picture(part)
-}
-
 /// Model elements one row of the parts table costs: the row and its five cells.
 const ROW_ELEMENTS: u64 = 6;
 
@@ -981,11 +1011,15 @@ fn kind(part: &Part, shown: &Shown, encrypted: &[(String, Kind)]) -> Kind {
         *kind
     } else if SIGNATURE_TYPES.contains(&part.media_type.as_str()) {
         Kind::Signature
+    } else if shown.is_version(part) {
+        if is_html(part) {
+            Kind::HtmlVersion
+        } else {
+            Kind::TextVersion
+        }
     } else if is_body_part(part) && is_html(part) {
         Kind::HtmlBody
-    } else if shown.is_version(part) {
-        Kind::TextVersion
-    } else if part.role == PartRole::MediaBody {
+    } else if part.role == PartRole::MediaBody || is_related_picture(part) {
         Kind::Inline
     } else if part.filename.is_some() || part.disposition.as_deref() == Some("attachment") {
         Kind::Attachment
