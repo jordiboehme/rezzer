@@ -28,12 +28,23 @@ fn every_confirmed_type_has_its_extension() {
     }
     assert!(is_asset_name("page-1.bin"));
     assert!(is_asset_name("page-12-code-1.png"));
+    // The HTML reader's pictures and media files.
+    assert!(is_asset_name("pic1.png"));
+    assert!(is_asset_name("pic12.bin"));
+    assert!(is_asset_name("media3.bin"));
     for name in [
         "page-.png",
         "page-1-pic-.png",
         "page-1-x-2.png",
         "pages-1.png",
         "attachment-a.png",
+        "pic.png",
+        "pic-1.png",
+        "pica.png",
+        "picture1.png",
+        "media.bin",
+        "media1x.bin",
+        "logo.png",
     ] {
         assert!(!is_asset_name(name), "{name}");
     }

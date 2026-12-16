@@ -308,13 +308,18 @@ const ASSET_TYPES: [(&str, &str); 13] = [
 const OTHER_EXTENSION: &str = "bin";
 
 /// Whether `name` is a name Rezzer gives a picture or attachment: an id of a
-/// shape the readers make, `page-<n>`, `page-<n>-pic-<m>`, `page-<n>-code-<m>` or
-/// `attachment-<n>`, then `.` and an extension [`asset_extension`] gives. Only such files are
-/// removed as stale, so a user's `logo.png` in the folder stays.
+/// shape the readers make, `page-<n>`, `page-<n>-pic-<m>`, `page-<n>-code-<m>`,
+/// `attachment-<n>`, or the HTML reader's `pic<n>` and `media<n>`, then `.` and an extension
+/// [`asset_extension`] gives. Only such files are removed as stale, so a user's `logo.png` in
+/// the folder stays.
 fn is_asset_name(name: &str) -> bool {
     let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
     let own_id = |id: &str| {
-        if let Some(n) = id.strip_prefix("attachment-") {
+        if let Some(n) = id
+            .strip_prefix("attachment-")
+            .or_else(|| id.strip_prefix("pic"))
+            .or_else(|| id.strip_prefix("media"))
+        {
             return number(n);
         }
         let Some(rest) = id.strip_prefix("page-") else {

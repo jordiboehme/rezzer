@@ -1395,3 +1395,52 @@ fn a_short_alignment_field_is_a_named_loss() {
             "| document | the whole file: the package could not be opened: damaged ZIP archive: Alignment extra field too short | damaged | error |",
         ));
 }
+
+/// Two 4 by 4 PNG pictures, red and blue: big enough not to be spacers.
+const PNG_A: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGP4z8AARwzEcQCukw/x0F8jngAAAABJRU5ErkJggg==";
+const PNG_B: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGNgYPiPhIjiAACOsw/xs6MvMwAAAABJRU5ErkJggg==";
+
+/// The names in a folder, sorted.
+fn names_in(dir: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+#[cfg(feature = "fmt-html")]
+#[test]
+fn a_second_html_read_removes_the_pictures_the_page_no_longer_has() {
+    let env = Env::new();
+    let dir = env.root.path().join("out");
+    let page = |pics: &[&str]| {
+        let imgs: String = pics
+            .iter()
+            .map(|p| format!("<p><img alt=\"x\" src=\"data:image/png;base64,{p}\"></p>"))
+            .collect();
+        format!("<!DOCTYPE html><title>T</title><h1>T</h1>{imgs}")
+    };
+    let file = env.file("page.html", page(&[PNG_A, PNG_B]).as_bytes());
+    env.cmd()
+        .arg("read")
+        .arg(&file)
+        .arg("-o")
+        .arg(&dir)
+        .assert()
+        .code(0);
+    let assets = dir.join("page.html.assets");
+    assert_eq!(names_in(&assets), ["pic1.png", "pic2.png"]);
+    // A file of the user's own stays.
+    std::fs::write(assets.join("logo.png"), b"mine").unwrap();
+    env.file("page.html", page(&[PNG_A]).as_bytes());
+    env.cmd()
+        .arg("read")
+        .arg(&file)
+        .arg("-o")
+        .arg(&dir)
+        .assert()
+        .code(0);
+    assert_eq!(names_in(&assets), ["logo.png", "pic1.png"]);
+}
