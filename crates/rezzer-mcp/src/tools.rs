@@ -624,7 +624,8 @@ fn rez_mail(
 ) -> Answer {
     let Some(dir) = request.output_dir.take() else {
         let merge = output == OutputKind::Markdown;
-        let result = rezzer_mail::read_inline(pipeline, path, &request, merge);
+        let result =
+            rezzer_mail::read_inline_for(pipeline, path, &request, merge, rezzer_mail::Caller::Mcp);
         return rez_answer(result, output, page);
     };
     let report = match rezzer_mail::convert_file(pipeline, path, &request, &dir) {

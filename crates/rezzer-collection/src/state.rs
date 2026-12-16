@@ -64,9 +64,10 @@ pub struct Summary {
     pub shared_kept: u64,
     /// The mails of the source in the run folder as the run leaves it: one per mail key, read
     /// from one copy (the lines of mail units without `same_as`). Forwarded mails inside a mail
-    /// are not counted. Counted from the journal, not from this run's reads, so a re-run and a
-    /// fresh run of the same source give the same count. A run file written before this count
-    /// reads it as 0.
+    /// are not counted. A failed read line with mail facts counts: its facts come from the mail
+    /// document, which is written. Counted from the journal, not from this run's reads, so a
+    /// re-run and a fresh run of the same source give the same count. A run file written before
+    /// this count reads it as 0.
     #[serde(default)]
     pub mails: u64,
     /// The attachment documents those mails name, at any depth, each once (`attachment/<key>`

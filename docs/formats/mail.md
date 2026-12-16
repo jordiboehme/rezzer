@@ -54,6 +54,8 @@ Built on (versions as checked on 2026-12-16):
 - `<source>/_threads/<thread>.md`: one overview per thread, with its mails in date order, the participants and a Mermaid reply graph
 - `<source>/_not-read.md`: files Rezzer did not read, with the reason (for example a Thunderbird `.msf` index)
 
+The summary of a run and the overviews count each mail once, by its key. A mail whose read failed after its header block was read counts too: its document in `mail/` is written with what Rezzer could read.
+
 The key of a mail comes from its Message-ID, written in any form (case of the domain, a comment, a line break inside). A mail without Message-ID gets a key from its content, the same from an `.eml` and from an mbox. The key of an attachment comes from its bytes. So a link `[[mail/<key>]]` points to the same mail in every run and in every output folder.
 
 Each mail has these keys in the frontmatter, when the mail has the field:

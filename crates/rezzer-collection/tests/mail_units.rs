@@ -630,6 +630,13 @@ fn a_mail_unit_writing_elsewhere_fails_and_leaves_no_file() {
     assert!(line.outputs.iter().all(|o| o.path != "x/y.md"), "{line:?}");
     assert!(!output.join("x/y.md").exists());
     assert!(!output.join("x").exists());
+    // Final wave C (Task 20 review N2): the failed line keeps its mail facts and its mail
+    // document, which exists, so the mail counts. Pins present behaviour.
+    let key = &line.mail.as_ref().expect("the mail facts stay").key;
+    let main = format!("mail/{key}.md");
+    assert!(line.outputs.iter().any(|o| o.path == main), "{line:?}");
+    assert!(output.join(&main).is_file(), "{main}");
+    assert_eq!(r.summary.mails, 1, "{:?}", r.summary);
 }
 
 /// Review finding M5: files nested in a bundle (an attachment split into parts) are outputs

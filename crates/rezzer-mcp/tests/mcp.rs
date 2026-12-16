@@ -1664,6 +1664,69 @@ async fn rez_eml_with_output_dir() {
     );
 }
 
+/// An mbox file of two mails: the second is `eml()` with its own Message-ID and body.
+fn mbox_of_two() -> String {
+    let second = eml()
+        .replace("<task15mcp@example.org>", "<task15mcp-2@example.org>")
+        .replace("Hello Bert, the notes", "Hello again, the notes");
+    let mut text = String::new();
+    for m in [eml(), second] {
+        text.push_str("From anne@example.org Mon Dec  7 09:30:00 2026\r\n");
+        text.push_str(&m);
+        text.push_str("\r\n");
+    }
+    text
+}
+
+/// Final wave C (Task 20 review N1): an mbox path with output_dir stays a stateless read, no
+/// job: every mail in `mail/`, no job id, no run folder and no journal. Pins present behaviour.
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_mbox_with_output_dir_stays_stateless() {
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let path = write(src.path(), "box.mbox", &mbox_of_two());
+    let result = call(
+        &client,
+        "rez",
+        json!({ "path": path, "output_dir": out.path() }),
+    )
+    .await;
+    let s = structured(&result);
+    assert_ne!(result.is_error, Some(true), "{s}");
+    assert!(s["job_id"].is_null(), "{s}");
+    assert!(s["address"].is_null(), "{s}");
+    let mails = key_files(&out.path().join("mail"));
+    assert_eq!(mails.len(), 2, "{mails:?}");
+    for m in &mails {
+        assert!(
+            text(&result).contains(&format!("mail/{m}")),
+            "{}",
+            text(&result)
+        );
+    }
+    // Only the mail layout: no run folder, no `.rezzer` state, no overview.
+    assert_eq!(key_files(out.path()), ["attachment", "mail"]);
+}
+
+/// Final wave C (Task 20 review N4): an mbox mailbox without output_dir names the MCP remedy,
+/// output_dir, not the command line, in the text and in the structured message.
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_mbox_without_output_dir_names_output_dir() {
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let path = write(src.path(), "box.mbox", &mbox_of_two());
+    let result = call(&client, "rez", json!({ "path": path })).await;
+    let s = structured(&result);
+    assert_eq!(result.is_error, Some(true), "{s}");
+    let message = s["message"].as_str().expect("a message");
+    for said in [text(&result), message] {
+        assert!(said.contains("is an mbox mailbox with 2 mails"), "{said}");
+        assert!(said.contains("output_dir"), "{said}");
+        assert!(!said.contains("rezzer convert"), "{said}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rez_eml_without_output_dir_shows_attachment_sections() {
     let client = connect_mail().await;

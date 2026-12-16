@@ -270,8 +270,30 @@ pub fn is_mail_file(p: &Pipeline, path: &Path) -> bool {
 /// <subject>`; without it the result is the mail's document alone. Paged as any read.
 ///
 /// An mbox file of one mail reads as that mail; one of more answers that it is a mailbox to
-/// convert. A file that cannot be read as a mail gives a failed result without a document.
+/// convert, with the command line's way to do that. A file that cannot be read as a mail gives
+/// a failed result without a document.
 pub fn read_inline(p: &Pipeline, path: &Path, req: &Request, merge_attachments: bool) -> RunResult {
+    read_inline_for(p, path, req, merge_attachments, Caller::Cli)
+}
+
+/// Who reads a mail file without an output folder: it decides how the answer for an mbox
+/// mailbox says to convert it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller {
+    /// The command line: `rezzer convert <path> -o <dir>`.
+    Cli,
+    /// The MCP tool `rez`: the same path again with `output_dir`.
+    Mcp,
+}
+
+/// [`read_inline`] for `caller`, whose way to convert an mbox mailbox the answer names.
+pub fn read_inline_for(
+    p: &Pipeline,
+    path: &Path,
+    req: &Request,
+    merge_attachments: bool,
+    caller: Caller,
+) -> RunResult {
     let mut file = match MailFile::open(p, path) {
         Ok(file) => file,
         Err(message) => return failed(message, None),
@@ -289,10 +311,16 @@ pub fn read_inline(p: &Pipeline, path: &Path, req: &Request, merge_attachments: 
         let n = mbox_count(&mut file, max);
         if n > 1 {
             return failed(
-                format!(
-                    "{shown} is an mbox mailbox with {n} mails: convert it with rezzer convert \
-                     {shown} -o <dir>"
-                ),
+                match caller {
+                    Caller::Cli => format!(
+                        "{shown} is an mbox mailbox with {n} mails: convert it with rezzer \
+                         convert {shown} -o <dir>"
+                    ),
+                    Caller::Mcp => format!(
+                        "{shown} is an mbox mailbox with {n} mails: call rez again with the \
+                         same path and an output_dir to write every mail"
+                    ),
+                },
                 None,
             );
         }
