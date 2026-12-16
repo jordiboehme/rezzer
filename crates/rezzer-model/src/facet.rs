@@ -750,7 +750,8 @@ pub struct TableNote {
     /// reader does not fill it: it unwraps layout tables and counts them in a loss.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<String>,
-    /// The description the page gives the table (`caption` or `aria-describedby`).
+    /// The description the page gives the table (`summary` or `aria-describedby`; the
+    /// caption is written with the table, not here).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
