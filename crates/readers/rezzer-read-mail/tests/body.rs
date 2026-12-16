@@ -1526,3 +1526,70 @@ fn title_cut_never_splits_a_grapheme_cluster() {
 
 /// The title length the reader cuts at, in characters.
 const TITLE_CUT: usize = 80;
+
+#[test]
+fn sender_has_a_row_when_it_is_not_the_author() {
+    // A secretary sends for the author (RFC 5322 section 3.6.2): a Sender row after From.
+    let mail = crlf(
+        "From: Ann Example <ann@example.com>
+Sender: Office <office@example.com>
+To: bo@example.net
+Subject: For Ann
+
+Hi.
+",
+    );
+    assert_eq!(
+        table(&read(&mail), "headers"),
+        vec![
+            vec!["Field".to_string(), "Value".to_string()],
+            vec![
+                "From".to_string(),
+                "Ann Example <ann@example.com>".to_string()
+            ],
+            vec![
+                "Sender".to_string(),
+                "Office <office@example.com>".to_string()
+            ],
+            vec!["To".to_string(), "bo@example.net".to_string()],
+            vec!["Subject".to_string(), "For Ann".to_string()],
+        ]
+    );
+    // Sender with the author's own address (any case, any display name) says nothing more:
+    // no row.
+    let same = crlf(
+        "From: Ann Example <ann@example.com>
+Sender: Ann <ANN@example.com>
+Subject: Self
+
+Hi.
+",
+    );
+    assert_eq!(
+        table(&read(&same), "headers"),
+        vec![
+            vec!["Field".to_string(), "Value".to_string()],
+            vec![
+                "From".to_string(),
+                "Ann Example <ann@example.com>".to_string()
+            ],
+            vec!["Subject".to_string(), "Self".to_string()],
+        ]
+    );
+    // An item of Sender that is not an address: kept as written, with the loss From gets.
+    let words = crlf(
+        "From: ann@example.com
+Sender: just words
+Subject: Odd
+
+Hi.
+",
+    );
+    let r = read(&words);
+    assert!(
+        table(&r, "headers").contains(&vec!["Sender".to_string(), "just words".to_string()]),
+        "{:?}",
+        table(&r, "headers")
+    );
+    assert_eq!(losses_at(&r, "header/Sender").len(), 1);
+}

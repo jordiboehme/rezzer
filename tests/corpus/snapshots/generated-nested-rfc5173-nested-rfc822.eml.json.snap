@@ -327,6 +327,18 @@ source: crates/rezzer/tests/corpus.rs
   },
   "losses": [
     {
+      "location": "body",
+      "severity": "info",
+      "what": "text outside the parts was not read",
+      "why": "damaged"
+    },
+    {
+      "location": "part/1",
+      "severity": "info",
+      "what": "text outside the parts was not read",
+      "why": "damaged"
+    },
+    {
       "location": "part/1",
       "severity": "info",
       "what": "text outside the parts was not read",
@@ -374,7 +386,7 @@ source: crates/rezzer/tests/corpus.rs
     "facts": [
       [
         "Not read",
-        "7"
+        "9"
       ]
     ]
   },

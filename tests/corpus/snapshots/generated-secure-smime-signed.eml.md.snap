@@ -15,7 +15,7 @@ format: eml
 detected_by: "mail header block with From, Date, Subject"
 reader: "mail/0.1.1"
 completeness: complete
-losses: 0
+losses: 1
 mail_id: "smime-signed@example.net"
 mail_key: "62162830bff736ccdbc2d886"
 mail_thread: "62162830bff736ccdbc2d886"
@@ -25,6 +25,10 @@ mail_to: ["John Doe <jdoe@machine.example>"]
 ---
 
 # Signed notes
+
+## Overview
+
+- Not read: 1
 
 | Field | Value |
 | --- | --- |
@@ -38,3 +42,9 @@ The notes are signed.
 | Part | Type | Name | Size | Role |
 | --- | --- | --- | --- | --- |
 | 2 | application/pkcs7-signature | smime.p7s | 59 | signature |
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| body | text outside the parts was not read | damaged | info |

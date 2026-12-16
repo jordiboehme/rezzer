@@ -518,6 +518,12 @@ source: crates/rezzer/tests/corpus.rs
   },
   "losses": [
     {
+      "location": "body",
+      "severity": "info",
+      "what": "text outside the parts was not read",
+      "why": "damaged"
+    },
+    {
       "location": "part/3.1",
       "severity": "info",
       "what": "part 3.1 has an unknown or damaged transfer encoding: an unknown one is not read, a damaged one is read by the lenient rules of RFC 2045",
@@ -545,7 +551,7 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Not read",
-        "3"
+        "4"
       ]
     ]
   },

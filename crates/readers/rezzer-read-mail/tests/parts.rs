@@ -1367,7 +1367,7 @@ Inner words.
 }
 
 #[test]
-fn a_preamble_is_a_loss_only_when_it_looks_like_structure() {
+fn a_preamble_that_is_not_blank_is_an_info_loss() {
     let mail = |preamble: &str| {
         crlf(&format!(
             "From: a@example.com
@@ -1392,11 +1392,23 @@ Words.
             .cloned()
             .collect()
     };
-    let r = read(&mail("This is a multi-part message in MIME format.\n"));
-    assert_eq!(outside(&r), vec![], "the usual note is no loss");
-    let r = read(&mail("--bx\nContent-Type: application/pdf\n\nlost\n"));
-    let losses = outside(&r);
-    assert_eq!(losses.len(), 1, "{:?}", r.outcome.document.losses);
-    assert_eq!(losses[0].location, "body");
-    assert_eq!(losses[0].severity, Severity::Info);
+    // The usual note and text that looks like damaged structure: one Info loss each, as an
+    // epilogue gets; the read stays complete.
+    for preamble in [
+        "This is a multi-part message in MIME format.\n",
+        "--bx\nContent-Type: application/pdf\n\nlost\n",
+    ] {
+        let r = read(&mail(preamble));
+        let losses = outside(&r);
+        assert_eq!(losses.len(), 1, "{:?}", r.outcome.document.losses);
+        assert_eq!(losses[0].location, "body");
+        assert_eq!(losses[0].severity, Severity::Info);
+        assert_eq!(
+            r.outcome.completeness,
+            Completeness::Complete,
+            "{preamble:?}"
+        );
+    }
+    let r = read(&mail(" \n\t\n"));
+    assert_eq!(outside(&r), vec![], "white space is no loss");
 }

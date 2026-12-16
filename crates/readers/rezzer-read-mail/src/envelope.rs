@@ -116,7 +116,8 @@ pub(crate) fn read(
     let mut mail = facts(&message, bytes, &caps, ctx, &mut losses);
     parts::fill_partial(&mut message, ctx, &caps, budget, &mut losses);
     body::header_losses(&message, &mut losses);
-    doc.body = body::head(&mail, ctx, budget, &mut losses);
+    let sender = addresses("Sender", &message.envelope.sender, &mut losses);
+    doc.body = body::head(&mail, &sender, ctx, budget, &mut losses);
     let parts = parts::read_parts(&message, ctx, budget, &mut losses);
     // The quotes name the mail the `replies_to` link names: the first In-Reply-To id.
     let cite = mail

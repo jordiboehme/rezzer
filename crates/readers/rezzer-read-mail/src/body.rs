@@ -43,8 +43,10 @@ pub(crate) const HTML_VERSION: &str = "HTML version not read: the HTML reader is
 /// The loss of an HTML body that is the only body, or that is no version of the text read.
 pub(crate) const HTML_BODY: &str = "HTML body not read: the HTML reader is not in this build";
 
-/// The fields of the header table, in table order.
-const TABLE_FIELDS: [&str; 5] = ["From", "To", "Cc", "Date", "Subject"];
+/// The fields of the header table, in table order. Sender (RFC 5322 section 3.6.2: the
+/// mailbox that sent the mail for the author) has a row only when it names a mailbox From
+/// does not ([`sender_shown`]).
+const TABLE_FIELDS: [&str; 6] = ["From", "Sender", "To", "Cc", "Date", "Subject"];
 
 /// The header fields whose raw values reach the mail facts as written (ids and the date).
 const RAW_FACT_FIELDS: [&str; 4] = ["Date", "Message-ID", "In-Reply-To", "References"];
@@ -122,9 +124,10 @@ const FORWARD_MARKERS: [&str; 12] = [
 
 /// The header table (role `headers`) and the copies note: the blocks that open the body. A
 /// row the element budget refuses ends the table: one Warning loss at `headers` names the
-/// fields not written.
+/// fields not written. `sender` is the Sender field, read by the address rules of From.
 pub(crate) fn head(
     mail: &MailFacts,
+    sender: &[MailAddress],
     ctx: &MessageContext<'_>,
     budget: &Budget,
     losses: &mut Vec<Loss>,
@@ -132,6 +135,11 @@ pub(crate) fn head(
     let mut blocks = Vec::new();
     let values = [
         addresses(&mail.from),
+        if sender_shown(&mail.from, sender) {
+            addresses(sender)
+        } else {
+            String::new()
+        },
         addresses(&mail.to),
         addresses(&mail.cc),
         mail.date
@@ -239,6 +247,20 @@ fn address(item: &MailAddress) -> Option<String> {
     }
 }
 
+/// Whether the Sender field says more than From: it holds an item that is no From address
+/// (compared without regard to case; display names do not count). A Sender equal to the author
+/// is what RFC 5322 section 3.6.2 says not to write, and a row would repeat From.
+fn sender_shown(from: &[MailAddress], sender: &[MailAddress]) -> bool {
+    sender.iter().any(|s| match &s.address {
+        Some(address) => !from.iter().any(|f| {
+            f.address
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case(address))
+        }),
+        None => s.name.is_some() || s.group.is_some(),
+    })
+}
+
 /// A display name, quoted (RFC 5322 quoted-string) when it holds a special character.
 fn display_name(name: &str) -> String {
     if !name.contains(|c| ",;:<>\"()@[]\\".contains(c)) {
@@ -269,6 +291,7 @@ pub(crate) fn header_losses(message: &Message, losses: &mut Vec<Loss>) {
     let mut fields: Vec<&str> = Vec::new();
     for (field, list) in [
         ("From", &env.from),
+        ("Sender", &env.sender),
         ("To", &env.to),
         ("Cc", &env.cc),
         ("Bcc", &env.bcc),

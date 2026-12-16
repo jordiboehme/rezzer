@@ -15,7 +15,7 @@ format: eml
 detected_by: "mail header block with From, Date, Subject"
 reader: "mail/0.1.1"
 completeness: partial
-losses: 3
+losses: 4
 mail_id: "edab.7804f5cb8070@python.org"
 mail_key: "049ae213ec28f463456aa5ae"
 mail_thread: "049ae213ec28f463456aa5ae"
@@ -37,7 +37,7 @@ language: "en"
 | Attachment: 78a3c5a53e1e96b324846967 | part | 26 paragraphs |  |  |
 | Attachment: 6010778a07959b6cc54e1cf9 | part | 0 paragraphs |  |  |
 
-- Not read: 3
+- Not read: 4
 
 | Field | Value |
 | --- | --- |
@@ -233,6 +233,7 @@ Last-Attempt-Date: Fri, 26 Nov 2004 19:41:44 -0800 (PST)
 
 | Where | What | Why | Severity |
 | --- | --- | --- | --- |
+| body | text outside the parts was not read | damaged | info |
 | header/From | From: 1 items are not read as addresses, kept as written | damaged | info |
 | part/3 | part 3 holds a mail with this mail's own key 049ae213ec28f463456aa5ae: kept as a plain attachment, not written as a mail of its own, its document would replace this mail's | damaged | warning |
 | attachment 6010778a07959b6cc54e1cf9: header | the header block is damaged (no_blank_line) and was read leniently | damaged | info |

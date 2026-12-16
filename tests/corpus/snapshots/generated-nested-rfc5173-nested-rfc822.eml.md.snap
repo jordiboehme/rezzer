@@ -15,7 +15,7 @@ format: eml
 detected_by: "mail header block with From, Date, Subject"
 reader: "mail/0.1.1"
 completeness: complete
-losses: 9
+losses: 11
 mail_key: "ab0c7eb8f6960e49a089266c"
 mail_thread: "ab0c7eb8f6960e49a089266c"
 mail_id_from: "content"
@@ -32,7 +32,7 @@ mail_to: ["Someone"]
 | --- | --- | --- | --- | --- |
 | Forwarded mail: hello request | part | 1 paragraph |  |  |
 
-- Not read: 9
+- Not read: 11
 
 | Field | Value |
 | --- | --- |
@@ -61,6 +61,8 @@ Please say Hello
 
 | Where | What | Why | Severity |
 | --- | --- | --- | --- |
+| body | text outside the parts was not read | damaged | info |
+| part/1 | text outside the parts was not read | damaged | info |
 | part/1 | text outside the parts was not read | damaged | info |
 | body | text outside the parts was not read | damaged | info |
 | header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |

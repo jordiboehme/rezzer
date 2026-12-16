@@ -15,7 +15,7 @@ format: eml
 detected_by: "mail header block with From, Subject"
 reader: "mail/0.1.1"
 completeness: complete
-losses: 4
+losses: 5
 mail_id: "xxxx"
 mail_key: "ecbb51619fa81b73c3bc3879"
 mail_thread: "ecbb51619fa81b73c3bc3879"
@@ -29,7 +29,7 @@ mail_attachments:
 
 ## Overview
 
-- Not read: 4
+- Not read: 5
 
 | Field | Value |
 | --- | --- |
@@ -48,6 +48,7 @@ Some removed test.
 
 | Where | What | Why | Severity |
 | --- | --- | --- | --- |
+| body | text outside the parts was not read | damaged | info |
 | part/2 | part 2 has an unknown or damaged transfer encoding: an unknown one is not read, a damaged one is read by the lenient rules of RFC 2045 | damaged | info |
 | header/To | To: 1 items are not read as addresses, kept as written | damaged | info |
 | body/html | HTML version not read: the HTML reader is not in this build | not implemented | info |
