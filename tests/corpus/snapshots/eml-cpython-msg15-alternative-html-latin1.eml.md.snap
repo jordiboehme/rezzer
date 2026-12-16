@@ -29,7 +29,7 @@ mail_attachments:
 
 ## Overview
 
-- Main content: the whole page, nothing moved (1 paragraph)
+- Main content: the whole body, nothing moved (1 paragraph)
 - Parser: html, no doctype (quirks mode)
 - Pictures: 1 carried, 1 needs vision
 - Not read: 3

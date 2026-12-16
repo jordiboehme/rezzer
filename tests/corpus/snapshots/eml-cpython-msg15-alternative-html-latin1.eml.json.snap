@@ -350,7 +350,7 @@ source: crates/rezzer/tests/corpus.rs
     "facts": [
       [
         "Main content",
-        "the whole page, nothing moved (1 paragraph)"
+        "the whole body, nothing moved (1 paragraph)"
       ],
       [
         "Parser",

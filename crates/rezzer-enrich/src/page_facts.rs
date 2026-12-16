@@ -46,23 +46,28 @@ pub(crate) fn facts(doc: &Document, page: &Page, out: &mut Vec<(String, String)>
         }
     };
     let mc = rezzer_model::main_content(doc);
-    put("Main content", main_region(page, &mc));
+    // A mail's HTML body is no page: the lines speak of the body.
+    let whole = if doc.is_mail() { "body" } else { "page" };
+    put("Main content", main_region(page, &mc, whole));
     put("Moved after it", moved(page));
     put("Headings", headings(&mc));
-    put("Tables", tables(&mc, page));
+    put("Tables", tables(&mc, page, whole));
     put("Lists", lists(&mc));
     put(
         "Figures",
-        nonzero(page.counts.figures, || " in the whole page".into()),
+        nonzero(page.counts.figures, || format!(" in the whole {whole}")),
     );
     put("Code blocks", code_blocks(&mc, page));
     put("Encoding", encoding(doc, page));
     put("Parser", parser(page));
     put("Site name", first(&page.open_graph, "og:site_name"));
+    // A mail's HTML body is no saved page: where it was saved from and the address it claims
+    // describe a page, not the mail, and the body does not show them, so they are left out.
+    let mail = doc.is_mail();
     if let Some(su) = page
         .source_url
         .as_ref()
-        .filter(|s| !s.url.trim().is_empty())
+        .filter(|s| !mail && !s.url.trim().is_empty())
     {
         put(
             "Source address",
@@ -75,9 +80,11 @@ pub(crate) fn facts(doc: &Document, page: &Page, out: &mut Vec<(String, String)>
     }
     put(
         "Canonical address",
-        page.canonical.clone().unwrap_or_default(),
+        page.canonical.clone().filter(|_| !mail).unwrap_or_default(),
     );
-    put("Saved", saved(page));
+    if !mail {
+        put("Saved", saved(page));
+    }
     put("Generator", first(&page.meta, "generator"));
     put("Robots", first(&page.meta, "robots"));
     put("Redirect", redirect(page));
@@ -155,9 +162,9 @@ fn capped(items: impl IntoIterator<Item = String>, total: usize) -> String {
 }
 
 /// The main region with its characters and paragraphs when the chrome moved after it, else
-/// the whole page. The paragraphs are those of the main content ([`MainContent`]): the Overview
+/// the whole page (`whole`: "body" for a mail). The paragraphs are those of the main content ([`MainContent`]): the Overview
 /// table sizes only the chrome, which is a section; the main content is not.
-fn main_region(page: &Page, mc: &MainContent<'_>) -> String {
+fn main_region(page: &Page, mc: &MainContent<'_>, whole: &str) -> String {
     let paras = counted(mc.paragraphs as u64, "paragraph", "paragraphs");
     let main = page.landmarks.iter().find(|l| l.kind == "main");
     match (page.moved_chrome_section(), main) {
@@ -168,7 +175,7 @@ fn main_region(page: &Page, mc: &MainContent<'_>) -> String {
         // The chrome moved, but the facet holds no main landmark: still the main region, its
         // size in characters unknown.
         (Some(_), None) => format!("the main region ({paras})"),
-        (None, _) => format!("the whole page, nothing moved ({paras})"),
+        (None, _) => format!("the whole {whole}, nothing moved ({paras})"),
     }
 }
 
@@ -192,7 +199,7 @@ fn headings(mc: &MainContent<'_>) -> String {
 /// ([`rezzer_model::is_data_table`]), and the layout tables the reader unwrapped (spec 9.2).
 /// An unwrapped table leaves no block, so the reader counts those in the whole page, and the
 /// line says so.
-fn tables(mc: &MainContent<'_>, page: &Page) -> String {
+fn tables(mc: &MainContent<'_>, page: &Page, whole: &str) -> String {
     let mut parts = Vec::new();
     if mc.tables > 0 {
         parts.push(counted(mc.tables as u64, "data table", "data tables"));
@@ -200,7 +207,7 @@ fn tables(mc: &MainContent<'_>, page: &Page) -> String {
     let layout = page.counts.layout_tables;
     if layout > 0 {
         parts.push(format!(
-            "{} in the whole page (unwrapped, read as text)",
+            "{} in the whole {whole} (unwrapped, read as text)",
             counted(layout, "layout table", "layout tables")
         ));
     }

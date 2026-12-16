@@ -204,9 +204,10 @@ fn found_date(doc: &Document) -> Option<&rezzer_model::FoundDate> {
 
 /// The date of the source with how sure it is: the document's own date is `explicit`; the
 /// date a web page was saved (`page.saved.date`, an MHTML or SingleFile record) is `inferred`,
-/// as it says when the copy was made, not when the content dates from; then a file system date
-/// (modified, else created), `inferred`. Only a real calendar date counts (Crystalline's T003);
-/// without one there is no date.
+/// as it says when the copy was made, not when the content dates from (never for a mail,
+/// whose HTML body is no page: [`Document::is_mail`]); then a file system date (modified,
+/// else created), `inferred`. Only a real calendar date counts (Crystalline's T003); without
+/// one there is no date.
 pub fn source_date(doc: &Document) -> Option<(&str, &'static str)> {
     if let Some(date) = own_date(doc) {
         return Some((date, "explicit"));
@@ -215,6 +216,7 @@ pub fn source_date(doc: &Document) -> Option<(&str, &'static str)> {
         .facets
         .page
         .as_ref()
+        .filter(|_| !doc.is_mail())
         .and_then(|p| p.saved.as_ref())
         .and_then(|s| s.date.as_deref())
         .and_then(date_prefix)
@@ -503,9 +505,11 @@ fn attachment_keys(a: &AttachmentFacts, out: &mut String) {
 
 /// The addresses of a web page (spec 26), each only when the page facet has it: where the
 /// page was saved from (`source_url`, quoted) and which record says so (`source_url_from`, a
-/// token), then the address the page claims for itself (`canonical_url`, quoted).
+/// token), then the address the page claims for itself (`canonical_url`, quoted). None for a
+/// mail ([`Document::is_mail`]): its frontmatter describes the mail, and an HTML body's
+/// addresses say nothing about where the mail comes from.
 fn page_keys(doc: &Document, out: &mut String) {
-    let Some(page) = &doc.facets.page else {
+    let Some(page) = doc.facets.page.as_ref().filter(|_| !doc.is_mail()) else {
         return;
     };
     let given = |v: &str| !v.trim().is_empty();

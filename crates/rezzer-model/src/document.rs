@@ -49,6 +49,17 @@ pub struct Document {
 }
 
 impl Document {
+    /// Whether the document is a mail (an EML, an Apple Mail message, a mail of an mbox or a
+    /// Maildir, a forwarded mail): it has mail facts or a mail format. An HTML body is then a
+    /// body of the mail, no page: its page addresses do not describe the document.
+    pub fn is_mail(&self) -> bool {
+        self.facets.mail.is_some()
+            || matches!(
+                self.source.format,
+                FormatId::Eml | FormatId::Emlx | FormatId::Mbox
+            )
+    }
+
     /// An empty document of the current [`MODEL_VERSION`].
     pub fn new(source: SourceInfo) -> Document {
         Document {

@@ -719,3 +719,132 @@ fn an_attached_svg_is_confirmed_and_named_not_linked() {
     assert!(md.contains(&format!("`{path}`")), "{md}");
     assert!(!md.contains(&format!("]({path}")), "{md}");
 }
+
+/// An HTML page with a canonical link and a saved-from comment.
+const SAVED_PAGE: &str = "<!-- saved from url=(0030)https://example.org/saved.html -->\n\
+<html><head><link rel=\"canonical\" href=\"https://example.org/canonical\"></head>\n\
+<body><p>Hello from the page.</p></body></html>\n";
+
+/// A mail whose body is [`SAVED_PAGE`].
+fn html_page_mail(subject: &str, id: &str) -> String {
+    format!(
+        "From: Anne <anne@example.org>\nTo: Bert <bert@example.org>\nSubject: {subject}\n\
+         Date: Mon, 7 Dec 2026 09:30:00 +0000\nMessage-ID: <{id}@example.org>\n\
+         MIME-Version: 1.0\nContent-Type: text/html; charset=utf-8\n\n{SAVED_PAGE}"
+    )
+}
+
+/// Checks the mail documents of [`an_html_body_gives_no_page_keys_to_the_mail`]: no page key
+/// in a frontmatter, no address the body does not show, and at least one body read as HTML.
+fn assert_no_page_keys(name: &str, mails: &[PathBuf]) {
+    assert!(!mails.is_empty(), "{name}");
+    let mut bodies = 0;
+    for m in mails {
+        let md = std::fs::read_to_string(m).unwrap();
+        let front = md.split("\n---\n").next().unwrap();
+        for key in ["source_url:", "source_url_from:", "canonical_url:"] {
+            assert!(!front.contains(key), "{name}: {key}\n{md}");
+        }
+        assert!(!md.contains("the whole page"), "{name}\n{md}");
+        // The body does not show the addresses, so the Overview does not either.
+        for line in [
+            "Source address",
+            "Canonical address",
+            "example.org/saved.html",
+        ] {
+            assert!(!md.contains(line), "{name}: {line}\n{md}");
+        }
+        if md.contains("Main content: the whole body") {
+            bodies += 1;
+        }
+    }
+    assert!(bodies >= 1, "{name}: {mails:?}");
+}
+
+/// The Markdown files in `dir` and its folders.
+fn md_below(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(md_below(&path));
+        } else if path.extension().is_some_and(|e| e == "md") {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// A mail's frontmatter describes the mail: the page keys of an HTML body (where the page
+/// was saved from, its canonical address) never go into it, and the Overview speaks of the
+/// body, not of a page. This holds for an EML, an EMLX, an mbox, a Maildir and a forwarded mail. The
+/// same page read on its own keeps its page keys and words.
+#[test]
+fn an_html_body_gives_no_page_keys_to_the_mail() {
+    let env = Env::new();
+    let eml = html_page_mail("Page", "page");
+    let forward = format!(
+        "From: Bert <bert@example.org>\nTo: Cy <cy@example.org>\nSubject: Fwd: Page\n\
+         Date: Mon, 7 Dec 2026 10:30:00 +0000\nMessage-ID: <fwd@example.org>\n\
+         MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"b\"\n\n--b\n\
+         Content-Type: text/plain\n\nSee below.\n--b\nContent-Type: message/rfc822\n\n{}\n--b--\n",
+        html_page_mail("Inner", "inner")
+    );
+    let mbox = format!(
+        "From anne@example.org Mon Dec  7 09:30:00 2026\n{}\n",
+        html_page_mail("Boxed", "boxed")
+    );
+    let emlx = format!("{}\n{eml}", eml.len());
+    let files = [
+        ("page.eml", eml.clone()),
+        ("page.emlx", emlx),
+        ("box.mbox", mbox),
+        ("forward.eml", forward),
+    ];
+    for (name, text) in files {
+        let src = env.path(name);
+        std::fs::write(&src, text).unwrap();
+        let out = env.path(&format!("out-{name}"));
+        env.cmd()
+            .arg("read")
+            .arg(&src)
+            .arg("-o")
+            .arg(&out)
+            .assert()
+            .success();
+        assert_no_page_keys(name, &md_files(&out.join("mail")));
+    }
+    // A Maildir store, converted as a folder.
+    let store = env.path("Store");
+    for sub in ["cur", "new", "tmp"] {
+        std::fs::create_dir_all(store.join(sub)).unwrap();
+    }
+    std::fs::write(store.join("cur/1.host:2,S"), &eml).unwrap();
+    env.cmd()
+        .args(["convert", "Store", "-o", "maildir-out", "--quiet"])
+        .assert()
+        .success();
+    assert_no_page_keys("Maildir", &md_below(&env.path("maildir-out")));
+    // The page on its own: its keys and its words.
+    let page = env.path("page.html");
+    std::fs::write(&page, SAVED_PAGE).unwrap();
+    let out = env.cmd().arg("read").arg(&page).assert().success();
+    let md = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(
+        md.contains("source_url: \"https://example.org/saved.html\""),
+        "{md}"
+    );
+    assert!(
+        md.contains("canonical_url: \"https://example.org/canonical\""),
+        "{md}"
+    );
+    assert!(md.contains("Main content: the whole page"), "{md}");
+    assert!(
+        md.contains("Source address: https://example.org/saved.html"),
+        "{md}"
+    );
+    assert!(
+        md.contains("Canonical address: https://example.org/canonical"),
+        "{md}"
+    );
+}
