@@ -101,9 +101,32 @@ pub struct Found<'a> {
     pub part: &'a Part,
     /// For a multipart that was not opened, found by a name inside it: the header block that
     /// holds the name, counted from 1 in that multipart. The names of one block name one part,
-    /// so a caller counts the parts a page names by `(part.id, inner)`. `None` for a part found
-    /// by its own Content-ID or Content-Location.
+    /// so a caller counts the parts a page names by `(part.id, inner)`. Found by its own
+    /// Content-ID or Content-Location, such a multipart stands for its root (RFC 2387): the
+    /// block whose Content-ID its `start` parameter names, else the first block. `None` for
+    /// any other part.
     pub inner: Option<u32>,
+}
+
+/// A part found by its own Content-ID or Content-Location (see [`Found::inner`]).
+fn own(part: &Part) -> Found<'_> {
+    let inner = (part.cut.is_some() && part.media_type.starts_with("multipart/")).then(|| {
+        crate::work::add(part.inner().len() as u64 + 1);
+        let start = part
+            .params
+            .iter()
+            .find(|(n, _)| n == "start")
+            .and_then(|(_, v)| cid::id_key(v));
+        start
+            .and_then(|key| {
+                part.inner().iter().find_map(|i| match i {
+                    Inner::Id(id, block) if cid::id_key(id).as_ref() == Some(&key) => Some(*block),
+                    _ => None,
+                })
+            })
+            .unwrap_or(1)
+    });
+    Found { part, inner }
 }
 
 impl Message {
@@ -134,18 +157,17 @@ impl Message {
 
     fn find_location(&self, location: &str) -> Option<Found<'_>> {
         crate::work::add(location.len() as u64 + 1);
-        let own = |part| Found { part, inner: None };
         if let Some(&at) = self.index.by_location.get(location) {
             let part = self.parts.get(at)?;
             // A stale index (the public parts changed since parse) finds nothing rather
             // than the wrong part.
-            return (part.content_location.as_deref() == Some(location)).then_some(own(part));
+            return (part.content_location.as_deref() == Some(location)).then(|| own(part));
         }
         let key = location_key(location);
         if let Some(&at) = self.index.by_location_key.get(&key) {
             let part = self.parts.get(at)?;
             let current = part.content_location.as_deref().map(location_key);
-            return (current.as_deref() == Some(key.as_str())).then_some(own(part));
+            return (current.as_deref() == Some(key.as_str())).then(|| own(part));
         }
         let &(at, block) = self.index.inner_location.get(&key)?;
         let part = self.parts.get(at)?;
@@ -161,7 +183,7 @@ impl Message {
         if let Some(&at) = self.index.by_cid.get(key) {
             let part = self.parts.get(at)?;
             let current = part.content_id.as_deref().and_then(cid::id_key)?;
-            return (current == key).then_some(Found { part, inner: None });
+            return (current == key).then(|| own(part));
         }
         let &(at, block) = self.index.inner_cid.get(key)?;
         let part = self.parts.get(at)?;

@@ -1104,6 +1104,48 @@ fn two_addresses_of_one_unread_part_count_as_one_part() {
 }
 
 #[test]
+fn an_unopened_multipart_and_its_root_part_count_as_one_part() {
+    // The multipart that was not opened (the fourth level) has its own address; it stands
+    // for its first part, the multipart of the fifth level, whose names are inside it too. A
+    // page that names it and that first part names one part; it and a picture of the fifth
+    // level, two.
+    let deep = |page: &str| {
+        deep_archive(
+            "Content-Type: image/png\r\nContent-ID: <a@x>\r\n\r\nPNG\r\n",
+            page,
+        )
+        .replacen(
+            "boundary=\"b4\"\r\n",
+            "boundary=\"b4\"\r\nContent-Location: https://example.org/box\r\n",
+            1,
+        )
+        .replacen(
+            "boundary=\"b5\"\r\n",
+            "boundary=\"b5\"\r\nContent-ID: <inner@x>\r\n",
+            1,
+        )
+    };
+    let said = |page: &str| {
+        let losses = part_losses(&read(deep(page).as_bytes()));
+        losses
+            .iter()
+            .find(|l| l.contains("nested deeper"))
+            .unwrap_or_else(|| panic!("{losses:?}"))
+            .clone()
+    };
+    let root = said("<p>T</p><img src=\"box\" alt=\"A\"><img src=\"cid:inner@x\" alt=\"B\">");
+    assert!(
+        root.starts_with("2 pictures name 1 part nested deeper"),
+        "{root}"
+    );
+    let other = said("<p>T</p><img src=\"box\" alt=\"A\"><img src=\"cid:a@x\" alt=\"B\">");
+    assert!(
+        other.starts_with("2 pictures name 2 parts nested deeper"),
+        "{other}"
+    );
+}
+
+#[test]
 fn pictures_in_one_unopened_multipart_name_and_count_each_part() {
     // Four pictures name four parts of one multipart nested too deep: by Content-ID and by
     // address, the second part by both. Each part counts once and each is named.

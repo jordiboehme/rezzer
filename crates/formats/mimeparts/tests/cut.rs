@@ -354,3 +354,58 @@ fn each_header_block_inside_an_unopened_multipart_is_its_own_part() {
     // A part that was opened has no inner block.
     assert_eq!(read.find("x", "nowhere"), None);
 }
+
+/// A multipart nested too deep, with its own Content-Location and Content-ID, and `start`
+/// when given; its body holds two image parts.
+fn deep_box(start: Option<&str>) -> Vec<u8> {
+    let mut rest = String::from("--B\r\n");
+    for l in 1..=4 {
+        let own = if l == 4 {
+            let start = start
+                .map(|s| format!("; start=\"{s}\""))
+                .unwrap_or_default();
+            format!(
+                "Content-Type: multipart/related; boundary=\"b{l}\"{start}\r\n\
+                 Content-Location: https://example.org/box\r\nContent-ID: <box@x>\r\n"
+            )
+        } else {
+            format!("Content-Type: multipart/related; boundary=\"b{l}\"\r\n")
+        };
+        rest.push_str(&format!("{own}\r\n--b{l}\r\n"));
+    }
+    rest.push_str(
+        "Content-Type: image/png\r\nContent-ID: <a@x>\r\n\r\nPNG\r\n--b4\r\n\
+         Content-Type: image/png\r\nContent-ID: <b@x>\r\n\r\nPNG\r\n",
+    );
+    for l in (1..=4).rev() {
+        rest.push_str(&format!("--b{l}--\r\n"));
+    }
+    related(&rest)
+}
+
+#[test]
+fn an_unopened_multipart_found_by_its_own_name_is_its_root_part() {
+    // RFC 2387: a multipart/related stands for its root, the part `start` names, else its
+    // first part. Found by its own name, it names that block, so a page that names the
+    // multipart and its root names one part; the other block stays a part of its own.
+    let read = parse(&deep_box(None), &Caps::default()).unwrap();
+    let by_location = read.find("box", "https://example.org/box").unwrap();
+    let by_id = read.find("cid:box@x", "cid:box@x").unwrap();
+    let a = read.find("cid:a@x", "cid:a@x").unwrap();
+    let b = read.find("cid:b@x", "cid:b@x").unwrap();
+    assert_eq!(by_location.part.cut, Some(Cut::TooDeep));
+    assert_eq!(by_location.part.id, a.part.id);
+    assert_eq!(
+        (by_location.inner, by_id.inner, a.inner, b.inner),
+        (Some(1), Some(1), Some(1), Some(2))
+    );
+    // With `start` naming the second block, the multipart is that block.
+    let read = parse(&deep_box(Some("<b@x>")), &Caps::default()).unwrap();
+    let by_location = read.find("box", "https://example.org/box").unwrap();
+    let b = read.find("cid:b@x", "cid:b@x").unwrap();
+    assert_eq!((by_location.inner, b.inner), (Some(2), Some(2)));
+    // A `start` that names no block inside: the first block.
+    let read = parse(&deep_box(Some("<none@x>")), &Caps::default()).unwrap();
+    let by_location = read.find("box", "https://example.org/box").unwrap();
+    assert_eq!(by_location.inner, Some(1));
+}

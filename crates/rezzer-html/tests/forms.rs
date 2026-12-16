@@ -623,6 +623,66 @@ fn a_cancel_while_writing_fields_stops_them() {
 }
 
 #[test]
+fn fields_past_a_stop_are_counted_as_not_placed() {
+    // A cancel after the forms were read but before the text reached every control: the
+    // fields past the stop have no mark, and the loss counts each of them, none twice.
+    let big = 1_000_000u64;
+    let (_, token) = cancelled_fields(big);
+    let mut left = 0u64;
+    while !token.is_cancelled() {
+        left += 1;
+    }
+    let asked = big - left;
+    let mut seen = 0;
+    for q in 0..asked {
+        let (body, _) = cancelled_fields(q);
+        let placed = marks(&body.blocks).len();
+        let missing = body.fields.len() - placed;
+        match not_placed(&body) {
+            Some(what) => {
+                let n: usize = what.split(' ').next().unwrap().parse().unwrap();
+                assert_eq!(n, missing, "{q}: {what}");
+                seen += 1;
+            }
+            None => assert_eq!(missing, 0, "{q}"),
+        }
+    }
+    assert!(
+        seen > 0,
+        "no cancel point fell between the forms and the text"
+    );
+}
+
+/// The work steps of the not-placed check for `n` fields whose controls are not shown.
+fn unplaced_steps(n: usize) -> u64 {
+    let page = format!(
+        "<form><div hidden>{}</div></form>",
+        "<input name=a>".repeat(n)
+    );
+    let steps = || htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0);
+    let before = steps();
+    let body = read(&page);
+    let after = steps();
+    let what = not_placed(&body).unwrap_or_else(|| panic!("{:?}", body.losses));
+    assert!(
+        what.starts_with(&format!("{n} form fields not placed")),
+        "{what}"
+    );
+    after - before
+}
+
+#[test]
+fn unplaced_fields_cost_linear_work() {
+    if htmlparts::work_steps().is_none() {
+        return;
+    }
+    let small = unplaced_steps(1_000);
+    let large = unplaced_steps(4_000);
+    // Four times the fields cost about four times the work, never sixteen times.
+    assert!(large <= small * 9 / 2, "{small} -> {large}");
+}
+
+#[test]
 fn a_control_between_two_words_keeps_them_apart() {
     let line = |html: &str| -> String {
         let body = read(html);
