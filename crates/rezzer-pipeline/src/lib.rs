@@ -454,7 +454,8 @@ impl Pipeline {
 
     /// Opens and detects bytes already in memory (a member of an archive). `mime` is the type
     /// the sender declared and goes to the detector as a hint, as for [`Pipeline::run_bytes`];
-    /// folder files and archive members pass `None`. The HTML reader plan adds `Source.mime`;
+    /// a type [`rezzer_detect::check_declared_mime`] refuses is dropped, as there. Folder files
+    /// and archive members pass `None`. The HTML reader plan adds `Source.mime`;
     /// this argument then reaches it through the detector with no change here.
     pub fn open_bytes(
         &self,
@@ -462,6 +463,9 @@ impl Pipeline {
         bytes: Vec<u8>,
         mime: Option<&str>,
     ) -> Result<Opened, OpenError> {
+        // A declared type that is not used is no hint either, as in `run_bytes`: the content
+        // alone decides.
+        let mime = mime.filter(|m| rezzer_detect::check_declared_mime(m).is_ok());
         self.open(|d| {
             rezzer_detect::from_bytes_with_detector(name, mime, bytes, &self.config.limits, d)
         })

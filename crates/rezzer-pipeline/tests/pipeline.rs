@@ -4225,3 +4225,28 @@ fn a_declared_type_that_is_not_used_gives_no_hint_either() {
     );
     assert!(!read_under(Some("text/markdown"), b"hello there\n").1);
 }
+
+/// open_bytes, the path of a mail attachment and its declared type, drops a type it refuses
+/// as run_bytes does: such a type is no hint, the content alone decides.
+#[test]
+fn open_bytes_gives_a_refused_declared_type_no_hint() {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_csv::CsvReader));
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    let pipeline = Pipeline::new(config(None), registry);
+    let format = |mime: Option<&str>| {
+        pipeline
+            .open_bytes("attachment", b"a,b\n1,2\n".to_vec(), mime)
+            .unwrap()
+            .source()
+            .format
+    };
+    let plain = format(None);
+    assert_eq!(plain, FormatId::Text);
+    let long = format!("text/csv; charset={}", "x".repeat(300));
+    for refused in [long.as_str(), "text/csv; x=\u{202E}y"] {
+        assert_eq!(format(Some(refused)), plain, "{refused:.40}");
+    }
+    // Both ways: the same type without the refused parameter is used.
+    assert_eq!(format(Some("text/csv")), FormatId::Csv);
+}
