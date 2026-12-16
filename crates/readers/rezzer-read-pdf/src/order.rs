@@ -671,36 +671,75 @@ fn pieces_in(frags: &[Frag], ids: &[usize], head: &[usize], base: usize) -> (Vec
 /// the word under it is set over that word, a line of its own, not raised after it.
 const RAISED_TOP: f32 = 0.75;
 
+/// The smallest share of its word's size a raised marker is set in: a footnote number at 0.4
+/// of a 10 point word is 4 points, about the least print shows as a number. It bounds where the
+/// word of a marker is looked for: within [`layoutregions::line::TOUCH`] of the word's size,
+/// so within `TOUCH / RAISED_SMALLEST` of the marker's own size. A smaller run keeps the row
+/// its height gives it.
+const RAISED_SMALLEST: f32 = 0.4;
+
+/// The most words a marker is weighed against: the words whose ink ends within its reach,
+/// nearest first. Words of other lines end there too when a page sets its labels flush right,
+/// one a line, and a page holds fewer lines than this at any size that is read. It bounds the
+/// work of a page of many small runs (a grid of digits) to a fixed number of looks for each.
+const HOST_LOOKS: usize = 128;
+
 /// The word each raised marker among the fragments `ids` is raised after (see
-/// [`raised_after`]), by fragment. A footnote number set high enough that its height overlaps
-/// its word's by less than half (a number of 0.6 of the size raised more than 0.6 of it) would
-/// else be a row of its own, read before its word, or join the row of a larger text beside its
-/// word (a value in a box right of a label) and stand apart from its word.
-///
-/// The word is the fragment the file draws right before the marker, a blank one between them
-/// passed over: a marker is drawn after its word, with its rise and its smaller size set
-/// between the two (a marker the file draws elsewhere, all of a page's markers at its end, is
-/// not found and keeps the row its height gives it). So each fragment is looked at once.
+/// [`raised_after`]), by fragment: of the words whose ink ends near where the marker starts
+/// (by the marker's own size, see [`RAISED_SMALLEST`]), the one whose end is nearest. A
+/// footnote number set high enough that its height overlaps its word's by less than half (a
+/// number of 0.6 of the size raised more than 0.6 of it) would else be a row of its own, read
+/// before its word, or join the row of a larger text beside its word (a value in a box right of
+/// a label) and stand apart from its word. Where the file draws the marker (right after its
+/// word, or elsewhere) does not matter.
 fn raised_hosts(frags: &[Frag], ids: &[usize]) -> std::collections::HashMap<usize, usize> {
     use layoutregions::extract::pairs::marker_text;
     let mut host = std::collections::HashMap::new();
+    let candidate = |f: &Frag| !placeless(f) && f.inked && marker_text(&f.text);
+    if !ids.iter().any(|&i| candidate(&frags[i])) {
+        return host;
+    }
+    let mut ends: Vec<(f32, usize)> = ids
+        .iter()
+        .filter(|&&i| !placeless(&frags[i]) && frags[i].inked)
+        .map(|&i| (frags[i].end, i))
+        .collect();
+    ends.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    crate::work::add(ends.len() as u64 * (usize::BITS - ends.len().leading_zeros()) as u64);
     for &m in ids {
         let f = &frags[m];
-        if placeless(f) || !f.inked || !marker_text(&f.text) {
+        if !candidate(f) {
             continue;
         }
-        crate::work::add(1);
-        let mut w = m.checked_sub(1);
-        if let Some(k) = w
-            && !frags[k].inked
-        {
-            w = k.checked_sub(1);
+        let reach = layoutregions::line::TOUCH * f.size / RAISED_SMALLEST;
+        let from = ends.partition_point(|e| e.0 < f.x - reach);
+        let to = ends.partition_point(|e| e.0 <= f.x + reach);
+        // Nearest end first, out from where the marker starts.
+        let at = ends[from..to].partition_point(|e| e.0 < f.x) + from;
+        let (mut left, mut right) = (at, at);
+        let mut best: Option<(f32, usize)> = None;
+        let mut looks = 0;
+        while looks < HOST_LOOKS && (left > from || right < to) {
+            let take_left =
+                right >= to || (left > from && f.x - ends[left - 1].0 <= ends[right].0 - f.x);
+            let (end, w) = if take_left {
+                left -= 1;
+                ends[left]
+            } else {
+                right += 1;
+                ends[right - 1]
+            };
+            looks += 1;
+            let g = &frags[w];
+            if w != m && f.size >= RAISED_SMALLEST * g.size && raised_after(f, g) {
+                let d = (f.x - end).abs();
+                if best.is_none_or(|(e, _)| d < e) {
+                    best = Some((d, w));
+                }
+            }
         }
-        // `ids` hold the fragments of one box, or those of none (see [`boxed_order`]):
-        // `raised_after` asks for the box of the marker, so the word is among them.
-        if let Some(w) = w
-            && raised_after(f, &frags[w])
-        {
+        crate::work::add(looks as u64 + 1);
+        if let Some((_, w)) = best {
             host.insert(m, w);
         }
     }
@@ -1669,17 +1708,9 @@ mod tests {
         }
     }
 
-    /// A word of 10 points and a marker of `size` raised `rise` (both shares of 10 points)
-    /// starting `gap` points after the word's ink, and a larger value 40 points right of the
-    /// word on its baseline: the rows of their texts, top to bottom.
-    fn rows_of(size: f32, rise: f32, gap: f32) -> Vec<Vec<String>> {
-        let word = frag("Tally", 40.0, 700.0);
-        let mut mark = frag("1", word.end + gap, 700.0 + rise * 10.0);
-        mark.size = size * 10.0;
-        let mut value = frag("Quill", word.end + 40.0, 699.0);
-        value.size = 14.0;
-        let frags = [word, mark, value];
-        let ps = pieces(&frags);
+    /// The texts of the rows of `frags`, top to bottom.
+    fn rows_in(frags: &[Frag]) -> Vec<Vec<String>> {
+        let ps = pieces(frags);
         let mut rows: Vec<Vec<String>> = Vec::new();
         let mut last = None;
         for p in &ps {
@@ -1694,17 +1725,37 @@ mod tests {
         rows
     }
 
+    /// A word of 10 points, a marker of `size` raised `rise` (both shares of 10 points)
+    /// starting `gap` points after the word's ink, and a larger value 40 points right of the
+    /// word on its baseline, drawn in the order `drawn` (indices of word, marker, value).
+    fn drawn_in(size: f32, rise: f32, gap: f32, drawn: [usize; 3]) -> Vec<Frag> {
+        let word = frag("Tally", 40.0, 700.0);
+        let mut mark = frag("1", word.end + gap, 700.0 + rise * 10.0);
+        mark.size = size * 10.0;
+        let mut value = frag("Quill", word.end + 40.0, 699.0);
+        value.size = 14.0;
+        let all = [word, mark, value];
+        drawn.iter().map(|&k| all[k].clone()).collect()
+    }
+
+    /// The rows of [`drawn_in`] in the order word, marker, value.
+    fn rows_of(size: f32, rise: f32, gap: f32) -> Vec<Vec<String>> {
+        rows_in(&drawn_in(size, rise, gap, [0, 1, 2]))
+    }
+
     /// A raised marker stands in the row of the word it is raised after, also raised so high
     /// that its height shares less than half of the word's, and beside a larger value whose
-    /// height it shares more of.
+    /// height it shares more of; in whatever order the file draws the three.
     #[test]
     fn a_raised_marker_stands_in_the_row_of_its_word() {
         for (size, rise) in [(0.6, 0.35), (0.6, 0.7), (0.5, 0.7), (0.7, 0.62)] {
-            assert_eq!(
-                rows_of(size, rise, 0.0),
-                [["Tally", "1", "Quill"]],
-                "{size} {rise}"
-            );
+            for drawn in [[0, 1, 2], [1, 0, 2], [0, 2, 1], [2, 1, 0]] {
+                assert_eq!(
+                    rows_in(&drawn_in(size, rise, 0.0, drawn)),
+                    [["Tally", "1", "Quill"]],
+                    "{size} {rise} {drawn:?}"
+                );
+            }
         }
     }
 
@@ -1727,6 +1778,38 @@ mod tests {
         assert_eq!(rows_of(0.6, 0.7, touch - 0.5).len(), 1);
         assert_eq!(rows_of(0.6, 0.7, -(touch - 0.5)).len(), 1);
         assert_eq!(rows_of(0.6, 0.7, touch + 0.5).len(), 2);
+    }
+
+    /// [`RAISED_SMALLEST`] both ways: a marker of just over that share of its word's size is
+    /// one; a run just under it keeps the row its height gives it.
+    #[test]
+    fn a_run_far_smaller_than_the_word_is_no_marker_of_it() {
+        assert_eq!(rows_of(RAISED_SMALLEST + 0.02, 0.7, 0.0).len(), 1);
+        assert_eq!(rows_of(RAISED_SMALLEST - 0.02, 0.7, 0.0).len(), 2);
+    }
+
+    /// [`HOST_LOOKS`] both ways: words of other lines that end where a marker starts (labels
+    /// set flush right, one a line, far under the marker) are weighed nearest first; with
+    /// fewer than the looks the marker's own word is still reached, with more it is not.
+    #[test]
+    fn the_looks_for_a_markers_word_are_bounded() {
+        let rows = |others: usize| {
+            // The marker starts half a point after its word's ink; each other word ends right
+            // where the marker starts, nearer than its own word, so it is weighed first.
+            let mut frags = drawn_in(0.6, 0.7, 0.5, [0, 1, 2]);
+            let start = frags[1].x;
+            for k in 0..others {
+                let mut o = frag("Bran", 0.0, 600.0 - 12.0 * k as f32);
+                (o.x, o.end) = (start - 24.0, start);
+                frags.push(o);
+            }
+            rows_in(&frags)
+                .into_iter()
+                .filter(|r| r.iter().any(|t| t == "Tally" || t == "1"))
+                .count()
+        };
+        assert_eq!(rows(HOST_LOOKS - 1), 1);
+        assert_eq!(rows(HOST_LOOKS), 2);
     }
 
     /// The reader's pieces read as the engine's do

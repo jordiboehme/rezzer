@@ -42,13 +42,25 @@ const RAISES: [Raise; 5] = [
     },
 ];
 
-/// A shape of the page: the raised number, how it is set, the label of the first row (the
-/// number after it, or before its colon with `before_colon`), what the first box holds and the
-/// scale of the page about the heading's start.
+/// Where the file draws a raised number: right after its word, right before it, or at the end
+/// of the page's content (after the boxes and the rows under it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Drawn {
+    After,
+    Before,
+    AtEnd,
+}
+
+/// A shape of the page: the raised number, how it is set and where the file draws it, the size
+/// of the heading, the label of the first row (the number after it, or before its colon with
+/// `before_colon`), what the first box holds and the scale of the page about the heading's
+/// start.
 #[derive(Clone, Copy, Debug)]
 struct Shape {
     mark: &'static str,
     raise: Raise,
+    drawn: Drawn,
+    heading: f32,
     label: &'static str,
     before_colon: bool,
     first: Option<&'static str>,
@@ -58,6 +70,8 @@ struct Shape {
 const SHAPE: Shape = Shape {
     mark: "1",
     raise: RAISES[1],
+    drawn: Drawn::After,
+    heading: 11.0,
     label: "Count of bins:",
     before_colon: false,
     first: Some("0"),
@@ -71,7 +85,9 @@ fn width(font: &str, words: &str, size: f32) -> f32 {
 }
 
 /// `words` in `font` at `size` from `x` on at `y`, then `mark` raised after it as `r` sets
-/// it, then `after` (a colon) on the baseline again.
+/// it, then `after` (a colon) on the baseline again. The number is drawn where `drawn` says;
+/// at the end of the content it goes to `tail`.
+#[allow(clippy::too_many_arguments)]
 fn with_mark(
     font: &str,
     size: f32,
@@ -79,36 +95,51 @@ fn with_mark(
     words: &str,
     (mark, r): (&str, Raise),
     after: &str,
+    drawn: Drawn,
+    tail: &mut String,
 ) -> String {
-    let mut c = show(font, size, x, y, words);
+    let word = show(font, size, x, y, words);
     let mut end = x + width(font, words, size);
+    let mut number = String::new();
     if !mark.is_empty() {
-        c += &show(font, r.size * size, end, y + r.rise * size, mark);
+        number = show(font, r.size * size, end, y + r.rise * size, mark);
         end += width(font, mark, r.size * size);
     }
-    if !after.is_empty() {
-        c += &show(font, size, end, y, after);
+    let colon = if after.is_empty() {
+        String::new()
+    } else {
+        show(font, size, end, y, after)
+    };
+    match drawn {
+        Drawn::After => word + &number + &colon,
+        Drawn::Before => number + &word + &colon,
+        Drawn::AtEnd => {
+            *tail += &number;
+            word + &colon
+        }
     }
-    c
 }
 
 /// A heading with the shape's number raised at its end, then three rows, each a label left of
 /// its box on its baseline: the first label carries the number raised after it, its box a live
 /// widget that holds the shape's `first` (or nothing). With `live` false no box is a widget:
-/// each row prints its value as text after its label instead (the first prints none).
+/// each row prints its value as text after its label instead.
 fn page_of(s: Shape, live: bool) -> Sheet {
     let k = s.scale;
     // The page is scaled about the heading's start, so it stays on the page.
     let (ox, oy) = (40.0 * (1.0 - k), 712.0 * (1.0 - k));
     let at = |x: f32, y: f32| (k * x + ox, k * y + oy);
+    let mut tail = String::new();
     let mut c = format!("q {k} 0 0 {k} {ox} {oy} cm\n");
     c += &with_mark(
         "F2",
-        11.0,
+        s.heading,
         (40.0, 712.0),
         "Bins of the yard",
         (s.mark, s.raise),
         "",
+        s.drawn,
+        &mut tail,
     );
     let (words, after) = if s.before_colon {
         (s.label.trim_end_matches(':'), ":")
@@ -131,6 +162,8 @@ fn page_of(s: Shape, live: bool) -> Sheet {
                 words,
                 (s.mark, s.raise),
                 after,
+                s.drawn,
+                &mut tail,
             );
         } else {
             c += &text(SMALL, 40.0, y + 3.15, l);
@@ -145,10 +178,11 @@ fn page_of(s: Shape, live: bool) -> Sheet {
                 w.shows = None;
             }
             widgets.push(w);
-        } else if let Some(v) = v.filter(|_| n > 0) {
+        } else if let Some(v) = v {
             c += &text(SMALL, 104.0, y + 3.15, v);
         }
     }
+    c += &tail;
     c += "Q\n";
     Sheet {
         content: c,
@@ -158,33 +192,41 @@ fn page_of(s: Shape, live: bool) -> Sheet {
 }
 
 /// The shapes every test reads: each raise, a number of two digits, the number before the
-/// colon, a label of other words, and the page scaled smaller and larger.
+/// colon, a label of other words, the page scaled smaller and larger, a smaller heading
+/// (the size of the first trace), and the number drawn before its word and at the end of the
+/// content.
 fn shapes() -> Vec<Shape> {
     let mut out: Vec<Shape> = RAISES
         .iter()
         .map(|&raise| Shape { raise, ..SHAPE })
         .collect();
     for raise in [RAISES[0], RAISES[1]] {
-        out.push(Shape {
-            mark: "12",
-            raise,
-            ..SHAPE
-        });
+        let base = Shape { raise, ..SHAPE };
+        out.push(Shape { mark: "12", ..base });
         out.push(Shape {
             before_colon: true,
-            raise,
-            ..SHAPE
+            ..base
         });
         out.push(Shape {
             label: "Tally of the carts:",
-            raise,
-            ..SHAPE
+            ..base
         });
         for scale in [0.8, 1.3] {
+            out.push(Shape { scale, ..base });
+        }
+        for scale in [1.0, 1.3] {
             out.push(Shape {
+                heading: 9.0,
                 scale,
-                raise,
-                ..SHAPE
+                ..base
+            });
+        }
+        for drawn in [Drawn::Before, Drawn::AtEnd] {
+            out.push(Shape { drawn, ..base });
+            out.push(Shape {
+                drawn,
+                before_colon: true,
+                ..base
             });
         }
     }
@@ -236,6 +278,17 @@ impl Fails {
     }
 }
 
+/// Whether the shape is the named limit of the number before the colon drawn apart from its
+/// word: the file draws the word and its colon one after the other, so the reader's run of the
+/// word goes on over the number's gap to the colon (`Count of bins :`), the number stands
+/// inside that run and the label's colon is not read as its end, and a number set high has no
+/// word whose ink it starts at, so it may stand as a line of its own. The row is then no pair,
+/// or a pair of the label without its number and the right value: nothing lost, no wrong
+/// value (see [`a_raised_marker_is_never_a_pair_value`]).
+fn colon_run_limit(s: Shape) -> bool {
+    s.before_colon && s.drawn != Drawn::After && !s.mark.is_empty()
+}
+
 /// A raised number after a label stays on the label's line, written apart after it, and the
 /// label pairs with the value of its box. Without the number the same page reads the same
 /// pair with the plain label.
@@ -251,12 +304,19 @@ fn a_raised_marker_after_a_label_stays_on_its_line() {
             let loose = paragraphs(&out)
                 .iter()
                 .any(|p| !s.mark.is_empty() && p.trim() == s.mark);
-            fails.check(
+            let paired = if colon_run_limit(s) {
+                // No pair of the row, or the right one; the value stands once.
+                found
+                    .iter()
+                    .filter(|(l, _)| l.contains("bins"))
+                    .all(|(_, v)| v == "0")
+                    && times(&out, "0") == 1
+            } else {
                 found.contains(&(label_of(s), "0".into()))
-                    && !loose
-                    && times(&out, "Quill Lane 4") == 1,
-                || format!("{s:?}: {found:?}\n{md}"),
-            );
+            };
+            let limit = colon_run_limit(s);
+            let ok = paired && (limit || !loose) && times(&out, "Quill Lane 4") == 1;
+            fails.check(ok, || format!("{s:?}: {found:?}\n{md}"));
         }
     }
     fails.done();
@@ -281,19 +341,37 @@ fn a_raised_marker_after_a_heading_stays_in_it() {
 
 /// A raised number after a label is never the label's value: not when the label's box is
 /// empty, and not when no box is a widget and the number is the only text after the label on
-/// its line (the label and value lines under it print their values).
+/// its line (the label and value lines under it print their values). When the row prints its
+/// value after the number, the row reads as the label with its number and the value, or as no
+/// pair; never with the number in the value or glued to the label.
 #[test]
 fn a_raised_marker_is_never_a_pair_value() {
     let mut fails = Fails::default();
     for s in shapes() {
-        for live in [true, false] {
-            let s = Shape { first: None, ..s };
+        for (live, first) in [(true, None), (false, None), (false, Some("0"))] {
+            let s = Shape { first, ..s };
             let out = read(&sheets(&[page_of(s, live)]));
             let md = common::markdown(&out);
             let found = pairs(&out);
             let loose = paragraphs(&out).iter().any(|p| p.trim() == s.mark);
+            let bad_value = |v: &str| {
+                let v = v.trim();
+                v == s.mark || v.starts_with(&format!("{} ", s.mark))
+            };
+            let words = s.label.trim_end_matches(':');
+            let glued = |l: &str| {
+                l.contains(&format!("{}{}", s.label, s.mark))
+                    || l.contains(&format!("{words}{}", s.mark))
+            };
+            let first_ok = first.is_none_or(|v| {
+                found
+                    .iter()
+                    .filter(|(l, _)| l.contains(words))
+                    .all(|p| *p == (label_of(s), v.to_string()))
+            });
             fails.check(
-                !found.iter().any(|(_, v)| v.trim() == s.mark)
+                !found.iter().any(|(l, v)| bad_value(v) || glued(l))
+                    && first_ok
                     && !loose
                     && times(&out, "Quill Lane 4") == 1,
                 || format!("{s:?} live {live}: {found:?}\n{md}"),
