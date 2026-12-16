@@ -24,7 +24,7 @@
   { "contains": "```\ntry:\n    ...\nexcept* ExceptionA, ExceptionB, ExceptionC:\n    ...\n```" },
   { "contains": "Parenthetically Speaking" },
   { "contains": "This document is placed in the public domain or under the CC0-1.0-Universal license, whichever is more permissive." },
-  { "contains": "## Outside the main content" },
+  { "contains": "\n## Outside the main content" },
   { "contains": "Python Enhancement Proposals" },
   { "contains": "PEP Index" },
   { "contains": "Page Source (GitHub)" },

@@ -1044,6 +1044,12 @@ source: crates/rezzer/tests/corpus.rs
       "why": "uncertain"
     },
     {
+      "location": "links",
+      "severity": "info",
+      "what": "1 links have no text and no name (no aria-label or title); their address is shown as their text",
+      "why": "damaged"
+    },
+    {
       "location": "body",
       "severity": "info",
       "what": "6 hidden parts of the page were left out; the first with text: \"Toggle sidebar\"",
@@ -1103,7 +1109,7 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Not read",
-        "7"
+        "8"
       ]
     ],
     "parts": [

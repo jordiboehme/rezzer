@@ -734,3 +734,92 @@ fn a_link_without_content_or_name_shows_its_address_and_names_the_loss() {
         ]
     );
 }
+
+#[test]
+fn a_named_link_inside_text_keeps_the_spaces_around_it() {
+    // The name takes the place of the link's content: the white space before the link is
+    // written before it, as for a link with text (an aria-label name, a title name, an in-page
+    // link, and a link with text for comparison).
+    for (page, want) in [
+        (
+            "<p>Follow us on <a href=\"https://g.example/\" aria-label=\"GitHub\"></a> and more</p>",
+            "Follow us on [GitHub](https://g.example/) and more",
+        ),
+        (
+            "<p>Follow us on <a href=\"https://g.example/\" title=\"GitHub\"> </a> and more</p>",
+            "Follow us on [GitHub](https://g.example/ \"GitHub\") and more",
+        ),
+        (
+            "<p>x <a href=\"#t\" aria-label=\"To T\"></a> y</p><h2 id=\"t\">T</h2><p>z</p>",
+            "x [To T](#t) y",
+        ),
+        (
+            "<p>x <a href=\"#t\">go</a> y</p><h2 id=\"t\">T</h2><p>z</p>",
+            "x [go](#t) y",
+        ),
+        // White space inside the link after an icon goes after the link, once.
+        (
+            "<p>x <a href=\"https://g.example/\" aria-label=\"G\"> <img src=\"i.png\"> </a> y</p>",
+            "x [![](i.png)G](https://g.example/) y",
+        ),
+    ] {
+        let md = markdown(read(page).blocks);
+        assert!(md.contains(want), "{page}\n{md}");
+    }
+}
+
+#[test]
+fn a_link_that_shows_only_a_picture_without_text_takes_its_name() {
+    // A link whose content shows no text (only an SVG, or an image with no alt or an empty
+    // alt) is named like an empty link: aria-label, else title, else its address with the
+    // loss. A picture with alt text is text: the link keeps it.
+    let svg = "<svg viewBox=\"0 0 1 1\"><path d=\"M0 0L1 1\"/></svg>";
+    let body = read(&format!(
+        "<p><a href=\"https://g.example/a\" aria-label=\"GitHub\">{svg}</a></p>\
+         <p><a href=\"https://g.example/b\" title=\"Feed\"><img src=\"i.png\"></a></p>\
+         <p><a href=\"https://g.example/c\" aria-label=\"Home\"><img src=\"i.png\" alt=\"\"></a></p>\
+         <p><a href=\"https://g.example/d\" aria-label=\"Home\"><img src=\"i.png\" alt=\"Logo\"></a></p>"
+    ));
+    let got = links(&body.blocks);
+    assert_eq!(
+        got,
+        [
+            link("GitHub", "https://g.example/a", false),
+            link("Feed", "https://g.example/b", false),
+            link("Home", "https://g.example/c", false),
+            link("Logo", "https://g.example/d", false),
+        ],
+        "{:#?}",
+        body.blocks
+    );
+    let named: Vec<String> = body
+        .losses
+        .iter()
+        .map(|l| l.what.clone())
+        .filter(|w| w.contains("no text and no name"))
+        .collect();
+    assert!(named.is_empty(), "{named:?}");
+
+    let body = read(&format!(
+        "<p><a href=\"https://g.example/a\">{svg}</a></p>\
+         <p><a href=\"https://g.example/b\"><img src=\"i.png\"></a></p>"
+    ));
+    assert_eq!(
+        links(&body.blocks),
+        [
+            link("https://g.example/a", "https://g.example/a", false),
+            link("https://g.example/b", "https://g.example/b", false),
+        ],
+        "{:#?}",
+        body.blocks
+    );
+    let losses: Vec<String> = body.losses.iter().map(|l| l.what.clone()).collect();
+    assert!(
+        losses.contains(
+            &"2 links have no text and no name (no aria-label or title); their address is \
+              shown as their text"
+                .to_owned()
+        ),
+        "{losses:?}"
+    );
+}

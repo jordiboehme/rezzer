@@ -317,6 +317,22 @@ pub(super) struct Inl {
     pub(super) starts: Vec<(usize, usize)>,
 }
 
+/// Whether an item of a link's content shows text: not an id, not a table value mark, and
+/// not a picture without text (no alt, no SVG title or drawn text).
+fn shows_text(i: &HInline) -> bool {
+    match i {
+        HInline::Id(_) => false,
+        HInline::Picture(p) => {
+            let some = |t: &Option<String>| t.as_deref().is_some_and(|t| !t.trim().is_empty());
+            some(&p.alt)
+                || p.svg
+                    .as_ref()
+                    .is_some_and(|s| some(&s.title) || some(&s.text))
+        }
+        i => !super::layout::is_mark(i),
+    }
+}
+
 pub(super) fn ws(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
 }
@@ -330,6 +346,15 @@ pub(super) fn collapse(s: &str) -> String {
 }
 
 impl Inl {
+    /// Whether the last item that is not an id is text ending in a space.
+    fn ends_in_space(&self) -> bool {
+        self.items
+            .iter()
+            .rev()
+            .find(|i| !matches!(i, HInline::Id(_)))
+            .is_some_and(|i| matches!(i, HInline::Text { text, .. } if text.ends_with(' ')))
+    }
+
     fn seal(&self) -> usize {
         self.starts.last().map_or(0, |s| s.1)
     }
@@ -1021,10 +1046,9 @@ impl Walker<'_> {
                 let mut content = self.frames[last].inl.items.split_off(start);
                 let empty = !content.iter().any(|i| !matches!(i, HInline::Id(_)));
                 // A table value mark (a cell's `data` value, written or not when the table
-                // is built) shows nothing of the link's own.
-                showed_now = content
-                    .iter()
-                    .any(|i| !matches!(i, HInline::Id(_)) && !super::layout::is_mark(i));
+                // is built) shows nothing of the link's own, nor does a picture with no text
+                // (an icon: an SVG or an image with no alt).
+                showed_now = content.iter().any(shows_text);
                 // A link element that holds nothing to show gives its name at its end, when
                 // no part of it showed anything (a link split by a block, or one whose content
                 // the depth cap put beside it in the tree).
@@ -1041,6 +1065,13 @@ impl Walker<'_> {
                     }
                 }
                 let inl = &mut self.frames[last].inl;
+                // The name stands where the link's text would: the white space before the
+                // link is written before it, as the first text of a link writes it. When a
+                // picture in the link already wrote it, the space now pending was seen inside
+                // the link after it and stays pending, for the text after the link.
+                if named && inl.space && !inl.ends_in_space() {
+                    inl.resolve_space(Marks::default());
+                }
                 if !empty || named {
                     inl.push(HInline::Link {
                         href: href.clone(),

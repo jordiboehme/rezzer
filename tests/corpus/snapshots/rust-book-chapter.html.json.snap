@@ -388,7 +388,7 @@ source: crates/rezzer/tests/corpus.rs
       "landmarks": [
         {
           "anchor": "chrome:outside",
-          "characters": 380,
+          "characters": 286,
           "kind": "outside",
           "moved": true,
           "section": "h:outside-the-main-content"
@@ -411,7 +411,7 @@ source: crates/rezzer/tests/corpus.rs
         },
         {
           "anchor": "chrome:3",
-          "characters": 97,
+          "characters": 83,
           "kind": "other",
           "moved": true,
           "place": "Before the main content",
@@ -423,7 +423,7 @@ source: crates/rezzer/tests/corpus.rs
         },
         {
           "anchor": "chrome:4",
-          "characters": 69,
+          "characters": 29,
           "kind": "navigation",
           "label": "Page navigation",
           "moved": true,
@@ -432,7 +432,7 @@ source: crates/rezzer/tests/corpus.rs
         },
         {
           "anchor": "chrome:5",
-          "characters": 69,
+          "characters": 29,
           "kind": "navigation",
           "label": "Page navigation",
           "moved": true,
@@ -444,12 +444,12 @@ source: crates/rezzer/tests/corpus.rs
         {
           "href": "print.html",
           "target": "print.html",
-          "text": "print.html"
+          "text": "Print this book"
         },
         {
           "href": "https://github.com/rust-lang/book",
           "target": "https://github.com/rust-lang/book",
-          "text": "https://github.com/rust-lang/book"
+          "text": "Git repository"
         },
         {
           "anchor": "h:data-types",
