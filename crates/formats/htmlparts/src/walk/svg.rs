@@ -970,6 +970,7 @@ impl Walker<'_> {
                             title: None,
                             rel: Vec::new(),
                             inlines: Vec::new(),
+                            note: None,
                         });
                         stack.push(Step::EndLink(f.inlines.len() - 1, n));
                     }

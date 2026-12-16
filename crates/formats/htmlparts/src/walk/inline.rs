@@ -60,6 +60,9 @@ pub enum HInline {
         title: Option<String>,
         rel: Vec<String>,
         inlines: Vec<HInline>,
+        /// The page marks the link as a note reference or a back link (see the `notes`
+        /// module); `None` for every other link.
+        note: Option<super::NoteMark>,
     },
     /// A picture where it stands (boxed: it holds many facts, text runs are the common item).
     Picture(Box<super::HPicture>),
@@ -203,6 +206,7 @@ pub(super) enum OpenKind {
         /// The name is the link's own (`aria-labelledby` or `aria-label`), not its `title`: it
         /// wins over the alt text of an inline SVG in it, which is written outside the line.
         own: bool,
+        note: Option<super::NoteMark>,
     },
     Sub,
     Sup,
@@ -768,6 +772,7 @@ impl Walker<'_> {
                         rel: rel_words(attr("rel")),
                         own: own.is_some(),
                         name: own.or(title),
+                        note: super::notes::link_mark(tree, id),
                     }
                 }
                 None => return false,
@@ -1090,6 +1095,7 @@ impl Walker<'_> {
                 rel,
                 name,
                 own,
+                note,
             } => {
                 let mut content = self.frames[last].inl.items.split_off(start);
                 let empty = !content.iter().any(|i| !matches!(i, HInline::Id(_)));
@@ -1137,6 +1143,7 @@ impl Walker<'_> {
                         title: title.clone(),
                         rel: rel.clone(),
                         inlines: content,
+                        note: note.clone(),
                     });
                     if only_space {
                         inl.space = true;

@@ -74,6 +74,7 @@ fn link(href: &str, inlines: Vec<HInline>) -> HInline {
         title: None,
         rel: Vec::new(),
         inlines,
+        note: None,
     }
 }
 
@@ -151,7 +152,8 @@ fn links_keep_the_raw_href_and_the_title() {
                 href: "../x?a=1#f".into(),
                 title: Some("The doc".into()),
                 rel: vec![],
-                inlines: vec![plain("the "), strong("doc")]
+                inlines: vec![plain("the "), strong("doc")],
+                note: None,
             },
             plain(".")
         ]
@@ -653,6 +655,7 @@ fn rel_words_are_lowercased_once_and_capped() {
             title: None,
             rel: vec!["nofollow".into(), "ugc".into()],
             inlines: vec![plain("x")],
+            note: None,
         }]
     );
     let many: String = (0..20).map(|i| format!("w{i} ")).collect();

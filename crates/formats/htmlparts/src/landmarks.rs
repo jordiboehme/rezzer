@@ -222,6 +222,24 @@ fn role(tree: &Tree, id: NodeId) -> Role {
     Role::None
 }
 
+/// The first valid token of an element's `role` attribute (a landmark, a DPUB `doc-` or
+/// graphics role, or any other ARIA role), as ARIA reads it: unknown tokens are skipped.
+pub(crate) fn first_role(tree: &Tree, id: NodeId) -> Option<&str> {
+    let v = tree.attr(id, "role")?;
+    v.split_ascii_whitespace().find(|t| {
+        work::add(1);
+        let b = t.as_bytes();
+        let prefixed = |p: &[u8]| b.len() > p.len() && b[..p.len()].eq_ignore_ascii_case(p);
+        landmark_role(t).is_some()
+            || ["article", "region", "none", "presentation"]
+                .iter()
+                .any(|r| t.eq_ignore_ascii_case(r))
+            || prefixed(b"doc-")
+            || prefixed(b"graphics-")
+            || OTHER_ROLES.iter().any(|r| t.eq_ignore_ascii_case(r))
+    })
+}
+
 const MAIN: u8 = 1;
 const ARTICLE: u8 = 2;
 const SECTION: u8 = 4;

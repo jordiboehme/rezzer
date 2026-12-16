@@ -21,6 +21,7 @@ mod forms;
 mod links;
 mod losses;
 mod map;
+mod notes;
 mod page;
 mod sniff;
 mod styles;
@@ -473,8 +474,29 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         std::mem::take(&mut scan.present),
         input.anchor_prefix,
     );
+    // The notes that become footnotes: a reference may point forward, so all are found first.
+    let note_plan = notes::plan(
+        &walked.blocks,
+        tree,
+        scan.base.as_ref(),
+        scan.unknown_base.as_deref(),
+        &targets,
+        if late { &mut cancel_only } else { &mut tick },
+    );
+    if note_plan.stopped {
+        if budget.is_cancelled() {
+            l.note_stop("cancelled");
+        } else if let Some(s) = stop.get() {
+            l.note_stop(s);
+        }
+        l.stopped_losing(
+            "looking up the note references",
+            "the note references after that point stay links, their notes stay in place",
+        );
+    }
     let book = links::LinkBook::new(caps, scan.base.as_ref());
     let mut mapper = map::Mapper::new(budget, scan.base.as_ref(), &mut targets, book);
+    mapper.note_plan = note_plan;
     mapper.anchor_prefix = input.anchor_prefix.to_string();
     mapper.field_marks = form_out
         .field_of
@@ -751,6 +773,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     let (link_stop, links_unread, cites_unread) =
         (mapper.link_stop, mapper.links_unread, mapper.cites_unread);
     let (unknown_links, unknown_cites) = (mapper.unknown_links, mapper.unknown_cites);
+    let note_refs_kept = mapper.note_refs_kept;
     drop(mapper);
     if let Some(limit) = link_stop {
         l.note_stop(limit);
@@ -796,6 +819,31 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     if let Some(p) = &chrome_plan {
         out.page.landmarks = chrome::apply(&mut blocks, &found, p, &mut l);
         chrome_moved = out.page.landmarks.iter().any(|m| m.moved);
+    }
+    // The footnotes go to the end, after the chrome: the final pass then gives their section
+    // its slug and finds the ids inside them.
+    let lifted = notes::lift(&mut blocks);
+    if note_refs_kept > 0 {
+        l.info(
+            losses::BODY,
+            format!(
+                "{note_refs_kept} note references name no note that could become a footnote (no \
+                 such element, a hidden one, or a note inside a table, a heading, a caption or \
+                 another note); they stay links"
+            ),
+            LossReason::Uncertain,
+        );
+    }
+    if lifted.items_kept > 0 {
+        l.info(
+            losses::BODY,
+            format!(
+                "{} items of an endnote list hold no note a reference names; they stay in the \
+                 list, and the items whose notes became footnotes point at them",
+                lifted.items_kept
+            ),
+            LossReason::Uncertain,
+        );
     }
     // Read before the final pass, while the chrome sections still carry their reserved anchors.
     // A frameset page's content is its `noframes` content, which a browser that shows the

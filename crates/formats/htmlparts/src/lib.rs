@@ -79,10 +79,10 @@ pub use url::{
     stored_written_href_with, without_userinfo,
 };
 pub use walk::{
-    ControlMap, ControlRef, HBlock, HCell, HInline, HPicture, HTable, Listed,
-    MAX_CUSTOM_NAME_BYTES, MAX_CUSTOM_NAMES, MAX_REL_WORD_BYTES, MAX_REL_WORDS, SvgFacts, SvgFile,
-    WRAPPER_DEPTH, WRAPPER_SIBLINGS, WalkFacts, WalkOptions, Walked, clean_svg, shows_nothing,
-    walk,
+    ControlMap, ControlRef, ENDNOTES_CLIMB, HBlock, HCell, HInline, HPicture, HTable, Listed,
+    MAX_CUSTOM_NAME_BYTES, MAX_CUSTOM_NAMES, MAX_REL_WORD_BYTES, MAX_REL_WORDS, NoteMark, SvgFacts,
+    SvgFile, WRAPPER_DEPTH, WRAPPER_SIBLINGS, WalkFacts, WalkOptions, Walked, clean_svg,
+    shows_nothing, walk,
 };
 pub use work::work_steps;
 pub use xml::xml_token_work_bound;

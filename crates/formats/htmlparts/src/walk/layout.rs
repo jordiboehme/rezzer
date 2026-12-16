@@ -39,6 +39,7 @@ pub(super) fn value_mark(text: HInline) -> HInline {
         title: None,
         rel: Vec::new(),
         inlines: vec![text],
+        note: None,
     }
 }
 
@@ -75,6 +76,7 @@ fn rebuild(items: Vec<HInline>, keep: bool) -> (Vec<HInline>, u32) {
                 title,
                 rel,
                 inlines,
+                note,
             } => {
                 if href == VALUE_HREF && title.is_none() {
                     taken = taken.saturating_add(1);
@@ -98,6 +100,7 @@ fn rebuild(items: Vec<HInline>, keep: bool) -> (Vec<HInline>, u32) {
                         title,
                         rel,
                         inlines,
+                        note,
                     });
                 }
             }
@@ -217,6 +220,7 @@ pub(super) fn resolve(blocks: &mut [HBlock]) -> u32 {
             }
             HBlock::Quote { blocks, .. }
             | HBlock::Aside { blocks, .. }
+            | HBlock::Note { blocks, .. }
             | HBlock::Region { blocks, .. } => {
                 stack.extend(blocks.iter_mut());
             }
@@ -368,6 +372,7 @@ impl Chunks {
                     }
                     HBlock::Quote { blocks, .. }
                     | HBlock::Aside { blocks, .. }
+                    | HBlock::Note { blocks, .. }
                     | HBlock::Region { blocks, .. } => {
                         stack.extend(blocks.iter().rev());
                     }

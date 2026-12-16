@@ -1150,7 +1150,9 @@ fn push_block(cell: &mut CellText, inls: &mut Inls, b: HBlock, flat: &mut Flat) 
                 push_block(cell, inls, b, flat);
             }
         }
-        HBlock::Quote { blocks, id, .. } | HBlock::Aside { blocks, id } => {
+        HBlock::Quote { blocks, id, .. }
+        | HBlock::Aside { blocks, id }
+        | HBlock::Note { blocks, id, .. } => {
             push_part(cell, inls, ids_of(id), flat);
             for b in blocks {
                 push_block(cell, inls, b, flat);

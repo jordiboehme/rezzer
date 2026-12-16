@@ -231,6 +231,7 @@ impl Inls {
                 }
                 HBlock::Quote { blocks, .. }
                 | HBlock::Aside { blocks, .. }
+                | HBlock::Note { blocks, .. }
                 | HBlock::Region { blocks, .. }
                 | HBlock::Details { blocks, .. }
                 | HBlock::Figure { blocks, .. } => stack.extend(blocks.iter_mut()),

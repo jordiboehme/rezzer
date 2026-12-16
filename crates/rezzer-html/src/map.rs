@@ -15,6 +15,7 @@
 //! | `Details` | `Callout { kind: Details, title: summary text, folded: Some(!open) }` |
 //! | `Figure` | its blocks, then the caption as `Paragraph { role: "caption" }` |
 //! | `Aside` | `Callout { kind: Note, title: "Sidebar" }` |
+//! | `Note` | a footnote definition `Section` (`fn:<label>`) when a reference names it, else as its element (see [`crate::notes`]) |
 //! | `Table` | `Table`, the caption as plain text |
 //! | `Region` | `Section` with the anchor `region:<n>` (see [`crate::chrome`]), its own id inside |
 //!
@@ -35,7 +36,7 @@
 //! caption.
 
 use htmlparts::{
-    Base, HBlock, HCell, HInline, HPicture, HTable, Listed, SvgFacts, needs_base,
+    Base, HBlock, HCell, HInline, HPicture, HTable, Listed, NoteMark, SvgFacts, needs_base,
     resolve_checked_with, scheme, stored_href,
 };
 use rezzer_limits::Budget;
@@ -48,6 +49,7 @@ use crate::assets::{MediaFound, Outcome, Pictures, Unresolved};
 
 use crate::chrome::{self, Found};
 use crate::links::{IdTargets, Kind, LinkBook, Seen, page_fragment};
+use crate::notes;
 
 /// Levels of nested blocks (a list in a quote in a list) the model gets; deeper blocks are
 /// written in the block at this level, after what it holds before them, so their text stays
@@ -330,6 +332,12 @@ pub(crate) struct Mapper<'a> {
     listing_resolves: u64,
     /// The limit (`time` or `cancelled`) that stopped the listing.
     pub(crate) listing_stop: Option<&'static str>,
+    /// The notes that become footnotes, and the references to them (see [`crate::notes`]).
+    pub(crate) note_plan: notes::Plan,
+    /// Note references that name no note that became a footnote: they stay links.
+    pub(crate) note_refs_kept: u32,
+    /// Footnotes being mapped: a back link to a reference inside one is left out.
+    in_note: u32,
 }
 
 impl<'a> Mapper<'a> {
@@ -408,7 +416,48 @@ impl<'a> Mapper<'a> {
             srcdocs: 0,
             listing_resolves: 0,
             listing_stop: None,
+            note_plan: notes::Plan::default(),
+            note_refs_kept: 0,
+            in_note: 0,
         }
+    }
+
+    /// Writes a note reference as the footnote reference `label` (see [`crate::notes`]). Its
+    /// text goes with it when it is only a marker; else the text stays before the footnote
+    /// reference. Its ids stay.
+    fn note_ref(
+        &mut self,
+        label: &str,
+        inlines: Vec<HInline>,
+        depth: usize,
+        out: &mut Vec<Inline>,
+    ) {
+        let kept: Vec<HInline> = if notes::only_marker(&inlines) {
+            inlines
+                .into_iter()
+                .filter(|i| matches!(i, HInline::Id(_)))
+                .collect()
+        } else {
+            inlines
+        };
+        out.extend(self.inlines(kept, depth));
+        if self.charge() {
+            self.gap = Gap::None;
+            out.push(Inline::FootnoteRef {
+                id: format!("{}{label}", self.anchor_prefix),
+            });
+        }
+    }
+
+    /// The label of the footnote a note reference names (see [`crate::notes`]); `None` when it
+    /// stays a link. In a caption or summary, which become plain titles, it stays text.
+    fn note_label(&self, href: &str) -> Option<String> {
+        if self.in_title {
+            return None;
+        }
+        notes::target(href, self.base, self.unknown_base.as_deref(), self.targets)
+            .and_then(|n| self.note_plan.labels.get(&n))
+            .cloned()
     }
 
     /// Charges one link or quote cite as a work step and reads the clock at the first one and
@@ -621,6 +670,7 @@ impl<'a> Mapper<'a> {
             | HBlock::Details { id, .. }
             | HBlock::Figure { id, .. }
             | HBlock::Aside { id, .. }
+            | HBlock::Note { id, .. }
             | HBlock::Region { id, .. } => id.take(),
             HBlock::Table(t) => t.id.take(),
             HBlock::Rule | HBlock::Math { .. } => None,
@@ -796,6 +846,36 @@ impl<'a> Mapper<'a> {
                     });
                 }
             }
+            // A note a reference names becomes a footnote definition where it stands, which the
+            // last step moves to the end (see [`crate::notes`]); its own id (an aside's) goes
+            // inside, so it stays with it. A note no reference names reads as the element it is.
+            HBlock::Note {
+                blocks,
+                node,
+                aside,
+                ..
+            } => match self.note_plan.labels.get(&node).cloned() {
+                Some(label) => {
+                    if !self.charge() {
+                        return;
+                    }
+                    self.in_note += 1;
+                    let mut inner = Vec::new();
+                    self.into(blocks, notes::FOOTNOTE_DEPTH, &mut inner);
+                    self.in_note -= 1;
+                    self.place(&mut inner, 0, std::mem::take(marks));
+                    out.push(Block::Section {
+                        kind: SectionKind::Other,
+                        title: None,
+                        anchor: Some(notes::definition_anchor(&self.anchor_prefix, &label)),
+                        blocks: inner,
+                    });
+                }
+                None if aside => {
+                    self.block_content(HBlock::Aside { blocks, id: None }, depth, out, marks)
+                }
+                None => self.into(blocks, depth, out),
+            },
             // A region becomes a section the chrome step moves, wraps or unwraps; it carries the
             // number of its note. Its own id (an aside's) goes inside, so it stays with it.
             HBlock::Region {
@@ -1103,7 +1183,35 @@ impl<'a> Mapper<'a> {
                     title,
                     rel,
                     inlines,
+                    note,
                 } => {
+                    match &note {
+                        Some(NoteMark::Ref { .. }) => {
+                            if let Some(label) = self.note_label(&href) {
+                                self.note_ref(&label, inlines, depth, &mut out);
+                                continue;
+                            }
+                            self.note_refs_kept = self.note_refs_kept.saturating_add(1);
+                        }
+                        Some(NoteMark::Back)
+                            if self.in_note > 0
+                                && notes::names_a_reference(
+                                    &href,
+                                    self.base,
+                                    self.unknown_base.as_deref(),
+                                    &self.note_plan.ref_ids,
+                                ) =>
+                        {
+                            // Its ids stay; its arrow goes with the link.
+                            let ids = inlines
+                                .into_iter()
+                                .filter(|i| matches!(i, HInline::Id(_)))
+                                .collect();
+                            out.extend(self.inlines(ids, depth));
+                            continue;
+                        }
+                        _ => {}
+                    }
                     if !self.link_time() {
                         // Past a stop the link keeps its text; its target is not read.
                         self.links_unread = self.links_unread.saturating_add(1);
@@ -2364,6 +2472,7 @@ mod tests {
                         strike: false,
                         code: false,
                     }],
+                    note: None,
                 }],
                 role: None,
                 id: None,

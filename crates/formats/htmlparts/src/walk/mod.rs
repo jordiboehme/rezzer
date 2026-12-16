@@ -51,6 +51,7 @@ mod layout;
 mod listed;
 mod math;
 mod media;
+mod notes;
 mod rope;
 mod shadow;
 mod svg;
@@ -61,6 +62,7 @@ use inline::{Inl, Inlines, append, plain, trimmed};
 use layout::{CellShape, Chunks, TableMarks};
 pub use listed::{Listed, MAX_CUSTOM_NAME_BYTES, MAX_CUSTOM_NAMES};
 pub use media::{HPicture, SvgFacts};
+pub use notes::{ENDNOTES_CLIMB, NoteMark};
 use rope::Inls;
 pub(crate) use shadow::{Flat, assign, can_host, is_slot};
 pub use svg::{SvgFile, clean_svg};
@@ -121,6 +123,20 @@ pub enum HBlock {
     Aside {
         blocks: Vec<HBlock>,
         id: Option<String>,
+    },
+    /// An element the page marks as a note (see the `notes` module), with its content. `node`
+    /// is the element, which a note reference's fragment names. `aside` is true when the
+    /// element is an `aside`: the note then takes the place of the [`HBlock::Aside`] it would
+    /// be, `id` holding that aside's id; for any other element `id` is `None` and the
+    /// element's own block is inside (an endnote list item's note is inside its item). A note
+    /// opens only where its content can leave the place: in the flow, not in a table, not in a
+    /// heading, caption or `pre`, not inside another note and not below the depth cap; there it
+    /// is read in place as an unmarked element.
+    Note {
+        blocks: Vec<HBlock>,
+        id: Option<String>,
+        node: NodeId,
+        aside: bool,
     },
     /// A page landmark (spec 7.1), only when [`WalkOptions::regions`] is set. `label` is the
     /// text of its `aria-labelledby` targets, else its `aria-label`. The region wraps the
@@ -530,6 +546,11 @@ enum Kind {
     Aside {
         id: Option<String>,
     },
+    /// See [`HBlock::Note`].
+    Note {
+        id: Option<String>,
+        aside: bool,
+    },
     Region {
         kind: LandmarkKind,
         label: Option<String>,
@@ -559,6 +580,8 @@ enum Kind {
         values: Vec<Option<i64>>,
         /// Content before the first item: it goes before the list.
         before: Vec<HBlock>,
+        /// The list stands in an endnote list: each of its items is a note.
+        endnotes: bool,
     },
     Item {
         value: Option<i64>,
@@ -622,6 +645,11 @@ struct Frame {
     /// Opened below the depth cap by a flat element: it ends where that element's content in
     /// the page ends ([`Walker::end_flat_to`]), not at a step of the walk.
     flat: bool,
+    /// It or a frame below it is a note or a part of a table: no note opens inside.
+    fenced: bool,
+    /// It or a frame below it is a note: no region opens inside (a landmark there is read in
+    /// place, so the note's content stays together when it becomes a footnote).
+    in_note: bool,
 }
 
 impl Frame {
@@ -965,6 +993,8 @@ pub fn walk(
             inl: Inl::default(),
             emitted: 0,
             flat: false,
+            fenced: false,
+            in_note: false,
         }],
         hidden,
         address: Vec::new(),
@@ -1443,6 +1473,9 @@ impl Walker<'_> {
     fn push_frame(&mut self, node: NodeId, kind: Kind) -> Option<Close> {
         self.flush();
         let starts = self.inherited_starts();
+        let note = matches!(kind, Kind::Note { .. });
+        let in_note = note || self.frames.last().is_some_and(|f| f.in_note);
+        let fenced = in_note || kind.table_part() || self.frames.last().is_some_and(|f| f.fenced);
         self.frames.push(Frame {
             node: Some(node),
             kind,
@@ -1453,6 +1486,8 @@ impl Walker<'_> {
             },
             emitted: 0,
             flat: false,
+            fenced,
+            in_note,
         });
         Some(Close::Frame)
     }
@@ -1805,7 +1840,12 @@ impl Walker<'_> {
     /// cap and not a part of the open table or list.
     fn region_opens(&self, id: NodeId, local: &str) -> bool {
         let flat_here = self.flat.is_some() && self.tree.parent(id) == self.flat;
-        is_block(local) && self.mode() == Mode::Flow && !flat_here && !self.part_in_place(id, local)
+        let in_note = self.frames.last().is_some_and(|f| f.in_note);
+        is_block(local)
+            && self.mode() == Mode::Flow
+            && !flat_here
+            && !in_note
+            && !self.part_in_place(id, local)
     }
 
     /// Takes the ids of the elements around a region's element whose only content it is (a
@@ -1957,7 +1997,7 @@ impl Walker<'_> {
         kind: Option<LandmarkKind>,
     ) -> (Option<Close>, bool) {
         let Some(kind) = kind else {
-            return (self.enter_own(id, local), false);
+            return self.enter_note(id, local);
         };
         if !self.region_opens(id, local) {
             if holds_no_content(local) {
@@ -2003,6 +2043,69 @@ impl Walker<'_> {
         };
         self.push_frame(id, region);
         self.put_carried();
+        (self.enter_own(id, local), true)
+    }
+
+    /// Opens a note around or inside the element's own handling when the page marks it as one
+    /// and its content can leave the place (see [`HBlock::Note`]); else only the element's own
+    /// handling. Returns what its end does, and whether a note frame opened besides it (it
+    /// ends at one more step after the element's own end). A note `aside` is the note frame
+    /// itself; an item of a list is the note's container, as an item holds blocks and a list
+    /// takes only items.
+    fn enter_note(&mut self, id: NodeId, local: &str) -> (Option<Close>, bool) {
+        let tree = self.tree;
+        let may = !local.is_empty()
+            && self.mode() == Mode::Flow
+            && self.flat.is_none()
+            && !self.frames.last().is_some_and(|f| f.fenced);
+        if !may {
+            return (self.enter_own(id, local), false);
+        }
+        if local == "li" && self.part_in_place(id, local) {
+            let endnotes = matches!(
+                self.frames.last().map(|f| &f.kind),
+                Some(Kind::List { endnotes: true, .. })
+            );
+            let close = self.enter_own(id, local);
+            if endnotes || notes::is_note(tree, id) {
+                self.push_frame(
+                    id,
+                    Kind::Note {
+                        id: None,
+                        aside: false,
+                    },
+                );
+                return (close, true);
+            }
+            return (close, false);
+        }
+        // The page's `html` and `body` are the page, never a note of it.
+        if !is_block(local)
+            || matches!(local, "html" | "body")
+            || holds_no_content(local)
+            || self.part_in_place(id, local)
+            || !notes::is_note(tree, id)
+        {
+            return (self.enter_own(id, local), false);
+        }
+        if local == "aside" {
+            let own = id_attr(tree, id).or_else(|| self.slot_id.take());
+            let close = self.push_frame(
+                id,
+                Kind::Note {
+                    id: own,
+                    aside: true,
+                },
+            );
+            return (close, false);
+        }
+        self.push_frame(
+            id,
+            Kind::Note {
+                id: None,
+                aside: false,
+            },
+        );
         (self.enter_own(id, local), true)
     }
 
@@ -2096,6 +2199,7 @@ impl Walker<'_> {
                                 items: Vec::new(),
                                 values: Vec::new(),
                                 before: Vec::new(),
+                                endnotes: notes::list_in_endnotes(tree, id),
                             },
                         );
                         self.list_opened(in_cell, id);
@@ -2512,6 +2616,7 @@ impl Walker<'_> {
                 items,
                 values,
                 before,
+                ..
             } => {
                 for b in before {
                     parent.emit(b);
@@ -2561,6 +2666,23 @@ impl Walker<'_> {
                     parent.emit(id_paragraph(id));
                 }
             }
+            Kind::Note { id, aside } => match node {
+                Some(node) if !blocks.is_empty() => parent.emit(HBlock::Note {
+                    blocks,
+                    id,
+                    node,
+                    aside,
+                }),
+                _ => {
+                    // An empty note says nothing: it is no note, as an empty aside is none.
+                    for b in blocks {
+                        parent.emit(b);
+                    }
+                    if let Some(id) = id {
+                        parent.emit(id_paragraph(id));
+                    }
+                }
+            },
             Kind::Region {
                 kind,
                 label,
