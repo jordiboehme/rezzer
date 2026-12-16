@@ -2284,17 +2284,17 @@ mod mail {
     }
 
     /// 100,000 To addresses make a header block of about 2 MiB, over the header cap: the
-    /// fields past it and the body are named as not read. Subject and Date come before To:
-    /// with them after it, detection (the first 200 lines) does not see a mail.
+    /// fields past it (Subject, Date and Message-ID after To) are named as not read, the body
+    /// is read. Detection sees a mail in a header block still going at its byte bound.
     #[test]
     fn a_hundred_thousand_to_addresses_pass_the_header_cap_with_a_loss() {
         let to: Vec<String> = (0..100_000).map(|i| format!("p{i}@example.net")).collect();
         let mail = format!(
             "From: anne@example.org\r\n\
+             To: {}\r\n\
              Subject: Many\r\n\
              Date: Tue, 1 Dec 2026 10:00:00 +0000\r\n\
-             Message-ID: <many@example.org>\r\n\
-             To: {}\r\n\r\nBody.\r\n",
+             Message-ID: <many@example.org>\r\n\r\nBody.\r\n",
             to.join(",\r\n ")
         );
         let c = convert(mail.as_bytes());
@@ -2305,7 +2305,9 @@ mod mail {
              the limit are not read",
             mail.len() - "Body.\r\n".len()
         ));
-        c.assert_loss("no readable body");
+        // No Content field lies past the cap: the body is read.
+        assert!(c.mails[0].contains("Body."), "{}", c.mails[0]);
+        assert!(!c.all.contains("no readable body"));
         c.assert_steps(STEPS_PER_BYTE);
     }
 
@@ -2403,7 +2405,12 @@ mod mail {
         assert_eq!(c.mails.len(), 1);
         assert_eq!(c.report.completeness, Completeness::Partial);
         c.assert_loss("is over the limit of 262144 bytes: the fields past the limit are not read");
-        c.assert_loss("no readable body");
+        assert!(
+            c.mails[0].contains("Body after a big header."),
+            "{}",
+            c.mails[0]
+        );
+        assert!(!c.all.contains("no readable body"));
         assert!(c.mails[0].contains("title: \"Hostile\""), "{}", c.mails[0]);
         c.assert_steps(STEPS_PER_BYTE);
     }

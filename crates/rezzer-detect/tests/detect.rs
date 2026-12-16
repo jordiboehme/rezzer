@@ -2693,3 +2693,74 @@ fn count_line_digit_limit_moves_both_ways() {
     let one = format!("0\n{MAIL_HEAD}");
     assert_eq!(detect("x", one.as_bytes()).0, FormatId::Emlx);
 }
+
+/// A header block of `folds` folded To lines, the To field first, Subject and Date after it.
+fn mail_with_long_to(folds: usize) -> String {
+    let to: Vec<String> = (0..folds).map(|i| format!("p{i}@example.net")).collect();
+    format!(
+        "From: anne@example.org\r\nTo: {}\r\nSubject: Many\r\nDate: Tue, 1 Dec 2026 10:00:00 \
+         +0000\r\n\r\nBody.\r\n",
+        to.join(",\r\n ")
+    )
+}
+
+#[test]
+fn subject_and_date_after_a_long_field_keep_a_mail_a_mail() {
+    // 1,000 folded To lines: Subject and Date stand past line 200, well inside the bytes the
+    // mail rule looks at.
+    let mail = mail_with_long_to(1_000);
+    let (f, d) = detect("x", mail.as_bytes());
+    assert_eq!(f, FormatId::Eml, "{}", d.evidence);
+    assert_eq!(d.evidence, "mail header block with From, Date, Subject");
+    // The same block behind a count line is an .emlx.
+    let emlx = format!("{}\n{mail}", mail.len());
+    assert_eq!(detect("x", emlx.as_bytes()).0, FormatId::Emlx);
+}
+
+#[test]
+fn a_header_block_still_going_at_the_byte_bound_is_a_mail() {
+    // 100,000 folded To lines, about 2 MiB: Subject and Date lie past the bound (and past the
+    // sniffed bytes); From and To in a block of nothing but fields and folds are the evidence.
+    let mail = mail_with_long_to(100_000);
+    let (f, d) = detect("x", mail.as_bytes());
+    assert_eq!(f, FormatId::Eml, "{}", d.evidence);
+    assert_eq!(
+        d.evidence,
+        "mail header block with From, still going after 262144 bytes"
+    );
+    // A line that is no field before the bound: no mail, the delimited text stays CSV.
+    let mut csv = mail_with_long_to(1_000)
+        .split("\r\nSubject")
+        .next()
+        .unwrap()
+        .to_string();
+    csv.push_str("\r\nname,size,owner\r\n");
+    for i in 0..1_000 {
+        csv.push_str(&format!("n{i},{i},o{i}\r\n"));
+    }
+    let (f, d) = detect("x", csv.as_bytes());
+    assert_ne!(f, FormatId::Eml, "{}", d.evidence);
+    // A closed block with only From and To stays no mail, as before.
+    let two = "From: anne@example.org\r\nTo: bert@example.net\r\n\r\nBody.\r\n";
+    assert_ne!(detect("x", two.as_bytes()).0, FormatId::Eml);
+}
+
+#[test]
+fn the_mail_head_byte_bound_moves_both_ways() {
+    // From with a folded value, then Subject and Date: within the bound the whole block is
+    // seen; past it only From is, and From alone in an open block is no evidence of a mail.
+    let mail = |fold_bytes: usize| {
+        let folds = "\r\n x".repeat(fold_bytes / 4);
+        format!(
+            "From: anne@example.org{folds}\r\nSubject: Long\r\nDate: Tue, 1 Dec 2026 10:00:00 \
+             +0000\r\n\r\nBody.\r\n"
+        )
+    };
+    let within = mail(200 * 1024);
+    let (f, d) = detect("x", within.as_bytes());
+    assert_eq!(f, FormatId::Eml, "{}", d.evidence);
+    assert_eq!(d.evidence, "mail header block with From, Date, Subject");
+    let past = mail(300 * 1024);
+    let (f, d) = detect("x", past.as_bytes());
+    assert_ne!(f, FormatId::Eml, "{}", d.evidence);
+}

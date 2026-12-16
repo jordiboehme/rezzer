@@ -673,3 +673,47 @@ Content-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\n\r\nplain in mixed\r
         ]
     );
 }
+
+#[test]
+fn a_cut_header_without_content_fields_past_the_cap_keeps_its_body() {
+    // The Content fields come first, the long field after them: only that one is cut, so the
+    // body reads as the fields that were read say.
+    let m = format!(
+        "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\
+         X-Pad: {}\r\n\r\naGVsbG8=\r\n",
+        "p".repeat(300)
+    )
+    .into_bytes();
+    let caps = Caps {
+        max_header_bytes: 120,
+        ..Caps::default()
+    };
+    let read = parse(&m, &caps).expect("parses");
+    assert!(
+        matches!(
+            read.problems.as_slice(),
+            [Problem::HeaderTooLarge { part, .. }] if part == "0"
+        ),
+        "{:?}",
+        read.problems
+    );
+    let part = &read.parts[0];
+    assert!(part.header_cut && !part.content_cut);
+    assert_eq!(part.bytes(), Some(&b"hello"[..]));
+    assert_eq!(part.charset.as_deref(), Some("utf-8"));
+    // The same block with a Content field past the cap: the body is withheld.
+    for field in [
+        "Content-Disposition: attachment",
+        "content-transfer-encoding : base64",
+    ] {
+        let m = format!(
+            "Content-Type: text/plain\r\nX-Pad: {}\r\n{field}\r\n\r\naGVsbG8=\r\n",
+            "p".repeat(300)
+        )
+        .into_bytes();
+        let read = parse(&m, &caps).expect("parses");
+        let part = &read.parts[0];
+        assert!(part.header_cut && part.content_cut, "{field}");
+        assert_eq!(part.bytes(), None, "{field}");
+    }
+}

@@ -311,11 +311,15 @@ pub struct Part {
     /// listed, so this is how a reader knows, for example, that a part is encrypted (RFC 1847).
     pub multipart: Option<String>,
     /// True when the part's header block was cut by a cap ([`Problem::HeaderTooLarge`] or
-    /// [`Problem::HeadersTotalCut`]): the fields past the cut are not read, so `media_type`
-    /// is only the default type of its place (`text/plain` from RFC 2045, `message/rfc822`
-    /// for a direct part of a `multipart/digest` from RFC 2046 5.1.5) and says nothing, and
-    /// the part has no bytes.
+    /// [`Problem::HeadersTotalCut`]): the fields past the cut are not read. The body is still
+    /// read when every `Content-*` field of the block was read (see `content_cut`).
     pub header_cut: bool,
+    /// True when a `Content-*` field of the part lies past the cut of its header block: the
+    /// type, transfer encoding or disposition it may name is not known, so `media_type` is
+    /// only the default type of its place (`text/plain` from RFC 2045, `message/rfc822` for a
+    /// direct part of a `multipart/digest` from RFC 2046 5.1.5) and says nothing, and the
+    /// part has no bytes. Never true when `header_cut` is false.
+    pub content_cut: bool,
     bytes: Option<Vec<u8>>,
 }
 
@@ -639,6 +643,40 @@ fn rfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
     line_starts(hay, needle).last()
 }
 
+/// Whether the header block of `part`, cut by a cap, holds more `Content-*` fields than were
+/// read: a field past the cut may name the type, transfer encoding or disposition of the
+/// body. Counted on the raw block (a line that starts with a field name, folds skipped)
+/// against the fields mail-parser kept, so a field written in any case or with blanks
+/// before its colon counts.
+fn content_fields_cut(part: &MessagePart<'_>) -> bool {
+    let raw = part.raw_headers();
+    work::add(raw.len() as u64);
+    let is_content = |name: &[u8]| {
+        name.len() > CONTENT_PREFIX.len()
+            && name[..CONTENT_PREFIX.len()].eq_ignore_ascii_case(CONTENT_PREFIX)
+    };
+    let written = raw
+        .split(|&b| b == b'\n')
+        .filter(|line| !line.first().is_some_and(|b| matches!(b, b' ' | b'\t')))
+        .filter_map(|line| {
+            let colon = line.iter().position(|&b| b == b':')?;
+            let name = line[..colon].trim_ascii_end();
+            Some(name)
+        })
+        .filter(|name| is_content(name))
+        .count();
+    let read = part
+        .headers()
+        .iter()
+        .filter(|h| is_content(h.raw_name().trim().as_bytes()))
+        .count();
+    written > read
+}
+
+/// The start of the names of the MIME fields of a part (RFC 2045 section 9: `Content-Type`,
+/// `Content-Transfer-Encoding`, `Content-Disposition` and the others).
+const CONTENT_PREFIX: &[u8] = b"content-";
+
 fn child_id(prefix: &str, index: usize) -> String {
     if prefix.is_empty() {
         index.to_string()
@@ -867,6 +905,7 @@ impl Walk<'_> {
                 });
             }
         }
+        let content_cut = flags.contains(PartFlags::HEADER_LIMIT) && content_fields_cut(&part);
         let (decoded_len, bytes) = if flags.contains(PartFlags::SEARCH_LIMIT) {
             // Encoded nested messages are off, so every part's offsets are in the input.
             self.problems.push(Problem::SearchCut {
@@ -874,10 +913,10 @@ impl Walk<'_> {
                 offset: u64::from(part.offset_header()),
             });
             (0, None)
-        } else if flags.contains(PartFlags::HEADER_LIMIT) {
-            // The fields past the header cap may have named the transfer encoding or a
-            // multipart type: the body is not given as if it were decoded. The cut block
-            // is named where the part is visited.
+        } else if content_cut {
+            // A `Content-*` field past the header cap may have named the transfer encoding,
+            // a multipart type or the disposition: the body is not given as if it were
+            // decoded. The cut block is named where the part is visited.
             (0, None)
         } else if flags.contains(PartFlags::LIMIT_REACHED) {
             // The part cap lets one part more through, so a part within the cap is
@@ -905,6 +944,7 @@ impl Walk<'_> {
             in_message: in_message.map(str::to_string),
             multipart: self.multipart.clone(),
             header_cut: flags.contains(PartFlags::HEADER_LIMIT),
+            content_cut,
             bytes,
         });
     }

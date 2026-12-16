@@ -139,10 +139,10 @@ fn classify(
     if let Some(f) = mhtml(&lines) {
         return f;
     }
-    if let Some(f) = emlx(&lines) {
+    if let Some(f) = emlx(body) {
         return f;
     }
-    if let Some(f) = eml(&lines) {
+    if let Some(f) = eml(body) {
         return f;
     }
     if let Some(f) = mbox(&lines) {
@@ -643,9 +643,9 @@ const EMLX_COUNT_DIGITS: usize = 12;
 /// Apple Mail's `.emlx`: a line with the message's byte count (Apple Mail pads it with
 /// spaces), then the message. The lines after the count line must pass the mail rule of
 /// [`eml`] itself, so a text or CSV file that starts with a number line stays what it is.
-fn emlx(lines: &[&str]) -> Option<Found> {
-    let (first, rest) = lines.split_first()?;
-    let count = first.trim_matches(' ');
+fn emlx(text: &str) -> Option<Found> {
+    let (first, rest) = text.split_once('\n')?;
+    let count = first.trim_end_matches('\r').trim_matches(' ');
     if count.is_empty()
         || count.len() > EMLX_COUNT_DIGITS
         || !count.bytes().all(|b| b.is_ascii_digit())
@@ -660,8 +660,49 @@ fn emlx(lines: &[&str]) -> Option<Found> {
     ))
 }
 
-fn eml(lines: &[&str]) -> Option<Found> {
-    let names = header_block(lines)?;
+/// The most bytes of a header block the mail rule looks at: the header cap of the mail reader
+/// (`mimeparts::Caps::default().max_header_bytes`, 256 KiB). The reader parses no field past
+/// it, so a field there is no evidence the read can show; a block still going at this bound
+/// is judged on the fields before it ([`eml`]). The block is scanned by bytes, not lines: one
+/// field folded over thousands of lines (100,000 addresses in To) must not hide the Subject
+/// and Date after it.
+const MAIL_HEAD_BYTES: usize = 256 * 1024;
+
+/// The header names of the block at the start of `text`, looked at up to `bound` bytes, and
+/// whether the block is still going at the bound. None when a line is no field or fold, or a
+/// fold comes first.
+fn mail_head(text: &str, bound: usize) -> Option<(Vec<&str>, bool)> {
+    let mut names = Vec::new();
+    let mut seen = 0;
+    for line in text.split('\n') {
+        if seen >= bound {
+            return Some((names, true));
+        }
+        seen += line.len() + 1;
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() {
+            break;
+        }
+        if line.starts_with([' ', '\t']) {
+            if names.is_empty() {
+                return None;
+            }
+            continue;
+        }
+        names.push(header_name(line)?);
+    }
+    Some((names, false))
+}
+
+fn eml(text: &str) -> Option<Found> {
+    eml_within(text, MAIL_HEAD_BYTES)
+}
+
+/// A mail header block: From and two more mail fields. A block still going after `bound`
+/// bytes needs From and one more: that many bytes of nothing but fields and folds are
+/// evidence themselves.
+fn eml_within(text: &str, bound: usize) -> Option<Found> {
+    let (names, open) = mail_head(text, bound)?;
     let has = |n: &str| names.iter().any(|h| h.eq_ignore_ascii_case(n));
     if !has("From") {
         return None;
@@ -677,17 +718,22 @@ fn eml(lines: &[&str]) -> Option<Found> {
     .into_iter()
     .filter(|n| has(n))
     .count();
-    if others < 2 {
+    if others < if open { 1 } else { 2 } {
         return None;
     }
     let found_names: Vec<&str> = ["From", "Date", "Subject"]
         .into_iter()
         .filter(|n| has(n))
         .collect();
+    let still = if open {
+        format!(", still going after {bound} bytes")
+    } else {
+        String::new()
+    };
     Some(found(
         FormatId::Eml,
         Confidence::Likely,
-        format!("mail header block with {}", found_names.join(", ")),
+        format!("mail header block with {}{still}", found_names.join(", ")),
     ))
 }
 
@@ -1319,5 +1365,32 @@ mod prolog_tests {
         let b = prolog_walk(&format!("{}<html>", "<!--x-->".repeat(2000)));
         assert!(b.work <= 2 * a.work + 8, "{} vs {}", a.work, b.work);
         assert_eq!(a.verdict, Some((Confidence::Certain, "html root element")));
+    }
+}
+
+#[cfg(test)]
+mod mail_tests {
+    use super::*;
+
+    #[test]
+    fn mail_head_bytes_is_the_reader_header_cap() {
+        assert_eq!(MAIL_HEAD_BYTES, 256 << 10);
+    }
+
+    #[test]
+    fn the_mail_bound_moves_both_ways_with_a_small_value() {
+        let mail = "From: a@example.org\r\nX-Pad: 0123456789\r\nSubject: s\r\nDate: d\r\n\r\nb\r\n";
+        let subject = mail.find("Subject").unwrap();
+        // Subject and Date within the bound: a closed block with From and two more fields.
+        let f = eml_within(mail, mail.len()).unwrap();
+        assert_eq!(f.1.evidence, "mail header block with From, Date, Subject");
+        // The bound before Subject: the block is still going with From alone, no mail.
+        assert!(eml_within(mail, subject).is_none());
+        // From and To before the bound of an open block: a mail.
+        let to = "From: a@example.org\r\nTo: b@example.net\r\nX-Pad: 0123456789\r\n\r\nb\r\n";
+        let f = eml_within(to, to.find("X-Pad").unwrap()).unwrap();
+        assert_eq!(f.0, FormatId::Eml);
+        // The same block closed within the bound has only one field more: no mail.
+        assert!(eml_within(to, to.len()).is_none());
     }
 }

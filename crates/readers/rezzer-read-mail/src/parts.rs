@@ -29,8 +29,9 @@ use crate::{DerivedKind, DerivedPart, MAIL_MIME_DEPTH, MessageContext, PartialEr
 /// MIME).
 pub(crate) const OUTSIDE: &str = "text outside the parts was not read";
 
-/// The type cell of a part whose header block was cut: the `Content-Type` may lie past the
-/// cut, so the type `mimeparts` gives (the RFC 2045 default for an absent field) says nothing.
+/// The type cell of a part with a `Content-*` field past the cut of its header block
+/// (`Part::content_cut`): the `Content-Type` may lie past the cut, so the type `mimeparts`
+/// gives (the RFC 2045 default for an absent field) says nothing.
 const UNKNOWN_TYPE: &str = "unknown (header cut)";
 
 /// The loss of an encrypted part or body.
@@ -669,7 +670,7 @@ pub(crate) fn read_parts(
         } else {
             rows.push(row([
                 part.id.as_str(),
-                if part.header_cut {
+                if part.content_cut {
                     UNKNOWN_TYPE
                 } else {
                     part.media_type.as_str()
