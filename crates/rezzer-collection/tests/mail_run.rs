@@ -265,7 +265,9 @@ fn copies_give_one_document_whatever_the_order() {
                 "mail_folders: [\"INBOX\", \"Lists\", \"Sent\"]",
                 "{doc}"
             );
-            // The Sent copy's From is the account's: the received copy has no direction.
+            // A copy lies in Sent: the mail is the account's own, sent (ruling of the
+            // whole-branch review, I-1), though the received copy is read.
+            assert!(tags_of(&doc).contains("\"sent\""), "{doc}");
             assert!(!tags_of(&doc).contains("\"received\""), "{doc}");
             one_owner(&r, &out);
             docs.push(doc);
@@ -1316,6 +1318,7 @@ fn a_sent_copy_joining_an_old_group_gives_the_fresh_direction() {
     assert_eq!(r.summary.read, 1, "{r:?}");
     let doc = doc_of(&out, &key);
     assert!(!tags_of(&doc).contains("\"received\""), "{doc}");
+    assert!(tags_of(&doc).contains("\"sent\""), "{doc}");
     assert_eq!(doc, fresh_doc(&src, &key));
     one_owner(&r, &out);
 }
@@ -1335,11 +1338,125 @@ fn a_sent_copy_leaving_a_group_gives_the_fresh_direction() {
     convert(&mail_pipeline(), &o).unwrap();
     let key = key_of(&inbox);
     assert!(!tags_of(&doc_of(&out, &key)).contains("\"received\""));
+    assert!(tags_of(&doc_of(&out, &key)).contains("\"sent\""));
     std::fs::remove_file(src.join("Mail/.Sent/cur/2.host:2,S")).unwrap();
     let r = convert(&mail_pipeline(), &o).unwrap();
     assert_eq!(r.summary.read, 1, "{r:?}");
     let doc = doc_of(&out, &key);
     assert!(tags_of(&doc).contains("\"received\""), "{doc}");
+    assert!(!tags_of(&doc).contains("\"sent\""), "{doc}");
+    assert_eq!(doc, fresh_doc(&src, &key));
+    one_owner(&r, &out);
+}
+
+/// A sent mail of a Gmail IMAP store (mbsync, offlineimap): from the account, To Alice.
+fn gmail_sent(n: u32) -> String {
+    msg(
+        &format!("s{n}@gmail.example"),
+        "me@gmail.example",
+        "",
+        "",
+        &format!("Sent text {n}."),
+    )
+}
+
+/// A received mail of a Gmail IMAP store: from Alice, delivered.
+fn gmail_received(n: u32) -> String {
+    msg(
+        &format!("r{n}@example.com"),
+        "alice@example.com",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        &format!("Received text {n}."),
+    )
+}
+
+/// The Maildir++ store Gmail gives over IMAP: every mail in `[Gmail]/All Mail`, the sent ones
+/// also in `[Gmail]/Sent Mail`, the received ones also in INBOX.
+fn gmail_store(src: &Path) {
+    maildir(src, "Mail");
+    maildir(src, "Mail/.[Gmail].All Mail");
+    maildir(src, "Mail/.[Gmail].Sent Mail");
+    for n in 1..=3 {
+        let (sent, received) = (gmail_sent(n), gmail_received(n));
+        put(
+            src,
+            &format!("Mail/.[Gmail].All Mail/cur/1{n}.h:2,S"),
+            sent.as_bytes(),
+        );
+        put(
+            src,
+            &format!("Mail/.[Gmail].Sent Mail/cur/2{n}.h:2,S"),
+            sent.as_bytes(),
+        );
+        put(
+            src,
+            &format!("Mail/.[Gmail].All Mail/cur/4{n}.h:2,S"),
+            received.as_bytes(),
+        );
+        put(src, &format!("Mail/cur/3{n}.h:2,S"), received.as_bytes());
+    }
+}
+
+/// Whole-branch review I-1: in a Gmail IMAP store the primary copy of every sent mail lies in
+/// All Mail, outside Sent. A mail is sent when any of its copies lies in a Sent mailbox, so
+/// every sent mail gets `sent` and every received one `received`, at 1 and 4 workers.
+#[test]
+fn a_gmail_imap_store_tags_its_sent_mails() {
+    let mut runs = Vec::new();
+    for workers in [1, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        gmail_store(&src);
+        let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        assert_eq!(mail_names(&out).len(), 6, "{:?}", mail_names(&out));
+        let mut docs = Vec::new();
+        for n in 1..=3 {
+            let doc = doc_of(&out, &key_of(&gmail_sent(n)));
+            assert!(tags_of(&doc).contains("\"sent\""), "{doc}");
+            assert!(!tags_of(&doc).contains("\"received\""), "{doc}");
+            // The copy outside Sent is still the one read.
+            assert!(doc.contains("[Gmail]/All Mail"), "{doc}");
+            docs.push(doc);
+            let doc = doc_of(&out, &key_of(&gmail_received(n)));
+            assert!(tags_of(&doc).contains("\"received\""), "{doc}");
+            assert!(!tags_of(&doc).contains("\"sent\""), "{doc}");
+            docs.push(doc);
+        }
+        one_owner(&r, &out);
+        runs.push(docs);
+    }
+    assert_eq!(runs[0], runs[1]);
+}
+
+/// I-1 with incremental runs: the Sent Mail copy of a Gmail mail leaves, then comes back. Each
+/// run reads that mail again and gives what a fresh run gives.
+#[test]
+fn a_gmail_sent_copy_leaving_and_coming_gives_the_fresh_direction() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    gmail_store(&src);
+    let o = opts(&src, &out, 2);
+    convert(&mail_pipeline(), &o).unwrap();
+    let key = key_of(&gmail_sent(1));
+    assert!(tags_of(&doc_of(&out, &key)).contains("\"sent\""));
+    let sent_copy = src.join("Mail/.[Gmail].Sent Mail/cur/21.h:2,S");
+    std::fs::remove_file(&sent_copy).unwrap();
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let doc = doc_of(&out, &key);
+    assert!(!tags_of(&doc).contains("\"sent\""), "{doc}");
+    assert_eq!(doc, fresh_doc(&src, &key));
+    one_owner(&r, &out);
+    put(
+        &src,
+        "Mail/.[Gmail].Sent Mail/cur/21.h:2,S",
+        gmail_sent(1).as_bytes(),
+    );
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let doc = doc_of(&out, &key);
+    assert!(tags_of(&doc).contains("\"sent\""), "{doc}");
     assert_eq!(doc, fresh_doc(&src, &key));
     one_owner(&r, &out);
 }

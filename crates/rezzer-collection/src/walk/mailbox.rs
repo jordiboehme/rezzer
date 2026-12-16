@@ -108,6 +108,9 @@ pub struct MailItem {
     /// Set by the copy choice on the copy that is read: the direction an earlier read fixed
     /// (`MessageContext::known_direction`).
     pub known_direction: Option<Option<String>>,
+    /// Set by the copy choice on the copy that is read: a copy of the mail, walked or carried,
+    /// lies in a Sent mailbox (`MessageContext::sent_copy`).
+    pub sent_copy: bool,
     /// The item was made from the unit's journal line (a loose file whose line stands): its key
     /// and From addresses only; no header block was read for it.
     pub from_line: bool,
@@ -159,6 +162,7 @@ impl MailItem {
             copy_labels: Vec::new(),
             group: None,
             known_direction: None,
+            sent_copy: false,
             from_line: false,
             file: None,
         }

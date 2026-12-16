@@ -2822,8 +2822,9 @@ mod mail_stores {
     fn generated_stores_convert_to_the_expected_facts() {
         // Maildir++: INBOX, .Sent and .Archive.2019. The A.2 first message is in INBOX (a list
         // copy with a footer) and in .Sent (with Bcc): one document, both folders, two copies
-        // that differ. Its sender sent mail from .Sent, so it is no received mail; the reply
-        // in INBOX is. The `.keep` files are hidden and named as not read.
+        // that differ. A copy lies in .Sent, so it is a sent mail (whole-branch ruling I-1),
+        // though the INBOX copy is read; the reply in INBOX is received. The `.keep` files are
+        // hidden and named as not read.
         let out = tempfile::tempdir().unwrap();
         let maildir = convert_store(&store("generated/maildir"), out.path(), 1);
         let mails = maildir.mails();
@@ -2841,7 +2842,14 @@ mod mail_stores {
         assert_eq!(field(first, "mail_copies_differ"), Some("true"));
         assert_eq!(
             tags(first),
-            ["rezzer", "mail", "maildir", "folder-inbox", "folder-sent"]
+            [
+                "rezzer",
+                "mail",
+                "maildir",
+                "sent",
+                "folder-inbox",
+                "folder-sent"
+            ]
         );
         assert_eq!(
             tags(maildir.mail(A2_REPLY)),

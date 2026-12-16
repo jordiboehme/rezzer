@@ -711,7 +711,8 @@ fn labels(env: &Envelope, ctx: &MessageContext<'_>) -> Vec<String> {
 }
 
 /// `sent` or `received`, or none: the direction an earlier read fixed; else `sent` in a Sent
-/// mailbox or with a Gmail `Sent` label of its own ([`own_gmail_labels`]); else `received` when the From field has at least one
+/// mailbox, with a copy in one ([`MessageContext::sent_copy`]) or with a Gmail `Sent` label of
+/// its own ([`own_gmail_labels`]); else `received` when the From field has at least one
 /// address, none of them is one of the account's, and the mailbox is a known one that is not
 /// Sent or the account's addresses are given; else none. Without a From address `received` is
 /// never written: it would be a guess.
@@ -722,7 +723,7 @@ fn direction(mail: &MailFacts, env: &Envelope, ctx: &MessageContext<'_>) -> Opti
     let sent_label = own_gmail_labels(env, ctx)
         .iter()
         .any(|label| gmail_label(label) == GmailLabel::Sent);
-    if ctx.role == MailboxRole::Sent || sent_label {
+    if ctx.role == MailboxRole::Sent || ctx.sent_copy || sent_label {
         return Some("sent".to_string());
     }
     let readable: Vec<&str> = mail

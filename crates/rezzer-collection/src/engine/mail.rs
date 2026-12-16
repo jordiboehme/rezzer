@@ -704,6 +704,7 @@ impl Ctx<'_> {
             ctx.account.clone_from(&m.account);
             ctx.copies.clone_from(&m.copies);
             ctx.known_direction.clone_from(&m.known_direction);
+            ctx.sent_copy = m.sent_copy;
         } else if let Some(path) = folder {
             // A plain folder is no known layout: its name gives the folder, never a direction.
             if !path.0.is_empty() {
@@ -1535,6 +1536,9 @@ impl Run<'_> {
             let same_sent = sent_before.map_or(sent_now.is_empty(), |b| {
                 b.iter().map(String::as_str).eq(sent_now.iter().copied())
             });
+            // Whole-branch ruling I-1: a copy in Sent, walked or carried, makes the mail sent,
+            // whichever copy is read.
+            let sent_copy = !sent_now.is_empty();
             let known = old
                 .filter(|e| e.settings == ctx.settings && same_sent)
                 .and_then(|e| e.mail.as_ref())
@@ -1554,6 +1558,7 @@ impl Run<'_> {
                 .collect();
             mail.group = signature_of(&copy_addresses, &m.kept, primary);
             mail.known_direction = known;
+            mail.sent_copy = sent_copy;
             for source in unhashed.get(key).into_iter().flatten() {
                 mail.notes.push(format!(
                     "the copy {source} could not be read to compare its bytes: it counts as a \

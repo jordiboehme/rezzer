@@ -79,7 +79,7 @@ Each mail has these keys in the frontmatter, when the mail has the field:
 | `mail_attachments` | Name, type, size and link of each attachment |
 | `mail_copies`, `mail_copies_differ` | How many copies were found and if they differ |
 
-Tags: `mail`, the format (`eml`, `emlx`, `mbox` or `maildir`), `sent` or `received`, `folder-<name>` and `label-<name>`. `sent` comes from a Sent folder (also `Sent Items`, `Gesendet`, `Envoyés` and other names) or a Gmail `Sent` label. `received` is set when the From address is not one of your own addresses and the mail comes from a known mailbox (or you gave your own addresses). Give your own addresses with `--account-address` or with `account_addresses` in the `[mail]` section of the config file. The MCP tool `rez` takes `account_addresses`.
+Tags: `mail`, the format (`eml`, `emlx`, `mbox` or `maildir`), `sent` or `received`, `folder-<name>` and `label-<name>`. `sent` comes from a Sent folder (also `Sent Items`, `Gesendet`, `Envoyés` and other names) or a Gmail `Sent` label. A mail is `sent` when any of its copies lies in a Sent folder, also when the copy that is read lies elsewhere (Gmail over IMAP keeps every sent mail in `[Gmail]/All Mail` and `[Gmail]/Sent Mail`). `received` is set when the From address is not one of your own addresses and the mail comes from a known mailbox (or you gave your own addresses). Give your own addresses with `--account-address` or with `account_addresses` in the `[mail]` section of the config file. The MCP tool `rez` takes `account_addresses`.
 
 Replies, references, attachments and forwards are wikilinks in a `Relations` section.
 

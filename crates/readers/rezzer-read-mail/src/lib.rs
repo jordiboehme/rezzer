@@ -95,6 +95,11 @@ pub struct MessageContext<'a> {
     pub folders: Vec<MailboxPath>,
     /// The role of the mailbox of the primary copy.
     pub role: MailboxRole,
+    /// Another copy of the mail the run met lies in a Sent mailbox: the mail is the account's
+    /// own and is `sent`, whatever the role of the primary copy's mailbox (a Gmail IMAP store
+    /// keeps every sent mail in All Mail and in Sent Mail; the copy order reads the one
+    /// outside Sent). `false` for a caller that met one copy.
+    pub sent_copy: bool,
     /// The mailbox of the copy that is read, for the resource; `None`: the first of the sorted
     /// `folders` (a caller that met one copy).
     pub mailbox: Option<MailboxPath>,
@@ -143,6 +148,7 @@ impl MessageContext<'static> {
             source_format,
             folders: Vec::new(),
             role: MailboxRole::Unknown,
+            sent_copy: false,
             mailbox: None,
             account: None,
             account_addresses: &[],
