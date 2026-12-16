@@ -9,7 +9,12 @@
 //!   place of the code block. An HTML block that does not (the `<details>` / Markdown /
 //!   `</details>` pattern, where blank lines split the HTML) stays a code block.
 //! - A block of HTML comments only is left out; one Info loss counts these blocks.
-//! - Inline HTML: a `<br>` is a line break and one whole `<img ...>` tag a picture. Every other
+//! - A balanced block that gives nothing (HTML never shows a `style`, a `title` or a `meta` in
+//!   a body) stays a code block too, so its text is still there to read.
+//! - Comments inside a block that is read are left out with no count, as on a page (spec
+//!   13.7): only whole comment blocks, which were code before, are counted.
+//! - Inline HTML: a `<br>` is a line break and one whole `<img ...>` tag a picture, listed and
+//!   linked as a Markdown image is. Every other
 //!   inline tag stays literal text, because the parser gives a tag, its text and its end tag as
 //!   separate events.
 //!
@@ -68,6 +73,11 @@ impl Html {
             }
             rest = &rest[end..];
         }
+    }
+
+    /// Notes a Markdown heading's slug: the last heading before the next HTML block.
+    pub(super) fn heading_before(&mut self, slug: &str) {
+        self.state.heading_before = Some(slug.to_string());
     }
 
     /// The line of `offset` in `text`, counted on from the last offset asked for (the
@@ -140,6 +150,17 @@ impl Builder<'_> {
         let Some(mut body) = read else {
             return false;
         };
+        // A block HTML never shows (a `style`, a `title`, a `meta`) gives nothing: as code its
+        // text is still there to read, as for a block that is not balanced.
+        if body.blocks.is_empty()
+            && body.assets.is_empty()
+            && body.embedded.is_empty()
+            && body.fields.is_empty()
+            && body.graphs.is_empty()
+            && body.losses.is_empty()
+        {
+            return false;
+        }
         html.assets.append(&mut body.assets);
         html.blobs.append(&mut body.blobs);
         html.embedded.append(&mut body.embedded);
@@ -192,6 +213,10 @@ impl Builder<'_> {
             return false;
         };
         self.ensure_inline_leaf();
+        // Listed and linked as a Markdown image is.
+        if let Inline::Image { target, alt, .. } = &inline {
+            self.record_image(target, alt);
+        }
         self.push_inline(inline);
         true
     }

@@ -98,14 +98,18 @@ fn an_element_left_open_or_an_end_tag_without_start_is_unbalanced() {
 
 #[test]
 fn a_fragment_deeper_than_the_open_element_cap_is_unbalanced() {
-    let caps = Caps {
-        max_open_elements: 40,
-        ..Caps::default()
+    // `body` start tags in a body are ignored by the tree builder, so its stack stays short
+    // and no cap of the parse is reached: only the count of tags as written crosses the cap.
+    let tags = format!("{}{}", "<body>".repeat(50), "</body>".repeat(50));
+    let at = |max: usize| {
+        let caps = Caps {
+            max_open_elements: max,
+            ..Caps::default()
+        };
+        let p = parse_fragment(&tags, &caps, &mut || true);
+        assert!(p.facts.cut.is_empty(), "{:?}", p.facts.cut);
+        p.facts.balanced
     };
-    let deep = format!("{}{}", "<div>".repeat(60), "</div>".repeat(60));
-    let p = parse_fragment(&deep, &caps, &mut || true);
-    assert_eq!(p.facts.balanced, Some(false));
-    let shallow = format!("{}{}", "<div>".repeat(20), "</div>".repeat(20));
-    let p = parse_fragment(&shallow, &caps, &mut || true);
-    assert_eq!(p.facts.balanced, Some(true));
+    assert_eq!(at(49), Some(false));
+    assert_eq!(at(50), Some(true));
 }

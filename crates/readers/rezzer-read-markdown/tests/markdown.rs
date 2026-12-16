@@ -1595,6 +1595,89 @@ mod html_blocks {
     }
 
     #[test]
+    fn a_balanced_block_that_shows_nothing_stays_code() {
+        // HTML never shows these in a body; as code their text is still there to read.
+        for block in [
+            "<style>p { color: red }</style>",
+            "<title>Secret title</title>",
+            "<meta name=\"description\" content=\"About\">",
+        ] {
+            let out = read(&format!("{block}\n"));
+            assert_eq!(html_codes(&out.document.body), [block], "{block}");
+        }
+        // A block with content is still read.
+        let out = read("<style>p { color: red }</style><p>Shown</p>\n");
+        let body = &out.document.body;
+        assert!(html_codes(body).is_empty(), "{body:?}");
+        assert!(
+            matches!(&body[..], [Block::Paragraph { inlines, .. }] if plain(inlines) == "Shown")
+        );
+    }
+
+    #[test]
+    fn an_inline_img_is_listed_as_a_markdown_image_is() {
+        let html = read("See <img src=\"a.png\" alt=\"A\" title=\"T\"> here.\n");
+        let md = read("See ![A](a.png \"T\") here.\n");
+        assert_eq!(html.document.facets.embedded, md.document.facets.embedded);
+        assert_eq!(html.document.facets.graphs, md.document.facets.graphs);
+        assert!(
+            html.document
+                .facets
+                .embedded
+                .iter()
+                .any(|e| e.kind == "image" && e.target.as_deref() == Some("a.png"))
+        );
+    }
+
+    #[test]
+    fn a_link_to_an_element_before_the_blocks_first_heading_never_lands_on_a_slug_clash() {
+        let block = "<p><a href=\"#x\">to x</a></p><p id=\"x\">X</p>";
+        let link = |out: &ReadOutcome| {
+            all_inlines(&out.document.body)
+                .into_iter()
+                .find_map(|i| match i {
+                    Inline::Link { target, .. } => Some(target.clone()),
+                    _ => None,
+                })
+        };
+        // The element stands under the Markdown heading before the block.
+        let out = read(&format!("# Top\n\n{block}\n\n## X\n"));
+        assert_eq!(link(&out).as_deref(), Some("#top"));
+        // No heading before it: the link text stays text, as on a page without headings.
+        let out = read(&format!("{block}\n\n## X\n"));
+        assert_eq!(link(&out), None);
+        assert!(
+            plain(match &out.document.body[0] {
+                Block::Paragraph { inlines, .. } => inlines,
+                other => panic!("{other:?}"),
+            })
+            .contains("to x")
+        );
+    }
+
+    #[test]
+    fn a_generated_html_note_label_never_takes_a_later_markdown_label() {
+        // The note's id is no valid label, so the HTML reader names it `note-1`, which the
+        // Markdown footnote after the block takes.
+        let out = read(
+            "<p>Html<a href=\"#n:1\" role=\"doc-noteref\">1</a>.</p>\
+             <div id=\"n:1\" role=\"doc-footnote\"><p>Html note.</p></div>\n\n\
+             Markdown[^note-1].\n\n[^note-1]: Markdown note.\n",
+        );
+        let refs: Vec<String> = all_inlines(&out.document.body)
+            .into_iter()
+            .filter_map(|i| match i {
+                Inline::FootnoteRef { id } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(refs.len(), 2, "{:?}", out.document.body);
+        assert_eq!(refs[1], "note-1");
+        assert_ne!(refs[0], "note-1");
+        assert!(refs[0].starts_with("note-"), "{refs:?}");
+    }
+
+    #[test]
     fn an_html_h1_names_the_file_as_a_markdown_one_does() {
         let out = read("<h1 align=\"center\">Tool</h1>\n\n# Later\n");
         assert_eq!(out.document.properties.title.as_deref(), Some("Tool"));

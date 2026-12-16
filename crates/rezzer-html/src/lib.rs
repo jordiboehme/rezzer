@@ -73,6 +73,11 @@ pub struct BodyState {
     /// them to a note. A caller whose document has footnotes of its own (a Markdown file)
     /// adds their labels before the first read.
     pub note_labels: std::collections::BTreeSet<String>,
+    /// The slug of the last heading before the next body, in output order: the read of a
+    /// fragment sets it to its own last heading, a caller sets it for headings of its own (a
+    /// Markdown file's). A link in a fragment to an element before the fragment's first heading
+    /// lands on it.
+    pub heading_before: Option<String>,
 }
 
 /// What happens to the page chrome (navigation, header, footer, sidebars).
@@ -1232,6 +1237,7 @@ fn read_tree(
         want: book.fragments.iter().map(|(_, f)| f.clone()).collect(),
         chrome_moved,
         outside: fragment,
+        heading_before: state.heading_before.clone(),
     };
     let facts = finish(&mut blocks, &targets, state, input.anchor_prefix, &plan);
     state.anchors = targets.take_used();

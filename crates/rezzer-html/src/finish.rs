@@ -72,6 +72,11 @@ pub(crate) struct Plan {
     /// of the body, `#`, `#top`, and a link to an element before the body's first heading are
     /// left as written, as the document's own links are, never counted as broken.
     pub(crate) outside: bool,
+    /// With `outside`: the slug of the document's last heading before the body. A link to an
+    /// element of the body before its first heading lands on it; with none, the link text
+    /// stays text (as on a page without headings). Never `#<id>` as written: the document
+    /// may have a heading whose slug spells the same.
+    pub(crate) heading_before: Option<String>,
 }
 
 /// The next thing a frame gives.
@@ -227,6 +232,8 @@ fn block_anchor(b: &Block) -> Option<&str> {
 struct Places {
     at: BTreeMap<String, Option<String>>,
     first: Option<String>,
+    /// The slug of the last heading or titled section in output order.
+    last: Option<String>,
     /// The slug each chrome section got, by its reserved name.
     sections: BTreeMap<String, String>,
 }
@@ -357,6 +364,7 @@ fn slugs(
     for a in waiting {
         places.at.insert(a, current.clone());
     }
+    places.last = current;
     places
 }
 
@@ -377,7 +385,7 @@ impl Resolver<'_> {
         {
             return match self.places.at.get(&anchor.0) {
                 Some(Some(slug)) => Some(slug.clone()),
-                Some(None) if self.plan.outside => Some(fragment.to_string()),
+                Some(None) if self.plan.outside => self.plan.heading_before.clone(),
                 Some(None) => self.places.first.clone(),
                 // Claimed, but the element limit dropped its mark.
                 None => {
@@ -472,6 +480,9 @@ pub(crate) fn finish(
 ) -> LinkFacts {
     let ids = format!("id:{anchor_prefix}");
     let places = slugs(blocks, state, &ids, plan.chrome_moved, plan.outside);
+    if let Some(last) = &places.last {
+        state.heading_before = Some(last.clone());
+    }
     let resolver = Resolver {
         targets,
         places: &places,
