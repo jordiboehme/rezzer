@@ -78,7 +78,8 @@ pub(crate) struct Plan {
     pub(crate) ref_labels: BTreeMap<String, String>,
     /// The ids of the references that name such a note: back links to them are left out.
     pub(crate) ref_ids: BTreeSet<String>,
-    /// The time ran out while the references were looked up: the later ones stay links.
+    /// The time ran out while the references were looked up: no note is labelled, every
+    /// reference stays a link.
     pub(crate) stopped: bool,
     /// References looked up so far, for the clock ([`LINK_TIME_EVERY`]).
     looked_up: u64,
@@ -238,6 +239,12 @@ pub(crate) fn plan(
                 out.ref_ids.insert(id.to_string());
             }
         }
+    }
+    if out.stopped {
+        // A stopped plan labels nothing: every note stays in place and every reference stays
+        // a link, so no note depends on references that were not looked up.
+        out.ref_ids.clear();
+        return out;
     }
     // Labels in page order: first every note's own id that can be one, then `note-<n>` for
     // the rest, `n` its place among the named notes or the next number no label took. The

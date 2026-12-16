@@ -481,7 +481,9 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         scan.base.as_ref(),
         scan.unknown_base.as_deref(),
         &targets,
-        if late { &mut cancel_only } else { &mut tick },
+        // Always on the clock, a late read too: each lookup may copy the base. A late read
+        // then stops at the first reference and labels nothing.
+        &mut tick,
     );
     if note_plan.stopped {
         if budget.is_cancelled() {
@@ -491,7 +493,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         }
         l.stopped_losing(
             "looking up the note references",
-            "the note references after that point stay links, their notes stay in place",
+            "every note reference stays a link and every note stays in place",
         );
     }
     let book = links::LinkBook::new(caps, scan.base.as_ref());

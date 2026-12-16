@@ -762,3 +762,60 @@ fn at_every_element_limit_references_and_footnotes_come_in_pairs() {
         }
     }
 }
+
+/// The work of a read that is late from the start (a time limit of 0 readings), with a base
+/// of `dirs` folders: `n` links to `n` notes, as note references or as plain links.
+fn late_work(n: usize, role: &str, dirs: usize) -> (Body, u64) {
+    use std::time::Duration;
+    let mut page = String::from("<p>");
+    for k in 0..n {
+        page.push_str(&format!("w<a href=\"#n{k}\"{role}>{k}</a> "));
+    }
+    page.push_str("</p>");
+    for k in 0..n {
+        page.push_str(&format!(
+            "<aside id=\"n{k}\" role=\"doc-footnote\"><p>Note {k}.</p></aside>"
+        ));
+    }
+    let base = format!("https://example.com/{}index.html", "d/".repeat(dirs));
+    let caps = Caps::default();
+    let mut i = input(page.as_bytes(), &caps);
+    i.base = Some(&base);
+    let clock = rezzer_limits::Clock::steps(Duration::from_millis(1));
+    let limits = Limits {
+        max_time: Duration::ZERO,
+        ..Limits::default()
+    };
+    let budget = Budget::with_clock(limits, rezzer_limits::CancelToken::default(), clock.clone());
+    let before = htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0);
+    let body = read_body(&i, &mut BodyState::default(), &budget);
+    let after = htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0);
+    (body, after - before)
+}
+
+#[test]
+fn a_late_read_looks_up_no_note_reference() {
+    let role = " role=\"doc-noteref\"";
+    let mut base_work = Vec::new();
+    for n in [200, 400] {
+        let (body, long) = late_work(n, role, 2_000);
+        let (_, short) = late_work(n, role, 1);
+        let (_, links_long) = late_work(n, "", 2_000);
+        let (_, links_short) = late_work(n, "", 1);
+        // Nothing is looked up past the limit: the notes stay in place, the references stay
+        // links, and each note is written once.
+        assert!(note_refs(&body.blocks).is_empty());
+        assert!(notes(&body.blocks).is_empty());
+        let md = markdown(&body.blocks);
+        assert_eq!(count(&md, &format!("Note {}.", n - 1)), 1);
+        base_work.push((long.abs_diff(short), links_long.abs_diff(links_short)));
+    }
+    if htmlparts::work_steps().is_some() {
+        // The long base costs what it costs with plain links, whatever the count: no
+        // address is resolved against it per reference.
+        for (refs, links) in &base_work {
+            assert!(refs.abs_diff(*links) < 1_000, "{base_work:?}");
+        }
+        assert!(base_work[1].0 <= base_work[0].0 + 1_000, "{base_work:?}");
+    }
+}
