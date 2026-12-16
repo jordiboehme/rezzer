@@ -72,6 +72,21 @@ fn maildir_unique_name_ignores_flags_and_folder() {
     ));
 }
 
+/// The time part of a Maildir name is a Unix time in seconds: 9 to 11 digits (11 lasts until
+/// the year 5138). A longer number is no such time: a 14-digit `YYYYMMDDhhmmss` stamp of a
+/// project file is no Maildir name, unless it has an info part.
+#[test]
+fn maildir_name_time_has_nine_to_eleven_digits() {
+    assert!(is_maildir_name("123456789.M1P2.host"));
+    assert!(is_maildir_name("1234567890.M1P2.host"));
+    assert!(is_maildir_name("12345678901.M1P2.host"));
+    assert!(!is_maildir_name("12345678.M1P2.host"));
+    assert!(!is_maildir_name("123456789012.M1P2.host"));
+    assert!(!is_maildir_name("20240101123456.backup.tar"));
+    // With an info part it is a Maildir name whatever its stem.
+    assert!(is_maildir_name("20240101123456.backup.tar:2,S"));
+}
+
 #[test]
 fn unique_name_never_cuts_to_an_unsafe_stem() {
     for name in [

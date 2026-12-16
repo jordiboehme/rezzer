@@ -354,10 +354,10 @@ pub fn read_inline(p: &Pipeline, path: &Path, req: &Request, merge_attachments: 
     }
 }
 
-/// How much of an `.emlx` is looked at for its count line. Apple Mail writes the count right
-/// aligned in a short field; a count line longer than this is no count line Apple Mail
-/// writes, and the file is read whole so the reader says why.
-const EMLX_COUNT_LINE_BYTES: u64 = 64;
+/// How much of an `.emlx` is looked at for its count line: mailstore's bound
+/// ([`mailstore::EMLX_COUNT_LINE_BYTES`]), so a count line longer than that is no count line
+/// here either, and the file is read whole so the reader says why.
+const EMLX_COUNT_LINE_BYTES: u64 = mailstore::EMLX_COUNT_LINE_BYTES as u64;
 
 /// How much after the counted message is looked at for the property list: white space and
 /// its first tag fit; a file whose tail is only white space this long is said to have none.

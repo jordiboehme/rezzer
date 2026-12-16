@@ -3816,3 +3816,75 @@ fn a_loose_emlx_with_count_zero_is_read_with_a_loss() {
     let why = format!("count line says 0 bytes, the file has {}", m.len());
     assert!(doc.contains(&why), "{doc}");
 }
+
+// Final wave B.
+
+/// The files under `out/mail` and `out/attachment`, path and bytes, `generated` aside.
+fn mail_tree(out: &Path) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    for dir in ["mail", "attachment"] {
+        let Ok(entries) = std::fs::read_dir(out.join(dir)) else {
+            continue;
+        };
+        for e in entries {
+            let e = e.unwrap();
+            if !e.file_type().unwrap().is_file() {
+                continue;
+            }
+            let text = std::fs::read_to_string(e.path()).unwrap();
+            let text: String = text
+                .lines()
+                .filter(|l| !l.starts_with("generated:"))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            files.push((format!("{dir}/{}", e.file_name().to_string_lossy()), text));
+        }
+    }
+    files.sort();
+    files
+}
+
+/// An `.emlx` whose count line is wider than the bound the walk and the read look at for it
+/// (here 70 spaces before the digits) has no count line for both: the read takes the whole
+/// file as the message, and the walk keys it so too, so it folds with an `.eml` of the same
+/// mail into one line that owns the document. The result is the same whatever the names and
+/// the worker count.
+#[test]
+fn a_wide_count_line_is_no_count_line_for_walk_and_read() {
+    let m = mail(Some("wide-count@example.org"), "Wide count");
+    let mut wide = format!("{}{}\n", " ".repeat(70), m.len()).into_bytes();
+    wide.extend_from_slice(m.as_bytes());
+    wide.extend_from_slice(plist(0).as_bytes());
+    let mut results = Vec::new();
+    for (eml, emlx_name) in [("a.eml", "c.emlx"), ("c.eml", "a.emlx")] {
+        for workers in [1, 4] {
+            let dir = tempfile::tempdir().unwrap();
+            let src = dir.path().join("src");
+            let out = dir.path().join("out");
+            put(&src, &format!("Box/{eml}"), m.as_bytes());
+            put(&src, &format!("Box/{emlx_name}"), &wide);
+            let mut opts = convert_opts(&src, &out);
+            opts.workers = workers;
+            let r = convert(&mail_pipeline(), &opts).unwrap();
+            let tag = format!("{eml} {workers}");
+            let (owners, copies) = owners_and_copies(&r.run_dir, "src/Box");
+            // One mail, one owner: the other copy's line names it.
+            assert_eq!((owners, copies), (1, 1), "{tag}: {r:?}");
+            assert_eq!(r.summary.failed, 0, "{tag}: {r:?}");
+            let lines = final_lines(&r.run_dir);
+            let key = key_of(&m);
+            let mail_keys: std::collections::BTreeSet<&str> = lines
+                .values()
+                .filter_map(|e| e.mail.as_ref().map(|l| l.key.as_str()))
+                .collect();
+            assert_eq!(
+                mail_keys.into_iter().collect::<Vec<_>>(),
+                [key.as_str()],
+                "{tag}"
+            );
+            assert_eq!(mail_names(&out), [format!("{key}.md")], "{tag}");
+            results.push((r.summary.read, r.summary.failed, mail_tree(&out)));
+        }
+    }
+    assert!(results.windows(2).all(|w| w[0] == w[1]), "{results:#?}");
+}

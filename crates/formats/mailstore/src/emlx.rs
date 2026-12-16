@@ -42,14 +42,20 @@ pub enum EmlxError {
     },
 }
 
+/// The most bytes a count line takes, its LF included. Apple Mail pads the count to about ten
+/// characters; a longer line is no count line Apple Mail writes. One bound for every caller,
+/// so a reader that looks only at a file's first bytes for the count (the walk of a folder)
+/// and one that has the whole file frame the same files.
+pub const EMLX_COUNT_LINE_BYTES: usize = 64;
+
 /// The suffix Apple Mail gives a message whose attachment bodies are stored outside it.
 const PARTIAL_SUFFIX: &str = ".partial.emlx";
 
 /// Frames an `.emlx` file. `file_name` is the name from the folder listing; only its suffix is
 /// looked at (ASCII case is ignored, since APFS ignores it too).
 ///
-/// The count line is optional spaces, ASCII digits, optional spaces and CRs, then LF. Apple
-/// Mail pads the count with spaces. A leading `+` or `-` is no count.
+/// The count line is optional spaces, ASCII digits, optional spaces and CRs, then LF, in at
+/// most [`EMLX_COUNT_LINE_BYTES`] bytes. Apple Mail pads the count with spaces. A leading `+` or `-` is no count.
 pub fn parse_emlx(bytes: &[u8], file_name: &str) -> Result<Emlx, EmlxError> {
     let (declared, start) = count_line(bytes).ok_or(EmlxError::NoCountLine)?;
     let left = bytes.len() - start;
@@ -98,6 +104,7 @@ pub fn plist_follows(after: &[u8]) -> bool {
 
 /// The count and the offset of the first byte after the count line's LF.
 fn count_line(bytes: &[u8]) -> Option<(u64, usize)> {
+    let bytes = &bytes[..bytes.len().min(EMLX_COUNT_LINE_BYTES)];
     let mut i = 0;
     while bytes.get(i) == Some(&b' ') {
         i += 1;

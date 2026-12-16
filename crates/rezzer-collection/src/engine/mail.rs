@@ -592,13 +592,11 @@ impl Ctx<'_> {
             }
         }
         // A count line of 0, or one that asks for more than the file holds, frames nothing:
-        // the message is read from the bytes after it (below).
-        let count_fits = mailstore::emlx_count_line(bytes)
-            .is_none_or(|(count, start)| count != 0 && count <= (bytes.len() - start) as u64);
-        if format == SourceFormat::Emlx
-            && count_fits
-            && let Some((frame, sha, note)) = frame_emlx(bytes, &source.name)
-        {
+        // the message is read from the bytes after it (below). Looked at for an `.emlx` only.
+        let count_fits = format == SourceFormat::Emlx
+            && mailstore::emlx_count_line(bytes)
+                .is_none_or(|(count, start)| count != 0 && count <= (bytes.len() - start) as u64);
+        if count_fits && let Some((frame, sha, note)) = frame_emlx(bytes, &source.name) {
             // The walk's stamp is the hash of the message it saw: another message now is a file
             // that changed while Rezzer was reading.
             let walked = stamp_base(&item.stamp)

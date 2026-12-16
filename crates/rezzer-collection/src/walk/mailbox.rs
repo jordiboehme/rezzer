@@ -427,7 +427,8 @@ pub(crate) fn mbox_stamp_hash(stamp: &str) -> Option<&str> {
 /// larger than the cap, the key is the read's own ([`rezzer_read_mail::message_key`] of the
 /// message, at most `max_file_bytes`), so a copy folds whatever its header block. An `.emlx`
 /// whose count line does not fit its file (0, or more than the file holds) is keyed by the bytes
-/// after the count line as a plain message, as its read takes them. The role is `Unknown`: a
+/// after the count line as a plain message, and one without a count line by the whole file, as
+/// its read takes them. The role is `Unknown`: a
 /// plain folder is no layout. The error is why no item is made; the file then reads as a unit of
 /// its own.
 pub(crate) fn loose_item(
@@ -472,7 +473,14 @@ fn loose_item_in<R: Read + Seek>(
     let span = emlx_span(reader, size, format).map_err(io)?;
     reader.seek(SeekFrom::Start(span.start)).map_err(io)?;
     let cap = caps.max_header_bytes;
-    let message = match read_head(&mut reader.by_ref().take(span.len), cap).map_err(io)? {
+    // An `.emlx` without a count line is keyed by the read's own key of the whole file (below),
+    // never by a header block the read may not take as one.
+    let head = if span.no_count {
+        Head::TooLarge
+    } else {
+        read_head(&mut reader.by_ref().take(span.len), cap).map_err(io)?
+    };
+    let message = match head {
         Head::Block(block) => {
             Some(mimeparts::parse(&block, &caps).map_err(|_| WHY_NO_HEADER.to_string())?)
         }
@@ -491,13 +499,15 @@ fn loose_item_in<R: Read + Seek>(
     let (key, sha256) = match message.as_ref().and_then(id_key_of) {
         Some(key) => (key, None),
         None => {
-            // The read's own key: the counted message with its count line for a sound `.emlx`,
-            // else the message bytes as a plain message.
-            let (from, key_format) = if format == SourceFormat::Emlx && !span.damaged {
-                (0, SourceFormat::Emlx)
-            } else {
-                (span.start, SourceFormat::Eml)
-            };
+            // The read's own key: the counted message with its count line for a sound `.emlx`
+            // and the whole file of one without a count line (as the read frames it), else the
+            // message bytes as a plain message.
+            let (from, key_format) =
+                if format == SourceFormat::Emlx && (!span.damaged || span.no_count) {
+                    (0, SourceFormat::Emlx)
+                } else {
+                    (span.start, SourceFormat::Eml)
+                };
             let end = span.start.saturating_add(span.len);
             let max = limits.max_file_bytes;
             reader.seek(SeekFrom::Start(from)).map_err(io)?;
@@ -532,18 +542,25 @@ struct Span {
     /// An `.emlx` whose count line does not fit its file: the message is what follows the
     /// count line, read as a plain message.
     damaged: bool,
+    /// An `.emlx` without a count line in its first [`EMLX_COUNT_LINE_BYTES`]: the read takes
+    /// the whole file as the message (when it starts with a header block), so the span is the
+    /// whole file.
+    no_count: bool,
 }
 
 /// Where the message of a loose mail file starts and how long it is: the whole file for an
-/// `.eml`, the counted message after the count line for an `.emlx`, or everything after a count
-/// line that says 0 or more than the file holds (an error only without a count line).
+/// `.eml` and for an `.emlx` without a count line (as the read takes it), the counted message
+/// after the count line for an `.emlx`, or everything after a count line that says 0 or more
+/// than the file holds.
 fn emlx_span<R: Read + Seek>(reader: &mut R, size: u64, format: SourceFormat) -> io::Result<Span> {
+    let whole = |no_count: bool| Span {
+        start: 0,
+        len: u64::MAX,
+        damaged: no_count,
+        no_count,
+    };
     if format != SourceFormat::Emlx {
-        return Ok(Span {
-            start: 0,
-            len: u64::MAX,
-            damaged: false,
-        });
+        return Ok(whole(false));
     }
     let mut head = Vec::new();
     reader.seek(SeekFrom::Start(0))?;
@@ -551,8 +568,9 @@ fn emlx_span<R: Read + Seek>(reader: &mut R, size: u64, format: SourceFormat) ->
         .by_ref()
         .take(EMLX_COUNT_LINE_BYTES)
         .read_to_end(&mut head)?;
-    let (count, start) = emlx_count_line(&head)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, WHY_NO_COUNT.to_string()))?;
+    let Some((count, start)) = emlx_count_line(&head) else {
+        return Ok(whole(true));
+    };
     let start = start as u64;
     let left = size.saturating_sub(start);
     Ok(if count == 0 || count > left {
@@ -560,12 +578,14 @@ fn emlx_span<R: Read + Seek>(reader: &mut R, size: u64, format: SourceFormat) ->
             start,
             len: left,
             damaged: true,
+            no_count: false,
         }
     } else {
         Span {
             start,
             len: count,
             damaged: false,
+            no_count: false,
         }
     })
 }
@@ -1215,10 +1235,10 @@ const EMLX_SUFFIX: &str = ".emlx";
 /// The suffix of an Apple Mail message whose large parts are kept outside it.
 const PARTIAL_SUFFIX: &str = ".partial.emlx";
 
-/// The bytes the count line of an `.emlx` may take. Apple Mail pads the count to about ten
-/// characters; a count line longer than this is no count line (the bound `rezzer-mail` frames
-/// a single `.emlx` with, so both read the same files as framed).
-const EMLX_COUNT_LINE_BYTES: u64 = 64;
+/// The bytes the count line of an `.emlx` may take: mailstore's bound
+/// ([`mailstore::EMLX_COUNT_LINE_BYTES`]), the one every reader of the format frames with, so
+/// the walk and the read take the same files as framed.
+const EMLX_COUNT_LINE_BYTES: u64 = mailstore::EMLX_COUNT_LINE_BYTES as u64;
 
 /// The file Apple Mail keeps in every mailbox folder (its settings), never a message.
 const APPLE_PROGRAM_FILES: [&str; 1] = ["Info.plist"];
@@ -1931,6 +1951,11 @@ fn has_mail_field(message: &mimeparts::Message) -> bool {
 /// [`header_blocks_read`]) only for a sampled file without the name form, and the count stops
 /// as soon as the majority is settled.
 pub(super) fn supported(folder: &Folder, caps: &Caps, opts: &WalkOptions) -> bool {
+    // A stop ends the check before anything is looked at: no evidence, also for a mailbox
+    // without files, so the folder is taken as plain.
+    if opts.cancelled() {
+        return false;
+    }
     let mut subs: Vec<(Folder, Vec<(OsString, EntryKind)>)> = Vec::new();
     let mut room = SUPPORT_SAMPLE;
     for dir in MESSAGE_DIRS {
@@ -2827,6 +2852,19 @@ mod tests {
         }
         std::fs::write(dir.path().join("cur/1000000000.1.host"), b"x").unwrap();
         let folder = Folder::open(dir.path()).unwrap().unwrap();
+        assert!(supported(
+            &folder,
+            &Caps::default(),
+            &WalkOptions::default()
+        ));
+        assert!(!supported(&folder, &Caps::default(), &opts));
+        // An empty Maildir is taken as one, but not when the check was stopped: a stop gives
+        // no evidence.
+        let empty = tempfile::tempdir().unwrap();
+        for sub in ["cur", "new", "tmp"] {
+            std::fs::create_dir_all(empty.path().join(sub)).unwrap();
+        }
+        let folder = Folder::open(empty.path()).unwrap().unwrap();
         assert!(supported(
             &folder,
             &Caps::default(),

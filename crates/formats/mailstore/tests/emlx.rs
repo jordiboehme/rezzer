@@ -4,7 +4,9 @@
 
 //! emlx framing and the partial attachment path. Every file is built in code.
 
-use mailstore::{Emlx, EmlxError, parse_emlx, partial_part_path};
+use mailstore::{
+    EMLX_COUNT_LINE_BYTES, Emlx, EmlxError, emlx_count_line, parse_emlx, partial_part_path,
+};
 
 const MESSAGE: &[u8] = b"From: a@example.com\r\nSubject: Hi\r\n\r\nBody\r\n";
 const PLIST: &[u8] = b"<?xml version=\"1.0\"?>\n<plist version=\"1.0\"><dict/></plist>\n";
@@ -157,4 +159,28 @@ fn partial_part_path_rejects_unsafe_segments() {
     }
     // Dots inside a name are text, not a step up.
     assert!(partial_part_path("a..b", ".2").is_some());
+}
+
+/// A count line, its LF included, fits in [`EMLX_COUNT_LINE_BYTES`]: one byte more of padding
+/// and it is no count line, for every caller (the walk reads only that many bytes for it).
+#[test]
+fn a_count_line_past_its_bound_is_no_count_line() {
+    let n = MESSAGE.len();
+    let digits = n.to_string().len();
+    let fits = format!("{}{n}\n", " ".repeat(EMLX_COUNT_LINE_BYTES - 1 - digits));
+    assert_eq!(fits.len(), EMLX_COUNT_LINE_BYTES);
+    let bytes = emlx(&fits, MESSAGE, PLIST);
+    let got = parse_emlx(&bytes, "1.emlx").expect("framed");
+    assert_eq!(&bytes[got.message], MESSAGE);
+    assert_eq!(
+        emlx_count_line(&bytes[..EMLX_COUNT_LINE_BYTES]),
+        emlx_count_line(&bytes)
+    );
+    let wide = format!(" {fits}");
+    let bytes = emlx(&wide, MESSAGE, PLIST);
+    assert_eq!(parse_emlx(&bytes, "1.emlx"), Err(EmlxError::NoCountLine));
+    assert_eq!(emlx_count_line(&bytes), None);
+    // Padding after the digits counts too.
+    let wide = format!("{n}{}\n", " ".repeat(EMLX_COUNT_LINE_BYTES));
+    assert_eq!(emlx_count_line(wide.as_bytes()), None);
 }
