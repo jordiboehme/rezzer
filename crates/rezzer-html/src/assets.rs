@@ -39,7 +39,7 @@
 //!   `javascript:`) or one that cannot be used, and a relative one under a base that was not
 //!   used keep their alt text and are counted
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use htmlparts::{Caps, HInline, HPicture};
@@ -49,7 +49,7 @@ use sha2::{Digest, Sha256};
 
 use crate::codes::{self, ScanStop};
 use crate::losses::Losses;
-use crate::{PartMiss, PartRef, PartResolver};
+use crate::{PartCut, PartMiss, PartRef, PartResolver};
 
 /// Where losses about pictures are.
 pub(crate) const PICTURES: &str = "pictures";
@@ -443,6 +443,8 @@ pub(crate) enum Outcome {
     Asset(usize),
     /// A part over the part cap.
     Cut,
+    /// A part whose bytes were not kept for another reason.
+    PartUnread(PartCut),
     /// A `cid:` part that is not there.
     Missing,
     /// Bytes of no picture type.
@@ -499,7 +501,7 @@ const LOSS_KINDS: usize = 10;
 /// gives no loss of its own.
 fn loss_kind(o: Outcome) -> Option<usize> {
     Some(match o {
-        Outcome::Cut => 0,
+        Outcome::Cut | Outcome::PartUnread(_) => 0,
         Outcome::NotPicture => 1,
         Outcome::Malformed => 2,
         Outcome::TooLarge => 3,
@@ -658,6 +660,10 @@ pub(crate) struct Pictures<'a> {
     cut_count: u32,
     /// The distinct parts over the part cap.
     cut_parts: u32,
+    /// Parts without bytes for another reason: by reason, the places, the distinct parts and
+    /// the first few addresses.
+    unread_places: BTreeMap<PartCut, u32>,
+    unread_parts: BTreeMap<PartCut, (u32, Vec<String>)>,
     not_pictures: u32,
     /// Places of pictures whose part holds bytes that contradict its declared type.
     contradicted: u32,
@@ -738,6 +744,8 @@ impl<'a> Pictures<'a> {
             cut: Vec::new(),
             cut_count: 0,
             cut_parts: 0,
+            unread_places: BTreeMap::new(),
+            unread_parts: BTreeMap::new(),
             not_pictures: 0,
             contradicted: 0,
             malformed: 0,
@@ -957,6 +965,9 @@ impl<'a> Pictures<'a> {
                         "over the part size limit",
                     );
                 }
+                Err(PartMiss::Unread { why }) => {
+                    return MediaFound::Unread(htmlparts::stored_href(r), why.short());
+                }
                 Err(PartMiss::NotFound) if cid => {
                     return MediaFound::Unread(htmlparts::stored_href(r), "part missing");
                 }
@@ -1096,6 +1107,7 @@ impl<'a> Pictures<'a> {
     fn count(&mut self, outcome: Outcome) {
         let n = match outcome {
             Outcome::Cut => &mut self.cut_count,
+            Outcome::PartUnread(why) => self.unread_places.entry(why).or_insert(0),
             Outcome::NotPicture => &mut self.not_pictures,
             Outcome::Contradicted => &mut self.contradicted,
             Outcome::Malformed => &mut self.malformed,
@@ -1167,6 +1179,14 @@ impl<'a> Pictures<'a> {
                     self.cut.push((htmlparts::stored_href(resolved), size));
                 }
                 return (Outcome::Cut, "part");
+            }
+            Err(PartMiss::Unread { why }) => {
+                let (n, named) = self.unread_parts.entry(why).or_default();
+                *n = n.saturating_add(1);
+                if named.len() < MAX_NAMED {
+                    named.push(htmlparts::stored_href(resolved));
+                }
+                return (Outcome::PartUnread(why), "part");
             }
             Err(PartMiss::NotFound) if cid => {
                 self.missing = Some(htmlparts::stored_href(resolved));
@@ -1673,6 +1693,25 @@ impl<'a> Pictures<'a> {
                     named.join(", ")
                 ),
                 LossReason::Limit,
+            );
+        }
+        for (why, places) in &self.unread_places {
+            let (parts, named) = self.unread_parts.get(why).cloned().unwrap_or_default();
+            let more = (parts as usize).saturating_sub(named.len());
+            let tail = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            l.info(
+                &self.place(0),
+                format!(
+                    "{places} pictures name {parts} parts {}; they were not extracted, their alt \
+                     text is kept: {}{tail}",
+                    why.says(),
+                    named.join(", ")
+                ),
+                why.reason(),
             );
         }
         if self.not_pictures > 0 {

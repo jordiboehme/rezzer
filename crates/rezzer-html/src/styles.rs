@@ -124,6 +124,9 @@ pub(crate) struct Styles {
     too_deep: Named,
     cut: Vec<(String, u64)>,
     cut_n: u32,
+    /// Sheet parts without bytes for another reason: by reason, the count and the first
+    /// few addresses.
+    unread: std::collections::BTreeMap<crate::PartCut, (u32, Vec<String>)>,
     over_total: Named,
     missing: Named,
     unusable: u32,
@@ -379,6 +382,14 @@ fn load_one(
             }
             None
         }
+        Err(PartMiss::Unread { why }) => {
+            let (n, named) = out.unread.entry(why).or_default();
+            *n = n.saturating_add(1);
+            if named.len() < MAX_NAMED {
+                named.push(stored);
+            }
+            None
+        }
         Err(PartMiss::NotFound) if htmlparts::scheme(&resolved).as_deref() == Some("cid") => {
             out.missing.add(stored);
             None
@@ -536,6 +547,23 @@ impl Styles {
                     named.join(", ")
                 ),
                 LossReason::Limit,
+            );
+        }
+        for (why, (n, named)) in &self.unread {
+            let more = (*n as usize).saturating_sub(named.len());
+            let mut named = named.clone();
+            if more > 0 {
+                named.push(format!("and {more} more"));
+            }
+            l.info(
+                losses::STYLES,
+                format!(
+                    "{} not read, as parts {}; their hiding rules are not applied: {}",
+                    sheets(*n),
+                    why.says(),
+                    named.join(", ")
+                ),
+                why.reason(),
             );
         }
         if self.over_total.n > 0 {

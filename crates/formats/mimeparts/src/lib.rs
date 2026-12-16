@@ -24,6 +24,7 @@ mod qp;
 mod work;
 
 pub use cid::cid_matches;
+pub use mhtml::location_key;
 pub use work::work_steps;
 
 use mail_parser::{Encoding, HeaderForm, MessageParser, MessagePart, PartFlags, PartKind};
@@ -193,10 +194,43 @@ pub struct Part {
     /// The transfer-decoded length, measured before decoding; 0 when the part was cut by
     /// depth or search budget, or its transfer encoding is unknown.
     pub decoded_len: u64,
+    /// Why the part has no bytes; `None` when it has them.
+    pub cut: Option<Cut>,
     bytes: Option<Vec<u8>>,
+    /// For a multipart that was not opened (nested too deep, or past the search budget): the
+    /// Content-ID and Content-Location values of the header lines inside it, so a lookup
+    /// for one of its parts finds it and says why it was not read.
+    inner: Vec<Inner>,
+}
+
+/// Why a part has no bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Cut {
+    /// The decoded part passes [`Caps::max_part_bytes`] ([`Part::decoded_len`] is its size).
+    TooLarge,
+    /// Its transfer encoding is unknown, or it does not decode.
+    Undecodable,
+    /// A multipart that was not opened: the boundary search reached its budget.
+    NotOpened,
+    /// Its header block passed the header limit, so its body is not given.
+    HeaderOver,
+    /// A multipart nested deeper than [`Caps::max_depth`]; not opened.
+    TooDeep,
+}
+
+/// A header value found inside a multipart that was not opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Inner {
+    Id(String),
+    Location(String),
 }
 
 impl Part {
+    /// The Content-ID values of the header lines inside a multipart that was not opened.
+    pub(crate) fn inner(&self) -> &[Inner] {
+        &self.inner
+    }
+
     /// The transfer-decoded bytes (never charset-decoded); `None` when the part was cut or
     /// its transfer encoding is unknown.
     pub fn bytes(&self) -> Option<&[u8]> {
@@ -334,6 +368,37 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
         problems: walk.problems,
         index,
     })
+}
+
+/// The Content-ID and Content-Location values of the header lines in the body of a multipart
+/// that was not opened: a line that starts with one of the two names (any case) and a colon.
+/// One pass over the body; the bodies of the parts cut this way do not overlap, so all the
+/// passes together read each byte of the input once at most.
+fn inner_fields(body: &[u8]) -> Vec<Inner> {
+    work::add(body.len() as u64);
+    let mut out = Vec::new();
+    for line in body.split(|&b| b == b'\n') {
+        let field = |name: &[u8]| {
+            line.get(..name.len())
+                .filter(|n| n.eq_ignore_ascii_case(name))
+                .map(|_| {
+                    String::from_utf8_lossy(&line[name.len()..])
+                        .trim()
+                        .to_string()
+                })
+                .filter(|v| !v.is_empty())
+        };
+        if let Some(v) = field(b"content-id:") {
+            let v = v
+                .strip_prefix('<')
+                .and_then(|v| v.strip_suffix('>'))
+                .map_or_else(|| v.clone(), str::to_string);
+            out.push(Inner::Id(v));
+        } else if let Some(v) = field(b"content-location:") {
+            out.push(Inner::Location(v));
+        }
+    }
+    out
 }
 
 /// Unfolds a header value: line breaks go (a field holds them only as folds), the ends
@@ -477,25 +542,34 @@ impl Walk<'_> {
                 });
             }
         }
-        let (decoded_len, bytes) = if flags.contains(PartFlags::SEARCH_LIMIT) {
+        let mut inner = Vec::new();
+        let (decoded_len, bytes, cut) = if flags.contains(PartFlags::SEARCH_LIMIT) {
             // Encoded nested messages are off, so every part's offsets are in the input.
             self.problems.push(Problem::SearchCut {
                 part: id.clone(),
                 offset: u64::from(part.offset_header()),
             });
-            (0, None)
+            inner = inner_fields(part.raw_body());
+            (0, None, Some(Cut::NotOpened))
         } else if flags.contains(PartFlags::HEADER_LIMIT) {
             // The fields past the header cap may have named the transfer encoding or a
             // multipart type: the body is not given as if it were decoded. The cut block
             // is named where the part is visited.
-            (0, None)
+            (0, None, Some(Cut::HeaderOver))
         } else if flags.contains(PartFlags::LIMIT_REACHED) {
             // The part cap lets one part more through, so a part within the cap is
             // flagged only by the depth cap.
             self.problems.push(Problem::DepthCut { part: id.clone() });
-            (0, None)
+            inner = inner_fields(part.raw_body());
+            (0, None, Some(Cut::TooDeep))
         } else {
-            self.decode(&part, &id)
+            let (len, bytes) = self.decode(&part, &id);
+            let cut = match &bytes {
+                Some(_) => None,
+                None if len > self.caps.max_part_bytes => Some(Cut::TooLarge),
+                None => Some(Cut::Undecodable),
+            };
+            (len, bytes, cut)
         };
         self.parts.push(Part {
             id,
@@ -508,7 +582,9 @@ impl Walk<'_> {
             content_language: text("Content-Language"),
             transfer_encoding,
             decoded_len,
+            cut,
             bytes,
+            inner,
         });
     }
 

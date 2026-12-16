@@ -95,6 +95,59 @@ pub enum PartMiss {
     /// The part exists but its bytes were not kept: it is over the part cap (`size` is its
     /// decoded size).
     Cut { size: u64 },
+    /// The part exists but its bytes were not kept for another reason.
+    Unread { why: PartCut },
+}
+
+/// Why a part that exists has no bytes, when it is not its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PartCut {
+    /// Its transfer encoding is unknown, or it does not decode.
+    Undecodable,
+    /// It sits in a multipart that was not opened: the boundary search reached its budget.
+    NotOpened,
+    /// Its header block passed the header limit, so its body was not read.
+    HeaderOver,
+    /// It sits in a multipart nested deeper than `levels` levels, which was not opened.
+    TooDeep { levels: u32 },
+}
+
+impl PartCut {
+    /// What the reason says after "parts" in a loss ("3 pictures name 2 parts ...").
+    pub(crate) fn says(self) -> String {
+        match self {
+            PartCut::Undecodable => {
+                "whose transfer encoding is unknown or damaged, so they cannot be decoded".into()
+            }
+            PartCut::NotOpened => "in a multipart that was not opened (the search for its \
+                                   boundaries reached its budget)"
+                .into(),
+            PartCut::HeaderOver => {
+                "whose header block is over the header limit, so their bodies were not read".into()
+            }
+            PartCut::TooDeep { levels } => {
+                format!("nested deeper than {levels} levels in the archive, which were not opened")
+            }
+        }
+    }
+
+    /// The reason of a loss: damage for a part that does not decode, else a limit.
+    pub(crate) fn reason(self) -> LossReason {
+        match self {
+            PartCut::Undecodable => LossReason::Damaged,
+            _ => LossReason::Limit,
+        }
+    }
+
+    /// The reason in a few words, for a listed entry.
+    pub(crate) fn short(self) -> &'static str {
+        match self {
+            PartCut::Undecodable => "part cannot be decoded",
+            PartCut::NotOpened => "part in a multipart not opened",
+            PartCut::HeaderOver => "part header block over the limit",
+            PartCut::TooDeep { .. } => "part nested too deep",
+        }
+    }
 }
 
 /// Finds the parts a page refers to, by the address as written and as resolved.
@@ -116,9 +169,25 @@ impl PartResolver for MimeResolver<'_> {
             .message
             .lookup(written, resolved)
             .ok_or(PartMiss::NotFound)?;
-        let bytes = part.bytes().ok_or(PartMiss::Cut {
-            size: part.decoded_len,
-        })?;
+        let Some(bytes) = part.bytes() else {
+            return Err(match part.cut {
+                Some(mimeparts::Cut::Undecodable) => PartMiss::Unread {
+                    why: PartCut::Undecodable,
+                },
+                Some(mimeparts::Cut::NotOpened) => PartMiss::Unread {
+                    why: PartCut::NotOpened,
+                },
+                Some(mimeparts::Cut::HeaderOver) => PartMiss::Unread {
+                    why: PartCut::HeaderOver,
+                },
+                Some(mimeparts::Cut::TooDeep) => PartMiss::Unread {
+                    why: PartCut::TooDeep { levels: part.depth },
+                },
+                Some(mimeparts::Cut::TooLarge) | None => PartMiss::Cut {
+                    size: part.decoded_len,
+                },
+            });
+        };
         Ok(PartRef {
             id: part.id.clone(),
             media_type: part.media_type.clone(),

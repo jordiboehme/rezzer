@@ -79,7 +79,8 @@ pub(crate) fn read(
         .content_location
         .as_deref()
         .or_else(|| msg.header("Snapshot-Content-Location"));
-    let web_base = base.filter(|b| web_address(b).is_some());
+    // The stored form: trimmed, login details removed.
+    let web_base = base.and_then(web_address);
     let resolver = Parts {
         inner: MimeResolver { message: &msg },
         private_base: base.filter(|_| web_base.is_none()),
@@ -89,7 +90,7 @@ pub(crate) fn read(
         name: &src.name,
         transport_charset: root.charset.as_deref(),
         declared_mime: Some(&root.media_type),
-        base: web_base,
+        base: web_base.as_deref(),
         resolver: Some(&resolver),
         anchor_prefix: "",
         asset_prefix: "",
@@ -99,6 +100,17 @@ pub(crate) fn read(
         caps,
     };
     let mut body = rezzer_html::read_body(&input, &mut BodyState::default(), budget);
+    // The root part's Content-Language is the last language candidate (spec 6.1): it comes
+    // after `lang` and the page's own `meta http-equiv=Content-Language`.
+    if body.props.content_language.is_none() {
+        body.props.content_language = root
+            .content_language
+            .as_deref()
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && t.len() as u64 <= budget.limits().max_text_bytes)
+            .map(str::to_string);
+    }
 
     body.page.mhtml = Some(MhtmlFacts {
         parts: u32::try_from(msg.parts.len()).unwrap_or(u32::MAX),

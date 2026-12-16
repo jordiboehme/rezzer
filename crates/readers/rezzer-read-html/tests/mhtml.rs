@@ -819,3 +819,169 @@ fn counted_work_is_linear_in_the_parts() {
         assert!(big <= small * 9 / 4, "{small} -> {big}");
     }
 }
+
+#[test]
+fn a_reference_finds_its_part_in_the_serialised_form_of_its_address() {
+    let root = "<p>T</p><img src=3D\"a b.png\" alt=3D\"Space\"><img src=3D\"=C3=BC.png\" \
+alt=3D\"Umlaut\"><img src=3D\"c.png\" alt=3D\"Host case\"><img src=3D\"d%20e.png\" \
+alt=3D\"Already encoded\"><img src=3D\"f/g.png\" alt=3D\"Other path\">";
+    let picture = |location: &str, w: u32| {
+        part(
+            &[
+                "Content-Type: image/png",
+                "Content-Transfer-Encoding: base64",
+                &format!("Content-Location: {location}"),
+            ],
+            &base64(&png(w, 30)),
+        )
+    };
+    let out = read(&archive(
+        &[],
+        &[
+            part(
+                &[
+                    "Content-Type: text/html; charset=utf-8",
+                    "Content-Transfer-Encoding: quoted-printable",
+                    "Content-Location: https://example.org/p/",
+                ],
+                root,
+            ),
+            picture("https://example.org/p/a%20b.png", 41),
+            picture("https://example.org/p/%C3%BC.png", 42),
+            picture("https://EXAMPLE.org/p/c.png", 43),
+            picture("https://example.org/p/d%20e.png", 44),
+            // `f/g.png` is another address than `f%2Fg.png`: not found.
+            picture("https://example.org/p/f%2Fg.png", 45),
+        ],
+    ));
+    assert_eq!(out.document.assets.len(), 4, "{:?}", loss_texts(&out));
+    let mhtml = page(&out).mhtml.clone().expect("the archive facts");
+    assert_eq!(mhtml.unused_parts, 1);
+}
+
+/// A root page with one picture `cid:p@x`, then `rest` as written (parts with delimiters).
+fn with_picture_part(rest: &str) -> ReadOutcome {
+    let mut s = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/related; type=\"text/html\"; \
+         boundary=\"{BOUNDARY}\"\r\n\r\n--{BOUNDARY}\r\nContent-Type: text/html\r\n\r\n\
+         <p>T</p><img src=\"cid:p@x\" alt=\"Pic\"><link rel=\"stylesheet\" href=\"cid:s@x\">\r\n"
+    );
+    s.push_str(rest);
+    s.push_str(&format!("--{BOUNDARY}--\r\n"));
+    read(s.as_bytes())
+}
+
+/// The picture and style sheet losses of a read (the archive's own losses left out).
+fn part_losses(out: &ReadOutcome) -> Vec<String> {
+    out.document
+        .losses
+        .iter()
+        .filter(|l| l.location != "mhtml")
+        .map(|l| l.what.clone())
+        .collect()
+}
+
+#[test]
+fn a_part_without_bytes_is_named_with_its_reason() {
+    // An unknown transfer encoding.
+    let out = with_picture_part(&format!(
+        "--{BOUNDARY}\r\nContent-Type: image/png\r\nContent-ID: <p@x>\r\n\
+         Content-Transfer-Encoding: x-weird\r\n\r\nabc\r\n"
+    ));
+    let losses = part_losses(&out);
+    assert!(
+        losses
+            .iter()
+            .any(|l| l.contains("cannot be decoded") && l.contains("cid:p@x")),
+        "{losses:?}"
+    );
+    assert!(
+        !losses.iter().any(|l| l.contains("size limit")),
+        "{losses:?}"
+    );
+
+    // A header block over the header limit (256 KiB).
+    let out = with_picture_part(&format!(
+        "--{BOUNDARY}\r\nContent-Type: image/png\r\nContent-ID: <p@x>\r\nX-Pad: {}\r\n\r\nabc\r\n",
+        "p".repeat(300 << 10)
+    ));
+    let losses = part_losses(&out);
+    assert!(
+        losses
+            .iter()
+            .any(|l| l.contains("header block") && l.contains("cid:p@x")),
+        "{losses:?}"
+    );
+
+    // Nested deeper than 4 levels: found by its Content-ID, not listed as missing.
+    let mut rest = format!("--{BOUNDARY}\r\n");
+    for l in 1..=5 {
+        rest.push_str(&format!(
+            "Content-Type: multipart/related; boundary=\"b{l}\"\r\n\r\n--b{l}\r\n"
+        ));
+    }
+    rest.push_str(
+        "Content-Type: image/png\r\nContent-ID: <p@x>\r\nContent-Transfer-Encoding: base64\r\n\r\n",
+    );
+    rest.push_str(&base64(&png(40, 30)));
+    rest.push_str("\r\n");
+    for l in (1..=5).rev() {
+        rest.push_str(&format!("--b{l}--\r\n"));
+    }
+    let out = with_picture_part(&rest);
+    let losses = part_losses(&out);
+    assert!(
+        losses
+            .iter()
+            .any(|l| l.contains("nested deeper than 4 levels") && l.contains("cid:p@x")),
+        "{losses:?}"
+    );
+    assert!(
+        !out.document
+            .facets
+            .embedded
+            .iter()
+            .any(|e| e.kind == "part-missing"),
+        "{:?}",
+        out.document.facets.embedded
+    );
+
+    // A style sheet part that cannot be decoded says so too.
+    let out = with_picture_part(&format!(
+        "--{BOUNDARY}\r\nContent-Type: text/css\r\nContent-ID: <s@x>\r\n\
+         Content-Transfer-Encoding: x-weird\r\n\r\np{{}}\r\n"
+    ));
+    let losses = part_losses(&out);
+    assert!(
+        losses
+            .iter()
+            .any(|l| l.contains("style sheet") && l.contains("cannot be decoded")),
+        "{losses:?}"
+    );
+}
+
+#[test]
+fn the_root_content_language_is_the_last_language_candidate() {
+    let with = |body: &str| {
+        read(&archive(
+            &[],
+            &[part(
+                &["Content-Type: text/html", "Content-Language: de, en"],
+                body,
+            )],
+        ))
+        .document
+        .properties
+        .language
+    };
+    assert_eq!(with("<p>Text</p>").as_deref(), Some("de"));
+    assert_eq!(
+        with("<html lang=\"fr\"><body><p>Texte</p></body></html>").as_deref(),
+        Some("fr")
+    );
+    assert_eq!(
+        with("<head><meta http-equiv=\"Content-Language\" content=\"es\"></head><p>x</p>")
+            .as_deref(),
+        Some("es")
+    );
+}

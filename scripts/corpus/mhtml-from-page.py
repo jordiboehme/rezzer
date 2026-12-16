@@ -2,7 +2,7 @@
 # Writes the corpus file html/python-pep-758.mhtml from the corpus page
 # html/python-pep-758.html: an MHTML archive in the form Chrome saves (RFC 2557), with the
 # page as a quoted-printable root part, a small style sheet part the page links and a small
-# icon part it does not use. The style sheet and the icon are written here (CC0-1.0); the
+# icon part the page names only as its shortcut icon, which Rezzer does not read. The style sheet and the icon are written here (CC0-1.0); the
 # real ones were not fetched. The output is the same on every run: a fixed boundary, a fixed
 # date, no time stamps.
 #
