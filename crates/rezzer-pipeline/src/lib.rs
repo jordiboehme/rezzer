@@ -277,6 +277,10 @@ pub struct Inspection {
     pub sha256: String,
     /// Id of the reader that would read it, if one is enabled.
     pub reader: Option<String>,
+    /// Where a format without a reader here is read instead
+    /// ([`Registry::read_elsewhere`]). Left out of the JSON when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_elsewhere: Option<String>,
 }
 
 /// Detect, read, enrich, render and page, with the cache. Shareable between threads.
@@ -627,7 +631,7 @@ impl Pipeline {
         match self.registry.for_format(src.format) {
             Some(reader) => reader.read(src, opts, budget),
             None => ReadOutcome {
-                document: unsupported(src),
+                document: unsupported(src, self.registry.read_elsewhere(src.format)),
                 completeness: Completeness::Partial,
                 blobs: Vec::new(),
             },
@@ -660,6 +664,7 @@ impl Pipeline {
                 .registry
                 .for_format(src.format)
                 .map(|r| r.id().to_string()),
+            read_elsewhere: self.registry.read_elsewhere(src.format).map(str::to_string),
             name: src.name,
             format: src.format,
             detection: src.detection,
@@ -1340,11 +1345,14 @@ fn is_device_name(component: &str) -> bool {
 }
 
 /// A document for a format without a reader or an unknown format: the source facts, one
-/// paragraph and an unsupported loss.
-fn unsupported(src: &Source) -> Document {
+/// paragraph and an unsupported loss. `elsewhere` is where a reader of this build reads the
+/// format instead ([`Registry::read_elsewhere`]): the paragraph and the loss say that.
+fn unsupported(src: &Source, elsewhere: Option<&str>) -> Document {
     let mut document = Document::new(source_info(src));
     let (text, what) = if src.format == FormatId::Unknown {
         (UNKNOWN_TEXT, "files of an unknown format".to_string())
+    } else if let Some(why) = elsewhere {
+        (why, why.to_string())
     } else {
         (
             NO_READER_TEXT,

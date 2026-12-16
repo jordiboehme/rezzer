@@ -21,6 +21,12 @@ pub trait Reader: Send + Sync {
     fn version(&self) -> &'static str;
     fn formats(&self) -> &'static [FormatId];
     fn read(&self, src: &Source, opts: &ReadOptions, budget: &Budget) -> ReadOutcome;
+    /// Formats this reader's crate reads, but not as one file through the registry, each with
+    /// the reason in words (where it is read instead). A file of such a format is named with
+    /// that reason, never as a format Rezzer can't read. Empty by default.
+    fn read_elsewhere(&self) -> &'static [(FormatId, &'static str)] {
+        &[]
+    }
 }
 
 /// The result of one read. Debug and Clone only: it is not serialized, the [`Document`] is.

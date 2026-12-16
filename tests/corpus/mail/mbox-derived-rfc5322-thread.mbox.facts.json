@@ -5,6 +5,6 @@
   },
   {
     "pointer": "/losses",
-    "contains": "mbox files"
+    "contains": "An mbox file is a mailbox"
   }
 ]

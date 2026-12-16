@@ -557,3 +557,76 @@ fn an_attached_picture_is_written_and_listed_for_vision_on_every_path() {
     assert!(md.contains("| mail-2 |"), "{md}");
     assert!(!md.contains("no reader for its format"), "{md}");
 }
+
+/// An mbox of two mails.
+fn two_mail_mbox() -> Vec<u8> {
+    "From anne@example.org Mon Dec  7 09:30:00 2026\n\
+     From: Anne <anne@example.org>\n\
+     To: Bert <bert@example.org>\n\
+     Subject: One\n\
+     Message-ID: <one@example.org>\n\
+     \n\
+     First.\n\
+     \n\
+     From bert@example.org Mon Dec  7 10:30:00 2026\n\
+     From: Bert <bert@example.org>\n\
+     To: Anne <anne@example.org>\n\
+     Subject: Two\n\
+     Message-ID: <two@example.org>\n\
+     \n\
+     Second.\n"
+        .as_bytes()
+        .to_vec()
+}
+
+/// An mbox file given as one file (`run_path`, `run_bytes`: MCP `rez` with data) and `rezzer
+/// inspect` name the same reason: an mbox is a mailbox, read from its path by convert and
+/// read. None of them says that Rezzer can't read the format, which convert and read -o do.
+#[test]
+fn an_mbox_given_as_one_file_names_where_it_is_read() {
+    let env = Env::new();
+    let mbox = env.path("box.mbox");
+    std::fs::write(&mbox, two_mail_mbox()).unwrap();
+    let p = mail_pipeline();
+    for mode in ["run_path", "run_bytes"] {
+        let out = env.path(mode);
+        let req = rezzer_pipeline::Request {
+            output: rezzer_pipeline::OutputKind::Markdown,
+            output_dir: Some(out.clone()),
+            generated_at: Some("2026-12-07T10:00:00Z".into()),
+            ..rezzer_pipeline::Request::default()
+        };
+        if mode == "run_path" {
+            p.run_path(&mbox, &req)
+        } else {
+            p.run_bytes("box.mbox", two_mail_mbox(), None, &req)
+        };
+        let md = std::fs::read_to_string(out.join("box.mbox.md")).unwrap();
+        assert!(
+            md.contains(rezzer_read_mail::MBOX_ELSEWHERE),
+            "{mode}: {md}"
+        );
+        assert!(!md.contains("can't read this format"), "{mode}: {md}");
+    }
+    env.cmd()
+        .arg("inspect")
+        .arg(&mbox)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("format: mbox\n"))
+        .stdout(predicate::str::contains(format!(
+            "reader: none ({})",
+            rezzer_read_mail::MBOX_ELSEWHERE
+        )));
+    // Convert reads both mails.
+    let out = env.path("out");
+    env.cmd()
+        .arg("convert")
+        .arg(&mbox)
+        .arg("-o")
+        .arg(&out)
+        .arg("--quiet")
+        .assert()
+        .success();
+    assert_eq!(md_files(&out.join("mail")).len(), 2);
+}

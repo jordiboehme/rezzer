@@ -34,6 +34,20 @@ impl Registry {
         self.by_format.get(&f).map(|i| self.readers[*i].as_ref())
     }
 
+    /// The reason a registered reader gives for a format it reads elsewhere
+    /// ([`Reader::read_elsewhere`]); `None` when a reader reads the format here or none names
+    /// it.
+    pub fn read_elsewhere(&self, f: FormatId) -> Option<&'static str> {
+        if self.for_format(f).is_some() {
+            return None;
+        }
+        self.readers
+            .iter()
+            .flat_map(|r| r.read_elsewhere())
+            .find(|(format, _)| *format == f)
+            .map(|(_, why)| *why)
+    }
+
     /// One entry per registered format: (format, reader id, reader version), ordered by
     /// registration and then by the reader's own format order.
     pub fn list(&self) -> Vec<(FormatId, &'static str, &'static str)> {

@@ -1004,9 +1004,11 @@ pub fn inspect(pipeline: &Pipeline, args: Map<String, Value>) -> Answer {
         info.detection.evidence,
         info.size,
         info.sha256,
-        info.reader
-            .as_deref()
-            .unwrap_or("none (this build cannot read the format)"),
+        match (&info.reader, &info.read_elsewhere) {
+            (Some(reader), _) => reader.clone(),
+            (None, Some(why)) => format!("none ({why})"),
+            (None, None) => "none (this build cannot read the format)".to_string(),
+        },
     );
     Answer {
         text,

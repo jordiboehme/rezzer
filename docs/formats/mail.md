@@ -46,7 +46,7 @@ Built on (versions as checked on 2026-12-16):
 
 `rezzer read mail.eml` prints one mail. With `-o <dir>` Rezzer writes it to `<dir>/mail/<key>.md` and its attachments to `<dir>/attachment/<key>.md`.
 
-`rezzer convert <store> -o <dir>` reads a folder, a ZIP archive or an mbox file. `rezzer read <mbox file> -o <dir>` writes all mails of an mbox file too, but without the overviews and the run state. The output folder holds:
+`rezzer convert <store> -o <dir>` reads a folder, a ZIP archive or an mbox file. `rezzer read <mbox file> -o <dir>` writes all mails of an mbox file too, but without the overviews and the run state. An mbox file is read only from its path in this way. Given as one file (the MCP tool `rez` with `data`), it is not read, and the output says where it is read. `rezzer inspect` says the same. The output folder holds:
 
 - `mail/<key>.md`: one document per mail
 - `attachment/<key>.md`: one document per attachment that is not a picture

@@ -266,6 +266,10 @@ impl Reader for MailReader {
         &[FormatId::Eml, FormatId::Emlx]
     }
 
+    fn read_elsewhere(&self) -> &'static [(FormatId, &'static str)] {
+        &[(FormatId::Mbox, MBOX_ELSEWHERE)]
+    }
+
     fn read(&self, src: &Source, opts: &ReadOptions, budget: &Budget) -> ReadOutcome {
         let ctx = MessageContext::alone(SourceFormat::of(src.format));
         let mut outcome = read_message(src, &ctx, opts, budget).outcome;
@@ -273,6 +277,14 @@ impl Reader for MailReader {
         outcome
     }
 }
+
+/// Why an mbox file is not read as one file (`MailReader` reads one message): it is a
+/// mailbox, read from its path by the mail layout (`rezzer convert`, `rezzer read`, MCP `rez`
+/// with a path). Said by a plain file read of an mbox (`Pipeline::run_path`, `rez` with data)
+/// and by `rezzer inspect`, so every path names the same reason.
+pub const MBOX_ELSEWHERE: &str = "An mbox file is a mailbox. Rezzer reads it from its path with \
+                                  rezzer convert or rezzer read (or rez with path), not as one \
+                                  file.";
 
 /// Why [`unlink_unwritten_parts`] gives its loss: the end of the loss text, after the count of
 /// parts, so a caller that knows a more exact reason can find the loss and say it.
