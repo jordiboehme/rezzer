@@ -18,6 +18,8 @@
 //! bands, rows of fields and their stacks, then the readers without rules), with the page's
 //! segments made once on its drawn structure, as today.
 
+use std::collections::HashSet;
+
 use layoutregions::PageIn;
 use layoutregions::file::Band;
 use rezzer_model::LossReason;
@@ -125,6 +127,15 @@ pub(super) fn read(
         );
         if geometry {
             out.tables.extend(read.tables);
+        } else {
+            // On a page the tag tree places, a row of fields is read as on the same page
+            // without tags where the tags say nothing against it: the widgets' values stand in
+            // no element, and each label is a paragraph element of its own.
+            out.tables.extend(
+                read.tables
+                    .into_iter()
+                    .filter(|t| whole_elements(flow, &t.ids)),
+            );
         }
     }
     if !geometry || flow.runs.is_empty() {
@@ -363,4 +374,28 @@ fn judged_face(page: &PageIn) -> Option<&layoutregions::segment::mono::PageFace>
             None
         }
     }
+}
+
+/// Whether the runs `ids` of `flow` take only whole elements of the tag tree: each run is free
+/// (in no element, as the value a widget shows) or in a plain paragraph element all of whose
+/// runs are among `ids`. A heading, a list item, a table cell, a note or a caption is never
+/// taken, and no element is split.
+pub(super) fn whole_elements(flow: &Flow, ids: &[u32]) -> bool {
+    let taken: HashSet<u32> = ids.iter().copied().collect();
+    let mut elements: HashSet<usize> = HashSet::new();
+    for (slot, id) in flow.slots.iter().zip(&flow.ids) {
+        if !taken.contains(id) {
+            continue;
+        }
+        match *slot {
+            Slot::Free => {}
+            Slot::Para(e, None) => {
+                elements.insert(e);
+            }
+            _ => return false,
+        }
+    }
+    flow.slots.iter().zip(&flow.ids).all(|(slot, id)| {
+        !matches!(*slot, Slot::Para(e, _) if elements.contains(&e)) || taken.contains(id)
+    })
 }

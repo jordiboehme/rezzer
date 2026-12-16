@@ -76,12 +76,16 @@ impl Flat {
 }
 
 /// One page of the form: a heading, a paragraph of body text, then `content`, the flattened
-/// fields `flats` and the widgets `widgets`.
+/// fields `flats`, the widgets `widgets` and the elements `tags`.
 #[derive(Clone, Default)]
 struct Sheet {
     content: String,
     flats: Vec<Flat>,
     widgets: Vec<Widget>,
+    /// Content that a tagged file marks as an element of its own, each with its tag: the
+    /// element is a child of the document, after the paragraph of the rest of the page.
+    /// Without tags, the content as it is, after the rest.
+    tags: Vec<(&'static str, String)>,
 }
 
 /// A text object of Helvetica (`/F1`) at `size`.
@@ -105,7 +109,8 @@ fn sheets(sheets: &[Sheet]) -> Vec<u8> {
 }
 
 /// The file of `sheets`; with `tagged`, a tagged file: the content of each page is one
-/// marked content sequence, the paragraph of the page in the tag tree.
+/// marked content sequence, the paragraph of the page in the tag tree, and each element of
+/// [`Sheet::tags`] one more, an element of its own.
 fn sheets_tagged(sheets: &[Sheet], tagged: bool) -> Vec<u8> {
     let mut b = common::Builder::default();
     let catalog = b.reserve();
@@ -153,11 +158,15 @@ fn sheets_tagged(sheets: &[Sheet], tagged: bool) -> Vec<u8> {
         }
         let (marked, parents) = if tagged {
             let n = paras.len();
-            (
-                format!("/P <</MCID 0>> BDC\n{content}EMC\n"),
-                format!("/StructParents {n}"),
-            )
+            let mut marked = format!("/P <</MCID 0>> BDC\n{content}EMC\n");
+            for (k, (tag, part)) in sheet.tags.iter().enumerate() {
+                marked += &format!("/{tag} <</MCID {}>> BDC\n{part}EMC\n", k + 1);
+            }
+            (marked, format!("/StructParents {n}"))
         } else {
+            for (_, part) in &sheet.tags {
+                content += part;
+            }
             (content, String::new())
         };
         let stream = b.stream("", marked.as_bytes());
@@ -211,9 +220,16 @@ fn sheets_tagged(sheets: &[Sheet], tagged: bool) -> Vec<u8> {
             ),
         );
         if tagged {
-            paras.push(b.add(format!(
+            let mut elems = vec![b.add(format!(
                 "<< /Type /StructElem /S /P /P {doc} 0 R /Pg {page} 0 R /K 0 >>"
-            )));
+            ))];
+            for (k, (tag, _)) in sheet.tags.iter().enumerate() {
+                elems.push(b.add(format!(
+                    "<< /Type /StructElem /S /{tag} /P {doc} 0 R /Pg {page} 0 R /K {} >>",
+                    k + 1
+                )));
+            }
+            paras.push(elems);
         }
         kids.push(format!("{page} 0 R"));
     }
@@ -234,11 +250,14 @@ fn sheets_tagged(sheets: &[Sheet], tagged: bool) -> Vec<u8> {
         )
     };
     let marks = if tagged {
-        let refs: Vec<String> = paras.iter().map(|p| format!("{p} 0 R")).collect();
-        let nums: Vec<String> = refs
+        let refs: Vec<String> = paras.iter().flatten().map(|p| format!("{p} 0 R")).collect();
+        let nums: Vec<String> = paras
             .iter()
             .enumerate()
-            .map(|(n, r)| format!("{n} [{r}]"))
+            .map(|(n, elems)| {
+                let parents: Vec<String> = elems.iter().map(|p| format!("{p} 0 R")).collect();
+                format!("{n} [{}]", parents.join(" "))
+            })
             .collect();
         b.set(
             doc,
@@ -726,3 +745,4 @@ fn other_widgets_write_their_value_at_their_box() {
 
 mod raised;
 mod review;
+mod tagged;

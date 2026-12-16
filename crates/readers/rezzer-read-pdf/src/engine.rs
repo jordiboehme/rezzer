@@ -338,7 +338,9 @@ pub(crate) const FIELD_ROLE: &str = "form-field";
 /// its element. A form field is the form's layer: a `Paragraph` of the role [`FIELD_ROLE`] of
 /// its box and the runs whose centre lies in it that no tag element holds (the runs sorted by
 /// their centre once), so no rule of the page reads pairs or tables over it. Untagged runs
-/// belong to none. In the order of their first run; the fields after the tag elements.
+/// belong to none, and neither do the runs of a paragraph element that `paired` names: a
+/// printed label that the pre-pass reading paired with its field's value. In the order of
+/// their first run; the fields after the tag elements.
 pub(crate) fn given_regions(
     page: &PageIn,
     slots: &[crate::layout::Slot],
@@ -352,6 +354,11 @@ pub(crate) fn given_regions(
     let mut out: Vec<GivenRegion> = Vec::new();
     let mut held = vec![false; page.texts.len()];
     for (i, slot) in slots.iter().enumerate().take(page.texts.len()) {
+        // A paragraph element that labels a field is read with its value (the pre-pass
+        // reading takes only whole plain paragraph elements, see `today::whole_elements`).
+        if matches!(slot, Slot::Para(_, None)) && paired.contains(&(i as u32)) {
+            continue;
+        }
         let (key, kind, level, role, list) = match *slot {
             Slot::Heading(level, e) => ((0, e), Kind::Heading, Some(level), None, None),
             Slot::Para(e, Some("footnote")) => ((1, e), Kind::FootnoteLegend, None, None, None),
