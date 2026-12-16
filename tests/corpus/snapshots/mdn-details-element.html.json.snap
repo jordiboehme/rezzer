@@ -750,6 +750,7 @@ source: crates/rezzer/tests/corpus.rs
       "<17 more items>"
     ],
     "page": {
+      "canonical": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details",
       "counts": {
         "comments": 306,
         "custom_elements": [
@@ -950,6 +951,80 @@ source: crates/rezzer/tests/corpus.rs
           ]
         ]
       },
+      "links": [
+        {
+          "href": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details",
+          "rel": "canonical"
+        },
+        {
+          "href": "/manifest.json",
+          "rel": "manifest"
+        },
+        {
+          "href": "/opensearch.xml?locale=en-US",
+          "rel": "search",
+          "title": "MDN",
+          "type": "application/opensearchdescription+xml"
+        },
+        {
+          "href": "https://developer.mozilla.org/en-US/blog/rss.xml",
+          "rel": "alternate",
+          "title": "MDN Blog RSS Feed",
+          "type": "application/rss+xml"
+        }
+      ],
+      "meta": [
+        [
+          "viewport",
+          "width=device-width, initial-scale=1.0"
+        ],
+        [
+          "description",
+          "The <details> HTML element creates a disclosure widget in which information is visible only when the widget is toggled into an open state. A summary or label must be provided using the <summary> element."
+        ]
+      ],
+      "open_graph": [
+        [
+          "og:url",
+          "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details"
+        ],
+        [
+          "og:title",
+          "<details> HTML details disclosure element - HTML | MDN"
+        ],
+        [
+          "og:locale",
+          "en_US"
+        ],
+        [
+          "og:description",
+          "The <details> HTML element creates a disclosure widget in which information is visible only when the widget is toggled into an open state. A summary or label must be provided using the <summary> element."
+        ],
+        [
+          "og:image",
+          "https://developer.mozilla.org/mdn-social-image.46ac2375.png"
+        ],
+        [
+          "og:image:type",
+          "image/png"
+        ],
+        [
+          "og:image:height",
+          "1024"
+        ],
+        [
+          "og:image:width",
+          "1024"
+        ],
+        [
+          "og:image:alt",
+          "The MDN logo"
+        ],
+        [
+          "og:site_name",
+          "MDN Web Docs"
+        ]
+      ],
       "parser": "html",
       "pictures": [
         {
@@ -1027,10 +1102,27 @@ source: crates/rezzer/tests/corpus.rs
           "anchor": "table:1",
           "header_column": true
         }
+      ],
+      "title": "<details> HTML details disclosure element - HTML | MDN",
+      "twitter": [
+        [
+          "twitter:card",
+          "summary"
+        ],
+        [
+          "twitter:creator",
+          "MozDevNet"
+        ]
       ]
     }
   },
   "losses": [
+    {
+      "location": "markup",
+      "severity": "info",
+      "what": "the page is marked up with RDFa (vocab or prefix on 1 elements); RDFa is not read, only the Open Graph meta tags",
+      "why": "not_implemented"
+    },
     {
       "location": "style sheets",
       "severity": "info",
@@ -1109,7 +1201,7 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Not read",
-        "8"
+        "9"
       ]
     ],
     "parts": [
@@ -1122,6 +1214,7 @@ source: crates/rezzer/tests/corpus.rs
     ]
   },
   "properties": {
+    "description": "The <details> HTML element creates a disclosure widget in which information is visible only when the widget is toggled into an open state. A summary or label must be provided using the <summary> element.",
     "language": "en-US",
     "title": "<details> HTML details disclosure element - HTML | MDN"
   },

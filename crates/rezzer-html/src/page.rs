@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use htmlparts::{Caps, NodeKind, Ns, PROLOG_BYTES, Provenance, Tree};
 use rezzer_model::text::percent_decode;
-use rezzer_model::{Page, SavedBy, SourceUrl};
+use rezzer_model::{HeadLink, LossReason, Page, Refresh, SavedBy, SourceUrl};
 
+use crate::losses::{self, Losses};
 use crate::styles::{Piece, Scope, Sheet};
 use crate::work;
 
@@ -120,6 +121,116 @@ pub(crate) fn js_date(s: &str) -> Option<String> {
     ))
 }
 
+/// The head facts into the page facet (spec 6.1): the `meta`, Open Graph and Twitter pairs, the
+/// refresh, the head links with their addresses stored without login and resolved against the
+/// page's base, the canonical address (`link rel=canonical`, else `og:url`) and the withheld
+/// count; the caps and the RDFa marks give their losses. The title and the languages go to the
+/// properties through the caller.
+pub(crate) fn head_facts(
+    head: &mut htmlparts::Head,
+    base: Option<&htmlparts::Base>,
+    unknown_base: Option<&str>,
+    caps: &Caps,
+    page: &mut Page,
+    l: &mut Losses,
+) {
+    page.meta = std::mem::take(&mut head.meta);
+    page.open_graph = std::mem::take(&mut head.open_graph);
+    page.twitter = std::mem::take(&mut head.twitter);
+    page.counts.withheld = page
+        .counts
+        .withheld
+        .saturating_add(u64::from(head.withheld));
+    page.refresh = head.refresh.take().map(|(seconds, target)| Refresh {
+        seconds,
+        target: target.map(|t| htmlparts::stored_written_href_with(base, &t)),
+    });
+    for raw in std::mem::take(&mut head.links) {
+        work::add(1);
+        let href = htmlparts::stored_written_href_with(base, &raw.href);
+        // The resolved form only when the base decides where the address goes, and only when
+        // that base is known.
+        let resolved = match (base, unknown_base) {
+            (_, Some(sc)) if htmlparts::needs_base(sc, &raw.href) => None,
+            (Some(b), _)
+                if htmlparts::needs_base(
+                    &htmlparts::scheme(b.as_str()).unwrap_or_default(),
+                    &raw.href,
+                ) =>
+            {
+                htmlparts::resolve_checked_with(Some(b), &raw.href)
+                    .ok()
+                    .map(|r| htmlparts::stored_href(&r))
+            }
+            _ => None,
+        };
+        let canonical = raw
+            .rel
+            .split(' ')
+            .any(|w| w.eq_ignore_ascii_case("canonical"));
+        if canonical && page.canonical.is_none() {
+            page.canonical = Some(resolved.clone().unwrap_or_else(|| href.clone()));
+        }
+        page.links.push(HeadLink {
+            rel: raw.rel,
+            href,
+            resolved,
+            media_type: raw.media_type,
+            hreflang: raw.hreflang,
+            title: raw.title,
+        });
+    }
+    if page.canonical.is_none() {
+        page.canonical = page
+            .open_graph
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("og:url"))
+            .map(|(_, v)| v.clone());
+    }
+    if head.left_out > 0 {
+        l.info(
+            losses::HEAD,
+            format!(
+                "{} meta, Open Graph, Twitter card and head link entries were left out: each list \
+                 holds at most {}",
+                head.left_out, caps.max_meta
+            ),
+            LossReason::Limit,
+        );
+    }
+    let mut cut = Vec::new();
+    if head.cut_values > 0 {
+        cut.push(format!(
+            "{} text values were cut at {} characters",
+            head.cut_values, caps.max_value_chars
+        ));
+    }
+    if head.long_addresses > 0 {
+        cut.push(format!(
+            "{} addresses longer than {} bytes were left out",
+            head.long_addresses, caps.max_link_bytes
+        ));
+    }
+    if !cut.is_empty() {
+        l.info(
+            losses::HEAD,
+            format!("in the head, {}", cut.join("; ")),
+            LossReason::Limit,
+        );
+    }
+    if head.rdfa_marks > 0 {
+        l.info(
+            losses::MARKUP,
+            format!(
+                "the page is marked up with RDFa (vocab or prefix on {} elements); RDFa is not \
+                 read, only the Open Graph meta tags",
+                head.rdfa_marks
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+}
+
 /// What the scan of the tree found.
 #[derive(Debug, Default)]
 pub(crate) struct Scan {
@@ -154,12 +265,6 @@ pub(crate) struct Scan {
     /// uses that base, so nothing else is one to fall back to, and an address that needs a base
     /// (see [`htmlparts::needs_base`]) has no target.
     pub(crate) unknown_base: Option<String>,
-    /// The first HTML `title` element in `head` of the document tree (not of a shadow tree,
-    /// not of a frameset page's `noframes` content, which a browser that shows the frames never
-    /// reads).
-    pub(crate) title: Option<htmlparts::NodeId>,
-    /// The first tag of the first `meta http-equiv=Content-Language` that names one, trimmed.
-    pub(crate) content_language: Option<String>,
 }
 
 /// Scans the document tree once, in document order, shadow trees included (template contents
@@ -258,35 +363,6 @@ pub(crate) fn scan(
                     out.default_style = tree
                         .attr(id, "content")
                         .filter(|c| !c.is_empty())
-                        .map(str::to_owned);
-                }
-                // Only a `title` in `head` is the page's title. One elsewhere (in the body, in a
-                // hidden box) is raw text a browser never shows, and stays out of the output.
-                "title"
-                    if out.title.is_none()
-                        && scope.is_none()
-                        && !tree.from_noframes(id)
-                        && tree
-                            .parent(id)
-                            .and_then(|p| tree.element(p))
-                            .is_some_and(|p| p.ns == Ns::Html && p.local == "head") =>
-                {
-                    out.title = Some(id);
-                }
-                // `Content-Language` may list several tags; the first one is the page's.
-                "meta"
-                    if out.content_language.is_none()
-                        && scope.is_none()
-                        && !tree.from_noframes(id)
-                        && tree
-                            .attr(id, "http-equiv")
-                            .is_some_and(|v| v.trim().eq_ignore_ascii_case("content-language")) =>
-                {
-                    out.content_language = tree
-                        .attr(id, "content")
-                        .and_then(|c| c.split(',').next())
-                        .map(str::trim)
-                        .filter(|t| !t.is_empty())
                         .map(str::to_owned);
                 }
                 "link" => {

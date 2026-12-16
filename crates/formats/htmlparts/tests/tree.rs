@@ -520,6 +520,8 @@ fn caps_default_values_are_pinned() {
     assert_eq!(c.max_css_keys, 64);
     assert_eq!(c.max_css_checks, 2048);
     assert_eq!(c.max_xml_prefix_bytes, 32);
+    assert_eq!(c.max_meta, 200);
+    assert_eq!(c.max_value_chars, 2_000);
     assert_eq!(WORK_ALLOWANCE, 1 << 16);
 }
 

@@ -83,7 +83,6 @@ fn outcome(src: &Source, body: Body) -> ReadOutcome {
     });
     let mut doc = Document::new(info);
     work::add(1);
-    props::fill(&mut doc.properties, body.props.clone(), &body.page.parser);
     let completeness = if body.props.no_element {
         doc.losses.push(Loss {
             location: "document".into(),
@@ -103,7 +102,10 @@ fn outcome(src: &Source, body: Body) -> ReadOutcome {
     doc.facets.embedded = body.embedded;
     doc.facets.fields = body.fields;
     doc.facets.graphs = body.graphs;
-    doc.facets.page = Some(body.page);
+    let mut page = body.page;
+    let parser = page.parser.clone();
+    props::fill(&mut doc.properties, &mut page, body.props, &parser);
+    doc.facets.page = Some(page);
     ReadOutcome {
         document: doc,
         completeness,

@@ -1,0 +1,513 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Page metadata into the document properties and the page facet (spec 6.1, 6.5, 6.6).
+
+use std::sync::Arc;
+
+use rezzer_limits::{Budget, Limits};
+use rezzer_model::{
+    Bytes, Confidence, Detection, Document, FormatId, HeadLink, LossReason, Page, PageDate,
+    ReadOptions, Reader, Refresh, Registry, Severity, Source, Value,
+};
+use rezzer_pipeline::{Config, OutputKind, Pipeline, Request};
+use rezzer_read_html::{HtmlReader, read_with_caps};
+
+fn source(bytes: &[u8]) -> Source {
+    Source {
+        path: None,
+        name: "page.html".into(),
+        mime: None,
+        bytes: Bytes::Owned(Arc::new(bytes.to_vec())),
+        sha256: "00".repeat(32),
+        size: bytes.len() as u64,
+        format: FormatId::Html,
+        detection: Detection {
+            confidence: Confidence::Likely,
+            evidence: "html".into(),
+        },
+        modified: None,
+        created: None,
+        downloaded_from: None,
+        file_tags: Vec::new(),
+    }
+}
+
+fn read(html: &str) -> Document {
+    HtmlReader
+        .read(
+            &source(html.as_bytes()),
+            &ReadOptions::default(),
+            &Budget::new(Limits::default()),
+        )
+        .document
+}
+
+fn read_caps(html: &str, caps: &htmlparts::Caps) -> Document {
+    read_with_caps(
+        &source(html.as_bytes()),
+        &ReadOptions::default(),
+        &Budget::new(Limits::default()),
+        caps,
+    )
+    .document
+}
+
+fn page(doc: &Document) -> &Page {
+    doc.facets.page.as_ref().expect("the page facet")
+}
+
+fn head(inner: &str) -> String {
+    format!("<html><head>{inner}</head><body><main><h1>Heading</h1><p>x</p></main></body></html>")
+}
+
+fn date(value: &str) -> Option<Value> {
+    Some(Value::Date {
+        value: value.into(),
+    })
+}
+
+fn date_time(value: &str) -> Option<Value> {
+    Some(Value::DateTime {
+        value: value.into(),
+    })
+}
+
+fn pd(key: &str, value: &str, source: &str) -> PageDate {
+    PageDate {
+        key: key.into(),
+        value: value.into(),
+        source: source.into(),
+    }
+}
+
+/// The model JSON and the Markdown of a read through the pipeline.
+fn json_and_markdown(html: &str) -> (String, String) {
+    let mut registry = Registry::new();
+    registry.register(Box::new(HtmlReader));
+    let config = Config {
+        cache: false,
+        ..Config::default()
+    };
+    let req = Request {
+        output: OutputKind::Json,
+        ..Request::default()
+    };
+    let out = Pipeline::new(config, registry).run_bytes(
+        "page.html",
+        html.as_bytes().to_vec(),
+        None,
+        &req,
+    );
+    (
+        out.json.expect("the model JSON"),
+        out.markdown_pages.concat(),
+    )
+}
+
+#[test]
+fn title_order_and_title_from() {
+    let og = "<meta property=\"og:title\" content=\"OG title\">";
+    // The title element: `title_from` stays empty.
+    let doc = read(&head(&format!("<title>Own</title>{og}")));
+    assert_eq!(doc.properties.title.as_deref(), Some("Own"));
+    assert_eq!(doc.properties.title_from, None);
+    assert_eq!(page(&doc).title.as_deref(), Some("Own"));
+    // Then `og:title`, before the first heading.
+    let doc = read(&head(&format!("<title> </title>{og}")));
+    assert_eq!(doc.properties.title.as_deref(), Some("OG title"));
+    assert_eq!(doc.properties.title_from.as_deref(), Some("og:title"));
+    assert_eq!(page(&doc).title, None);
+    // Then the first level 1 heading of the main content.
+    let doc = read(&head(""));
+    assert_eq!(doc.properties.title.as_deref(), Some("Heading"));
+    assert_eq!(doc.properties.title_from.as_deref(), Some("first heading"));
+    // Then nothing: the renderer names the file.
+    let doc = read("<html><head></head><body><p>x</p></body></html>");
+    assert_eq!(doc.properties.title, None);
+    assert_eq!(doc.properties.title_from, None);
+}
+
+#[test]
+fn frameset_pages_take_no_title_from_noframes_content() {
+    // A browser that shows the frames never shows the `noframes` content: neither its title,
+    // its Open Graph title nor its first heading names the page.
+    let fs = "<html><head>{HEAD}</head><frameset><frame src=\"a.html\"></frameset><noframes>\
+              <head><title>NF title</title><meta property=\"og:title\" content=\"NF og\"></head>\
+              <h1>NF heading</h1><p>x</p></noframes></html>";
+    let doc = read(&fs.replace("{HEAD}", ""));
+    assert_eq!(doc.properties.title, None);
+    assert_eq!(doc.properties.title_from, None);
+    // The body still holds the `noframes` content.
+    assert!(
+        serde_json::to_string(&doc.body)
+            .unwrap()
+            .contains("NF heading")
+    );
+    // The frameset page's own head counts.
+    let doc = read(&fs.replace("{HEAD}", "<title>Frames</title>"));
+    assert_eq!(doc.properties.title.as_deref(), Some("Frames"));
+    let doc = read(&fs.replace(
+        "{HEAD}",
+        "<meta property=\"og:title\" content=\"Frames og\">",
+    ));
+    assert_eq!(doc.properties.title.as_deref(), Some("Frames og"));
+    assert_eq!(doc.properties.title_from.as_deref(), Some("og:title"));
+    // The same heading on a page without frames is the title.
+    let doc = read("<html><body><noframes><p>n</p></noframes><h1>NF heading</h1></body></html>");
+    assert_eq!(doc.properties.title.as_deref(), Some("NF heading"));
+}
+
+#[test]
+fn site_suffix_is_kept() {
+    let doc = read(&head(
+        "<title>Rust (programming language) - Wikipedia</title>",
+    ));
+    assert_eq!(
+        doc.properties.title.as_deref(),
+        Some("Rust (programming language) - Wikipedia")
+    );
+    let doc = read(&head(
+        "<title>PEP 758 \u{2013} Allow except | peps.python.org</title>",
+    ));
+    assert_eq!(
+        doc.properties.title.as_deref(),
+        Some("PEP 758 \u{2013} Allow except | peps.python.org")
+    );
+}
+
+#[test]
+fn og_article_author_url_is_not_an_author() {
+    let doc = read(&head(
+        "<meta property=\"article:author\" content=\"https://www.facebook.com/someone\">",
+    ));
+    assert!(
+        doc.properties.authors.is_empty(),
+        "{:?}",
+        doc.properties.authors
+    );
+    // An address in `meta name=author` is no name either; the names are kept in order.
+    let doc = read(&head(
+        "<meta name=\"author\" content=\"https://e.org/jo\">\
+         <meta name=\"author\" content=\"jo@e.org\"><meta name=\"author\" content=\" Jo  Doe \">\
+         <meta name=\"author\" content=\"Ann\"><meta name=\"author\" content=\"Jo Doe\">",
+    ));
+    assert_eq!(doc.properties.authors, vec!["Jo Doe", "Ann"]);
+    // `citation_author` only without a usable `author`, `DC.creator` last.
+    let doc = read(&head(
+        "<meta name=\"DC.creator\" content=\"Dc\"><meta name=\"citation_author\" content=\"Cit A\">\
+         <meta name=\"citation_author\" content=\"Cit B\">",
+    ));
+    assert_eq!(doc.properties.authors, vec!["Cit A", "Cit B"]);
+    let doc = read(&head("<meta name=\"dc.creator\" content=\"Dc\">"));
+    assert_eq!(doc.properties.authors, vec!["Dc"]);
+}
+
+#[test]
+fn two_published_dates_are_both_kept() {
+    let doc = read(&head(
+        "<meta name=\"citation_publication_date\" content=\"2026-09-30\">\
+         <meta property=\"article:published_time\" content=\"2026-10-01T08:00:00+02:00\">\
+         <meta property=\"article:modified_time\" content=\"2026-10-02\">\
+         <meta http-equiv=\"last-modified\" content=\"2026-10-03\">",
+    ));
+    assert_eq!(
+        doc.properties.created,
+        date_time("2026-10-01T08:00:00+02:00")
+    );
+    assert_eq!(doc.properties.modified, date("2026-10-02"));
+    assert_eq!(
+        page(&doc).dates,
+        vec![
+            pd(
+                "published",
+                "2026-10-01T08:00:00+02:00",
+                "article:published_time"
+            ),
+            pd("published", "2026-09-30", "citation_publication_date"),
+            pd("modified", "2026-10-02", "article:modified_time"),
+            pd("modified", "2026-10-03", "last-modified"),
+        ]
+    );
+}
+
+#[test]
+fn non_iso_date_stays_text_and_is_not_created() {
+    let doc = read(&head(
+        "<meta property=\"article:published_time\" content=\"October 1, 2026\">\
+         <meta name=\"DC.date\" content=\"2026-02-30\"><meta name=\"date\" content=\"2026-10-05\">\
+         <meta http-equiv=\"Last-Modified\" content=\"Tue, 15 Nov 1994 12:45:26 GMT\">",
+    ));
+    // Neither the words nor a day the calendar does not have is a date; the next source is.
+    assert_eq!(doc.properties.created, date("2026-10-05"));
+    assert_eq!(doc.properties.modified, None);
+    assert_eq!(
+        page(&doc).dates,
+        vec![
+            pd("published", "October 1, 2026", "article:published_time"),
+            pd("published", "2026-02-30", "DC.date"),
+            pd("published", "2026-10-05", "date"),
+            pd("modified", "Tue, 15 Nov 1994 12:45:26 GMT", "Last-Modified"),
+        ]
+    );
+    // Only words: no created date at all.
+    let doc = read(&head(
+        "<meta property=\"article:published_time\" content=\"yesterday\">",
+    ));
+    assert_eq!(doc.properties.created, None);
+    // ISO 8601 and RFC 3339 forms that are dates.
+    for (v, want) in [
+        ("2026-10-01", date("2026-10-01")),
+        ("2026-10-01T08:00Z", date_time("2026-10-01T08:00Z")),
+        (
+            "2026-10-01 08:00:00.5-05:30",
+            date_time("2026-10-01 08:00:00.5-05:30"),
+        ),
+        ("2024-02-29t23:59:60z", date_time("2024-02-29t23:59:60z")),
+        ("2026-10-01T24:00", None),
+        ("2026-10-01T08:00+2", None),
+        ("2026-13-01", None),
+        ("26-10-01", None),
+    ] {
+        let doc = read(&head(&format!("<meta name=\"date\" content=\"{v}\">")));
+        assert_eq!(doc.properties.created, want, "{v}");
+    }
+}
+
+#[test]
+fn description_and_keywords() {
+    // An empty description states none; `og:description` follows.
+    let doc = read(&head(
+        "<meta name=\"description\" content=\" \"><meta property=\"og:description\" content=\"OG d\">",
+    ));
+    assert_eq!(doc.properties.description.as_deref(), Some("OG d"));
+    let doc = read(&head(
+        "<meta property=\"og:description\" content=\"OG d\"><meta name=\"Description\" content=\"Own\">",
+    ));
+    assert_eq!(doc.properties.description.as_deref(), Some("Own"));
+    // Keywords split at commas, folded, without duplicates (any case), then the article tags.
+    let doc = read(&head(
+        "<meta name=\"keywords\" content=\"rust,  web  pages , ,Rust\">\
+         <meta name=\"keywords\" content=\"html\">\
+         <meta property=\"article:tag\" content=\"HTML\"><meta property=\"article:tag\" content=\"tags\">",
+    ));
+    assert_eq!(
+        doc.properties.keywords,
+        vec!["rust", "web pages", "html", "tags"]
+    );
+}
+
+#[test]
+fn refresh_is_read() {
+    let doc = read(&head(
+        "<base href=\"https://e.org/a/\"><meta http-equiv=\"refresh\" content=\"5; url=https://u:p@e.org/next\">",
+    ));
+    assert_eq!(
+        page(&doc).refresh,
+        Some(Refresh {
+            seconds: 5,
+            target: Some("https://e.org/next".into())
+        })
+    );
+    let doc = read(&head("<meta http-equiv=\"refresh\" content=\"0\">"));
+    assert_eq!(
+        page(&doc).refresh,
+        Some(Refresh {
+            seconds: 0,
+            target: None
+        })
+    );
+}
+
+#[test]
+fn head_link_userinfo_is_removed() {
+    let doc = read(&head(
+        "<base href=\"https://e.org/dir/\">\
+         <link rel=\"alternate\" type=\"application/atom+xml\" href=\"https://u:pw@feeds.e.org/a\">\
+         <link rel=\"license\" href=\"../license.html\">\
+         <link rel=\"canonical\" href=\"https://jo:secret@e.org/page\">\
+         <meta property=\"og:url\" content=\"https://e.org/og\">",
+    ));
+    let p = page(&doc);
+    assert_eq!(
+        p.links,
+        vec![
+            HeadLink {
+                rel: "alternate".into(),
+                href: "https://feeds.e.org/a".into(),
+                resolved: None,
+                media_type: Some("application/atom+xml".into()),
+                hreflang: None,
+                title: None,
+            },
+            HeadLink {
+                rel: "license".into(),
+                href: "../license.html".into(),
+                resolved: Some("https://e.org/license.html".into()),
+                media_type: None,
+                hreflang: None,
+                title: None,
+            },
+            HeadLink {
+                rel: "canonical".into(),
+                href: "https://e.org/page".into(),
+                resolved: None,
+                media_type: None,
+                hreflang: None,
+                title: None,
+            },
+        ]
+    );
+    // `link rel=canonical` before `og:url`.
+    assert_eq!(p.canonical.as_deref(), Some("https://e.org/page"));
+    let json = serde_json::to_string(&doc).unwrap();
+    assert!(!json.contains("pw@") && !json.contains("secret"), "{json}");
+    // Without a canonical link, `og:url` is the page's own address.
+    let doc = read(&head(
+        "<meta property=\"og:url\" content=\"https://u:p@e.org/og\">",
+    ));
+    assert_eq!(page(&doc).canonical.as_deref(), Some("https://e.org/og"));
+}
+
+/// The ten facts of one secret meta: the token is in no output, the meta says "value
+/// withheld" and no length of the token is given anywhere.
+fn withheld(attr: &str, name: &str) {
+    // 4,321 characters: over the value cap, so a cut would show, and a length no other
+    // number on the page has.
+    let token = format!("SeCrEtToKeN{}", "q".repeat(4_310));
+    let html = head(&format!("<meta {attr}=\"{name}\" content=\"{token}\">"));
+    let (json, md) = json_and_markdown(&html);
+    for (what, text) in [("JSON", &json), ("Markdown", &md)] {
+        assert!(!text.contains("SeCrEtToKeN"), "{name}: token in the {what}");
+        assert!(
+            !text.contains("4321") && !text.contains("4,321"),
+            "{name}: length in the {what}"
+        );
+    }
+    let doc = read(&html);
+    let p = page(&doc);
+    assert_eq!(
+        p.meta,
+        vec![(name.to_string(), "value withheld".to_string())],
+        "{name}"
+    );
+    assert_eq!(p.counts.withheld, 1, "{name}");
+    for l in &doc.losses {
+        assert!(
+            !l.what.contains("SeCrEtToKeN") && !l.what.contains("4321"),
+            "{l:?}"
+        );
+    }
+    // Past the meta cap it is left out and still never shown.
+    let doc = read_caps(
+        &html,
+        &htmlparts::Caps {
+            max_meta: 0,
+            ..htmlparts::Caps::default()
+        },
+    );
+    let json = serde_json::to_string(&doc).unwrap();
+    assert!(
+        !json.contains("SeCrEtToKeN") && !json.contains("4321"),
+        "{name}"
+    );
+    assert!(page(&doc).meta.is_empty());
+}
+
+#[test]
+fn csrf_and_set_cookie_meta_values_are_withheld_csrf_token() {
+    withheld("name", "csrf-token");
+}
+
+#[test]
+fn csrf_and_set_cookie_meta_values_are_withheld_csrf_param() {
+    withheld("name", "csrf-param");
+}
+
+#[test]
+fn csrf_and_set_cookie_meta_values_are_withheld_underscore_csrf() {
+    withheld("name", "_CSRF");
+}
+
+#[test]
+fn csrf_and_set_cookie_meta_values_are_withheld_set_cookie() {
+    withheld("http-equiv", "set-cookie");
+}
+
+#[test]
+fn rdfa_loss_only_with_vocab_or_prefix() {
+    let rdfa = |doc: &Document| {
+        doc.losses
+            .iter()
+            .filter(|l| l.what.contains("RDFa"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let doc = read(
+        "<html><body><div vocab=\"https://schema.org/\" typeof=\"Person\"><span property=\"name\">\
+         Jo</span></div><p prefix=\"dc: http://purl.org/dc/terms/\">x</p></body></html>",
+    );
+    let losses = rdfa(&doc);
+    assert_eq!(losses.len(), 1, "{:?}", doc.losses);
+    assert_eq!(losses[0].why, LossReason::NotImplemented);
+    assert_eq!(losses[0].severity, Severity::Info);
+    assert!(losses[0].what.contains("2 elements"), "{}", losses[0].what);
+    // `typeof`, `property` and `about` alone (Wikipedia's own markup) give no loss.
+    let doc = read(
+        "<html><body><span typeof=\"mw:Extension/math\" about=\"#mwt1\" property=\"x\">m</span>\
+         </body></html>",
+    );
+    assert!(rdfa(&doc).is_empty(), "{:?}", doc.losses);
+}
+
+#[test]
+fn language_order() {
+    let page = |root: &str, meta: &str| {
+        format!("<html{root}><head>{meta}</head><body><p>x</p></body></html>")
+    };
+    let cl = "<meta http-equiv=\"Content-Language\" content=\"nl, en\">";
+    let lang = |html: &str| read(html).properties.language;
+    assert_eq!(lang(&page(" lang=\"de\"", cl)).as_deref(), Some("de"));
+    assert_eq!(lang(&page("", cl)).as_deref(), Some("nl"));
+    assert_eq!(lang(&page(" lang=\"\"", cl)).as_deref(), Some("nl"));
+    assert_eq!(lang(&page("", "")), None);
+    // `xml:lang` counts first, but only when the page is parsed as XML.
+    let xhtml = "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"fr\" lang=\"de\">\
+                 <head><title>T</title></head><body><p>x</p></body></html>";
+    assert_eq!(
+        lang(&format!("<?xml version=\"1.0\"?>\n{xhtml}")).as_deref(),
+        Some("fr")
+    );
+    assert_eq!(lang(xhtml).as_deref(), Some("de"));
+}
+
+#[test]
+fn head_caps_give_info_limit_losses() {
+    let caps = htmlparts::Caps {
+        max_meta: 1,
+        max_value_chars: 3,
+        ..htmlparts::Caps::default()
+    };
+    let doc = read_caps(
+        &head("<meta name=\"a\" content=\"abcd\"><meta name=\"b\" content=\"x\">"),
+        &caps,
+    );
+    let head_losses: Vec<_> = doc.losses.iter().filter(|l| l.location == "head").collect();
+    assert_eq!(head_losses.len(), 2, "{:?}", doc.losses);
+    assert!(
+        head_losses
+            .iter()
+            .all(|l| l.why == LossReason::Limit && l.severity == Severity::Info)
+    );
+    assert_eq!(page(&doc).meta, vec![("a".to_string(), "abc".to_string())]);
+    // Under the caps: no loss.
+    let doc = read(&head(
+        "<meta name=\"a\" content=\"abcd\"><meta name=\"b\" content=\"x\">",
+    ));
+    assert!(
+        doc.losses.iter().all(|l| l.location != "head"),
+        "{:?}",
+        doc.losses
+    );
+}

@@ -828,7 +828,7 @@ fn not_content(local: &str, tree: &Tree, id: NodeId) -> bool {
 
 /// True when the root `html` element has a `frameset` child: there `noframes` is the only
 /// readable content.
-pub(crate) fn frameset_page(tree: &Tree) -> bool {
+pub fn frameset_page(tree: &Tree) -> bool {
     let is = |id: NodeId, local: &str| {
         tree.element(id)
             .is_some_and(|e| e.ns == Ns::Html && e.local == local)

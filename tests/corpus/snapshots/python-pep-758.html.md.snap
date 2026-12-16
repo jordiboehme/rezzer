@@ -4,7 +4,7 @@ source: crates/rezzer/tests/corpus.rs
 ---
 type: source
 title: "PEP 758 – Allow except and except* expressions without parentheses | peps.python.org"
-description: "HTML, 63 paragraphs, \"PEP 758 – Allow except and except* expressions without parentheses | peps.python.org\". 7 parts not read."
+description: "This PEP 1 proposes to allow unparenthesized except and except* blocks in Python’s exception handling syntax only when not using the as clause. Currently, when catching multiple exceptions, parentheses are required around the exception types. This was a..."
 resource: "<corpus>/html/python-pep-758.html"
 tags: ["rezzer", "html"]
 generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }

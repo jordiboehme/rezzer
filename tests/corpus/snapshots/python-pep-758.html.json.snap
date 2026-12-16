@@ -618,6 +618,7 @@ source: crates/rezzer/tests/corpus.rs
       }
     ],
     "page": {
+      "canonical": "https://peps.python.org/pep-0758/",
       "counts": {
         "custom_elements": [
           [
@@ -766,7 +767,76 @@ source: crates/rezzer/tests/corpus.rs
           ]
         ]
       },
-      "parser": "html"
+      "links": [
+        {
+          "href": "https://peps.python.org/pep-0758/",
+          "rel": "canonical"
+        },
+        {
+          "href": "https://peps.python.org/peps.rss",
+          "rel": "alternate",
+          "title": "Latest PEPs",
+          "type": "application/rss+xml"
+        }
+      ],
+      "meta": [
+        [
+          "viewport",
+          "width=device-width, initial-scale=1.0"
+        ],
+        [
+          "color-scheme",
+          "light dark"
+        ],
+        [
+          "description",
+          "This PEP 1 proposes to allow unparenthesized except and except* blocks in Python’s exception handling syntax only when not using the as clause. Currently, when catching multiple exceptions, parentheses are required around the exception types. This was a..."
+        ],
+        [
+          "theme-color",
+          "#3776ab"
+        ]
+      ],
+      "open_graph": [
+        [
+          "og:title",
+          "PEP 758 – Allow except and except* expressions without parentheses | peps.python.org"
+        ],
+        [
+          "og:description",
+          "This PEP 1 proposes to allow unparenthesized except and except* blocks in Python’s exception handling syntax only when not using the as clause. Currently, when catching multiple exceptions, parentheses are required around the exception types. This was a..."
+        ],
+        [
+          "og:type",
+          "website"
+        ],
+        [
+          "og:url",
+          "https://peps.python.org/pep-0758/"
+        ],
+        [
+          "og:site_name",
+          "Python Enhancement Proposals (PEPs)"
+        ],
+        [
+          "og:image",
+          "https://peps.python.org/_static/og-image.png"
+        ],
+        [
+          "og:image:alt",
+          "Python PEPs"
+        ],
+        [
+          "og:image:width",
+          "200"
+        ],
+        [
+          "og:image:height",
+          "200"
+        ]
+      ],
+      "parser": "html",
+      "title": "PEP 758 – Allow except and except* expressions without parentheses | peps.python.org"
     }
   },
   "losses": [
@@ -839,6 +909,7 @@ source: crates/rezzer/tests/corpus.rs
     ]
   },
   "properties": {
+    "description": "This PEP 1 proposes to allow unparenthesized except and except* blocks in Python’s exception handling syntax only when not using the as clause. Currently, when catching multiple exceptions, parentheses are required around the exception types. This was a...",
     "language": "en",
     "title": "PEP 758 – Allow except and except* expressions without parentheses | peps.python.org"
   },

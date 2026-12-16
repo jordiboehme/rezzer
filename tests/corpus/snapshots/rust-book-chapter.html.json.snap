@@ -529,6 +529,16 @@ source: crates/rezzer/tests/corpus.rs
           ]
         ]
       },
+      "meta": [
+        [
+          "viewport",
+          "width=device-width, initial-scale=1"
+        ],
+        [
+          "theme-color",
+          "#ffffff"
+        ]
+      ],
       "parser": "html",
       "pictures": [
         {
@@ -571,7 +581,8 @@ source: crates/rezzer/tests/corpus.rs
           "kind": "svg",
           "target": ""
         }
-      ]
+      ],
+      "title": "Data Types - The Rust Programming Language"
     }
   },
   "losses": [

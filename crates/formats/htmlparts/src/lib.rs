@@ -32,6 +32,7 @@
 
 mod css;
 mod encoding;
+mod head;
 mod hidden;
 mod landmarks;
 mod page_ids;
@@ -55,7 +56,8 @@ pub use css::{
 pub use encoding::{
     Decoded, EncodingFrom, EncodingNote, Sniffed, charset_param, decode, prescan, sniff,
 };
-pub use hidden::{Hidden, ScopedSheet, hidden, hidden_with};
+pub use head::{Head, HeadLinkRaw, WITHHELD, head};
+pub use hidden::{Hidden, ScopedSheet, frameset_page, hidden, hidden_with};
 pub use landmarks::{LABEL_CHARS, LABEL_READ, LABEL_TARGETS, LandmarkKind, Landmarks, landmark};
 pub use parse::{
     ParseFacts, Parsed, ParserUsed, WORK_ALLOWANCE, parse_html, parse_page, token_work_bound,
@@ -326,6 +328,18 @@ pub struct Caps {
     /// some hundred KiB; 16 MiB keeps hundreds of charts whole and, as
     /// [`Caps::max_caption_bytes`], is the most a page can make the assets hold of it.
     pub max_svg_bytes: usize,
+    /// Entries kept in each of the page's head lists: `meta` pairs, Open Graph pairs, Twitter
+    /// card pairs and head links, the first ones in document order. Reason: the spec's own cap
+    /// (6.1); real pages carry a few dozen `meta` tags (a news page with every social and
+    /// Highwire tag about 80), so 200 keeps them all, and a hostile page cannot make the facet
+    /// hold a list per element. Entries over it are counted and a loss says so.
+    pub max_meta: usize,
+    /// Characters of one text value of the head (a `meta` content, the title, a link title).
+    /// Reason: the spec's own cap (6); real descriptions and titles stay below a few hundred
+    /// characters, and 2,000 times [`Caps::max_meta`] bounds what the head lists hold. A longer
+    /// text is cut there and a loss counts it; an address is never cut (a cut address is a
+    /// wrong address): one over [`Caps::max_link_bytes`] is left out.
+    pub max_value_chars: usize,
 }
 
 impl Default for Caps {
@@ -362,6 +376,8 @@ impl Default for Caps {
             max_address_bytes: 16 << 20,
             max_caption_bytes: 16 << 20,
             max_svg_bytes: 16 << 20,
+            max_meta: 200,
+            max_value_chars: 2_000,
         }
     }
 }

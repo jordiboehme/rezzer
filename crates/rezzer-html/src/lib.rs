@@ -273,22 +273,19 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     // A stopped parse or a cap may have kept no element of a page that has some: that is a
     // cut, said by its own loss, not a page without elements.
     out.props.no_element = root.is_none() && !parsed.stopped && parsed.facts.cut.is_empty();
-    if let Some(root) = root {
-        if tree
-            .element(root)
-            .is_some_and(|e| e.ns == htmlparts::Ns::Html && e.local == "html")
-        {
-            let lang = tree.attr(root, "lang");
-            out.props.lang = page_prop("the lang attribute of the page", lang, budget, &mut l);
-        }
-        let xml_lang = tree.attr(root, "xml:lang");
-        out.props.xml_lang = page_prop(
-            "the xml:lang attribute of the page",
-            xml_lang,
-            budget,
-            &mut l,
-        );
-    }
+    let mut head = htmlparts::head(tree, caps);
+    out.props.lang = page_prop(
+        "the lang attribute of the page",
+        head.lang.as_deref(),
+        budget,
+        &mut l,
+    );
+    out.props.xml_lang = page_prop(
+        "the xml:lang attribute of the page",
+        head.xml_lang.as_deref(),
+        budget,
+        &mut l,
+    );
 
     let mut scan = page::scan(
         tree,
@@ -298,14 +295,25 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         &mut tick,
     );
     out.page.doctype = scan.doctype.clone();
-    if let Some(id) = scan.title {
-        let title = title_text(tree, id);
-        out.props.title = page_prop("the title of the page", Some(&title), budget, &mut l);
-    }
+    out.props.title = page_prop(
+        "the title of the page",
+        head.title.as_deref(),
+        budget,
+        &mut l,
+    );
+    out.page.title = out.props.title.clone();
     out.props.content_language = page_prop(
         "the Content-Language of the page",
-        scan.content_language.as_deref(),
+        head.content_language.first().map(String::as_str),
         budget,
+        &mut l,
+    );
+    page::head_facts(
+        &mut head,
+        scan.base.as_ref(),
+        scan.unknown_base.as_deref(),
+        caps,
+        &mut out.page,
         &mut l,
     );
     out.page.base = scan
@@ -696,8 +704,13 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         chrome_moved = out.page.landmarks.iter().any(|m| m.moved);
     }
     // Read before the final pass, while the chrome sections still carry their reserved anchors.
-    out.props.first_heading = chrome::first_heading(&blocks)
-        .and_then(|h| page_prop("the first heading of the page", Some(&h), budget, &mut l));
+    // A frameset page's content is its `noframes` content, which a browser that shows the
+    // frames never shows: as its title, `og:title` and other head facts, its headings do not
+    // name the page.
+    if !htmlparts::frameset_page(tree) {
+        out.props.first_heading = chrome::first_heading(&blocks)
+            .and_then(|h| page_prop("the first heading of the page", Some(&h), budget, &mut l));
+    }
     let plan = finish::Plan {
         max_internal: caps.max_internal_links,
         want: book.fragments.iter().map(|(_, f)| f.clone()).collect(),
@@ -872,19 +885,6 @@ fn style_losses(
     for hit in css.cut.iter().chain(hidden.cut()) {
         losses::style_cap(hit, l);
     }
-}
-
-/// The text of a `title` element: its child text, white space stripped and collapsed (HTML
-/// `document.title`). One pass over the children.
-fn title_text(tree: &htmlparts::Tree, id: htmlparts::NodeId) -> String {
-    let mut raw = String::new();
-    for &c in tree.children(id) {
-        if let htmlparts::NodeKind::Text(t) = tree.kind(c) {
-            work::add(t.len() as u64 / 64 + 1);
-            raw.push_str(t);
-        }
-    }
-    fold(&raw)
 }
 
 /// White space stripped and collapsed: ASCII white space runs become one space (HTML "strip
