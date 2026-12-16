@@ -498,13 +498,7 @@ Content-Transfer-Encoding: base64
 
 /// Two top-level `blockquote type="cite"` quotes, as Apple Mail and Thunderbird write a reply
 /// with inline answers: both name the parent.
-///
-/// Ignored: the HTML reader's `Block::Quote` does not carry the `type` attribute, so a
-/// `type="cite"` quote cannot be told from any other blockquote (a quotation in a newsletter),
-/// and naming every blockquote would be a wrong value. The mail reader names none until the
-/// HTML side carries the type (see the report of Task 25).
 #[test]
-#[ignore = "rezzer-html does not carry blockquote type=cite"]
 fn html_blockquotes_cite_the_parent() {
     let r = read(&html_reply(
         "<blockquote type=\"cite\"><p>Can you come?</p></blockquote><p>Yes.</p>\
@@ -523,6 +517,41 @@ fn html_blockquotes_cite_the_parent() {
             "P I will.".to_string(),
         ]
     );
+}
+
+/// Apple Mail nests the quotes of older mails inside the quote of the parent: only the
+/// outermost one names the parent, an inner one quotes a mail further back.
+#[test]
+fn only_the_outermost_cite_quote_names_the_parent() {
+    let r = read(&html_reply(
+        "<p>Fine.</p><blockquote type=\"cite\"><p>Shall we?</p>\
+         <blockquote type=\"cite\"><p>First idea.</p></blockquote></blockquote>",
+    ));
+    let cite = cite_of("<p1@example.com>");
+    assert_eq!(
+        outline(&r),
+        vec![
+            "T headers".to_string(),
+            "P Fine.".to_string(),
+            format!("Q {cite}"),
+            "  P Shall we?".to_string(),
+            "  Q".to_string(),
+            "    P First idea.".to_string(),
+        ]
+    );
+}
+
+/// Apple Mail puts a forwarded mail in a `type="cite"` quote after its forward marker line:
+/// that quote is the forwarded mail, not the parent, and names nothing.
+#[test]
+fn a_cite_quote_after_a_forward_marker_names_no_parent() {
+    let r = read(&html_reply(
+        "<div>See below.</div><div><br><div>Begin forwarded message:</div><br>\
+         <blockquote type=\"cite\"><div>From: Cy</div><div>Old news.</div></blockquote></div>",
+    ));
+    let out = outline(&r);
+    assert!(out.iter().any(|l| l == "Q"), "{out:?}");
+    assert!(!out.iter().any(|l| l.contains("mail/")), "{out:?}");
 }
 
 /// A reply in HTML with In-Reply-To `<p1@example.com>`.

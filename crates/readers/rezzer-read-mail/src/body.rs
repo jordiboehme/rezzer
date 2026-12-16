@@ -25,9 +25,9 @@
 //! header to a paragraph before its quote. A line `segments` does not mark as quoted stays
 //! text: a block that only might be a quote is never made one. Every outermost quote names the
 //! mail In-Reply-To gives (`cite: mail/<key>`), unless a forward marker line stands before it
-//! (the text under it is the forwarded mail, not the parent). An HTML quote keeps the `cite`
-//! the HTML gives: the HTML reader's quotes do not say whether a `blockquote` is a mail quote
-//! (`type="cite"`) or a quotation, so none is named as the parent.
+//! (the text under it is the forwarded mail, not the parent). An outermost HTML quote that
+//! the mail program marked as quoted mail (`blockquote type="cite"`) names the parent by the
+//! same rule; any other `blockquote` is a quotation and keeps only the `cite` the HTML gives.
 //!
 //! An HTML part gets the Outlook rule of the text ([`mailstore::outlook_block`]) on the
 //! paragraphs at its top level ([`outlook_header`]): an Outlook header block whose `From:`
@@ -51,7 +51,7 @@ use rezzer_html::{
 use rezzer_limits::{Budget, DepthGuard};
 use rezzer_model::{
     Asset, Blob, Block, Cell, Embedded, FormField, Graph, Inline, Loss, LossReason, MailAddress,
-    MailFacts, Page, PageCounts, Severity,
+    MailFacts, Page, PageCounts, QuoteKind, Severity,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -990,6 +990,7 @@ impl<'a, 'b> Writer<'a, 'b> {
         if let Some((_, end)) = header {
             self.quote_history(part, &mut body.blocks, own, end);
         }
+        self.cite_html_quotes(&mut body.blocks);
         self.out.blocks.extend(body.blocks);
         self.out.assets.extend(body.assets);
         self.out.blobs.extend(body.blobs);
@@ -1032,6 +1033,31 @@ impl<'a, 'b> Writer<'a, 'b> {
             ));
         }
         true
+    }
+
+    /// Names the parent on every outermost quote of an HTML part that mail programs mark as
+    /// quoted mail (`blockquote type="cite"`, [`QuoteKind::Cite`]), as a text quote names it.
+    /// A quote inside it quotes a mail further back and names nothing. A quote whose HTML
+    /// already names a source keeps it. After a paragraph with a forward marker line, a quote
+    /// is the forwarded mail: it names nothing, nor does any later quote of the body. The
+    /// nesting is bounded by the HTML reader's own nesting cap.
+    fn cite_html_quotes(&mut self, blocks: &mut [Block]) {
+        for block in blocks {
+            match block {
+                Block::Paragraph { inlines, .. } if !self.forwarded => {
+                    self.forwarded = paragraph_lines(inlines, usize::MAX, FORWARD_LINE_CHARS)
+                        .iter()
+                        .any(|(line, _)| is_forward_marker(line));
+                }
+                Block::Section { blocks, .. } => self.cite_html_quotes(blocks),
+                Block::Quote {
+                    kind: Some(QuoteKind::Cite),
+                    cite: cite @ None,
+                    ..
+                } => *cite = self.cite.filter(|_| !self.forwarded).map(str::to_string),
+                _ => {}
+            }
+        }
     }
 
     /// The blocks after the Outlook header block `blocks[start..=end]` of HTML part `part`
