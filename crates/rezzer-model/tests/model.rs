@@ -2345,3 +2345,46 @@ fn a_quote_kind_is_optional_in_json() {
     };
     assert!(!serde_json::to_string(&none).unwrap().contains("kind"));
 }
+
+/// A part section (a forwarded mail or an attachment read inline) is no main content of the
+/// page: its headings, paragraphs, lists, tables and code are not counted. A section of any
+/// other kind still is.
+#[test]
+fn main_content_skips_part_sections() {
+    use rezzer_model::main_content;
+    let para = |t: &str| Block::Paragraph {
+        inlines: vec![text(t)],
+        role: None,
+        anchor: None,
+    };
+    let section = |kind| Block::Section {
+        kind,
+        title: Some("Forwarded mail".into()),
+        anchor: None,
+        blocks: vec![
+            Block::Heading {
+                level: 2,
+                inlines: vec![text("H")],
+                anchor: None,
+            },
+            para("Inside."),
+            Block::Code {
+                lang: Some("rust".into()),
+                text: "fn f() {}".into(),
+                anchor: None,
+            },
+        ],
+    };
+    let mut doc = Document::new(src());
+    doc.body = vec![para("Hello"), section(rezzer_model::SectionKind::Part)];
+    let mc = main_content(&doc);
+    assert_eq!(mc.paragraphs, 1);
+    assert_eq!(mc.heading_count(), 0);
+    assert!(mc.code.is_empty(), "{:?}", mc.code);
+    // The same blocks in a section of another kind are main content.
+    doc.body = vec![para("Hello"), section(rezzer_model::SectionKind::Other)];
+    let mc = main_content(&doc);
+    assert_eq!(mc.paragraphs, 2);
+    assert_eq!(mc.heading_count(), 1);
+    assert_eq!(mc.code, vec![("rust", 1)]);
+}

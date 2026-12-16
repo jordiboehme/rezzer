@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::{Block, Document, FormField, Inline, LayoutKind, Page};
+use crate::{Block, Document, FormField, Inline, LayoutKind, Page, SectionKind};
 
 /// The prefix of a form field's anchor (`field:<name>`).
 const FIELD: &str = "field:";
@@ -95,7 +95,8 @@ impl MainContent<'_> {
 }
 
 /// Walks the body once: headings and paragraphs of the main content, field marks of both
-/// parts. Each block and each inline looked at is one step of work.
+/// parts. A part section ([`SectionKind::Part`], a forwarded mail or an attachment read
+/// inline) is skipped whole: it is no content of the page. Each block and each inline looked at is one step of work.
 pub fn main_content(doc: &Document) -> MainContent<'_> {
     let chrome = doc
         .facets
@@ -124,6 +125,12 @@ pub fn main_content(doc: &Document) -> MainContent<'_> {
                     marks(inlines, in_chrome, &mut out);
                 }
                 Block::Task { inlines, .. } => marks(inlines, in_chrome, &mut out),
+                // A part read inline (a forwarded mail, an attachment) is a document of its
+                // own, no content of the page.
+                Block::Section {
+                    kind: SectionKind::Part,
+                    ..
+                } => {}
                 Block::Section { blocks, .. }
                 | Block::Quote { blocks, .. }
                 | Block::Callout { blocks, .. } => stack.extend(blocks),
