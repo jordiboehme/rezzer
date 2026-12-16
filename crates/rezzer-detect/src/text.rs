@@ -162,7 +162,7 @@ fn classify(
             format!("text ({enc}), json-like structure (no JSON reader, kept as text)"),
         );
     }
-    if let Some(f) = html(trimmed) {
+    if let Some(f) = html(trimmed, &lines) {
         return f;
     }
     if let Some(f) = mhtml(&lines) {
@@ -340,12 +340,135 @@ const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
 pub(crate) struct Prolog {
     pub verdict: Option<(Confidence, &'static str)>,
     pub work: usize,
+    /// With no verdict: the first element is an HTML head element (`meta`, `title`, `base`,
+    /// `link`) or a `div`, with no prefix. Such a file is HTML when its text has HTML
+    /// structure ([`html_structure`]).
+    pub head_or_div: bool,
 }
 
-fn html(t: &str) -> Option<Found> {
-    prolog_walk(t)
-        .verdict
-        .map(|(confidence, evidence)| found(FormatId::Html, confidence, evidence))
+fn html(t: &str, lines: &[&str]) -> Option<Found> {
+    let p = prolog_walk(t);
+    if let Some((confidence, evidence)) = p.verdict {
+        return Some(found(FormatId::Html, confidence, evidence));
+    }
+    (p.head_or_div && html_structure(t, lines)).then(|| {
+        found(
+            FormatId::Html,
+            Confidence::Likely,
+            "html element first, html structure",
+        )
+    })
+}
+
+/// The HTML elements whose end tag counts as HTML structure: the common ones of body text
+/// and the head. A name outside the list is no evidence (prose may write `</x>`).
+const END_TAGS: [&str; 44] = [
+    "a",
+    "article",
+    "b",
+    "blockquote",
+    "body",
+    "button",
+    "center",
+    "code",
+    "div",
+    "em",
+    "font",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "html",
+    "i",
+    "label",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "option",
+    "p",
+    "pre",
+    "script",
+    "section",
+    "select",
+    "small",
+    "span",
+    "strong",
+    "style",
+    "table",
+    "td",
+    "textarea",
+    "th",
+    "title",
+    "tr",
+];
+
+/// Whether a text that starts with a head element or a `div` has HTML structure: an end tag of
+/// a known element ([`END_TAGS`]) in its first [`PROLOG_BYTES`], at least two of every three
+/// of its non-blank lines start with a tag, and no line has Markdown structure (an ATX
+/// heading, a list marker, a code fence, a quote, a pipe table, a `](` link). A README that
+/// opens with centred HTML and goes on in Markdown, and prose that names a tag, are no HTML.
+///
+/// Reason for two of three: a page or a mail body saved as HTML puts its tags at the start of
+/// most lines (or is one line), while prose that names a tag starts most lines with words.
+/// Two of three leaves room for text lines between tags in a hand-written fragment.
+fn html_structure(t: &str, lines: &[&str]) -> bool {
+    let mut end = t.len().min(PROLOG_BYTES);
+    while !t.is_char_boundary(end) {
+        end -= 1;
+    }
+    let s = &t[..end];
+    // Each `</` reads at most 11 bytes after it (the longest name, `blockquote`, and the
+    // byte that ends it), so the scan is linear in the 64 KiB.
+    let end_tag = s.match_indices("</").any(|(i, _)| {
+        let rest = s.as_bytes()[i + 2..].iter().take(11);
+        let name: Vec<u8> = rest
+            .take_while(|b| b.is_ascii_alphanumeric())
+            .copied()
+            .collect();
+        let ends = s
+            .as_bytes()
+            .get(i + 2 + name.len())
+            .is_none_or(|b| b.is_ascii_whitespace() || *b == b'>');
+        ends && END_TAGS
+            .iter()
+            .any(|n| name.eq_ignore_ascii_case(n.as_bytes()))
+    });
+    if !end_tag {
+        return false;
+    }
+    let (mut shown, mut tags) = (0usize, 0usize);
+    for l in lines {
+        let t = l.trim_start();
+        if t.is_empty() {
+            continue;
+        }
+        let atx = {
+            let level = t.bytes().take_while(|&b| b == b'#').count();
+            (1..=6).contains(&level) && t[level..].starts_with(' ')
+        };
+        let markdown = atx
+            || t.starts_with("- ")
+            || t.starts_with("* ")
+            || t.starts_with("+ ")
+            || t.starts_with("> ")
+            || t.starts_with("```")
+            || t.starts_with("~~~")
+            || ordered_item(t)
+            || t.contains("](");
+        if markdown {
+            return false;
+        }
+        shown += 1;
+        tags += usize::from(t.starts_with('<'));
+    }
+    !pipe_table(lines) && tags * 3 >= shown * 2
 }
 
 /// Walks the prolog of decoded text (spec 4.2): white space, a BOM, comments, processing
@@ -360,6 +483,7 @@ pub(crate) fn prolog_walk(t: &str) -> Prolog {
     let mut work = 0usize;
     let mut pos = 0usize;
     let mut seen_doctype = false;
+    let mut head_or_div = false;
     let verdict = loop {
         work += 1;
         let rest = s[pos..].trim_start_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
@@ -397,7 +521,9 @@ pub(crate) fn prolog_walk(t: &str) -> Prolog {
             Some(1 + 1 + 7 + n + 1)
         } else {
             work += 1;
-            break element_verdict(after, &mut work);
+            let verdict = element_verdict(after, &mut work);
+            head_or_div = verdict.is_none() && head_or_div_first(after);
+            break verdict;
         };
         let Some(n) = consumed else {
             break None;
@@ -405,7 +531,23 @@ pub(crate) fn prolog_walk(t: &str) -> Prolog {
         work += n;
         pos += n;
     };
-    Prolog { verdict, work }
+    Prolog {
+        verdict,
+        work,
+        head_or_div,
+    }
+}
+
+/// True when the element that `after` (the text after its `<`) opens is an HTML head element
+/// (`meta`, `title`, `base`, `link`) or a `div`, with no prefix.
+fn head_or_div_first(after: &str) -> bool {
+    let name_end = after
+        .find(|c: char| c.is_whitespace() || matches!(c, '>' | '/'))
+        .unwrap_or(after.len());
+    let name = &after[..name_end];
+    ["meta", "title", "base", "link", "div"]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
 }
 
 fn starts_with_ci(s: &str, prefix: &str) -> bool {

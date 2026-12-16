@@ -2617,3 +2617,55 @@ fn a_binary_mhtml_head_needs_a_field_name_within_78_bytes() {
     let over = "X".repeat(78);
     assert_ne!(detect("x", &with_first(&over)).0, FormatId::Mhtml);
 }
+
+#[test]
+fn a_head_element_or_div_first_with_html_structure_is_likely_html() {
+    for s in [
+        "<meta charset=\"utf-8\"><title>Report</title>\n<h1>Report</h1>\n<p>Sales rose.</p>\n",
+        "<title>Report</title>\n<h1>Report</h1>\n",
+        "<!-- saved -->\n<base href=\"https://example.org/\"><p>Hi</p>\n",
+        "<link rel=stylesheet href=s.css>\n<div><p>x</p></div>\n",
+        "<div dir=\"ltr\">Hi,<div><br></div><div>Thanks for the notes.</div></div>\n",
+        "<div class=\"help\">\n<h2>Install</h2>\n<p>Run the installer.</p>\nThen restart.\n</div>\n",
+        // Two of three lines start with a tag: the least that counts (one of three is prose,
+        // below).
+        "<div><p>One</p>\nTwo words\n<p>Three</p></div>\n",
+    ] {
+        let (f, c, e) = html_of(s.as_bytes());
+        assert_eq!(
+            (f, c, e.as_str()),
+            (
+                FormatId::Html,
+                Confidence::Likely,
+                "html element first, html structure"
+            ),
+            "{s}"
+        );
+    }
+}
+
+#[test]
+fn text_or_markdown_that_starts_with_a_tag_is_not_html() {
+    for s in [
+        // Prose that names a tag: no end tag.
+        "<div> is the generic block element of HTML.\nUse it to group content.\n",
+        "<meta> tags hold data about a page.\n",
+        // An end tag, but the lines are prose.
+        "<div> starts a block and </div> ends it.\nMost pages use many of them.\nThis note \
+         says why.\n",
+        // A README that opens with centred HTML and goes on in Markdown.
+        "<div align=\"center\">\n  <img src=\"logo.png\" width=\"120\">\n  <h1>Tool</h1>\n</div>\n\n\
+         # Tool\n\nA tool that reads files.\n\n- fast\n- small\n",
+        "<div align=\"center\">\n<img src=\"logo.png\">\n</div>\n\nRead the [guide](docs/guide.md) \
+         first.\n",
+        "<div align=\"center\">\n<img src=\"logo.png\">\n</div>\n\n```sh\nmake\n```\n",
+        // Another element first: not HTML by this rule.
+        "<p>Hello</p>\n<p>World</p>\n",
+    ] {
+        assert_ne!(html_of(s.as_bytes()).0, FormatId::Html, "{s}");
+    }
+    // The README shapes stay Markdown.
+    let readme = "<div align=\"center\">\n  <img src=\"logo.png\" width=\"120\">\n</div>\n\n# Tool\n\n\
+                  A tool.\n\n- fast\n- small\n";
+    assert_eq!(html_of(readme.as_bytes()).0, FormatId::Markdown);
+}
