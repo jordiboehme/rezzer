@@ -54,6 +54,36 @@ pub(crate) fn detect(name: &str, mime: Option<&str>, bytes: &[u8]) -> Option<Fou
     Some(adjust(classify(name, hint, text, enc, base), hint))
 }
 
+/// MHTML whose later parts hold raw bytes (`Content-Transfer-Encoding: binary`): such a file
+/// fails the text check, but its MIME header block and root part are text. The head of the
+/// file is read byte for byte as Latin-1 (every byte one character, so a binary byte never
+/// stops the read or shifts a line) up to [`HEAD_LINES`] lines within [`SNIFF_BYTES`], and
+/// checked as [`mhtml`] checks text, the mail rule included. Runs before the pattern checks:
+/// the MIME header at the start of the file outranks a signature inside a part.
+pub(crate) fn mhtml_head(bytes: &[u8]) -> Option<Found> {
+    // A header block starts with a field name and its colon; any other file is not decoded.
+    // 78 is the line length RFC 5322 2.1.1 asks for, so a field name ends within it.
+    let name_end = bytes.iter().take(78).position(|&b| b == b':');
+    if !name_end.is_some_and(|n| {
+        n > 0
+            && bytes[..n]
+                .iter()
+                .all(|&b| b.is_ascii_alphanumeric() || b == b'-')
+    }) {
+        return None;
+    }
+    let window = &bytes[..bytes.len().min(SNIFF_BYTES)];
+    let end = window
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'\n')
+        .nth(HEAD_LINES)
+        .map_or(window.len(), |(i, _)| i);
+    let head: String = window[..end].iter().map(|&b| char::from(b)).collect();
+    let lines: Vec<&str> = head.lines().take(HEAD_LINES).collect();
+    mhtml(&lines)
+}
+
 /// The text format a MIME type names, if it names one Rezzer sniffs for. `text/plain` names
 /// none: it is the default of data: URIs and says nothing about the content.
 fn mime_format(mime: &str) -> Option<FormatId> {

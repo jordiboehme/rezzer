@@ -2541,3 +2541,79 @@ fn a_declared_type_that_is_not_used_says_why() {
     assert_eq!(check_declared_mime("text/ht ml"), Err(MimeRefused::Shape));
     assert_eq!(MimeRefused::TooLong.says(), "it is longer than 256 bytes");
 }
+
+/// An MHTML file whose parts after the root hold raw bytes (`Content-Transfer-Encoding:
+/// binary`), as some saving tools write it: `binary` is the part's bytes as they are.
+fn binary_mhtml(part: &[u8], media: &str) -> Vec<u8> {
+    let mut out = b"From: <Saved by Blink>\r\n\
+Snapshot-Content-Location: https://example.org/notes/\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/related;\r\n\ttype=\"text/html\";\r\n\tboundary=\"----B--1\"\r\n\
+\r\n\
+------B--1\r\n\
+Content-Type: text/html\r\n\
+Content-Location: https://example.org/notes/\r\n\
+\r\n\
+<html><body><p>Notes</p><img src=\"a.bin\"></body></html>\r\n\
+------B--1\r\n"
+        .to_vec();
+    out.extend_from_slice(
+        format!(
+            "Content-Type: {media}\r\nContent-Transfer-Encoding: binary\r\n\
+             Content-Location: https://example.org/notes/a.bin\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(part);
+    out.extend_from_slice(b"\r\n------B--1--\r\n");
+    out
+}
+
+#[test]
+fn mhtml_with_binary_parts_is_still_mhtml() {
+    // Bytes that fail the text check: control bytes and invalid UTF-8 all through.
+    let noise: Vec<u8> = (0..64 * 1024u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    let bytes = binary_mhtml(&noise, "image/png");
+    let (f, d) = detect("page.mhtml", &bytes);
+    assert_eq!(f, FormatId::Mhtml, "{}", d.evidence);
+    assert_eq!(d.confidence, Confidence::Certain);
+    // A ZIP part is no zip archive after a stub: the MIME header comes first.
+    let zip = zip_of(&[
+        ("a.txt", b"hello".as_slice()),
+        ("b.txt", b"world".as_slice()),
+    ]);
+    let mut part = noise.clone();
+    part.extend_from_slice(&zip);
+    let bytes = binary_mhtml(&part, "application/zip");
+    let (f, d) = detect("page.mhtml", &bytes);
+    assert_eq!(f, FormatId::Mhtml, "{}", d.evidence);
+    // The mail rule still holds for a binary body: a mail header keeps it a mail (or at
+    // least no MHTML).
+    let mail = [
+        b"To: a@example.org\r\n".as_slice(),
+        &binary_mhtml(&noise, "image/png")[b"From: <Saved by Blink>\r\nSnapshot-Content-Location: https://example.org/notes/\r\n".len()..],
+    ]
+    .concat();
+    assert_ne!(detect("x", &mail).0, FormatId::Mhtml);
+    // Binary bytes with no MIME header block stay unknown.
+    assert_eq!(detect("x", &noise).0, FormatId::Unknown);
+}
+
+#[test]
+fn a_binary_mhtml_head_needs_a_field_name_within_78_bytes() {
+    // The header check looks for the first field's colon within 78 bytes (RFC 5322 2.1.1).
+    let noise: Vec<u8> = (0..4096u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    let with_first = |name: &str| {
+        let mut bytes = binary_mhtml(&noise, "image/png");
+        bytes.splice(0..0, format!("{name}: x\r\n").into_bytes());
+        bytes
+    };
+    let at = "X".repeat(77);
+    assert_eq!(detect("x", &with_first(&at)).0, FormatId::Mhtml);
+    let over = "X".repeat(78);
+    assert_ne!(detect("x", &with_first(&over)).0, FormatId::Mhtml);
+}

@@ -121,6 +121,9 @@ pub fn detect_with_hints(name: &str, mime: Option<&str>, bytes: &[u8]) -> (Forma
     if bytes.starts_with(magic::ZIP_MAGIC) || bytes.starts_with(magic::ZIP_EMPTY_MAGIC) {
         return container::zip(bytes);
     }
+    if let Some(f) = text::mhtml_head(bytes) {
+        return f;
+    }
     if let Some(f) = magic::detect_patterns(bytes) {
         return f;
     }
