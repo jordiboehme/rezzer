@@ -37,7 +37,8 @@ pub use ids::{
 };
 pub use layout::{DirEntry, DirKind, MailboxPath, classify_dir, mailbox_path};
 pub use maildir::{
-    is_maildir, is_maildir_name, is_maildir_program_file, maildirpp_path, unique_name,
+    INFO_SEPARATORS, is_maildir, is_maildir_name, is_maildir_program_file, maildirpp_path,
+    unique_name,
 };
 pub use mbox::{
     LINE_PIECE_BYTES, MboxCaps, MboxEntry, MboxEvent, Separator, Splitter, parse_separator, unquote,

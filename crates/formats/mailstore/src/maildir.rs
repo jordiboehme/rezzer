@@ -12,10 +12,12 @@
 use crate::layout::{DirEntry, is_safe_segment};
 
 /// The separators that start the info part of a Maildir file name: `:2,` from the Maildir
-/// spec, and `!2,` as tools write it on file systems that forbid `:`.
-const INFO_SEPARATORS: [&str; 2] = [":2,", "!2,"];
+/// spec, and the forms tools write on file systems that forbid `:`: `!2,`, and `;2,` (the
+/// `FieldDelimiter` default of mbsync on Windows, mbsync(1)).
+pub const INFO_SEPARATORS: [&str; 3] = [":2,", "!2,", ";2,"];
 
-/// The unique name of a Maildir message file: the name before the first `:2,` or `!2,`, so a
+/// The unique name of a Maildir message file: the name before the first separator of
+/// [`INFO_SEPARATORS`], so a
 /// flag change or a move from `new/` to `cur/` keeps it. A name with neither is its own unique
 /// name. The first separator counts, so adding flags to any name never changes its unique name.
 /// When the part before it would be empty, `.` or `..` (no Maildir writer names a file so), the
@@ -46,7 +48,8 @@ pub fn is_maildir(entries: &[DirEntry]) -> bool {
 /// Whether `file_name` has the form Maildir writers give message files: `<time>.<unique>.<host>`
 /// (the Maildir spec: a decimal Unix time of 9 or more digits, then at least two more non-empty
 /// parts), with or without
-/// the info part, or any name with an info part (`:2,` or `!2,` after a non-empty stem), as
+/// the info part, or any name with an info part (one of [`INFO_SEPARATORS`] after a non-empty
+/// stem), as
 /// writers differ in the unique part but all add the info part in `cur/`. A file name of a
 /// project (`notes.txt`, `2024.csv`) has neither.
 pub fn is_maildir_name(file_name: &str) -> bool {

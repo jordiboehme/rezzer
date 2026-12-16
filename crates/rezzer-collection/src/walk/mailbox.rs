@@ -6,8 +6,9 @@
 //! its mail key.
 //!
 //! A Maildir message is a file in `cur/` or `new/` (`tmp/` holds mail still being written and
-//! is never listed). Its identity is its unique name (the file name before `:2,` or `!2,`), so a
-//! flag change or a move from `new/` to `cur/` keeps the unit, its source path and its stamp.
+//! is never listed). Its identity is its unique name (the file name before `:2,`, `!2,` or
+//! `;2,`, [`mailstore::INFO_SEPARATORS`]), so a flag change or a move from `new/` to `cur/`
+//! keeps the unit, its source path and its stamp.
 //!
 //! The walk reads each message's header block, at most `max_header_bytes` (plan's call: the
 //! one exception to the walk that opens no content), because the copy choice and the folder
@@ -795,9 +796,10 @@ struct Found {
 fn unique_os(name: &OsStr) -> OsString {
     use std::os::unix::ffi::OsStrExt;
     let bytes = name.as_bytes();
-    let cut = [&b":2,"[..], &b"!2,"[..]]
+    let cut = mailstore::INFO_SEPARATORS
         .iter()
-        .filter_map(|sep| bytes.windows(sep.len()).position(|w| w == *sep))
+        .map(|sep| sep.as_bytes())
+        .filter_map(|sep| bytes.windows(sep.len()).position(|w| w == sep))
         .min()
         .unwrap_or(bytes.len());
     match &bytes[..cut] {

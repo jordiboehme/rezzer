@@ -63,11 +63,20 @@ fn maildir_unique_name_ignores_flags_and_folder() {
     // File systems that forbid ':' get '!' from some tools.
     assert_eq!(unique_name("1234.M1P2.host,S=4542,W=4642!2,S"), base);
     assert_eq!(unique_name("1234.M1P2.host:2,"), "1234.M1P2.host");
+    // mbsync writes ';' on Windows (its FieldDelimiter default), as the two files of
+    // mail-parser's Maildir test folder have it.
+    assert_eq!(unique_name("1234.M1P2.host,S=4542,W=4642;2,Sb"), base);
+    assert_eq!(unique_name("1234.M1P2.host,S=4542,W=4642;2,"), base);
+    assert!(is_maildir_name(
+        "1234567890.M20046P2137.mailserver,S=4542,W=4642;2,Sb"
+    ));
 }
 
 #[test]
 fn unique_name_never_cuts_to_an_unsafe_stem() {
-    for name in [":2,S", "!2,S", ".:2,S", "..:2,", "..!2,RS"] {
+    for name in [
+        ":2,S", "!2,S", ";2,S", ".:2,S", "..:2,", "..!2,RS", "..;2,S",
+    ] {
         assert_eq!(unique_name(name), name, "{name:?}");
     }
     assert_eq!(unique_name("...:2,S"), "...");
@@ -75,11 +84,13 @@ fn unique_name_never_cuts_to_an_unsafe_stem() {
 
 #[test]
 fn unique_name_is_stable_when_flags_are_added() {
-    for x in ["a", "a!2,b", "a:2,b", "a!2,", "x,S=1"] {
+    for x in ["a", "a!2,b", "a:2,b", "a!2,", "a;2,S", "x,S=1"] {
         let flagged = format!("{x}:2,S");
         assert_eq!(unique_name(&flagged), unique_name(x), "{x:?}");
         let banged = format!("{x}!2,RS");
         assert_eq!(unique_name(&banged), unique_name(x), "{x:?}");
+        let semi = format!("{x};2,RS");
+        assert_eq!(unique_name(&semi), unique_name(x), "{x:?}");
     }
 }
 

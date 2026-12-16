@@ -2498,6 +2498,42 @@ fn flag_change_and_new_to_cur_keep_the_unit() {
     assert_eq!(changed(&before, &after), Vec::<String>::new());
 }
 
+/// The same with the `;2,` info part mbsync writes on Windows (its FieldDelimiter default) and
+/// mail-parser's Maildir test files have: a flag change and a move from `new/` keep the unit.
+#[test]
+fn semicolon_info_parts_keep_the_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    maildir(&src, "Mail");
+    let fresh = msg("new@example.org", "anne@example.org", "", "", "New.");
+    let seen = msg("seen@example.org", "anne@example.org", "", "", "Seen.");
+    put(&src, "Mail/new/1.host,S=10", fresh.as_bytes());
+    put(&src, "Mail/cur/2.host,S=11;2,S", seen.as_bytes());
+    let o = opts(&src, &out, 2);
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 2, "{r:?}");
+    let journal = std::fs::read(r.run_dir.join(".rezzer/journal.jsonl")).unwrap();
+    let before = snapshot(&out);
+    std::fs::rename(
+        src.join("Mail/new/1.host,S=10"),
+        src.join("Mail/cur/1.host,S=10;2,S"),
+    )
+    .unwrap();
+    std::fs::rename(
+        src.join("Mail/cur/2.host,S=11;2,S"),
+        src.join("Mail/cur/2.host,S=11;2,RS"),
+    )
+    .unwrap();
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    assert_eq!((r.summary.read, r.summary.removed), (0, 0), "{r:?}");
+    assert_eq!(
+        std::fs::read(r.run_dir.join(".rezzer/journal.jsonl")).unwrap(),
+        journal
+    );
+    assert_eq!(changed(&before, &snapshot(&out)), Vec::<String>::new());
+}
+
 /// A new mail in a mailbox is the only mail read; its attachment is the only part read, and
 /// no file of the other mails changes.
 #[test]
