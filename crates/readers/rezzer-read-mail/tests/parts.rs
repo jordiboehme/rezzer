@@ -1839,3 +1839,161 @@ fn a_text_picture_type_is_not_contradicted_by_text() {
         doc.losses
     );
 }
+
+/// Whole-branch review I-3: `text/enriched` and `text/watch-html` in a `multipart/alternative`
+/// with a shown body are versions of the body: listed as `text version`, no attachment, no
+/// `has_attachment` link, even when a reader would read their bytes. The HTML is shown, the
+/// plain text is a version too.
+#[test]
+fn enriched_and_watch_html_alternatives_are_versions() {
+    let mail = crlf(
+        "From: a@example.com
+To: b@example.com
+Subject: alt
+Message-ID: <alt1@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary=\"B\"
+
+--B
+Content-Type: text/plain; charset=utf-8
+
+Plain version.
+--B
+Content-Type: text/enriched; charset=utf-8
+
+<bold>Enriched</bold> version.
+--B
+Content-Type: text/watch-html; charset=utf-8
+
+<b>Watch</b> version.
+--B
+Content-Type: text/html; charset=utf-8
+
+<html><body><p>HTML version.</p></body></html>
+--B--
+",
+    );
+    let reads_all = |_: &[u8], _: &str| true;
+    let ctx = MessageContext {
+        reads: &reads_all,
+        ..MessageContext::alone(SourceFormat::Eml)
+    };
+    let r = read_with(&mail, &ctx);
+    assert!(r.derived.is_empty(), "{:?}", r.derived);
+    assert!(
+        facts(&r).attachments.is_empty(),
+        "{:?}",
+        facts(&r).attachments
+    );
+    assert!(has_attachment_links(&r).is_empty());
+    let table = parts_table(&r);
+    let roles: Vec<(&str, &str)> = table
+        .iter()
+        .skip(1)
+        .map(|row| (row[1].as_str(), row[4].as_str()))
+        .collect();
+    assert_eq!(
+        roles,
+        [
+            ("text/plain", "text version"),
+            ("text/enriched", "text version"),
+            ("text/watch-html", "text version"),
+        ],
+        "{table:?}"
+    );
+    assert_eq!(r.outcome.completeness, Completeness::Complete);
+}
+
+/// I-3 without HTML: an enriched version beside a plain text body is a version, and the plain
+/// text is shown.
+#[test]
+fn an_enriched_version_beside_plain_text_is_a_version() {
+    let mail = crlf(
+        "From: a@example.com
+To: b@example.com
+Subject: alt
+Message-ID: <alt2@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary=\"B\"
+
+--B
+Content-Type: text/plain; charset=utf-8
+
+Plain version.
+--B
+Content-Type: text/enriched; charset=utf-8
+
+<bold>Enriched</bold> version.
+--B--
+",
+    );
+    let reads_all = |_: &[u8], _: &str| true;
+    let ctx = MessageContext {
+        reads: &reads_all,
+        ..MessageContext::alone(SourceFormat::Eml)
+    };
+    let r = read_with(&mail, &ctx);
+    assert!(r.derived.is_empty(), "{:?}", r.derived);
+    assert!(has_attachment_links(&r).is_empty());
+    let table = parts_table(&r);
+    assert_eq!(table[1][1], "text/enriched", "{table:?}");
+    assert_eq!(table[1][4], "text version", "{table:?}");
+    let body: Vec<String> = r
+        .outcome
+        .document
+        .body
+        .iter()
+        .filter_map(|b| match b {
+            Block::Paragraph { inlines, .. } => Some(plain_text(inlines)),
+            _ => None,
+        })
+        .collect();
+    assert!(body.iter().any(|p| p == "Plain version."), "{body:?}");
+}
+
+/// I-3, the other way: an Outlook invite's `text/calendar` in the alternative is no version of
+/// the body. It keeps its attachment document and its `has_attachment` link.
+#[test]
+fn an_invite_in_an_alternative_keeps_its_attachment() {
+    let mail = crlf(
+        "From: Olaf <olaf@example.com>
+To: me@example.org
+Subject: Meeting
+Message-ID: <inv1@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary=\"A\"
+
+--A
+Content-Type: text/plain; charset=utf-8
+
+Join the meeting.
+--A
+Content-Type: text/html; charset=utf-8
+
+<html><body><p>Join the meeting.</p></body></html>
+--A
+Content-Type: text/calendar; charset=utf-8; method=REQUEST
+
+BEGIN:VCALENDAR
+METHOD:REQUEST
+BEGIN:VEVENT
+SUMMARY:Meeting
+DTSTART:20231121T100000Z
+END:VEVENT
+END:VCALENDAR
+--A--
+",
+    );
+    let reads_calendar = |bytes: &[u8], _: &str| bytes.starts_with(b"BEGIN:VCALENDAR");
+    let ctx = MessageContext {
+        reads: &reads_calendar,
+        ..MessageContext::alone(SourceFormat::Eml)
+    };
+    let r = read_with(&mail, &ctx);
+    assert_eq!(r.derived.len(), 1, "{:?}", r.derived);
+    assert_eq!(r.derived[0].mime, "text/calendar");
+    assert_eq!(has_attachment_links(&r).len(), 1);
+    let table = parts_table(&r);
+    let calendar = table.iter().find(|row| row[1] == "text/calendar").unwrap();
+    assert_eq!(calendar[4], "other", "{table:?}");
+}

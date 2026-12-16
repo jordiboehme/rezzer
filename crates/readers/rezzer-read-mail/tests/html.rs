@@ -1387,3 +1387,62 @@ Content-Transfer-Encoding: base64
     assert!(at("part/3").iter().all(|w| !w.contains("[cid:")));
     assert_eq!(r.outcome.document.assets.len(), 2);
 }
+
+/// Whole-branch review I-3: an enriched version is a version of the body, but never the one
+/// shown in place of a cut HTML version: the plain text version is shown, the enriched one
+/// stays a listed version.
+#[test]
+fn a_cut_html_version_falls_back_to_plain_text_not_to_enriched() {
+    let mut html = String::new();
+    for i in 0..200 {
+        html.push_str(&format!("<p>Paragraph {i}.</p>\n"));
+    }
+    let mail = crlf(&format!(
+        "From: a@example.com
+Subject: Long
+Message-ID: <rich@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary=\"B\"
+
+--B
+Content-Type: text/plain; charset=utf-8
+
+Plain version.
+--B
+Content-Type: text/enriched; charset=utf-8
+
+<bold>Enriched</bold> version.
+--B
+Content-Type: text/html; charset=utf-8
+
+{html}
+--B--
+"
+    ));
+    // The markup limit cuts the HTML before it is parsed: the cut spends no elements.
+    let small = Budget::new(Limits {
+        max_markup_bytes: 1_000,
+        ..Limits::default()
+    });
+    let r = read_full(
+        &mail,
+        &MessageContext::alone(SourceFormat::Eml),
+        false,
+        &small,
+    );
+    assert!(
+        losses(&r).iter().any(|l| l
+            .what
+            .contains("the complete text version in part 1 is shown instead")),
+        "{:?}",
+        losses(&r)
+    );
+    let text = body_json(&r);
+    assert!(text.contains("Plain version."), "{text}");
+    assert!(!text.contains("Enriched"), "{text}");
+    assert!(
+        listed(&r).contains(&("2".to_string(), "text version".to_string())),
+        "{:?}",
+        listed(&r)
+    );
+}

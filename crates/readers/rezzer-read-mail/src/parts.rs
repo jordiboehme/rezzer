@@ -230,7 +230,19 @@ pub(crate) struct Shown {
     ids: BTreeSet<String>,
     /// The ids of the versions that are not shown.
     versions: BTreeSet<String>,
+    /// The ids of the parts in a body format Rezzer does not show ([`BODY_FORMATS`]) that are
+    /// versions of a shown body: listed as versions, never derived. Kept apart from
+    /// `versions`, so [`Shown::fall_back`] never shows one in place of a cut HTML part.
+    format_versions: BTreeSet<String>,
 }
+
+/// Text formats a mail client writes as one more version of the body in a
+/// `multipart/alternative`: `text/enriched` (RFC 1896) and its older form `text/richtext` (RFC
+/// 1341), and Apple's `text/watch-html` for the watch. Such a part beside a shown body is the
+/// same text again, so it is a version, not an attachment. A part of any other type in an
+/// alternative (an Outlook invite's `text/calendar`) is no version of the body and stays as it
+/// is.
+const BODY_FORMATS: [&str; 3] = ["text/enriched", "text/richtext", "text/watch-html"];
 
 /// The id of the branch of the multipart `container` (`""` for the mail's own) that holds part
 /// `id`: the container's id with one more segment of `id`.
@@ -276,6 +288,28 @@ impl Shown {
                 shown.versions.insert(part.id.clone());
             } else {
                 shown.ids.insert(part.id.clone());
+            }
+        }
+        // A part in a body format of its own is a version when an alternative around it holds
+        // a shown part in another branch (whole-branch review I-3).
+        let shown_parts: Vec<&Part> = message
+            .parts
+            .iter()
+            .filter(|p| shown.ids.contains(&p.id))
+            .collect();
+        for part in message
+            .parts
+            .iter()
+            .filter(|p| in_scope(p) && BODY_FORMATS.contains(&p.media_type.as_str()))
+        {
+            let version = alternatives(part).any(|alternative| {
+                let own = branch(alternative, &part.id);
+                shown_parts.iter().any(|s| {
+                    alternatives(s).any(|a| a == alternative) && branch(alternative, &s.id) != own
+                })
+            });
+            if version {
+                shown.format_versions.insert(part.id.clone());
             }
         }
         shown
@@ -350,9 +384,10 @@ impl Shown {
         None
     }
 
-    /// Whether `part` is a version the body does not show, text or HTML.
+    /// Whether `part` is a version the body does not show: text or HTML, or a body format of
+    /// its own ([`BODY_FORMATS`]).
     pub(crate) fn is_version(&self, part: &Part) -> bool {
-        self.versions.contains(&part.id)
+        self.versions.contains(&part.id) || self.format_versions.contains(&part.id)
     }
 
     /// Whether the body shows `part`.
