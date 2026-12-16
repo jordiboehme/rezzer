@@ -30,7 +30,10 @@ pub const MAIL_MIME_DEPTH: u32 = 10;
 
 use mailstore::{MailboxPath, MailboxRole};
 use rezzer_limits::Budget;
-use rezzer_model::{FormatId, Loss, MailCopies, ReadOptions, ReadOutcome, Reader, Source};
+use rezzer_model::{
+    Completeness, FormatId, Loss, LossReason, MailCopies, ReadOptions, ReadOutcome, Reader,
+    Severity, Source,
+};
 
 /// The file format a message was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -243,7 +246,10 @@ pub fn forward_ref(bytes: &[u8]) -> Option<rezzer_model::MailRef> {
 }
 
 /// The reader of a mail file given alone (`.eml`, `.emlx`): [`read_message`] with
-/// [`MessageContext::alone`].
+/// [`MessageContext::alone`], read as any file. Nothing writes the parts of such a read as
+/// documents of their own (only a caller of [`read_message`] that takes
+/// [`MailRead::derived`] does: `rezzer_mail`), so it links none of them
+/// ([`unlink_unwritten_parts`]): a mail sent as data and a mail read as an attachment.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MailReader;
 
@@ -262,7 +268,45 @@ impl Reader for MailReader {
 
     fn read(&self, src: &Source, opts: &ReadOptions, budget: &Budget) -> ReadOutcome {
         let ctx = MessageContext::alone(SourceFormat::of(src.format));
-        read_message(src, &ctx, opts, budget).outcome
+        let mut outcome = read_message(src, &ctx, opts, budget).outcome;
+        unlink_unwritten_parts(&mut outcome);
+        outcome
+    }
+}
+
+/// The relation of a link to a part of a mail: an attachment or a forwarded mail.
+const HAS_ATTACHMENT: &str = "has_attachment";
+
+/// For a read whose parts are not written as documents of their own: their `has_attachment`
+/// links go and the attachments keep no key (so no `attachment/<key>` points to nothing), the
+/// facts still list them with their hash, and a Warning says how many are not read; the read
+/// is then partial. Without such links nothing changes.
+pub fn unlink_unwritten_parts(outcome: &mut ReadOutcome) {
+    let document = &mut outcome.document;
+    let before = document.facets.links.len();
+    document.facets.links.retain(|l| l.kind != HAS_ATTACHMENT);
+    let n = before - document.facets.links.len();
+    if n == 0 {
+        return;
+    }
+    if let Some(mail) = &mut document.facets.mail {
+        for a in &mut mail.attachments {
+            a.key.clear();
+        }
+    }
+    let parts = if n == 1 {
+        "1 part it holds is not read as a document of its own".to_string()
+    } else {
+        format!("{n} parts it holds are not read as documents of their own")
+    };
+    document.losses.push(Loss {
+        location: "document".to_string(),
+        what: format!("{parts}: this read of the mail writes no documents for its parts"),
+        why: LossReason::Unsupported,
+        severity: Severity::Warning,
+    });
+    if outcome.completeness == Completeness::Complete {
+        outcome.completeness = Completeness::Partial;
     }
 }
 

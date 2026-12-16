@@ -96,7 +96,8 @@ pub struct RezParams {
     /// A mail file (.eml, .emlx, mbox) given as path is not written like this: its mails go to
     /// output_dir/mail/<key>.md and their attachments to output_dir/attachment/<key>.md, the
     /// answer lists the mail files, and an output_dir named mail or attachment is refused. A
-    /// mail given as file is read as any file.
+    /// mail given as file is read as any file: its attachments and forwarded mails are listed
+    /// but not written, and nothing links to them.
     /// For a folder or a ZIP archive output_dir is required: the run folder is made in it,
     /// named after the source, and the answer names it as address. A plain ZIP archive sent
     /// as file with output_dir is converted as a job too.

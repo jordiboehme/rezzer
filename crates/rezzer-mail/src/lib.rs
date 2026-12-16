@@ -561,9 +561,10 @@ fn derived_read(
             };
             zip_members(p, src, at, &d.chain, budget, &mut parts)
         } else {
-            let mut outcome = p.read_registered(src, opts, budget);
-            unwritten_parts(&mut outcome);
-            outcome
+            // A mail read as an attachment (past the depth limit) links none of its parts:
+            // the registry's mail reader writes no documents for them
+            // (`rezzer_read_mail::unlink_unwritten_parts`).
+            p.read_registered(src, opts, budget)
         };
         embedded_files(p, &mut outcome, d.depth, &d.chain, budget, &mut parts);
         let document = &mut outcome.document;
@@ -594,39 +595,6 @@ fn derived_read(
 
 /// The relation every link to a part of a document has, as the mail reader writes it.
 const HAS_ATTACHMENT: &str = "has_attachment";
-
-/// A registry read gives no parts to derive: the parts a reader links (the mail reader reading
-/// a mail as an attachment) are not written. Their links go, the mail facts keep no link to
-/// them, and a Warning says how many are not read.
-fn unwritten_parts(outcome: &mut ReadOutcome) {
-    let document = &mut outcome.document;
-    let before = document.facets.links.len();
-    document.facets.links.retain(|l| l.kind != HAS_ATTACHMENT);
-    let n = before - document.facets.links.len();
-    if n == 0 {
-        return;
-    }
-    if let Some(mail) = &mut document.facets.mail {
-        for a in &mut mail.attachments {
-            a.key.clear();
-        }
-    }
-    let parts = if n == 1 {
-        "1 part it holds is not read as a document of its own".to_string()
-    } else {
-        format!("{n} parts it holds are not read as documents of their own")
-    };
-    document.losses.push(Loss {
-        location: "document".to_string(),
-        what: format!(
-            "{parts}: this file is read as an attachment, \
-             which writes no documents for its parts"
-        ),
-        why: LossReason::Limit,
-        severity: Severity::Warning,
-    });
-    partial(&mut outcome.completeness);
-}
 
 /// A forward to read ([`read_forward`]): its key and the SHA-256 of its bytes, how deep it
 /// lies, the format its bytes are read in, the keys of the mails it lies in and the partial

@@ -1704,6 +1704,11 @@ async fn rez_eml_as_file_says_to_use_path() {
     // Read as today: one document in the output folder, no mail layout.
     assert!(out.path().join("notes.eml.md").exists());
     assert!(!out.path().join("mail").exists());
+    // The attachment is not written, so no link points to it; a loss says why.
+    let md = std::fs::read_to_string(out.path().join("notes.eml.md")).unwrap();
+    assert!(!md.contains("has_attachment"), "{md}");
+    assert!(!md.contains("attachment/"), "{md}");
+    assert!(md.contains("not read as a document of its own"), "{md}");
     // Without output_dir the line is not added.
     let plain = call(&client, "rez", json!({ "file": file })).await;
     assert!(!text(&plain).contains("give it as path"));

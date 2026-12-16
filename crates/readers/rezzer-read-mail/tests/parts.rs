@@ -12,10 +12,10 @@ use mailstore::{attachment_key, is_key_safe};
 use rezzer_limits::{Budget, Limits};
 use rezzer_model::{
     Block, Bytes, Completeness, Confidence, Detection, DocLink, FormatId, Loss, LossReason,
-    MailAttachment, MailFacts, MailRef, ReadOptions, Severity, Source, plain_text,
+    MailAttachment, MailFacts, MailRef, ReadOptions, Reader, Severity, Source, plain_text,
 };
 use rezzer_read_mail::{
-    DerivedKind, MAIL_MIME_DEPTH, MailRead, MessageContext, SourceFormat, read_message,
+    DerivedKind, MAIL_MIME_DEPTH, MailRead, MailReader, MessageContext, SourceFormat, read_message,
 };
 use sha2::{Digest, Sha256};
 
@@ -211,6 +211,59 @@ content-disposition: attachment; filename=\"dingusfish.gif\"
 ",
         base64_lines(gif)
     ))
+}
+
+/// The registry's reader reads a mail as any file: nothing writes its attachments and
+/// forwards as documents of their own (only `rezzer_mail` does), so it links none of them and
+/// a loss says why. The facts still list them.
+#[test]
+fn mail_read_as_a_plain_file_links_no_unwritten_part() {
+    let gif = gif_bytes(DINGUS_BYTES);
+    let bytes = msg_07(&gif);
+    let out = MailReader.read(
+        &source(&bytes),
+        &ReadOptions::default(),
+        &Budget::new(Limits::default()),
+    );
+    let document = &out.document;
+    assert!(
+        !document
+            .facets
+            .links
+            .iter()
+            .any(|l| l.kind == "has_attachment"),
+        "{:?}",
+        document.facets.links
+    );
+    // The attachment stays listed with its hash, but names no document.
+    let mail = document.facets.mail.as_ref().expect("mail facts");
+    assert_eq!(mail.attachments.len(), 1);
+    assert_eq!(mail.attachments[0].sha256, sha256_hex(&gif));
+    assert_eq!(mail.attachments[0].key, "");
+    let losses: Vec<&Loss> = document
+        .losses
+        .iter()
+        .filter(|l| l.what.contains("not read as a document of its own"))
+        .collect();
+    assert_eq!(losses.len(), 1, "{:?}", document.losses);
+    assert_eq!(losses[0].severity, Severity::Warning);
+    assert_eq!(out.completeness, Completeness::Partial);
+    // A mail without attachments or forwards has no such loss.
+    let plain =
+        crlf("From: a@example.com\nSubject: Hi\nDate: Fri, 20 Apr 2001 19:35:02 -0400\n\nHello\n");
+    let out = MailReader.read(
+        &source(&plain),
+        &ReadOptions::default(),
+        &Budget::new(Limits::default()),
+    );
+    assert!(
+        !out.document
+            .losses
+            .iter()
+            .any(|l| l.what.contains("not read as a document of its own")),
+        "{:?}",
+        out.document.losses
+    );
 }
 
 #[test]
