@@ -46,7 +46,7 @@ language: "en-US"
 - Links: 434 internal, 19 external
 - Top hosts: github.com 6, www.mozilla.org 6, bsky.app 1, hacks.mozilla.org 1, html.spec.whatwg.org 1, mastodon.social 1, scrimba.com 1, support.mozilla.org 1, x.com 1
 - Feeds: https://developer.mozilla.org/en-US/blog/rss.xml (application/rss+xml, "MDN Blog RSS Feed")
-- Pictures: 11 (11 inline SVG), 10 distinct; 10 extracted, 10 need vision
+- Pictures: 11 (11 inline SVG), 10 distinct; 10 carried, 10 need vision
 - Scripts: 7, not run
 - Frames: 4
 - Custom elements: 8 hold no content in the file (interactive-example, mdn-collection-save-button, mdn-placement-bottom, mdn-placement-sidebar, mdn-placement-top, mdn-search-modal, mdn-survey, mdn-user-menu); scripts would build it

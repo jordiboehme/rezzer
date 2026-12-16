@@ -1764,7 +1764,7 @@ fn overview_html_facts_in_order() {
     );
     assert_eq!(
         v("Pictures"),
-        "2 (1 remote, 1 inline SVG); 2 extracted, 1 needs vision; 1 decorative"
+        "2 (1 remote, 1 inline SVG); 2 carried, 1 needs vision; 1 decorative"
     );
     assert_eq!(v("Scripts"), "7, not run; 3 event handler attributes");
     assert_eq!(
@@ -2144,14 +2144,14 @@ fn overview_pictures_say_how_many_are_distinct() {
     enrich(&mut d, &only(&["language"]));
     assert_eq!(
         fact(&facts_of(&d), "Pictures"),
-        Some("2 (1 remote, 1 inline SVG), 1 distinct; 3 extracted, 1 needs vision; 1 decorative")
+        Some("2 (1 remote, 1 inline SVG), 1 distinct; 3 carried, 1 needs vision; 1 decorative")
     );
     // Every place its own picture: no distinct count.
     let mut d = html_doc();
     enrich(&mut d, &only(&["language"]));
     assert_eq!(
         fact(&facts_of(&d), "Pictures"),
-        Some("2 (1 remote, 1 inline SVG); 2 extracted, 1 needs vision; 1 decorative")
+        Some("2 (1 remote, 1 inline SVG); 2 carried, 1 needs vision; 1 decorative")
     );
 }
 
@@ -2180,12 +2180,12 @@ fn overview_part_pictures_name_what_holds_them() {
     };
     assert_eq!(
         said(FormatId::Mhtml).as_deref(),
-        Some("2 (1 from the archive, 1 missing from the archive); 2 extracted, 1 needs vision")
+        Some("2 (1 from the archive, 1 missing from the archive); 2 carried, 1 needs vision")
     );
     for mail in [FormatId::Eml, FormatId::Mbox] {
         assert_eq!(
             said(mail).as_deref(),
-            Some("2 (1 from the mail, 1 missing from the mail); 2 extracted, 1 needs vision"),
+            Some("2 (1 from the mail, 1 missing from the mail); 2 carried, 1 needs vision"),
             "{mail:?}"
         );
     }
@@ -2403,12 +2403,12 @@ fn overview_structure_lines_only_when_there_is_something() {
     let facts = facts_of(&d);
     assert_eq!(fact(&facts, "Required fields"), None);
     assert_eq!(fact(&facts, "Forms"), Some("2"));
-    // Pictures extracted but none listed in the facet: still said.
+    // Pictures carried but none listed in the facet: still said.
     let mut d = html_doc();
     d.facets.page.as_mut().unwrap().pictures.clear();
     enrich(&mut d, &only(&["language"]));
     assert_eq!(
         fact(&facts_of(&d), "Pictures"),
-        Some("2 extracted, 1 needs vision")
+        Some("2 carried, 1 needs vision")
     );
 }

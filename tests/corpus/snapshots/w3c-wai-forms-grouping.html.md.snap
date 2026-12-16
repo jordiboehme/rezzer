@@ -47,7 +47,7 @@ language: "en"
 - Main entity: WebPage: Grouping Controls, author W3C Web Accessibility Initiative (WAI)
 - Links: 97 internal, 20 external
 - Top hosts: www.w3.org 15, github.com 2, w3c.social 1, www.linkedin.com 1, www.youtube.com 1
-- Pictures: 6 (3 local, 1 remote, 2 inline SVG); 2 extracted, 2 need vision; 4 decorative
+- Pictures: 6 (3 local, 1 remote, 2 inline SVG); 2 carried, 2 need vision; 4 decorative
 - Scripts: 5, not run
 - Data blocks: 1
 - Source comments: 4, not shown

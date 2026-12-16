@@ -759,7 +759,7 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Pictures",
-        "3 (3 inline), 2 distinct; 2 extracted, 1 needs vision; 1 decorative"
+        "3 (3 inline), 2 distinct; 2 carried, 1 needs vision; 1 decorative"
       ],
       [
         "Not read",

@@ -749,7 +749,9 @@ fn pictures(doc: &Document, page: &Page) -> String {
         }
         parts.push(line);
     }
-    // A picture of the file's own, not a picture of a block of the text.
+    // A picture of the file's own, not a picture of a block of the text. "Carried": the file
+    // holds its bytes; whether they are written to a file depends on the output folder, which
+    // the Overview does not know.
     let (mut extracted, mut vision) = (0u64, 0u64);
     for a in doc.assets.iter().filter(|a| a.shows.is_none()) {
         work::add(1);
@@ -761,7 +763,7 @@ fn pictures(doc: &Document, page: &Page) -> String {
         }
     }
     if extracted > 0 {
-        let mut line = format!("{} extracted", grouped(extracted));
+        let mut line = format!("{} carried", grouped(extracted));
         if vision > 0 {
             let verb = if vision == 1 { "needs" } else { "need" };
             line.push_str(&format!(", {} {verb} vision", grouped(vision)));

@@ -750,7 +750,7 @@ source: crates/rezzer/tests/corpus.rs
       ],
       [
         "Pictures",
-        "10 (10 inline SVG), 8 distinct; 8 extracted, 8 need vision"
+        "10 (10 inline SVG), 8 distinct; 8 carried, 8 need vision"
       ],
       [
         "Scripts",
