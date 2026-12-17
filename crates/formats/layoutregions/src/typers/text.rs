@@ -24,7 +24,7 @@ use crate::extract::table::grid::{Piece, piece_count, pieces_of};
 use crate::extract::text::{Demotion, ListMark, TextBlock, TextCx, next_block, sentences};
 use crate::file::{Band, bold_led, in_text_size, plain_size};
 use crate::input::{PrimId, TextRun};
-use crate::line::{ink, text_lines};
+use crate::line::{LineRun, TextLine, ink, text_lines};
 use crate::region::Kind;
 use crate::segment::{Segment, Source};
 use crate::typers::table::PARAGRAPH_PROSE_CELLS;
@@ -346,17 +346,12 @@ impl SegText {
                 }
                 TextBlock::Paragraph { .. } => {
                     open = None;
+                    let pieces = paragraph_pieces(&all[i..j]);
                     Some(Read::Paragraph {
                         lines: j - i,
                         sentences: sentences(&all[i..j]),
-                        whole: all[i..j]
-                            .iter()
-                            .all(|l| piece_count(l.runs, 0, l.runs.len()) <= 1),
-                        pieces: all[i..j]
-                            .iter()
-                            .map(|l| piece_count(l.runs, 0, l.runs.len()))
-                            .max()
-                            .unwrap_or(0),
+                        whole: pieces.iter().all(|&n| n <= 1),
+                        pieces: pieces.iter().copied().max().unwrap_or(0),
                     })
                 }
                 TextBlock::Item { mark, joins, .. } => {
@@ -501,6 +496,136 @@ fn aligned_cells(view: &PageView<'_>, seg: &Segment) -> bool {
 /// A line in this many pieces apart by a cell gap or more is a row of cells, never a line of a
 /// paragraph.
 const ROW_CELLS: usize = 3;
+
+/// The pieces each of `lines` stands in (see [`piece_count`]), the lines of one paragraph as
+/// the walk reads it, where a line of prose stretched to the measure of its block counts as
+/// one piece ([`stretched`]): its word gaps are wide because the line is set full, not
+/// because it parts cells. The edges and counts of the block are found once, so the work is
+/// linear in its lines.
+fn paragraph_pieces<R: LineRun>(lines: &[TextLine<'_, R>]) -> Vec<usize> {
+    let counts: Vec<usize> = lines
+        .iter()
+        .map(|l| piece_count(l.runs, 0, l.runs.len()))
+        .collect();
+    if counts.iter().all(|&n| n <= 1) {
+        return counts;
+    }
+    crate::work::add(lines.len() as u64);
+    let edges: Vec<Option<(f32, f32)>> = lines.iter().map(ink_span).collect();
+    // The edges of the measure: the medians of the ends of the lines of one piece. Most of
+    // them are lines set full (only the last line of a paragraph ends short, only its first
+    // may be indented), and a line a little longer than the rest moves no median.
+    let whole: Vec<(f32, f32)> = (0..lines.len())
+        .filter(|&k| counts[k] <= 1)
+        .filter_map(|k| edges[k])
+        .collect();
+    let median = |mut v: Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        v.get(v.len() / 2).copied()
+    };
+    let (Some(left), Some(right)) = (
+        median(whole.iter().map(|e| e.0).collect()),
+        median(whole.iter().map(|e| e.1).collect()),
+    ) else {
+        return counts;
+    };
+    let block = Measure {
+        left,
+        right,
+        inked: edges.iter().flatten().count(),
+        whole: whole.len(),
+        // How far each line of one piece ends from the right edge.
+        ends: whole.iter().map(|e| (e.1 - right).abs()).collect(),
+    };
+    let mut ends = block.ends.clone();
+    ends.sort_by(f32::total_cmp);
+    counts
+        .iter()
+        .enumerate()
+        .map(|(k, &n)| {
+            if n > 1 && stretched(&lines[k], edges[k], &block, &ends) {
+                1
+            } else {
+                n
+            }
+        })
+        .collect()
+}
+
+/// What a paragraph's lines share, for [`stretched`]: the left and right edges of their
+/// measure, how many lines have ink and how many of those are one piece, and how far each
+/// line of one piece ends from the right edge (`ends`, sorted by the caller).
+struct Measure {
+    left: f32,
+    right: f32,
+    inked: usize,
+    whole: usize,
+    ends: Vec<f32>,
+}
+
+/// The left and right ends of the ink of `line`, if it has any.
+fn ink_span<R: LineRun>(line: &TextLine<'_, R>) -> Option<(f32, f32)> {
+    let inked = line.runs.iter().filter(|r| !r.text().trim().is_empty());
+    let x0 = inked.clone().map(LineRun::x).fold(f32::MAX, f32::min);
+    let x1 = inked.map(|r| r.x() + r.w()).fold(f32::MIN, f32::max);
+    (x0 <= x1).then_some((x0, x1))
+}
+
+/// Whether `line` (in pieces, its ink from `edge`), a line of the paragraph `block`, is a line
+/// of prose set full (justified), stretched to the measure of its block, and not a row of
+/// cells. The walk may end a paragraph at a line that ends a sentence, so the last line of
+/// its block may be one stretched too:
+/// - its gaps between runs with ink are two or more and all of one width, within
+///   [`STRETCH_SHARE`] of its size: a line set full spreads its room evenly over its word
+///   spaces, while the gutters of cells differ with the widths of the cells. One gap says
+///   nothing of that, so a line of two pieces is never taken for one;
+/// - it starts at the left edge and ends at the right edge of the block, within that share:
+///   both edges of a line set full are the measure's;
+/// - the block is prose set full around it: at least two of its other lines are one piece
+///   each and end at the same right edge, and most of its other lines with ink are one piece.
+///   A table's rows each stand in pieces, so no row of one is taken for a stretched line.
+///
+/// `ends` are how far the block's lines of one piece end from its right edge, sorted.
+fn stretched<R: LineRun>(
+    line: &TextLine<'_, R>,
+    edge: Option<(f32, f32)>,
+    block: &Measure,
+    ends: &[f32],
+) -> bool {
+    let Some((x0, x1)) = edge else {
+        return false;
+    };
+    let tol = STRETCH_SHARE * line.size.max(1.0);
+    let mut end: Option<f32> = None;
+    let gaps: Vec<f32> = line
+        .runs
+        .iter()
+        .filter(|r| !r.text().trim().is_empty())
+        .filter_map(|r| {
+            let gap = end.map(|e| r.x() - e);
+            end = Some(r.x() + r.w());
+            gap
+        })
+        .collect();
+    crate::work::add(gaps.len() as u64 + 1);
+    let (lo, hi) = gaps
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(a, b), &g| (a.min(g), b.max(g)));
+    if gaps.len() < 2 || hi - lo > tol {
+        return false;
+    }
+    if (x0 - block.left).abs() > tol || (x1 - block.right).abs() > tol {
+        return false;
+    }
+    // The line itself is in pieces, so it is in neither count of lines of one piece.
+    let others = block.inked - 1;
+    let full = ends.partition_point(|&d| d <= tol);
+    full >= 2 && 2 * block.whole > others
+}
+
+/// The share of a line's text size within which the gaps of a line set full agree and its ends
+/// meet the edges of its block (see [`stretched`]).
+const STRETCH_SHARE: f32 = 0.5;
 
 /// Whether a segment that holds `seg` (its parents below the page root) reads as a table.
 fn in_a_table(view: &PageView<'_>, seg: &Segment) -> bool {

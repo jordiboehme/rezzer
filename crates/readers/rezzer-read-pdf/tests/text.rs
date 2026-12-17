@@ -3,6 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 mod common;
+#[path = "text/justified.rs"]
+mod justified;
 #[path = "text/soft_hyphens.rs"]
 mod soft_hyphens;
 

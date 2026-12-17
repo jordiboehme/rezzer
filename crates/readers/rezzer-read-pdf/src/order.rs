@@ -308,6 +308,67 @@ impl Turn {
     }
 }
 
+/// A show tells its letter spacing by at least this many pairs of glyphs with ink that follow
+/// each other on its line (see [`letter_spacing`]): three pairs are a word of four letters,
+/// so one wide gap (two words set apart in one show, a table row of two cells) never is one.
+const SPACING_PAIRS: usize = 3;
+
+/// The letter spacing of the show each of `glyphs` stands in, as one value per glyph (empty
+/// when no show has one): the room a show sets between every two glyphs of it (character
+/// spacing, `Tc`, as a line set full by its letters has), which is no word gap. It is the
+/// median of the gaps between the glyphs with ink of the show that follow each other on its
+/// line, when it is above 0 and at least two thirds of those gaps are within half a
+/// [`WORD_GAP`] of it: the letters of a word stand that evenly, while the gaps of words set
+/// apart in one show differ. Half a word gap, so the spacing never takes a word gap of its own
+/// away. A show with fewer than [`SPACING_PAIRS`] such pairs has none. Glyphs without an
+/// advance say nothing of their gap.
+fn letter_spacing(glyphs: &[Gl], text: &Texts<'_>, turn: Turn) -> Vec<f32> {
+    let mut out: Vec<f32> = Vec::new();
+    let mut start = 0;
+    while start < glyphs.len() {
+        let end = glyphs[start + 1..]
+            .iter()
+            .position(|g| g.head)
+            .map_or(glyphs.len(), |k| start + 1 + k);
+        let show = &glyphs[start..end];
+        crate::work::add(show.len() as u64);
+        let inked = |g: &Gl| {
+            let t = text.of(g);
+            !t.is_empty() && !t.chars().all(is_pad)
+        };
+        let mut gaps: Vec<f32> = show
+            .windows(2)
+            .filter(|w| inked(&w[0]) && inked(&w[1]))
+            .filter_map(|w| {
+                let (ax, ay) = turn.apply(w[0].x, w[0].y);
+                let (bx, by) = turn.apply(w[1].x, w[1].y);
+                let size = w[0].size.max(0.1);
+                ((by - ay).abs() <= ON_LINE * size)
+                    .then_some(w[0].adv.map(|a| bx - (ax + a)))
+                    .flatten()
+            })
+            .filter(|g| g.is_finite())
+            .collect();
+        if gaps.len() >= SPACING_PAIRS {
+            gaps.sort_by(f32::total_cmp);
+            let m = gaps[gaps.len() / 2];
+            let size = show[0].size.max(0.1);
+            let near = gaps
+                .iter()
+                .filter(|g| (*g - m).abs() <= 0.5 * WORD_GAP * size)
+                .count();
+            if m > 0.0 && 3 * near >= 2 * gaps.len() {
+                if out.is_empty() {
+                    out = vec![0.0; glyphs.len()];
+                }
+                out[start..end].fill(m);
+            }
+        }
+        start = end;
+    }
+    out
+}
+
 /// Builds the runs of a set of glyphs that all read along +x in the frame `turn`, in content
 /// order: a new run at a change of style, line or a jump; a space inside a run at a word gap.
 /// Each run also keeps where it starts in the frame `page` the page is read in.
@@ -317,6 +378,8 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
     let mut out: Vec<Frag> = Vec::with_capacity(glyphs.len());
     // Blanks the next show is printed over are no gap and no text.
     let covered = covered_blanks(glyphs, text, turn);
+    // The letter spacing of each show, which is no word gap.
+    let spacing = letter_spacing(glyphs, text, turn);
     for (i, g) in glyphs.iter().enumerate() {
         if covered.get(i) == Some(&true) {
             continue;
@@ -361,7 +424,13 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
                 let glued = g.joined
                     || f.text.ends_with(char::is_whitespace)
                     || t.starts_with(char::is_whitespace);
-                let spaced = gap > WORD_GAP * size && !glued;
+                // Inside a show the letter spacing it sets is no part of a word gap.
+                let spread = if g.head {
+                    0.0
+                } else {
+                    spacing.get(i).copied().unwrap_or(0.0)
+                };
+                let spaced = gap - spread > WORD_GAP * size && !glued;
                 if spaced {
                     f.units.push(f.text.len() as u32);
                     f.text.push(' ');

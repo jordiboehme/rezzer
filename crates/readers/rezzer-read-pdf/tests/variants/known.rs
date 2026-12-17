@@ -583,28 +583,6 @@ pub(crate) const KNOWN: &[Known] = &[
         why: "Task 19 (cosmetic, ruling on 19a-4): at this scale, size or font the engine reads a line of the shape as a paragraph where at scale 1 it keeps it as laid out with its block, or the other way round; every text stands once and in order, no value, pair or cell changes. Task 36 makes the typing hold across scales",
     },
     Known {
-        shape: "a paragraph without a stop set full in a narrow column",
-        variants: &[
-            "larger text, proportional",
-            "proportional",
-            "scale 0.7, larger text, proportional",
-            "scale 0.7, larger text, proportional, turned 270, two pages",
-            "scale 0.7, larger text, proportional, turned 90, two pages",
-            "scale 0.7, proportional",
-            "scale 0.7, smaller text, proportional",
-            "scale 0.75, larger text, proportional",
-            "scale 0.75, proportional",
-            "scale 0.75, smaller text, proportional",
-            "scale 1.5, larger text, proportional",
-            "scale 1.5, proportional",
-            "scale 1.5, smaller text, proportional",
-            "smaller text, proportional",
-        ],
-        broken: &[Inv::Paragraph],
-        cause: Cause::Spatial,
-        why: "Task 19 (cosmetic): prose set full in a narrow column of a proportional face is kept as laid out, as its wide word gaps line up into gutters and no region type has clear evidence for it; its lines stand in order with every word. Task 36 makes it a paragraph again",
-    },
-    Known {
         shape: "labels under values with a second value line on a label's line",
         variants: &[
             "scale 0.7, larger text, courier, times labels, thick, turned 90, line over, two pages",
