@@ -7,7 +7,7 @@ title: "Validating Input | Web Accessibility Initiative (WAI) | W3C"
 description: "Accessibility resources free online from the international standards organization: W3C Web Accessibility Initiative (WAI)."
 resource: "<corpus>/html/w3c-wai-forms-validation.html"
 tags: ["rezzer", "html", "form"]
-generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: inferred
 status: stable
@@ -18,7 +18,7 @@ canonical_url: "https://www.w3.org/WAI/tutorials/forms/validation/"
 format: html
 detected_by: "html doctype"
 encoding: "UTF-8"
-reader: "html/0.1.1"
+reader: "html/0.2.0"
 completeness: complete
 losses: 8
 authors: ["W3C Web Accessibility Initiative (WAI)"]

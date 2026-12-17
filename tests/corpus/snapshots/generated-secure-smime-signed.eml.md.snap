@@ -7,13 +7,13 @@ title: "Signed notes"
 description: "Mail from mary@example.net to 1 recipient, 2025-12-02T10:00:00+00:00"
 resource: "mid:smime-signed@example.net"
 tags: ["rezzer", "mail", "eml"]
-generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 status: stable
 source_sha256: "58511d10dd8c7a30aee21c0c459696a3fe75aa8d2160d66978346f887f311048"
 source_size: 704
 format: eml
 detected_by: "mail header block with From, Date, Subject"
-reader: "mail/0.1.1"
+reader: "mail/0.2.0"
 completeness: complete
 losses: 1
 mail_id: "smime-signed@example.net"

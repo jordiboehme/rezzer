@@ -161,7 +161,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/mail/eml-mailparser-base64-rfc822.eml",
     "reader": {
       "id": "text",
-      "version": "0.1.1"
+      "version": "0.2.0"
     },
     "sha256": "af961f1635d25015388258d7a83f4a5bdab0980b4c0745e2bff1f3b0e65751d6",
     "size": 1648

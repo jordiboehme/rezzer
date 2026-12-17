@@ -7,7 +7,7 @@ title: "피타고라스 정리 - 위키백과, 우리 모두의 백과사전"
 description: "HTML, 331 paragraphs, \"피타고라스 정리 - 위키백과, 우리 모두의 백과사전\", 2026-05-10. 19 headings, 2 tables, 8 form fields, 10 parts not read."
 resource: "<corpus>/html/ko-wikipedia-pythagoras.html"
 tags: ["rezzer", "html", "form"]
-generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: explicit
 status: stable
@@ -18,7 +18,7 @@ canonical_url: "https://ko.wikipedia.org/wiki/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%
 format: html
 detected_by: "html doctype"
 encoding: "UTF-8"
-reader: "html/0.1.1"
+reader: "html/0.2.0"
 completeness: complete
 losses: 11
 authors: ["위키미디어 프로젝트 기여자"]

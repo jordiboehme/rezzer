@@ -7,13 +7,13 @@ title: "Encrypted notes"
 description: "Mail from jdoe@machine.example to 1 recipient, 2025-12-02T11:00:00+00:00"
 resource: "mid:pgp-encrypted@machine.example"
 tags: ["rezzer", "mail", "eml"]
-generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 status: stable
 source_sha256: "306f7c99cd0ef7048ba5c3356574f66adea3c3409e7fdcb57077d13a3dc4cf9c"
 source_size: 530
 format: eml
 detected_by: "mail header block with From, Date, Subject"
-reader: "mail/0.1.1"
+reader: "mail/0.2.0"
 completeness: partial
 losses: 1
 mail_id: "pgp-encrypted@machine.example"

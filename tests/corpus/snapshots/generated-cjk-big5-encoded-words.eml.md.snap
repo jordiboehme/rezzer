@@ -7,13 +7,13 @@ title: "會議通知"
 description: "Mail from sender3@example.org to 1 recipient, 2025-12-03T09:00:00+00:00"
 resource: "mid:cjk-big5@example.org"
 tags: ["rezzer", "mail", "eml"]
-generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 status: stable
 source_sha256: "e522586635de56d3869e4256e22aa07b40844b31e9456b4ed8b8eb3ab811b206"
 source_size: 305
 format: eml
 detected_by: "mail header block with From, Date, Subject"
-reader: "mail/0.1.1"
+reader: "mail/0.2.0"
 completeness: complete
 losses: 0
 mail_id: "cjk-big5@example.org"

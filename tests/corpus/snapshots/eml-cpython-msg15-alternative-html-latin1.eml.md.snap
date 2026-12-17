@@ -7,13 +7,13 @@ title: "XX"
 description: "Mail from xx@xx.dk to 1 recipient"
 resource: "mid:xxxx"
 tags: ["rezzer", "mail", "eml"]
-generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 status: stable
 source_sha256: "8f1c4f13d767b8a4d55fe9a377c3ff20cfd7e77b9b9da12e1df9772c1f685f27"
 source_size: 1306
 format: eml
 detected_by: "mail header block with From, Subject"
-reader: "mail/0.1.1"
+reader: "mail/0.2.0"
 completeness: complete
 losses: 4
 mail_id: "xxxx"

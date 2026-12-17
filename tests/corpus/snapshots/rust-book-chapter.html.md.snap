@@ -7,7 +7,7 @@ title: "Data Types - The Rust Programming Language"
 description: "HTML, 61 paragraphs, \"Data Types - The Rust Programming Language\". 13 headings, 2 tables, 8 pictures that need vision, 5 parts not read."
 resource: "<corpus>/html/rust-book-chapter.html"
 tags: ["rezzer", "html"]
-generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: inferred
 status: stable
@@ -17,7 +17,7 @@ file_modified: <modified>
 format: html
 detected_by: "html doctype"
 encoding: "UTF-8"
-reader: "html/0.1.1"
+reader: "html/0.2.0"
 completeness: complete
 losses: 5
 language: "en"

@@ -272,7 +272,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/mail/eml-mailparser-unknown-charset.eml",
     "reader": {
       "id": "text",
-      "version": "0.1.1"
+      "version": "0.2.0"
     },
     "sha256": "d94148cc9474b6c724e0cec4829b9c6ba8e0954cf4a8b1320382a54473458be8",
     "size": 676

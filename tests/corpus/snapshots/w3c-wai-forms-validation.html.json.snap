@@ -1079,7 +1079,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/html/w3c-wai-forms-validation.html",
     "reader": {
       "id": "html",
-      "version": "0.1.1"
+      "version": "0.2.0"
     },
     "sha256": "b6f0acb0ca3de97227a96752e6e8adf0ce92240ca2433dd9dea0d67f7303591d",
     "size": 58225

@@ -7,7 +7,7 @@ title: "HTML Standard"
 description: "HTML, 254880 bytes, \"HTML Standard\". 19 headings, 9 tables, 32 form fields, 5 parts not read."
 resource: "<corpus>/html/whatwg-tables.html"
 tags: ["rezzer", "html", "form"]
-generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: inferred
 status: stable
@@ -17,7 +17,7 @@ file_modified: <modified>
 format: html
 detected_by: "html doctype"
 encoding: "UTF-8"
-reader: "html/0.1.1"
+reader: "html/0.2.0"
 completeness: complete
 losses: 5
 language: "en-US-x-hixie"

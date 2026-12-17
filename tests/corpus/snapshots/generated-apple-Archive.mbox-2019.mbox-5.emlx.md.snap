@@ -7,13 +7,13 @@ title: "Testing."
 description: "Mail from pete@silly.example to 3 recipients, 1969-02-13T23:32:54-03:30"
 resource: "Archive/2019#mid:testabcd.1234@silly.example"
 tags: ["rezzer", "mail", "emlx", "received", "folder-archive-2019"]
-generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 status: stable
 source_sha256: "3f0047c121ff3e0c34b364900f7a9656f4095b12d3bc5374c75ac79c363cb274"
 source_size: 220
 format: emlx
 detected_by: "byte count line followed by a mail header block"
-reader: "mail/0.1.1"
+reader: "mail/0.2.0"
 completeness: complete
 losses: 0
 mail_id: "testabcd.1234@silly.example"

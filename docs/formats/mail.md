@@ -99,13 +99,13 @@ title: "Re: Saying Hello"
 description: "Mail from mary@example.net to 1 recipient, 1997-11-21T10:01:10-06:00"
 resource: "mbox-derived-rfc5322-thread#mid:3456@example.net"
 tags: ["rezzer", "mail", "mbox", "received", "folder-mbox-derived-rfc5322-thread"]
-generated: { by: rezzer/0.1.1, at: 2026-12-16T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-12-16T00:00:00Z }
 status: stable
 source_sha256: "d91d2a59c9f73ceea26dae52a3769536bcedd5066c37386160e76e74cb0ec824"
 source_size: 344
 format: eml
 detected_by: "mail header block with From, Date, Subject"
-reader: "mail/0.1.1"
+reader: "mail/0.2.0"
 completeness: complete
 losses: 0
 mail_id: "3456@example.net"

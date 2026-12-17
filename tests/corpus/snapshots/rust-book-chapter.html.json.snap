@@ -783,7 +783,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/html/rust-book-chapter.html",
     "reader": {
       "id": "html",
-      "version": "0.1.1"
+      "version": "0.2.0"
     },
     "sha256": "0fbe2bf88d8cf03446ddbcf956097b0e41c34def9e3c990b960b254438da22ea",
     "size": 44699

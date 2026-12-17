@@ -7,13 +7,13 @@ title: "Hi everyone."
 description: "Mail from john.q.public@example.com to 5 recipients, 2003-07-01T10:52:37+02:00"
 resource: "INBOX#mid:5678.21-Nov-1997@example.com"
 tags: ["rezzer", "mail", "emlx", "received", "folder-inbox"]
-generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 status: stable
 source_sha256: "47ecd178057154a505f22f71438ad9b326e11ceb9acebcf91d358bd252fcf405"
 source_size: 628
 format: emlx
 detected_by: "byte count line followed by a mail header block"
-reader: "mail/0.1.1"
+reader: "mail/0.2.0"
 completeness: partial
 losses: 1
 mail_id: "5678.21-Nov-1997@example.com"

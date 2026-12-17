@@ -1443,7 +1443,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/html/wikipedia-nobel-physics.html",
     "reader": {
       "id": "html",
-      "version": "0.1.1"
+      "version": "0.2.0"
     },
     "sha256": "b94552d7c3915d0079ae96dd5199086cbec65131810ac2e0a8b560f73e5e0e43",
     "size": 1164121

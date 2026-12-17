@@ -7,7 +7,7 @@ title: "List of Nobel laureates in Physics - Wikipedia"
 description: "HTML, 281 paragraphs, \"List of Nobel laureates in Physics - Wikipedia\", 2026-10-24. 8 headings, 4 tables, 8 form fields, 11 parts not read."
 resource: "<corpus>/html/wikipedia-nobel-physics.html"
 tags: ["rezzer", "html", "form"]
-generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: explicit
 status: stable
@@ -18,7 +18,7 @@ canonical_url: "https://en.wikipedia.org/wiki/List_of_Nobel_laureates_in_Physics
 format: html
 detected_by: "html doctype"
 encoding: "UTF-8"
-reader: "html/0.1.1"
+reader: "html/0.2.0"
 completeness: complete
 losses: 12
 authors: ["Contributors to Wikimedia projects"]

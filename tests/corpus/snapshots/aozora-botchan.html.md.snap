@@ -7,7 +7,7 @@ title: "夏目漱石 坊っちゃん"
 description: "HTML, 364145 bytes, \"夏目漱石 坊っちゃん\". 13 headings, 3 parts not read."
 resource: "<corpus>/html/aozora-botchan.html"
 tags: ["rezzer", "html"]
-generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: inferred
 status: stable
@@ -17,7 +17,7 @@ file_modified: <modified>
 format: html
 detected_by: "xhtml doctype"
 encoding: "Shift_JIS"
-reader: "html/0.1.1"
+reader: "html/0.2.0"
 completeness: complete
 losses: 3
 authors: ["夏目漱石"]

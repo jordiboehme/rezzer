@@ -7,7 +7,7 @@ title: "eml-mailparser-unknown-charset.eml"
 description: "Text, 10 paragraphs."
 resource: "<corpus>/mail/eml-mailparser-unknown-charset.eml"
 tags: ["rezzer", "text"]
-generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: inferred
 status: stable
@@ -17,7 +17,7 @@ file_modified: <modified>
 format: text
 detected_by: "text (windows-1252)"
 encoding: "windows-1252"
-reader: "text/0.1.1"
+reader: "text/0.2.0"
 completeness: complete
 losses: 0
 ---

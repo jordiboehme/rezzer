@@ -7,13 +7,13 @@ title: "Internet Digest, volume 42"
 description: "Mail from Moderator-Address to 1 recipient, 1994-03-22T13:34:51+00:00"
 resource: "content:3094f0a1af5353464d7de414"
 tags: ["rezzer", "mail", "eml"]
-generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 status: stable
 source_sha256: "e25ebb5c13ab9a8ccaea6a5a0a6c6f5c54ce11070b0fe15ea9605716cb1a01e7"
 source_size: 727
 format: eml
 detected_by: "mail header block with From, Date, Subject"
-reader: "mail/0.1.1"
+reader: "mail/0.2.0"
 completeness: complete
 losses: 7
 mail_key: "3094f0a1af5353464d7de414"
