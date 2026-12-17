@@ -91,21 +91,6 @@ pub struct Running {
     /// have one, is one count. A line that only repeats (`Total 120` on every page), or whose
     /// number changes in another way (`Total 120`, `Total 140`), does not.
     pub counts: bool,
-    /// Whether it stands outside the text of its page (above all of it for a header, below
-    /// for a footer) on more of its pages than it stands inside, and on two or more (see
-    /// [`firm`]). Such a line is a header or footer on every page of the group, also where the
-    /// text of a page comes up to it or past it (a low signature block, a full page): the
-    /// pages that show it apart are the evidence. A line that stands inside the text on most
-    /// of its pages stays text there.
-    pub firm: bool,
-}
-
-/// Whether a running line that stands outside the text of `outside` of its pages and inside
-/// it on `inside` of them is a header or footer on all of them ([`Running::firm`]): a support
-/// count over the pages, more apart than not, and two pages apart at least, as one page alone
-/// is no pattern.
-fn firm(outside: usize, inside: usize) -> bool {
-    outside >= 2 && outside > inside
 }
 
 /// The numbers of a line that may count the pages: its one number, or its two (the page and
@@ -221,10 +206,9 @@ pub fn two_page_line<R: LineRun>(
     running_key(line, height).is_some_and(|(b, k)| b == Band::Bottom && two_page.contains(&k))
 }
 
-/// The heights of one running line (the lowest and the highest middle of its lines), whether
-/// its lines count the pages ([`Running::counts`]), whether it is firm ([`Running::firm`]),
-/// and its place in the running lines the index was made of.
-type RunningAt = ([f32; 2], bool, bool, usize);
+/// The heights of one running line (the lowest and the highest middle of its lines), and
+/// whether its lines count the pages ([`Running::counts`]).
+type RunningAt = ([f32; 2], bool);
 
 /// The running lines by band and key, for the check of a page's lines.
 #[derive(Debug, Clone, Default)]
@@ -235,10 +219,10 @@ pub struct RunningIndex {
 impl RunningIndex {
     pub fn new(running: &[Running]) -> RunningIndex {
         let mut at: HashMap<(Band, String), Vec<RunningAt>> = HashMap::new();
-        for (i, r) in running.iter().enumerate() {
+        for r in running {
             at.entry((r.band, r.key.clone()))
                 .or_default()
-                .push((r.at, r.counts, r.firm, i));
+                .push((r.at, r.counts));
         }
         RunningIndex { at }
     }
@@ -252,7 +236,7 @@ impl RunningIndex {
         let m = line.middle();
         self.at.get(&key).is_some_and(|at| {
             at.iter()
-                .any(|([low, high], counts, _, _)| *counts && m >= *low && m <= *high)
+                .any(|([low, high], counts)| *counts && m >= *low && m <= *high)
         })
     }
 
@@ -260,32 +244,13 @@ impl RunningIndex {
     /// it. A header stands above all text of the page and a footer below it: a repeated line
     /// inside the text stays text. Lines of white space only are no text of the page.
     /// A line marked in `content` is never a header or footer; an empty `content` marks none.
-    ///
-    /// A firm running line ([`Running::firm`]) is a header or footer wherever the text of the
-    /// page stands.
     pub fn bands<R: LineRun>(
         &self,
         lines: &[TextLine<'_, R>],
         height: f32,
         content: &[bool],
     ) -> Vec<Option<Band>> {
-        self.placed(lines, height, content)
-            .into_iter()
-            .map(|p| p.and_then(|(b, apart, firm, _)| (apart || firm).then_some(b)))
-            .collect()
-    }
-
-    /// For each of `lines`, a page of `height`, that is a line of a running header or footer
-    /// of the index: its band, whether it stands outside the text of the page (above all of
-    /// it for a header, below for a footer), whether it is firm, and its place in the running
-    /// lines the index was made of. A line marked in `content` is none.
-    fn placed<R: LineRun>(
-        &self,
-        lines: &[TextLine<'_, R>],
-        height: f32,
-        content: &[bool],
-    ) -> Vec<Option<(Band, bool, bool, usize)>> {
-        let found: Vec<Option<(Band, bool, usize)>> = lines
+        let found: Vec<Option<Band>> = lines
             .iter()
             .enumerate()
             .map(|(k, l)| {
@@ -297,8 +262,8 @@ impl RunningIndex {
                 self.at
                     .get(&key)?
                     .iter()
-                    .find(|([low, high], ..)| m >= *low && m <= *high)
-                    .map(|(_, _, firm, i)| (key.0, *firm, *i))
+                    .any(|([low, high], _)| m >= *low && m <= *high)
+                    .then_some(key.0)
             })
             .collect();
         // Lines of white space only are no text to stand above or below: a print run blanks
@@ -314,14 +279,10 @@ impl RunningIndex {
         lines
             .iter()
             .zip(found)
-            .map(|(l, f)| {
-                f.map(|(b, firm, i)| {
-                    let apart = match b {
-                        Band::Top => l.middle() > top,
-                        Band::Bottom => l.middle() < bottom,
-                    };
-                    (b, apart, firm, i)
-                })
+            .map(|(l, b)| match b {
+                Some(Band::Top) if l.middle() > top => Some(Band::Top),
+                Some(Band::Bottom) if l.middle() < bottom => Some(Band::Bottom),
+                _ => None,
             })
             .collect()
     }
@@ -669,7 +630,6 @@ pub fn learn_until<R: LineRun>(
                     pages: pages_at.into_iter().collect(),
                     at: [low, at[j - 1].0],
                     counts: counts_pages(at[i..j].iter().map(|s| (s.1, s.3))),
-                    firm: false,
                 });
             }
         }
@@ -679,9 +639,7 @@ pub fn learn_until<R: LineRun>(
             .cmp(&(b.band, &b.key))
             .then(a.at[0].total_cmp(&b.at[0]))
     });
-    let mut index = RunningIndex::new(&running);
-    // The pages each running line stands outside the text on, and inside: what makes it firm.
-    let mut apart: Vec<(BTreeSet<u32>, BTreeSet<u32>)> = vec![Default::default(); running.len()];
+    let index = RunningIndex::new(&running);
     let two_page_keys: HashSet<String> = two_page.iter().cloned().collect();
     let mut legends: BTreeMap<u32, Legend> = BTreeMap::new();
     // Ink characters by size (half points), and the sum of their exact sizes.
@@ -740,21 +698,7 @@ pub fn learn_until<R: LineRun>(
         // counted only as a footer of the two-page rule, a run of the legend not at all.
         let (runs, ids) = placed_with_ids(p.runs);
         let all = text_lines(&runs);
-        let placed = index.placed(&all, height, &[]);
-        crate::work::add(placed.len() as u64);
-        for &(_, out, _, i) in placed.iter().flatten() {
-            let (o, inside) = &mut apart[i];
-            if out {
-                o.insert(p.page);
-            } else {
-                inside.insert(p.page);
-            }
-        }
-        // Firmness is learned in this pass: the ink counts as the page shows it.
-        let bands: Vec<Option<Band>> = placed
-            .iter()
-            .map(|p| p.and_then(|(b, out, _, _)| out.then_some(b)))
-            .collect();
+        let bands = index.bands(&all, height, &[]);
         let mut at = 0;
         for (l, b) in all.iter().zip(&bands) {
             let counted = match b {
@@ -786,11 +730,6 @@ pub fn learn_until<R: LineRun>(
             n => (sum / n as f64) as f32,
         })
         .unwrap_or(0.0);
-    for (r, (o, inside)) in running.iter_mut().zip(&apart) {
-        // A page that shows the line both apart and inside counts as apart.
-        r.firm = firm(o.len(), inside.difference(o).count());
-    }
-    index = RunningIndex::new(&running);
     let mut sizes: Vec<i32> = Vec::new();
     for p in pages {
         if stop() {
@@ -993,84 +932,6 @@ mod tests {
         let (facts, stopped) = learn_until(&file, false, &no_amount, &at_three);
         assert!(stopped);
         assert!(facts.running.is_empty(), "{:?}", facts.running);
-    }
-
-    #[test]
-    fn a_running_line_is_firm_when_more_pages_show_it_apart() {
-        assert!(firm(2, 0));
-        assert!(firm(2, 1));
-        assert!(firm(3, 2));
-        // One page apart is no pattern; as many pages inside as apart is no evidence.
-        assert!(!firm(1, 0));
-        assert!(!firm(2, 2));
-        assert!(!firm(1, 3));
-    }
-
-    /// Pages with a body line and a footer line at the foot; on the pages of `under`, a line
-    /// of text stands lower than the footer.
-    fn footer_pages(n: u32, under: &[u32]) -> Vec<PageIn> {
-        (1..=n)
-            .map(|p| {
-                let mut texts = vec![
-                    run("Ink and Bran in a line of text", 0, 500.0, 10.0),
-                    run("Form Quill 17", 1, 30.0, 7.0),
-                ];
-                if under.contains(&p) {
-                    texts.push(run("Tally signature", 2, 18.0, 8.0));
-                }
-                page(p, texts)
-            })
-            .collect()
-    }
-
-    /// The band of the footer line on page `p` of `pages`, as the learned facts give it.
-    fn footer_band(pages: &[PageIn], p: u32) -> Option<Band> {
-        let facts = learned(pages, false);
-        let index = RunningIndex::new(&facts.running);
-        let page = &pages[p as usize - 1];
-        let lines = text_lines(&page.texts);
-        let k = lines
-            .iter()
-            .position(|l| l.text == "Form Quill 17")
-            .expect("footer line");
-        index.bands(&lines, 842.0, &[])[k]
-    }
-
-    #[test]
-    fn a_firm_footer_stays_a_footer_where_text_stands_under_it() {
-        // Apart on two of three pages: a footer on the third too.
-        let pages = footer_pages(3, &[3]);
-        assert_eq!(footer_band(&pages, 3), Some(Band::Bottom));
-        assert_eq!(footer_band(&pages, 1), Some(Band::Bottom));
-        // Text under it on two of three pages: text there, a footer only where it is apart.
-        let pages = footer_pages(3, &[2, 3]);
-        assert_eq!(footer_band(&pages, 3), None);
-        assert_eq!(footer_band(&pages, 1), Some(Band::Bottom));
-    }
-
-    #[test]
-    fn learning_firm_lines_works_in_pages_times_lines() {
-        // Work counted at two sizes: 10 pages of 5 lines and 40 pages of 20 lines, sixteen
-        // times the lines. The work may grow by that, with a little room, not more.
-        let steps = |pages: u32, lines: u32| {
-            let pages: Vec<PageIn> = (1..=pages)
-                .map(|p| {
-                    let mut texts: Vec<TextRun> = (0..lines)
-                        .map(|k| run(&format!("Ink line {k}"), k, 700.0 - 20.0 * k as f32, 10.0))
-                        .collect();
-                    texts.push(run("Form Quill 17", lines, 30.0, 7.0));
-                    page(p, texts)
-                })
-                .collect();
-            let before = crate::work::work_steps();
-            let facts = learned(&pages, false);
-            assert!(facts.running.iter().any(|r| r.firm), "{:?}", facts.running);
-            crate::work::work_steps().zip(before).map(|(a, b)| a - b)
-        };
-        if let (Some(small), Some(big)) = (steps(10, 5), steps(40, 20)) {
-            assert!(small > 0);
-            assert!(big <= 18 * small, "{small} -> {big}");
-        }
     }
 
     #[test]
