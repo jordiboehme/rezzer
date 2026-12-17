@@ -735,6 +735,7 @@ mod mail_counts {
     /// Largest, links mails by wikilink only (no relative `mail/` link), and shows no general
     /// time range or newest and oldest beside the mail time range when its units have no date
     /// of their own.
+    #[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
     #[test]
     fn mail_overviews_list_a_mail_once_by_wikilink() {
         for workers in [1, 4] {
@@ -778,6 +779,7 @@ mod mail_counts {
     /// workers, a run that adds to an earlier one and a run that finds nothing new give the
     /// same mails, attachments and copies. The summary line names them; one without mail
     /// keeps its old words.
+    #[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
     #[test]
     fn summary_counts_mails() {
         for workers in [1, 4] {

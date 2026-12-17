@@ -644,6 +644,7 @@ fn convert_mbox_file() {
 /// A Maildir store (INBOX and .Sent) is converted as a folder, and the summary counts its
 /// mails and the sent copy of one of them.
 #[cfg(feature = "fmt-mail")]
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn convert_maildir_store() {
     let env = Env::new();

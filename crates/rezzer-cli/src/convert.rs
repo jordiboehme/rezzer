@@ -483,7 +483,20 @@ mod tests {
         let ending = Arc::new(Ending::default());
         let report = std::thread::scope(|scope| {
             let run = scope.spawn(|| watch(&p, &opts, Some(false), &ending, &mut shown));
-            wait.recv().unwrap();
+            // A run that ends before its first read (an error) would leave this wait without
+            // end: the hook that sends lives on in `opts`.
+            loop {
+                match wait.recv_timeout(Duration::from_millis(20)) {
+                    Ok(()) => break,
+                    Err(_) if run.is_finished() => {
+                        panic!(
+                            "the run ended before a read: {:?}",
+                            run.join().unwrap().err()
+                        )
+                    }
+                    Err(_) => {}
+                }
+            }
             on_stop(&token);
             run.join().unwrap()
         })

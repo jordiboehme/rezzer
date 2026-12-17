@@ -1717,6 +1717,7 @@ mod mail_runs {
         );
     }
 
+    #[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
     #[test]
     fn root_overview_agrees_with_the_summary() {
         let mut fresh_overviews: Option<BTreeMap<String, String>> = None;
@@ -1826,6 +1827,7 @@ mod mail_runs {
         "Tue, 2 Jan 2024 09:00:00 +0000".to_string()
     }
 
+    #[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
     #[test]
     fn every_mail_of_the_run_is_in_a_thread_overview() {
         let dir = tempfile::tempdir().unwrap();
@@ -1937,6 +1939,7 @@ mod mail_runs {
         assert!(line.pending.is_empty(), "{line:?}");
     }
 
+    #[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
     #[test]
     fn stale_thread_overview_is_removed_on_rerun() {
         let dir = tempfile::tempdir().unwrap();

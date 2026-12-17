@@ -241,6 +241,7 @@ fn review_store(src: &Path, id: &str, names: [&str; 3]) -> String {
 
 /// Review Focus: the received copy, the sent copy with Bcc and the list copy with a footer give
 /// one document, read from the received copy, whatever the names and the worker count.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn copies_give_one_document_whatever_the_order() {
     let mut docs = Vec::new();
@@ -276,6 +277,7 @@ fn copies_give_one_document_whatever_the_order() {
     assert!(docs.windows(2).all(|w| w[0] == w[1]), "{docs:#?}");
 }
 
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn identical_copies_do_not_differ() {
     let dir = tempfile::tempdir().unwrap();
@@ -302,6 +304,7 @@ fn identical_copies_do_not_differ() {
 /// The From addresses of the mails in a Sent mailbox of a known layout are the account's: an
 /// INBOX mail from one of them gets no `received` tag, a foreign one does. A plain folder named
 /// Sent is no known layout and gives no address.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn sent_mailbox_froms_become_account_addresses() {
     let own = msg(
@@ -349,6 +352,7 @@ fn sent_mailbox_froms_become_account_addresses() {
 
 /// A Sent mail with a new From address in a later run makes that address the account's, but
 /// the INBOX mails read before keep their documents byte for byte: only the new mail is read.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn new_sent_mail_does_not_rewrite_old_inbox_mails() {
     let dir = tempfile::tempdir().unwrap();
@@ -379,6 +383,7 @@ fn new_sent_mail_does_not_rewrite_old_inbox_mails() {
 
 /// A changed `--account-address` changes the settings: the mails are read again and an INBOX
 /// mail from that address loses its `received` tag.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn changed_account_setting_updates_direction() {
     let dir = tempfile::tempdir().unwrap();
@@ -416,6 +421,7 @@ fn changed_account_setting_updates_direction() {
 
 /// Every copy that is not read has a line that names the copy that was read and no outputs;
 /// the read copy's line has the group's signature.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn copy_lines_carry_same_as() {
     let dir = tempfile::tempdir().unwrap();
@@ -444,6 +450,7 @@ fn copy_lines_carry_same_as() {
 
 /// A copy that comes in another mailbox reads the primary again (its mailbox unchanged): its
 /// folders gain the new one.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn new_copy_in_another_folder_rereads_the_primary() {
     let dir = tempfile::tempdir().unwrap();
@@ -483,6 +490,7 @@ fn new_copy_in_another_folder_rereads_the_primary() {
 }
 
 /// A copy that goes reads the primary again, although its own mailbox did not change.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn copy_gone_rereads_the_primary() {
     let dir = tempfile::tempdir().unwrap();
@@ -508,6 +516,7 @@ fn copy_gone_rereads_the_primary() {
 
 /// A new copy that comes first by the copy order becomes the primary: the outputs move to its
 /// line, the old primary's line becomes a copy line, and one line owns the document.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn primary_change_moves_the_outputs() {
     let dir = tempfile::tempdir().unwrap();
@@ -720,6 +729,7 @@ fn copies_never_remove_each_others_parts() {
 
 /// An unchanged group of three copies (two loose files in plain folders and a Maildir copy)
 /// reads no header block, hashes nothing and reads nothing on the next run.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn an_unchanged_group_reads_and_hashes_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -790,6 +800,7 @@ fn an_unchanged_one_message_file_with_a_from_line_is_not_split_again() {
 }
 
 /// A single new mail is never hashed: only groups of two or more are.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_single_copy_is_not_hashed() {
     let dir = tempfile::tempdir().unwrap();
@@ -817,6 +828,7 @@ fn a_single_copy_is_not_hashed() {
 
 /// The resource names the mailbox of the copy that was read, not the first of the sorted
 /// folders.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn resource_names_the_primary_copys_mailbox() {
     let dir = tempfile::tempdir().unwrap();
@@ -840,6 +852,7 @@ fn resource_names_the_primary_copys_mailbox() {
 
 /// Copies in an mbox file and a Maildir: the Maildir mailbox unchanged, the mbox gains a copy;
 /// the primary in the carried Maildir is read again, and one line owns the document.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_copy_in_an_mbox_rereads_a_carried_primary() {
     let dir = tempfile::tempdir().unwrap();
@@ -878,6 +891,7 @@ fn a_copy_in_an_mbox_rereads_a_carried_primary() {
 
 /// The direction is fixed at the first read: a mail read again because a copy came keeps it,
 /// although a new Sent mail made its From the account's (the settings stayed).
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_reread_keeps_the_direction_of_the_first_read() {
     let dir = tempfile::tempdir().unwrap();
@@ -917,6 +931,7 @@ fn a_reread_keeps_the_direction_of_the_first_read() {
 /// Two copies in one Maildir, the one read later by name: when a new mail comes to the
 /// mailbox, the walk meets the copies again and the unit keeps the copy its line read; only the
 /// new mail is read, nothing is hashed.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_mailbox_walked_again_keeps_its_chosen_copy() {
     let dir = tempfile::tempdir().unwrap();
@@ -947,6 +962,7 @@ fn a_mailbox_walked_again_keeps_its_chosen_copy() {
 /// Carry 6: the run root is itself a Maildir (its kind goes to mailstore). Its carried primary
 /// is walked again when a copy comes to a child, and the folders keep the names the root's kind
 /// gives (`INBOX`, `Lists`).
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_carried_maildir_run_root_keeps_its_folder_names() {
     let dir = tempfile::tempdir().unwrap();
@@ -1065,6 +1081,7 @@ fn removed_files(out: &Path) -> Vec<String> {
 
 /// I2: a carried Sent mailbox still gives its From addresses: a new INBOX mail from that
 /// address in a later run gets no `received` tag.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_carried_sent_mailbox_keeps_its_account_addresses() {
     let dir = tempfile::tempdir().unwrap();
@@ -1100,6 +1117,7 @@ fn a_carried_sent_mailbox_keeps_its_account_addresses() {
 
 /// I2: the Sent copy of a mail read from INBOX is a copy line, and it still gives its From
 /// address: a new INBOX mail from that address in a later run gets no `received` tag.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_sent_copy_line_keeps_its_account_address() {
     let dir = tempfile::tempdir().unwrap();
@@ -1301,6 +1319,7 @@ fn fresh_doc(src: &Path, key: &str) -> String {
 
 /// Ruling: a Sent copy that joins an old group is evidence about that mail: its direction is
 /// computed again from its own group, so the incremental run gives what a fresh run gives.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_sent_copy_joining_an_old_group_gives_the_fresh_direction() {
     let dir = tempfile::tempdir().unwrap();
@@ -1325,6 +1344,7 @@ fn a_sent_copy_joining_an_old_group_gives_the_fresh_direction() {
 
 /// Ruling: a Sent copy that leaves a group: the direction is computed again, as a fresh run
 /// gives it.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_sent_copy_leaving_a_group_gives_the_fresh_direction() {
     let dir = tempfile::tempdir().unwrap();
@@ -1401,6 +1421,7 @@ fn gmail_store(src: &Path) {
 /// Whole-branch review I-1: in a Gmail IMAP store the primary copy of every sent mail lies in
 /// All Mail, outside Sent. A mail is sent when any of its copies lies in a Sent mailbox, so
 /// every sent mail gets `sent` and every received one `received`, at 1 and 4 workers.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_gmail_imap_store_tags_its_sent_mails() {
     let mut runs = Vec::new();
@@ -1431,6 +1452,7 @@ fn a_gmail_imap_store_tags_its_sent_mails() {
 
 /// I-1 with incremental runs: the Sent Mail copy of a Gmail mail leaves, then comes back. Each
 /// run reads that mail again and gives what a fresh run gives.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_gmail_sent_copy_leaving_and_coming_gives_the_fresh_direction() {
     let dir = tempfile::tempdir().unwrap();
@@ -1463,6 +1485,7 @@ fn a_gmail_sent_copy_leaving_and_coming_gives_the_fresh_direction() {
 
 /// Ruling: an unrelated new Sent mail, even from the sender of an old INBOX mail, leaves the
 /// old mail's document byte-equal (its direction holds).
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn an_unrelated_sent_mail_leaves_old_documents_byte_equal() {
     let dir = tempfile::tempdir().unwrap();
@@ -2538,6 +2561,7 @@ fn mbox_of(ms: &[&str]) -> String {
 /// The same store twice (a Maildir, an Apple Mail mailbox, an mbox file and a ZIP archive with
 /// mail, with a shared attachment and a forward): no file changes, the journal is byte-equal
 /// after compaction, and nothing is read, hashed, unpacked or split (carries 6 and 7).
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn second_run_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -2621,6 +2645,7 @@ fn second_run_changes_nothing() {
 
 /// Review Focus 2: a Maildir message whose flags change, and one that moves from `new/` to
 /// `cur/`, keep their units: nothing is read, removed or rewritten, and no line is added.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn flag_change_and_new_to_cur_keep_the_unit() {
     let dir = tempfile::tempdir().unwrap();
@@ -2702,6 +2727,7 @@ fn semicolon_info_parts_keep_the_unit() {
 
 /// A new mail in a mailbox is the only mail read; its attachment is the only part read, and
 /// no file of the other mails changes.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn new_mail_in_a_mailbox_reads_only_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -5258,6 +5284,7 @@ fn a_label_change_of_a_copy_gives_the_fresh_document() {
 /// one-message file with a `From ` line carry `X-Gmail-Labels: Sent,Work`, a header any sender
 /// can write: no label tag, no Sent role, no account address. The Maildir note from the same
 /// address stays `received`, also when it changes while the loose lines stand.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_loose_file_takes_no_labels() {
     let sent = |id: &str| {
@@ -5357,6 +5384,7 @@ fn planted_is_ignored(r: &RunReport, out: &Path, planted: &str, plain: &str) {
 }
 
 /// Review I-1: a sender-planted `X-Gmail-Labels: Sent` in a Maildir INBOX.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_planted_sent_label_in_a_maildir_inbox_is_ignored() {
     let (planted, plain) = planted_pair();
@@ -5407,6 +5435,7 @@ fn a_planted_sent_label_in_a_thunderbird_inbox_is_ignored() {
 /// `X-Gmail-Labels: Sent,Work` is a copy of a Maildir mail. When the Maildir copy changes, the
 /// group is chosen again and the loose copy's header block is read again from its line
 /// (`loose_item_of`): it still gives no label and no Sent role, as in a fresh run.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_standing_loose_from_line_copy_takes_no_labels_when_read_again() {
     let copy = |received: &str, extra: &str, body: &str| {
@@ -6201,6 +6230,7 @@ fn read_line_keys(r: &RunReport) -> Vec<String> {
 /// distinct keys and the summary's read lines agree. Copies across Maildir mailboxes, two copies
 /// folded in one mbox, a Takeout duplicate next to a Gmail mailbox, a loose copy and a copy in
 /// a ZIP archive; fresh, unchanged and changed runs, at 1 and 4 workers. Pins present behaviour.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_mail_key_has_one_read_line_per_run() {
     let (inbox, sent, list) = review_copies("one-line@example.org");
@@ -6284,6 +6314,7 @@ const DOT_GIF_BASE64: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAA
 /// Mail, loose `.eml` and a ZIP archive, at 1 and 4 workers. The mails hold one attachment
 /// under two names, a picture (no attachment document) and a forward with an attachment of its
 /// own: two attachment documents.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn attachment_counts_agree_in_every_store() {
     let first = parts_mail(
@@ -6439,6 +6470,7 @@ fn attachment_counts_agree_in_every_store() {
 /// file Rezzer did not write is in the way at `mail/<key>.md`) gets no link into `mail/` in any
 /// overview, neither relative nor wikilink: it links the not-read page that holds its read
 /// line, at 1 and 4 workers.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_copy_of_a_mail_not_written_links_the_not_read_page() {
     let (inbox, sent, _) = review_copies("held-copy@example.org");
@@ -6591,6 +6623,7 @@ fn filed_store(src: &Path) -> (String, String) {
 /// Re-review N-1: with the account's addresses given, a Sent copy makes a mail sent only when
 /// its From is one of them. Alice's mail filed into Sent gets no `sent`; the account's own mail
 /// with a Sent copy does. At 1 and 4 workers.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn with_account_addresses_a_sent_copy_counts_only_for_an_own_from() {
     for workers in [1, 4] {
@@ -6609,6 +6642,7 @@ fn with_account_addresses_a_sent_copy_counts_only_for_an_own_from() {
 
 /// N-1 without the flag: the any-Sent-copy rule stays (the Gmail layout needs it), so the
 /// filed mail is sent.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn without_account_addresses_any_sent_copy_makes_the_mail_sent() {
     let dir = tempfile::tempdir().unwrap();
@@ -6620,6 +6654,7 @@ fn without_account_addresses_any_sent_copy_makes_the_mail_sent() {
 
 /// N-1, incremental equals fresh: the flag is added to a store read without it, then Alice's
 /// Sent copy leaves and comes back. Each run gives what a fresh run with the flag gives.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn account_addresses_and_sent_copies_changing_give_the_fresh_direction() {
     let dir = tempfile::tempdir().unwrap();
@@ -6672,6 +6707,7 @@ fn lone_sent_store(src: &Path) -> (String, String) {
 
 /// N-1 follow-up: with the account's addresses given, a mail whose only copy is in Sent is
 /// sent only when its From is one of them; else it is received. At 1 and 4 workers.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn with_account_addresses_a_lone_sent_copy_counts_only_for_an_own_from() {
     for workers in [1, 4] {
@@ -6692,6 +6728,7 @@ fn with_account_addresses_a_lone_sent_copy_counts_only_for_an_own_from() {
 }
 
 /// N-1 follow-up without the flag: a lone Sent copy stays sent, whoever sent it.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn without_account_addresses_a_lone_sent_copy_stays_sent() {
     let dir = tempfile::tempdir().unwrap();
@@ -6704,6 +6741,7 @@ fn without_account_addresses_a_lone_sent_copy_stays_sent() {
 
 /// N-1 follow-up, incremental equals fresh: the flag is added to a store of lone Sent copies
 /// read without it.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn account_addresses_added_to_lone_sent_copies_give_the_fresh_direction() {
     for workers in [1, 4] {

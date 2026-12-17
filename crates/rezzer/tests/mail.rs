@@ -779,6 +779,7 @@ fn md_below(dir: &Path) -> Vec<PathBuf> {
 /// was saved from, its canonical address) never go into it, and the Overview speaks of the
 /// body, not of a page. This holds for an EML, an EMLX, an mbox, a Maildir and a forwarded mail. The
 /// same page read on its own keeps its page keys and words.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn an_html_body_gives_no_page_keys_to_the_mail() {
     let env = Env::new();

@@ -464,7 +464,11 @@ async fn web_address_path_is_refused_without_a_request() {
     // A path that only looks like an address further in is a path.
     let result = call(&client, "rez", json!({ "path": "/no/such/http://x" })).await;
     let message = structured(&result)["message"].as_str().unwrap().to_string();
-    assert!(message.contains("not found"), "{message}");
+    assert_ne!(message, rezzer_pipeline::NO_FETCH_TEXT);
+    // On Windows the `:` makes the name invalid (os error 123) instead of missing.
+    if cfg!(unix) {
+        assert!(message.contains("not found"), "{message}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -491,7 +495,11 @@ async fn web_address_in_inspect_or_file_is_refused_without_a_request() {
     // Both ways: a data: URI and a path that is no address are still read.
     let result = call(&client, "inspect", json!({ "path": "/no/such/http://x" })).await;
     let message = structured(&result)["message"].as_str().unwrap().to_string();
-    assert!(message.contains("not found"), "{message}");
+    assert_ne!(message, rezzer_pipeline::NO_FETCH_TEXT);
+    // On Windows the `:` makes the name invalid (os error 123) instead of missing.
+    if cfg!(unix) {
+        assert!(message.contains("not found"), "{message}");
+    }
 }
 
 /// What the rez description says of HTML pages and the content section.
@@ -1922,8 +1930,9 @@ async fn rez_eml_with_output_dir() {
     assert_eq!(key_files(&out.path().join("attachment")).len(), 1);
     assert_eq!(s["status"], "complete", "{s}");
     let main = s["main_file"].as_str().expect("the mail file is named");
+    // An absolute path of the system, with its own separator.
     assert!(
-        main.ends_with(&format!("mail/{}", mails[0])),
+        std::path::Path::new(main).ends_with(std::path::Path::new("mail").join(&mails[0])),
         "{main} {mails:?}"
     );
     assert!(!out.path().join("notes.eml.md").exists());
@@ -2140,6 +2149,7 @@ async fn rez_eml_refused_output_folder_is_passed_on() {
 
 /// A folder holding a Maildir store is a job, as any folder is; its summary counts the mails,
 /// the attachments and the copies, and the job's text names them.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[tokio::test(flavor = "multi_thread")]
 async fn rez_maildir_store_starts_a_job() {
     let client = connect_mail().await;

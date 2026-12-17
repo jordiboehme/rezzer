@@ -243,7 +243,8 @@ fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
                     .strip_prefix(dir)
                     .unwrap()
                     .to_string_lossy()
-                    .to_string();
+                    // Rezzer names written files with `/` on every system.
+                    .replace('\\', "/");
                 out.push((rel, std::fs::read(&path).unwrap()));
             }
         }
@@ -449,6 +450,7 @@ fn reply_in_a_second_output_links_by_key() {
     assert!(!out_b.join(MAIL_DIR).join(format!("{orig_key}.md")).exists());
 }
 
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn folder_from_the_maildir_layout() {
     let dir = tempfile::tempdir().unwrap();
@@ -500,6 +502,7 @@ fn folder_from_the_maildir_layout() {
     assert!(!md.contains("mail_folders:"), "{md}");
 }
 
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn folder_from_a_maildirpp_and_an_apple_layout() {
     let dir = tempfile::tempdir().unwrap();
@@ -1697,6 +1700,7 @@ fn mbox_copies_give_one_document_whatever_the_order() {
 
 /// Review finding 8: the folder of a Maildir's own mails follows the store run's rule (a
 /// Maildir++ root, one with `.Name` children, is `INBOX`; any other Maildir keeps its name).
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_maildir_root_is_named_as_the_store_run_names_it() {
     let dir = tempfile::tempdir().unwrap();

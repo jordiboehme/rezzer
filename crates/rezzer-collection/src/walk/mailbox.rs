@@ -2894,6 +2894,7 @@ mod tests {
 
     /// A carried mailbox walked again after all is cut by the entry limit like any walk, and
     /// says so (`hit`), so the run does not take the cut walk as the whole mailbox.
+    #[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
     #[test]
     fn a_mailbox_walked_again_says_when_the_entry_limit_cut_it() {
         let dir = tempfile::tempdir().unwrap();

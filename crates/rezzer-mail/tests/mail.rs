@@ -274,7 +274,8 @@ fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
                     .strip_prefix(dir)
                     .unwrap()
                     .to_string_lossy()
-                    .to_string();
+                    // Rezzer names written files with `/` on every system.
+                    .replace('\\', "/");
                 out.push((rel, std::fs::read(&path).unwrap()));
             }
         }

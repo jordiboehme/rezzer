@@ -85,6 +85,7 @@ fn losses(w: &Walked) -> Vec<(&str, &str)> {
         .collect()
 }
 
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn maildir_root_and_maildirpp_children_are_mailboxes() {
     let dir = tempfile::tempdir().unwrap();
@@ -173,6 +174,7 @@ fn tmp_is_never_walked() {
     assert!(w.complete);
 }
 
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn unique_name_is_the_unit_not_the_flags() {
     let dir = tempfile::tempdir().unwrap();
@@ -310,6 +312,7 @@ fn a_dotted_folder_outside_a_maildir_stays_hidden() {
     );
 }
 
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn maildir_root_is_inbox() {
     // The run root itself is a Maildir++ root: its own messages are INBOX.
@@ -411,6 +414,7 @@ fn zip_and_folder_walks_are_unchanged() {
     assert!(matches!(u.at, At::File { .. }));
 }
 
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn other_entries_of_a_maildir_are_named() {
     let dir = tempfile::tempdir().unwrap();
@@ -467,6 +471,7 @@ fn other_entries_of_a_maildir_are_named() {
     );
 }
 
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn one_mail_twice_in_a_mailbox_is_one_unit() {
     let dir = tempfile::tempdir().unwrap();
@@ -605,6 +610,7 @@ fn mail_pipeline() -> Pipeline {
     )
 }
 
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_maildir_message_is_a_mail_unit() {
     let dir = tempfile::tempdir().unwrap();
@@ -867,6 +873,7 @@ fn convert_opts(src: &Path, out: &Path) -> ConvertOptions {
 
 /// A Maildir message that starts with a `From ` line (it detects as mbox) is one mail: read
 /// into `mail/`, journalled as a message the mail reader read.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_maildir_message_starting_with_from_is_one_mail() {
     let dir = tempfile::tempdir().unwrap();
@@ -951,6 +958,7 @@ fn a_dotted_maildir_below_a_maildirpp_child_stays_hidden() {
 
 /// Once the folder is a Maildir, every message file is a mail, also one without any of
 /// Message-ID, Date, From and Received (the re-review's probe: 10 messages, one bare).
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn every_message_of_a_maildir_is_a_mail() {
     let dir = tempfile::tempdir().unwrap();
@@ -1278,6 +1286,7 @@ fn a_damaged_emlx_frame_is_a_not_read_line() {
     assert!(w.unknown_levels.is_empty());
 }
 
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn unchanged_mailbox_is_not_walked_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -2094,6 +2103,7 @@ fn mbox_messages_are_units_by_hash() {
     assert!(!doc.contains(">From here on"), "{doc}");
 }
 
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn two_copies_in_one_mailbox_fold_into_one_line() {
     let dir = tempfile::tempdir().unwrap();
@@ -3514,6 +3524,7 @@ fn without_the_mail_reader_an_mbox_is_no_source() {
 /// A plain folder named Sent gives its folder segment but no direction, in a folder run and
 /// for the file read alone; a Sent mailbox of a known layout (Maildir, Apple Mail) still gives
 /// `sent`.
+#[cfg_attr(windows, ignore = "a Maildir name with `:` is no file name on Windows")]
 #[test]
 fn a_plain_sent_folder_gives_no_direction_in_both_paths() {
     let dir = tempfile::tempdir().unwrap();

@@ -1364,7 +1364,8 @@ async fn a_second_job_on_a_held_output_is_refused_at_once() {
     let err = jobs
         .start(Arc::clone(&pipeline), options(&src, &out))
         .expect_err("the output is held by the first job");
-    let run = std::fs::canonicalize(&out).unwrap().join("src");
+    // Resolved as the jobs resolve it: on Windows without the `\\?\` prefix.
+    let run = rezzer_pipeline::strip_verbatim(std::fs::canonicalize(&out).unwrap()).join("src");
     assert_eq!(
         err.to_string(),
         rezzer_collection::ConvertError::Locked { run }.to_string()
