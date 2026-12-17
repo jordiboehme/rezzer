@@ -1097,12 +1097,12 @@ fn a_word_broken_by_a_soft_hyphen_holds_joined_or_hyphened() {
         }
     }
     // A text compared by its start that the truth cut at the break: the word goes on after
-    // the cut, joined or with a hyphen, or its text ends there; nothing else holds it.
+    // the cut, joined or with a hyphen; nothing else holds it, not the end of a block.
     for (text, want) in [
         ("the quillwork goes on", true),
         ("the quill-work goes on", true),
-        ("the quill-", true),
-        ("the quill", true),
+        ("the quill-", false),
+        ("the quill", false),
         ("the quill- und ink", false),
         ("the quill- work goes on", false),
         ("the quill work goes on", false),
@@ -1120,6 +1120,17 @@ fn a_word_broken_by_a_soft_hyphen_holds_joined_or_hyphened() {
             assert_eq!(verdict(&d, line) == Held, want, "{text:?}: {line}");
         }
     }
+    // A read that splits the word over two blocks: the order of the cut text is wrong.
+    let split = doc(vec![
+        paragraph("p1:b1", "the quill"),
+        paragraph("p1:b2", "work goes on"),
+        paragraph("p1:b3", "and ink lay on the desk"),
+    ]);
+    assert_eq!(
+        verdict(&split, "order: ~the quill\u{AD} << ~and ink lay [order]"),
+        Wrong
+    );
+    assert_ne!(verdict(&split, "text: ~the quill\u{AD} [text]"), Held);
     // A fact that says two texts are no one cell: a joined read that puts them in one cell
     // is wrong, not missing (the joined way's texts stand there).
     let joined = doc(vec![table("p1:t1", 0, &[&["quillwork twelve"]])]);

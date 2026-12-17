@@ -131,15 +131,9 @@ fn wordy(c: char) -> bool {
 /// are normalised by the caller. An empty needle is never found.
 ///
 /// A needle that ends in a soft hyphen ends inside a word (see [`soft_as`]): the word goes on
-/// after it with a letter or a digit, or the text ends there; a space or a soft hyphen after it
-/// is no joined word.
+/// after it with a letter or a digit. The end of the text, a space or a soft hyphen after it is
+/// no joined word: the read split the word there.
 pub fn find_words(hay: &str, needle: &str, from: usize) -> Option<usize> {
-    find_words_ending(hay, needle, from, &[])
-}
-
-/// [`find_words`], where a needle that ends inside a word may also end at one of `stops`
-/// (sorted byte places of `hay`): the ends of the texts `hay` joins with spaces.
-pub fn find_words_ending(hay: &str, needle: &str, from: usize, stops: &[usize]) -> Option<usize> {
     let (needle, open) = match needle.strip_suffix(SOFT_HYPHEN) {
         Some(cut) => (cut, true),
         None => (needle, false),
@@ -156,11 +150,7 @@ pub fn find_words_ending(hay: &str, needle: &str, from: usize, stops: &[usize]) 
         let before = hay[..at].chars().next_back().is_some_and(wordy);
         let next = hay[end..].chars().next();
         let after = next.is_some_and(wordy);
-        let ends = if open {
-            next.is_none_or(wordy) || stops.binary_search(&end).is_ok()
-        } else {
-            !(last && after)
-        };
+        let ends = if open { after } else { !(last && after) };
         if !(first && before) && ends {
             return Some(at);
         }

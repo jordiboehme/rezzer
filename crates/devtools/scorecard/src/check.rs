@@ -45,8 +45,7 @@ use crate::doc::{Placed, Stack, Table, Unit, View};
 use crate::facts::{Fact, Kind, Mode, Term};
 use crate::generate::LEAD_WORDS;
 use crate::text::{
-    Decimal, find_words, find_words_ending, first_numbers, has_number, has_words, join_lines,
-    starts_with_words,
+    Decimal, find_words, first_numbers, has_number, has_words, join_lines, starts_with_words,
 };
 
 /// What the read says about one fact.
@@ -670,31 +669,13 @@ fn heading_of_another_level(view: &View, text: &Term, level: u8) -> bool {
         .any(|u| u.heading.is_some_and(|l| l != level) && fits(text, &u.text, view.decimal))
 }
 
-/// Where the text of each unit ends in [`View::stream`], in order.
-fn unit_ends(view: &View) -> Vec<usize> {
-    let mut at = 0;
-    let mut ends = Vec::new();
-    for unit in view.units.iter().filter(|u| !u.text.is_empty()) {
-        at += unit.said().len();
-        ends.push(at);
-        at += 1;
-    }
-    ends
-}
-
 /// Where the text of `term` stands first in the document's text.
 fn first_place(view: &View, term: &Term) -> Option<usize> {
     match &term.mode {
         // A place inside a list number alone is no place of the text.
         Mode::Exact | Mode::Contains => {
-            // A text the truth cut inside a word may end where its unit ends.
-            let stops = if term.text.ends_with('\u{AD}') {
-                unit_ends(view)
-            } else {
-                Vec::new()
-            };
             let mut from = 0;
-            while let Some(at) = find_words_ending(&view.stream, &term.text, from, &stops) {
+            while let Some(at) = find_words(&view.stream, &term.text, from) {
                 let end = at + term.text.len();
                 if !view.labels.iter().any(|r| r.start <= at && end <= r.end) {
                     return Some(at);
