@@ -1028,6 +1028,15 @@ pub type TaggedLine<'a> = (f32, f32, f32, bool, &'a str);
 /// in the order given, which is also the order the content draws them in: `pages` holds the
 /// pieces of each page (A4, Helvetica and Helvetica-Bold).
 pub fn tagged_paragraphs(pages: &[Vec<TaggedLine<'_>>]) -> Vec<u8> {
+    tagged_with_artifacts(pages, &[])
+}
+
+/// [`tagged_paragraphs`], with the pieces of `artifacts[n]` drawn on page `n` after them,
+/// each marked as a pagination artifact and in no element of the structure tree.
+pub fn tagged_with_artifacts(
+    pages: &[Vec<TaggedLine<'_>>],
+    artifacts: &[Vec<TaggedLine<'_>>],
+) -> Vec<u8> {
     let mut b = Builder::default();
     let catalog = b.reserve();
     let tree = b.reserve();
@@ -1049,6 +1058,12 @@ pub fn tagged_paragraphs(pages: &[Vec<TaggedLine<'_>>]) -> Vec<u8> {
             own.push(b.add(format!(
                 "<< /Type /StructElem /S /P /P {doc} 0 R /Pg {kid} 0 R /K {i} >>"
             )));
+        }
+        for (x, y, size, heavy, text) in artifacts.get(n).into_iter().flatten() {
+            let f = if *heavy { "F2" } else { "F1" };
+            c += &format!(
+                "/Artifact <</Type /Pagination>> BDC BT /{f} {size} Tf {x} {y} Td ({text}) Tj ET EMC\n"
+            );
         }
         let cs = b.stream("", c.as_bytes());
         b.set(

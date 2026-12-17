@@ -168,3 +168,47 @@ fn a_footer_marked_as_an_artifact_goes_last_under_a_low_block() {
     let bytes = file(3, &footer, &low);
     assert_footer_last(&bytes, 3, &footer, "artifact");
 }
+
+#[test]
+fn a_footer_on_a_tagged_page_goes_last_under_a_low_block() {
+    let page = |p: u32| -> Vec<common::TaggedLine<'static>> {
+        let mut lines: Vec<common::TaggedLine<'static>> = vec![
+            (72.0, 780.0, 14.0, true, "Quill Order"),
+            (72.0, 740.0, 11.0, false, "Ink line one with Bran words."),
+            (72.0, 720.0, 11.0, false, "Ink line two with Bran words."),
+        ];
+        if p == 3 {
+            lines.push((300.0, 50.0, 10.0, false, "Signature of the Tally"));
+            lines.push((300.0, 22.0, 8.0, false, "Place, date, signature"));
+        }
+        lines
+    };
+    // The footer marked as a pagination artifact, outside the structure tree.
+    let foot: Vec<common::TaggedLine<'static>> = vec![(72.0, 30.0, 7.0, false, FOOTER)];
+    let bytes = common::tagged_with_artifacts(
+        &[page(1), page(2), page(3)],
+        &[foot.clone(), foot.clone(), foot],
+    );
+    let footer = |_: u32| show("F1", 7.0, 72.0, 30.0, FOOTER);
+    assert_footer_last(&bytes, 3, &footer, "tagged");
+}
+
+#[test]
+fn a_footer_tagged_as_text_stays_text() {
+    // A tagged file that puts its foot line in a paragraph element says it is text: it is
+    // never a footer, on any page.
+    let page = |_: u32| -> Vec<common::TaggedLine<'static>> {
+        vec![
+            (72.0, 740.0, 11.0, false, "Ink line one with Bran words."),
+            (72.0, 30.0, 7.0, false, FOOTER),
+        ]
+    };
+    let out = read(&common::tagged_paragraphs(&[page(1), page(2), page(3)]));
+    for n in 1..=3 {
+        let roles = roles_of(&out, n);
+        assert!(
+            roles.iter().any(|(r, t)| r.is_none() && t == FOOTER),
+            "page {n}: {roles:?}"
+        );
+    }
+}
