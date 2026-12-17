@@ -55,6 +55,7 @@ fn target(
         needs_vision: true,
         skip: None,
         after: None,
+        scope: None,
     }
 }
 

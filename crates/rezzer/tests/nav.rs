@@ -281,3 +281,18 @@ fn a_cut_page_of_a_unit_says_so_on_stdout() {
     assert!(err.contains("page 1 of "), "{err}");
     assert!(out.contains("\nPage 1 of "), "{out}");
 }
+
+#[test]
+fn read_with_an_address_refuses_vision() {
+    let env = Env::new();
+    env.source();
+    env.convert(None);
+    // Written with an equals sign, so the flag does not take the address as its value.
+    let (code, out, err) = run(&env, &["read", "out", "src/a.txt", "--vision=needs"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(out, "");
+    assert!(
+        err.starts_with("rezzer: --vision cannot be used with an address."),
+        "{err}"
+    );
+}

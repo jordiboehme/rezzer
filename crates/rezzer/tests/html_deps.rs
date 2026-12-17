@@ -228,10 +228,11 @@ fn the_walk_finds_a_network_crate_two_levels_down() {
     assert_eq!(network_below(&clean, "htmlparts"), None);
 }
 
-/// The lock graph with the edges of the four crates cut down to what their manifests declare
-/// for the build: Cargo.lock lists the dev-dependencies of a workspace member too, and those
-/// (rezzer-pipeline, rezzer-render and through them the optional download client of
-/// rezzer-vision) are never linked into the crates.
+/// The lock graph with every edge of the four crates that is not a build dependency cut: the
+/// edges keep only what their manifests declare for the build. Cargo.lock lists the
+/// dev-dependencies of a workspace member too, and no dev-dependency is ever linked into the
+/// crate. (Today these are rezzer-pipeline and rezzer-render, which reach the optional download
+/// client of rezzer-vision.)
 fn build_graph() -> BTreeMap<String, BTreeSet<String>> {
     let mut graph = lock_graph();
     for (name, manifest, _) in MANIFESTS {

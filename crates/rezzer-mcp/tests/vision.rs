@@ -254,6 +254,7 @@ fn target(id: &str, page: u32, kind: TargetKind) -> VisionTarget {
         needs_vision: true,
         skip: None,
         after: Some(Anchor(format!("p{page}:m1"))),
+        scope: None,
     }
 }
 
@@ -1231,5 +1232,49 @@ fn the_model_folders_of_the_tests_are_their_own() {
     assert_eq!(
         v.service.config().model_dir.as_deref(),
         Some(v.dir.path() as &Path)
+    );
+}
+
+/// A folder or a ZIP archive with `output_dir` becomes a job, which runs without vision: a
+/// call that asks for both is refused before anything runs, and the model is never loaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn vision_is_refused_for_a_folder_or_zip_job() {
+    use base64::Engine as _;
+    use std::io::Write;
+    let vision = Vision::installed(vec![], None, None);
+    let mut raw = Raw::initialize(&vision, "2025-11-25", false).await;
+    let src = tempfile::tempdir().unwrap();
+    std::fs::write(src.path().join("a.txt"), "x\n").unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file("a.txt", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"x\n").unwrap();
+    let zip = zip.finish().unwrap().into_inner();
+    let uri = format!(
+        "data:application/zip;name=a.zip;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(zip)
+    );
+    for input in [
+        json!({ "path": src.path().to_string_lossy() }),
+        json!({ "file": uri }),
+    ] {
+        let mut args = input.clone();
+        args["output_dir"] = json!(out.path().to_string_lossy());
+        args["vision"] = json!("needs");
+        let answer = raw.rez(args).await;
+        let result = &answer["result"];
+        assert_eq!(result["isError"], true, "{input}: {answer}");
+        assert_eq!(result["structuredContent"]["status"], "failed", "{answer}");
+        let message = result["structuredContent"]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("vision applies to one file, not to a folder or a ZIP archive"),
+            "{message}"
+        );
+    }
+    assert_eq!(vision.loads(), 0);
+    assert!(
+        std::fs::read_dir(out.path()).unwrap().next().is_none(),
+        "no job wrote into the output folder"
     );
 }

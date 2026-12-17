@@ -25,13 +25,16 @@ pub struct Selected {
     pub needed: Vec<(String, String)>,
 }
 
-/// The page of a page ID: `page-` and digits only, so `page-3-pic-1` is no page ID.
-fn page_of(id: &str) -> Option<u32> {
-    let digits = id.strip_prefix("page-")?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok()
+/// Whether `id` is a page ID: `page-` and digits, after an optional prefix that ends with a
+/// dash (`att1-page-3`, a page of a mail's attachment read inline). `page-3-pic-1` is none.
+fn is_page_id(id: &str) -> bool {
+    let Some(at) = id.rfind("page-") else {
+        return false;
+    };
+    let (prefix, digits) = (&id[..at], &id[at + "page-".len()..]);
+    (prefix.is_empty() || prefix.ends_with('-'))
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Picks the targets `sel` asks for, in page order, each `part` once:
@@ -48,7 +51,8 @@ fn page_of(id: &str) -> Option<u32> {
 /// A scanned page that is read is read whole, so the other targets of its page go to `skipped`
 /// with [`IN_SCAN`] unless an ID names them directly: their content would be read twice.
 pub fn select(mut targets: Vec<VisionTarget>, sel: &VisionSelection) -> Selected {
-    targets.sort_by_key(|t| t.page);
+    // A stable sort: the file's own pages first, then each attachment's, in page order.
+    targets.sort_by_cached_key(|t| (t.prefix().to_string(), t.page));
     let mut out = Selected {
         needed: targets
             .iter()
@@ -81,13 +85,14 @@ pub fn select(mut targets: Vec<VisionTarget>, sel: &VisionSelection) -> Selected
             }
         }
         VisionSelection::Ids(ids) => {
-            let pages: Vec<Option<u32>> = ids.iter().map(|id| page_of(id)).collect();
+            let pages: Vec<bool> = ids.iter().map(|id| is_page_id(id)).collect();
             let mut found = vec![false; ids.len()];
             for t in targets {
                 let (mut direct, mut reached) = (false, false);
+                let page = t.page_id();
                 for (i, id) in ids.iter().enumerate() {
-                    let by_page = pages[i] == Some(t.page);
-                    let by_id = pages[i].is_none() && (*id == t.id || *id == t.part);
+                    let by_page = pages[i] && *id == page;
+                    let by_id = !pages[i] && (*id == t.id || *id == t.part);
                     if by_page || by_id {
                         found[i] = true;
                         reached = true;
@@ -105,13 +110,13 @@ pub fn select(mut targets: Vec<VisionTarget>, sel: &VisionSelection) -> Selected
             }
         }
     }
-    let scans: HashSet<u32> = read
+    let scans: HashSet<String> = read
         .iter()
         .filter(|(t, _)| t.kind == TargetKind::ScanPage)
-        .map(|(t, _)| t.page)
+        .map(|(t, _)| t.page_id())
         .collect();
     for (t, direct) in read {
-        if t.kind != TargetKind::ScanPage && scans.contains(&t.page) && !direct {
+        if t.kind != TargetKind::ScanPage && scans.contains(&t.page_id()) && !direct {
             out.skipped.push((t.part, IN_SCAN.to_string()));
         } else {
             out.read.push(t);
@@ -126,11 +131,18 @@ mod tests {
 
     #[test]
     fn a_page_id_is_page_and_digits_only() {
-        assert_eq!(page_of("page-3"), Some(3));
-        assert_eq!(page_of("page-12"), Some(12));
-        assert_eq!(page_of("page-3-pic-1"), None);
-        assert_eq!(page_of("page-"), None);
-        assert_eq!(page_of("page-+3"), None);
-        assert_eq!(page_of("pic-3"), None);
+        for id in ["page-3", "page-12", "att1-page-3", "att1-att2-page-7"] {
+            assert!(is_page_id(id), "{id}");
+        }
+        for id in [
+            "page-3-pic-1",
+            "page-",
+            "page-+3",
+            "pic-3",
+            "att1page-3",
+            "att1-page-3-pic-1",
+        ] {
+            assert!(!is_page_id(id), "{id}");
+        }
     }
 }

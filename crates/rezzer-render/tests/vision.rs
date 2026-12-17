@@ -315,6 +315,7 @@ fn two_parts_of_one_asset(fail: bool) -> String {
         needs_vision: true,
         skip: None,
         after: Some(Anchor("p3:m1".into())),
+        scope: None,
     };
     let reading = |s: &str| pagevision::PageResult {
         width_px: 10,

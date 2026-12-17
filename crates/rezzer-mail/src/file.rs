@@ -16,7 +16,7 @@
 //! `.emlx` in `Messages/` reads the bodies Apple Mail keeps in `Attachments/<stem>/<part>/`
 //! next to `Messages/`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
@@ -30,8 +30,8 @@ use mailstore::{
 };
 use rezzer_limits::Budget;
 use rezzer_model::{
-    Block, Completeness, Document, FormatId, Loss, LossReason, MailCopies, ReadOptions,
-    ReadOutcome, Severity, Source,
+    Anchor, Block, Completeness, Document, FormatId, Loss, LossReason, MailCopies, ReadOptions,
+    ReadOutcome, Severity, Source, VisionSelection,
 };
 use rezzer_pipeline::{EntryKind, Folder, Pipeline, Request, RunResult, Written, WrittenFile};
 use rezzer_read_mail::{
@@ -1746,9 +1746,28 @@ impl Merge<'_> {
             });
             return;
         } else {
-            self.p.read_registered(src, self.opts, self.budget)
+            let opts = self.part_options(tag);
+            self.p.read_registered(src, &opts, self.budget)
         };
         append_section(outcome, format!("Attachment: {name}"), &shown, tag, read);
+    }
+
+    /// The read options of the part appended under `tag`. Vision IDs name the parts as this
+    /// merge's document shows them (`att1-page-2`): the part reads its own IDs (`page-2`), so
+    /// it gets the IDs under its tag without the tag, and no vision when none is under it. A
+    /// forward's parts get them once more without their own tag (`att1-att2-page-2`).
+    fn part_options(&self, tag: &str) -> ReadOptions {
+        let mut opts = self.opts.clone();
+        if let Some(VisionSelection::Ids(ids)) = &opts.vision {
+            let own: Vec<String> = ids
+                .iter()
+                .filter_map(|id| id.strip_prefix(tag))
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .collect();
+            opts.vision = (!own.is_empty()).then_some(VisionSelection::Ids(own));
+        }
+        opts
     }
 
     fn forward(
@@ -1782,13 +1801,19 @@ impl Merge<'_> {
         ctx.reads = &reads;
         ctx.depth = d.depth;
         ctx.partial = files.map(|f| f as &(dyn PartialFiles + Sync));
-        let mut read = read_message(opened.source(), &ctx, self.opts, self.budget);
+        let opts = self.part_options(tag);
+        let mut read = read_message(opened.source(), &ctx, &opts, self.budget);
         let parts = std::mem::take(&mut read.derived);
         let max = self.budget.limits().max_container_depth;
         let above = chain_with(&d.chain, Some(&d.key));
         let nested = route_parts(self.p, d.depth, max, &above, &mut read.outcome, parts);
         let holder = files.map(|f| (f as &(dyn PartialFiles + Sync), String::new()));
-        self.parts(&mut read.outcome, nested, holder, n);
+        // The forward's own parts read the IDs under its tag, as the forward does.
+        let inner = Merge {
+            opts: &opts,
+            ..*self
+        };
+        inner.parts(&mut read.outcome, nested, holder, n);
         let subject = read
             .outcome
             .document
@@ -1835,16 +1860,37 @@ fn append_section(
     tag: &str,
     part: ReadOutcome,
 ) {
-    // The part's vision targets are not carried into the mail: their IDs and anchors are the
-    // part's own, without the tag. Its pictures stay listed as needing vision.
     let ReadOutcome {
         document,
         completeness,
         blobs,
-        targets: _,
+        targets,
     } = part;
     let mut blocks = document.body;
     rename_media(&mut blocks, tag);
+    // The part's vision targets go with it, under its tag: their IDs as its assets, the anchors
+    // they are placed at (the block a reading follows, the page section) as its blocks, and
+    // its losses under `shown`. The anchors of two attachments' pages are then never the same.
+    if !targets.is_empty() {
+        let mut anchors: HashSet<String> = HashSet::new();
+        for t in &targets {
+            if let Some(after) = &t.after {
+                anchors.insert(after.0.clone());
+            }
+            anchors.insert(t.page_anchor().0);
+        }
+        rename_anchors(&mut blocks, &anchors, tag);
+        outcome.targets.extend(targets.into_iter().map(|mut t| {
+            t.id = format!("{tag}{}", t.id);
+            t.part = format!("{tag}{}", t.part);
+            t.after = t.after.map(|a| Anchor(format!("{tag}{}", a.0)));
+            t.scope = Some(match t.scope {
+                Some(inner) => format!("{shown}: {inner}"),
+                None => shown.to_string(),
+            });
+            t
+        }));
+    }
     let doc = &mut outcome.document;
     doc.body.push(Block::Section {
         kind: rezzer_model::SectionKind::Part,
@@ -1866,6 +1912,44 @@ fn append_section(
     }));
     if completeness != Completeness::Complete {
         partial(&mut outcome.completeness);
+    }
+}
+
+/// Puts `tag` before each anchor of `anchors` the blocks carry, at any depth. A walk with a
+/// stack: a hostile file can nest blocks very deeply.
+fn rename_anchors(blocks: &mut [Block], anchors: &HashSet<String>, tag: &str) {
+    let mut stack: Vec<&mut Block> = blocks.iter_mut().collect();
+    while let Some(block) = stack.pop() {
+        let anchor = match block {
+            Block::Section { anchor, .. }
+            | Block::Heading { anchor, .. }
+            | Block::Paragraph { anchor, .. }
+            | Block::List { anchor, .. }
+            | Block::Table { anchor, .. }
+            | Block::Code { anchor, .. }
+            | Block::Spatial { anchor, .. }
+            | Block::Quote { anchor, .. }
+            | Block::Math { anchor, .. }
+            | Block::Media { anchor, .. }
+            | Block::Callout { anchor, .. }
+            | Block::Rule { anchor }
+            | Block::ModelRead { anchor, .. }
+            | Block::Task { anchor, .. } => anchor,
+        };
+        if let Some(anchor) = anchor
+            && anchors.contains(&anchor.0)
+        {
+            anchor.0 = format!("{tag}{}", anchor.0);
+        }
+        match block {
+            Block::Section { blocks, .. }
+            | Block::Quote { blocks, .. }
+            | Block::Callout { blocks, .. } => stack.extend(blocks.iter_mut()),
+            Block::List { items, .. } => {
+                stack.extend(items.iter_mut().flat_map(|item| item.iter_mut()));
+            }
+            _ => {}
+        }
     }
 }
 

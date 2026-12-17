@@ -41,6 +41,7 @@ fn picture(id: &str) -> VisionTarget {
         needs_vision: true,
         skip: None,
         after: None,
+        scope: None,
     }
 }
 

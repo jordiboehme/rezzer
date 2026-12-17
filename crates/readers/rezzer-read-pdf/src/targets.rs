@@ -533,6 +533,7 @@ pub(crate) fn build(needs: &[Need], out: &mut Out) {
                 needs_vision,
                 skip,
                 after,
+                scope: None,
             };
             let page_needs = assets
                 .iter()
@@ -579,6 +580,7 @@ pub(crate) fn build(needs: &[Need], out: &mut Out) {
                         needs_vision: a.needs_vision,
                         skip: None,
                         after: anchors.get(&a.id).cloned(),
+                        scope: None,
                     });
                 }
             }
@@ -622,6 +624,7 @@ pub(crate) fn build(needs: &[Need], out: &mut Out) {
                     a.vision_note.clone()
                 },
                 after: anchors.get(&a.id).cloned(),
+                scope: None,
             });
         }
     }

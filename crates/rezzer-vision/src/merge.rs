@@ -22,6 +22,14 @@ use crate::{StepReport, TargetFailure, TargetOutcome};
 /// itself rates its reading as more likely wrong than right.
 pub const CERTAINTY_FLOOR: f32 = 0.5;
 
+/// What vision reads in this version, said where a picture has no part the model can read.
+pub const PDF_ONLY: &str = "vision reads PDF pages and PDF attachments only";
+
+/// How many picture IDs the note on pictures vision cannot read names; the rest are counted.
+/// The note is one loss per document, so a page with hundreds of pictures stays one short
+/// line, while a few named IDs still let the caller find them.
+const UNREAD_NAMED: usize = 10;
+
 /// What the note of a reading cut at the model's answer length says.
 const TRUNCATED: &str = "the model's answer was cut at its length limit, so the end may be missing";
 
@@ -62,7 +70,7 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
     // The parts read in this run.
     let mut done: HashSet<String> = HashSet::new();
     // The scanned pages the model read.
-    let mut scans: Vec<u32> = Vec::new();
+    let mut scans: Vec<String> = Vec::new();
     for outcome in report.outcomes {
         let TargetOutcome {
             target,
@@ -85,7 +93,13 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
                     seen(&target.id, true);
                 }
                 if target.kind == TargetKind::ScanPage {
-                    scans.push(target.page);
+                    // Where the page's losses stand: `p3`, or `attachment scan.pdf: p3` for a
+                    // page of a mail's attachment.
+                    let at = format!("p{}", target.page);
+                    scans.push(match &target.scope {
+                        Some(scope) => format!("{scope}: {at}"),
+                        None => at,
+                    });
                 }
             }
             Err(failure) => {
@@ -141,8 +155,7 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
     }
     // The glyphs of a read scanned page had no Unicode mapping: the loss stays true about the
     // text layer, but the page was read.
-    for page in scans {
-        let at = format!("p{page}");
+    for at in scans {
         for loss in doc.losses.iter_mut().filter(|l| {
             l.location == at && l.what.contains(UNMAPPED_GLYPHS) && !l.what.ends_with(READ_BY_MODEL)
         }) {
@@ -150,11 +163,24 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
             loss.severity = Severity::Info;
         }
     }
-    // An ID that names nothing is no part of the file that went unread: an info loss.
+    // An ID no target has: an info loss with the true reason. A picture of the file that the
+    // model cannot read in this version (an HTML picture) says so; a picture of a PDF page
+    // whose page was not prepared for the model points to the page's own losses; an ID that
+    // names nothing says that.
     for id in report.unknown {
+        let what = if !doc.assets.iter().any(|a| a.id == id) {
+            format!("no part of the file has the vision ID {id}")
+        } else if pdf_shaped(&id) {
+            format!(
+                "{id} has no part the vision model can read: its page was not prepared for the \
+                 model, see the losses of its page"
+            )
+        } else {
+            format!("{PDF_ONLY}; {id} was not read")
+        };
         doc.losses.push(Loss {
             location: id.clone(),
-            what: format!("no part of the file has the vision ID {id}"),
+            what,
             why: LossReason::Unsupported,
             severity: Severity::Info,
         });
@@ -168,6 +194,61 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
         .collect();
     doc.vision = Some(facts);
     warned
+}
+
+/// Whether `id` has the shape of a PDF picture: `page-N...`, after any attachment prefixes
+/// (`att1-att2-page-3-pic-1`).
+fn pdf_shaped(id: &str) -> bool {
+    let mut rest = id;
+    loop {
+        if rest.starts_with("page-") {
+            return true;
+        }
+        let Some(after) = rest.strip_prefix("att") else {
+            return false;
+        };
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        match after[digits..].strip_prefix('-') {
+            Some(next) if digits > 0 => rest = next,
+            _ => return false,
+        }
+    }
+}
+
+/// Notes, once per document, the pictures that still need vision and have no part the model
+/// can read (`targeted` holds the asset IDs of every target the read gave): an HTML picture,
+/// a picture in a mail's HTML body. A run that asked for every picture says why these were not
+/// read, never nothing. A PDF picture without a target is left to the losses of its page.
+pub fn note_unreachable(doc: &mut Document, targeted: &HashSet<String>) {
+    let unread: Vec<&str> = doc
+        .assets
+        .iter()
+        .filter(|a| a.needs_vision && !targeted.contains(&a.id) && !pdf_shaped(&a.id))
+        .map(|a| a.id.as_str())
+        .collect();
+    let what = match unread.as_slice() {
+        [] => return,
+        [one] => format!("{PDF_ONLY}; the picture {one} was not read"),
+        all => {
+            let named = all[..all.len().min(UNREAD_NAMED)].join(", ");
+            let more = all.len().saturating_sub(UNREAD_NAMED);
+            let tail = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            format!(
+                "{PDF_ONLY}; {} pictures were not read: {named}{tail}",
+                all.len()
+            )
+        }
+    };
+    doc.losses.push(Loss {
+        location: "document".to_string(),
+        what,
+        why: LossReason::Unsupported,
+        severity: Severity::Info,
+    });
 }
 
 fn loss_reason(failure: &TargetFailure) -> LossReason {
@@ -196,7 +277,7 @@ fn read(
         let mut out = Vec::new();
         for (i, b) in pv_blocks.iter().enumerate() {
             for mut block in blocks_of(b) {
-                let anchor = fresh(taken, target.page);
+                let anchor = fresh(taken, target);
                 set_anchor(&mut block, anchor.clone());
                 if b.certainty < CERTAINTY_FLOOR {
                     doc.losses
@@ -283,7 +364,7 @@ fn read(
             certainty,
             blocks: inner,
             differs,
-            anchor: Some(fresh(taken, target.page)),
+            anchor: Some(fresh(taken, target)),
         }]
     };
     place(&mut doc.body, target, new);
@@ -438,11 +519,13 @@ fn anchors(body: &[Block]) -> HashSet<String> {
     out
 }
 
-/// A new anchor `p<page>:v<n>`, the smallest `n` not taken.
-fn fresh(taken: &mut HashSet<String>, page: u32) -> Anchor {
+/// A new anchor `p<page>:v<n>` (with the target's ID prefix, `att1-p<page>:v<n>`), the
+/// smallest `n` not taken.
+fn fresh(taken: &mut HashSet<String>, target: &VisionTarget) -> Anchor {
+    let page = target.page_anchor().0;
     let mut n = 1usize;
     loop {
-        let a = format!("p{page}:v{n}");
+        let a = format!("{page}:v{n}");
         if taken.insert(a.clone()) {
             return Anchor(a);
         }
@@ -520,7 +603,7 @@ fn place(body: &mut Vec<Block>, target: &VisionTarget, new: Vec<Block>) {
         },
         None => new,
     };
-    let page = Anchor(format!("p{}", target.page));
+    let page = target.page_anchor();
     if let Some(Block::Section { blocks, .. }) = body.iter_mut().find(|b| {
         matches!(b, Block::Section { kind: SectionKind::Page, anchor: Some(a), .. } if *a == page)
     }) {

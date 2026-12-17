@@ -4370,6 +4370,7 @@ mod vision {
                     needs_vision: true,
                     skip: None,
                     after: Some(Anchor("p1:m1".to_string())),
+                    scope: None,
                 }],
                 None => Vec::new(),
             };
@@ -4713,5 +4714,163 @@ mod vision {
         let shown = format!("{req:?}");
         assert!(shown.contains("progress: true"), "{shown}");
         assert!(shown.contains("vision: Some(Needs)"), "{shown}");
+    }
+
+    /// Reads any HTML file as pictures with no vision target: `pic1` and `pic2` need vision,
+    /// `page-2-pic-1` has the shape of a PDF picture, `logo` needs none.
+    struct Pictures;
+
+    impl Reader for Pictures {
+        fn id(&self) -> &'static str {
+            "pictures"
+        }
+        fn version(&self) -> &'static str {
+            "1.0.0"
+        }
+        fn formats(&self) -> &'static [FormatId] {
+            &[FormatId::Html]
+        }
+        fn read(&self, src: &Source, _opts: &ReadOptions, _budget: &Budget) -> ReadOutcome {
+            let mut doc = Document::new(source_info(src));
+            for (id, needs_vision) in [
+                ("pic1", true),
+                ("pic2", true),
+                ("page-2-pic-1", true),
+                ("logo", false),
+            ] {
+                doc.assets.push(Asset {
+                    id: id.to_string(),
+                    path: None,
+                    sha256: "0".repeat(64),
+                    mime: "image/png".to_string(),
+                    caption: None,
+                    alt: None,
+                    needs_vision,
+                    codes: Vec::new(),
+                    code_unread: false,
+                    shows: None,
+                    vision_note: None,
+                });
+            }
+            ReadOutcome {
+                blobs: Vec::new(),
+                targets: Vec::new(),
+                document: doc,
+                completeness: Completeness::Complete,
+            }
+        }
+    }
+
+    const PDF_ONLY: &str = "vision reads PDF pages and PDF attachments only";
+
+    fn pictures_run(vision: Option<VisionSelection>) -> Document {
+        let models = installed_dir();
+        let mut registry = Registry::new();
+        registry.register(Box::new(Pictures));
+        // Nothing has a target: the model is never loaded.
+        let pipeline = Pipeline::new(config(None), registry)
+            .with_vision(service_with(models.path(), never_loader));
+        let req = Request {
+            vision,
+            ..request()
+        };
+        let out = pipeline.run_bytes("page.html", b"<!DOCTYPE html><p>x".to_vec(), None, &req);
+        assert_eq!(
+            out.completeness,
+            Completeness::Complete,
+            "{:?}",
+            out.message
+        );
+        out.document.unwrap()
+    }
+
+    #[test]
+    fn needs_names_the_pictures_vision_cannot_read_once() {
+        let doc = pictures_run(Some(VisionSelection::Needs));
+        let notes: Vec<&Loss> = doc
+            .losses
+            .iter()
+            .filter(|l| l.what.contains(PDF_ONLY))
+            .collect();
+        assert_eq!(notes.len(), 1, "{:?}", doc.losses);
+        let note = notes[0];
+        assert_eq!(note.severity, rezzer_model::Severity::Info);
+        assert!(note.what.contains("2 pictures"), "{}", note.what);
+        assert!(
+            note.what.contains("pic1") && note.what.contains("pic2"),
+            "{}",
+            note.what
+        );
+        assert!(!note.what.contains("page-2-pic-1"), "{}", note.what);
+        assert!(!note.what.contains("logo"), "{}", note.what);
+        // all reaches the same pictures, and says so the same way.
+        let doc = pictures_run(Some(VisionSelection::All));
+        assert_eq!(
+            doc.losses
+                .iter()
+                .filter(|l| l.what.contains(PDF_ONLY))
+                .count(),
+            1,
+            "{:?}",
+            doc.losses
+        );
+        // Without vision nothing is said.
+        let doc = pictures_run(None);
+        assert!(
+            !doc.losses.iter().any(|l| l.what.contains(PDF_ONLY)),
+            "{:?}",
+            doc.losses
+        );
+    }
+
+    #[test]
+    fn an_id_without_a_target_gets_the_true_reason() {
+        let ids = |ids: &[&str]| {
+            pictures_run(Some(VisionSelection::Ids(
+                ids.iter().map(|s| s.to_string()).collect(),
+            )))
+        };
+        let doc = ids(&["pic1", "nothing", "page-2-pic-1"]);
+        let at =
+            |id: &str| -> Vec<&Loss> { doc.losses.iter().filter(|l| l.location == id).collect() };
+        let pic = at("pic1");
+        assert_eq!(pic.len(), 1, "{:?}", doc.losses);
+        assert!(pic[0].what.contains(PDF_ONLY), "{}", pic[0].what);
+        assert!(
+            !pic[0].what.contains("no part of the file"),
+            "{}",
+            pic[0].what
+        );
+        let nothing = at("nothing");
+        assert_eq!(nothing.len(), 1, "{:?}", doc.losses);
+        assert!(
+            nothing[0]
+                .what
+                .contains("no part of the file has the vision ID nothing"),
+            "{}",
+            nothing[0].what
+        );
+        // A picture of a PDF page without a target: its page says why, not "PDF only".
+        let pdf = at("page-2-pic-1");
+        assert_eq!(pdf.len(), 1, "{:?}", doc.losses);
+        assert!(!pdf[0].what.contains(PDF_ONLY), "{}", pdf[0].what);
+        assert!(
+            !pdf[0].what.contains("no part of the file"),
+            "{}",
+            pdf[0].what
+        );
+        // Only the named pictures are spoken of: no summary for pic2.
+        assert!(
+            !doc.losses.iter().any(|l| l.what.contains("pic2")),
+            "{:?}",
+            doc.losses
+        );
+        // An ID that names nothing gives no note about PDF pages.
+        let doc = ids(&["nothing"]);
+        assert!(
+            !doc.losses.iter().any(|l| l.what.contains(PDF_ONLY)),
+            "{:?}",
+            doc.losses
+        );
     }
 }

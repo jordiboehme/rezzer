@@ -78,7 +78,8 @@ impl fmt::Debug for Png {
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisionTarget {
     /// The existing asset ID: `page-N`, `page-N-pic-K` or `page-N-region-K`. Tables and
-    /// diagrams carry the ID of their page.
+    /// diagrams carry the ID of their page. In a mail read inline the ID of an attachment's
+    /// part has the attachment's prefix (`att1-page-2`).
     pub id: String,
     /// The internal ID for losses and progress (`page-3/table-1`, `page-3/picture-2`); equal
     /// to `id` when the target is the whole asset.
@@ -96,6 +97,32 @@ pub struct VisionTarget {
     pub skip: Option<String>,
     /// The anchor of the block a model's result goes after: the media block, or the table.
     pub after: Option<Anchor>,
+    /// The part of a larger document the target lies in, as the losses of that part name it
+    /// (`attachment scan.pdf`): a mail read inline holds its attachments as sections, and
+    /// their losses at `<scope>: <location>`. `None` for the file itself.
+    pub scope: Option<String>,
+}
+
+impl VisionTarget {
+    /// The prefix of the ID before its page: `att2-` for `att2-page-1-pic-3`, empty for a
+    /// part of the file itself.
+    pub fn prefix(&self) -> &str {
+        let page = format!("page-{}", self.page);
+        match self.id.find(&page) {
+            Some(at) if at == 0 || self.id[..at].ends_with('-') => &self.id[..at],
+            _ => "",
+        }
+    }
+
+    /// The ID of the page the target lies on, with the prefix: `att2-page-1`.
+    pub fn page_id(&self) -> String {
+        format!("{}page-{}", self.prefix(), self.page)
+    }
+
+    /// The anchor of the page section the target lies in, with the prefix: `att2-p1`.
+    pub fn page_anchor(&self) -> Anchor {
+        Anchor(format!("{}p{}", self.prefix(), self.page))
+    }
 }
 
 /// A cell of a table Rezzer read whose text the model read otherwise: the row and column

@@ -104,6 +104,7 @@ fn target(kind: TargetKind, after: &str) -> VisionTarget {
         needs_vision: true,
         skip: None,
         after: Some(Anchor(after.to_string())),
+        scope: None,
     }
 }
 

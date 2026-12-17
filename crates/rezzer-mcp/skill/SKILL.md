@@ -33,6 +33,7 @@ Rules for the `vision` option:
 - `needs` reads every part that is still marked `:status[Needs vision]{yellow}`, regions of text included. Use it only when the task needs all of them.
 - A page ID such as `page-3` reads every picture, table and diagram of that page. On a scanned page it reads the page.
 - Do not ask again for a picture that is already marked `:status[Read by model]{blue}`.
+- Vision reads PDF pages and the PDF attachments of a mail. It does not read other pictures, for example in an HTML page or in the body of a mail. When you ask for such a picture, an info note says that it was not read. Look at its file yourself.
 
 ## Vision from the start
 
@@ -99,7 +100,7 @@ A file comes back as one document. Files inside a file, for example the attachme
 
 A folder or a ZIP archive needs `output_dir`. Then `rez` starts a job that converts it into that folder and answers at once with a `job_id`. Follow the job with `job`. It can wait up to 50 seconds for the end of the job. Read the result with `overview`, `list` and `read`, each with the same `output_dir`. They also work while the job runs and show what is done so far. A job runs without vision: `vision` applies to one file only. On the command line `rezzer convert` converts a folder, a ZIP archive or an mbox file into a folder, and `rezzer overview` and `rezzer list` show the result.
 
-A mail file (EML, Apple Mail EMLX or mbox) given by `path` comes back as the mail with its attachments as sections. With `output_dir` each mail and each attachment is written as a file of its own, and the result names the mail files.
+A mail file (EML, Apple Mail EMLX or mbox) given by `path` comes back as the mail with its attachments as sections. The IDs of an attachment's pictures start with its prefix, for example `att1-page-3` for page 3 of the first attachment. Use these IDs in `vision`. With `format` set to json the result is the model of the mail itself, without its attachments. With `output_dir` each mail and each attachment is written as a file of its own, and the result names the mail files. Then `vision_read` and `vision_failed` stay empty: the readings are in the mail and attachment files. On the command line rezzer read with the output folder and an address reads one document of a converted folder.
 
 ## Limits
 

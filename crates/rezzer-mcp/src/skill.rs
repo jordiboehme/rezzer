@@ -211,6 +211,13 @@ mod tests {
     /// `page-3`, `page-7-pic-2` or `page-2-region-1`.
     fn is_id(span: &str) -> bool {
         let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        // A part of a mail's attachment has the attachment's prefix: `att1-page-3`.
+        let mut span = span;
+        while let Some((att, rest)) = span.split_once('-')
+            && att.strip_prefix("att").is_some_and(number)
+        {
+            span = rest;
+        }
         match span.split('-').collect::<Vec<_>>()[..] {
             ["page", n] => number(n),
             ["page", n, "pic" | "region", k] => number(n) && number(k),

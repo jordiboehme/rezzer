@@ -21,12 +21,15 @@ use tokio::task::JoinHandle;
 pub const VISION_SENTENCE: &str = " While the local vision model is installed, vision reads \
 pictures, scanned pages, charts and tables with it: needs (the parts listed in needs_vision), \
 all, or a list of IDs such as page-3 or page-3-pic-1. Each part takes 10 to 30 seconds; the \
-result lists what was read in vision_read and what failed, with the reason, in vision_failed.";
+result lists what was read in vision_read and what failed, with the reason, in vision_failed. \
+Vision reads PDF pages and the PDF attachments of a mail. It does not read other pictures, for \
+example in an HTML page or in the body of a mail. It applies to one file, not to a folder or a \
+ZIP archive.";
 
 /// The `vision` property of the `rez` input schema.
 pub fn vision_property() -> Value {
     json!({
-        "description": "Read these parts with the local vision model: needs (every part listed in needs_vision), all (every picture, scanned page, chart and table), or a list of IDs (page-3 for every part of page 3, page-3-pic-1 for one picture).",
+        "description": "Read these parts with the local vision model: needs (every part listed in needs_vision), all (every picture, scanned page, chart and table), or a list of IDs (page-3 for every part of page 3, page-3-pic-1 for one picture, att1-page-3 for page 3 of the first attachment of a mail). It reads PDF pages and the PDF attachments of a mail, in one file only.",
         "anyOf": [
             { "type": "string", "enum": ["needs", "all"] },
             { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 }

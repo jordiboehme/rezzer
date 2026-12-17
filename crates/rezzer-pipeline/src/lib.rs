@@ -1225,6 +1225,18 @@ impl Pipeline {
         let Some(service) = &self.vision else {
             return Err(rezzer_vision::NOT_INSTALLED.to_string());
         };
+        // A run that asks for every picture notes the ones the model has no part of.
+        let targeted: Option<std::collections::HashSet<String>> = match selection {
+            VisionSelection::Needs | VisionSelection::All => {
+                Some(targets.iter().map(|t| t.id.clone()).collect())
+            }
+            VisionSelection::Ids(_) => None,
+        };
+        let note = |document: &mut Document| {
+            if let Some(targeted) = &targeted {
+                rezzer_vision::note_unreachable(document, targeted);
+            }
+        };
         let selected = rezzer_vision::select(targets, selection);
         if selected.read.is_empty() {
             // Nothing for the model: the install is checked, but no model is loaded, so a
@@ -1237,7 +1249,9 @@ impl Pipeline {
                 unknown: selected.unknown,
                 needed: selected.needed,
             };
-            return Ok(rezzer_vision::apply(document, report));
+            let warned = rezzer_vision::apply(document, report);
+            note(document);
+            return Ok(warned);
         }
         let progress: ProgressFn = req.progress.clone().unwrap_or_else(|| Arc::new(|_| {}));
         // The read is done; the model calls (or the wait for another job) begin.
@@ -1261,7 +1275,9 @@ impl Pipeline {
             cache.trim();
         }
         let report = report?;
-        Ok(rezzer_vision::apply(document, report))
+        let warned = rezzer_vision::apply(document, report);
+        note(document);
+        Ok(warned)
     }
 
     /// Reads `src`. The fourth value says whether the result may be cached: not when a time
