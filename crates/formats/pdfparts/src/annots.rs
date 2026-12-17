@@ -49,6 +49,10 @@ pub struct Annot {
     pub state: Option<Arc<str>>,
     /// `/StateModel`: `Review` for review states, `Marked` for a checkmark.
     pub state_model: Option<Arc<str>>,
+    /// It has a normal appearance (`/AP` with `/N`) and is not hidden from view (`/F` without
+    /// Hidden or NoView): it draws something of its own over the page, such as an ink
+    /// signature or a stamp.
+    pub appearance: bool,
 }
 
 /// What one listed annotation takes besides its copied bytes, as measured: 100,000 highlights
@@ -117,6 +121,25 @@ fn quads(doc: &Document, obj: Option<&Object>) -> (Vec<[f32; 8]>, bool) {
         }
     }
     (out, broken)
+}
+
+/// Whether an annotation draws an appearance of its own: `/AP` holds a normal appearance
+/// `/N` and the flags `/F` hide it neither as Hidden (bit 2) nor as NoView (bit 6).
+fn appearance(doc: &Document, ad: &Dictionary) -> bool {
+    const HIDDEN: i64 = 1 << 1;
+    const NO_VIEW: i64 = 1 << 5;
+    let flags = ad
+        .get(b"F")
+        .ok()
+        .and_then(|o| resolve(doc, o))
+        .and_then(|o| o.as_i64().ok())
+        .unwrap_or(0);
+    let normal = ad
+        .get(b"AP")
+        .ok()
+        .and_then(|o| dict(doc, o))
+        .is_some_and(|ap| ap.get(b"N").ok().and_then(|n| resolve(doc, n)).is_some());
+    normal && flags & (HIDDEN | NO_VIEW) == 0
 }
 
 fn id_text(id: lopdf::ObjectId) -> String {
@@ -374,6 +397,7 @@ impl Pdf {
                 .ok()
                 .and_then(|r| final_id(doc, r))
                 .map(id_text),
+            appearance: appearance(doc, ad),
         }))
     }
 }

@@ -782,7 +782,35 @@ fn holds_fact(view: &View, fact: &Fact) -> bool {
 
 /// Checks `fact` against the document: held, or else wrong when one of its texts is lost
 /// (`*` names no text) or the read says otherwise, and missing when the read does not say it.
+///
+/// A word the source broke with a soft hyphen holds two ways: joined (`Xy`, the soft hyphen
+/// read) and with a hyphen (`X-y`, the drawn glyph read: a copy without tags cannot tell a soft
+/// hyphen from a hard one). The fact holds when one way holds; else the way whose texts all
+/// stand in the read says why (the hyphen way when both or neither do). Nothing else holds it:
+/// not `X y`, and not a soft hyphen written in the read.
 pub fn check(view: &View, fact: &Fact) -> Outcome {
+    if !fact.has_soft() {
+        return check_one(view, fact);
+    }
+    let (hard_fact, joined_fact) = (fact.soft_as("-"), fact.soft_as(""));
+    let hard = check_one(view, &hard_fact);
+    if hard.verdict == Verdict::Held {
+        return hard;
+    }
+    let joined = check_one(view, &joined_fact);
+    if joined.verdict == Verdict::Held {
+        return joined;
+    }
+    let stand = |f: &Fact| f.terms().into_iter().all(|t| stands(view, t));
+    if !stand(&hard_fact) && stand(&joined_fact) {
+        joined
+    } else {
+        hard
+    }
+}
+
+/// [`check`] for a fact with no word broken by a soft hyphen.
+fn check_one(view: &View, fact: &Fact) -> Outcome {
     let held = holds_fact(view, fact);
     let verdict = match &fact.kind {
         // A lost text leaves it missing, not wrong: the read says nothing about one cell.

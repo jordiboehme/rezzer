@@ -17,7 +17,7 @@
 //! form.
 
 use layoutregions::extract::pairs::fields::{
-    ACROSS_SHARE, FieldBox as EngineBox, Piece, Side, Went, field_labels_owned,
+    ACROSS_SHARE, DESCENT, FieldBox as EngineBox, Piece, Side, Went, field_labels_owned,
 };
 use layoutregions::file::HEADING_RATIO;
 use layoutregions::segment::ticks::LABEL_REACH;
@@ -318,7 +318,7 @@ pub(crate) fn field_values(
                 Piece {
                     b: layoutregions::Bounds {
                         x0: r.x,
-                        y0: r.y - 0.2 * r.size,
+                        y0: r.y - DESCENT * r.size,
                         x1: r.x + r.w.max(0.0),
                         y1: r.y + crate::ticks::CAP * r.size,
                     },
@@ -329,6 +329,7 @@ pub(crate) fn field_values(
                     colon: t.ends_with(':'),
                     numeric: !t.chars().any(char::is_alphabetic),
                     claim: claim_of(r).map(|(k, gap, _)| (k, gap)),
+                    key: layoutregions::extract::pairs::fields::text_key(t),
                 }
             })
             .collect();
@@ -342,7 +343,7 @@ pub(crate) fn field_values(
                         let r = &flow.runs[i];
                         [
                             r.x,
-                            r.y - 0.2 * r.size,
+                            r.y - DESCENT * r.size,
                             r.x + r.w.max(0.0),
                             r.y + crate::ticks::CAP * r.size,
                         ]
@@ -427,7 +428,7 @@ pub(crate) fn field_values(
         .map(|(k, f)| {
             !f.drawn
                 || found[k].as_ref().is_some_and(|(side, l)| {
-                    *side != Side::Left
+                    matches!(side, Side::Under | Side::Over)
                         && !value[k].is_empty()
                         && one_line(&value[k])
                         && size_of(&value[k]) >= HEADING_RATIO * size_of(l)

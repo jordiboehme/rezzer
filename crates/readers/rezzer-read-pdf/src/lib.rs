@@ -33,6 +33,7 @@ mod quote;
 mod regions;
 mod render;
 mod scan;
+mod soft;
 mod symbol;
 mod tables;
 mod targets;
@@ -644,6 +645,92 @@ fn keeps_layout(lines: &[rezzer_model::SpatialLine]) -> bool {
     with_text > 1 && apart
 }
 
+/// Whether the lines of a block kept as laid out hold text that was not read: a glyph without
+/// a Unicode mapping (U+FFFD) or a number whose drawn separator was not read (its
+/// placeholder). A look at the region may read what the text cannot say.
+fn unread_text(lines: &[rezzer_model::SpatialLine]) -> bool {
+    lines
+        .iter()
+        .flat_map(|l| &l.pieces)
+        .flat_map(|p| p.text.chars())
+        .any(|c| c == char::REPLACEMENT_CHARACTER || c == marks::SEP_TURNED || c == marks::SEP_LONG)
+}
+
+/// Whether page `items` draws something by `area` that its text may not say (`area` in the
+/// frame of its runs, `page` the same box in the frame of its pictures): a picture, a code, a
+/// path of curves or slanted lines, a rectangle or a filled bar within `reach` of the area (the
+/// bars of a chart over its labels, a picture over its caption, a sketch), or a straight line
+/// through it or pointing at it from within `reach` (the line of a graph across its labels,
+/// the side of a bar). Such a drawing may carry what the text does not, so the region keeps
+/// its picture. A straight line that runs along a side of the area is no part of it: a rule
+/// under a heading, a line that parts two blocks, the side of a frame. A rectangle or a filled bar
+/// around the whole area (a frame, a shade behind the text) carries nothing of its own; a path
+/// of curves around it may be a chart the text is part of, so it counts, and so does a path
+/// with curves and straight pieces both (a stamp with its frame, a signature with a flat
+/// flourish). An annotation that draws its own appearance over the area (`annots`, boxes in
+/// the frame of the pictures: an ink signature, a stamp) counts. A page that draws more paths
+/// or lines than were kept may draw one there: it counts as drawn. When unsure the region
+/// keeps its picture: a needless look costs time, a lost signature is a silent gap.
+fn drawn_in(
+    items: &PageItems,
+    annots: &[[f32; 4]],
+    area: layoutregions::Bounds,
+    page: [f32; 4],
+    reach: f32,
+) -> bool {
+    let a = [area.x0, area.y0, area.x1, area.y1];
+    let grown = |a: &[f32; 4]| [a[0] - reach, a[1] - reach, a[2] + reach, a[3] + reach];
+    let (near, near_page) = (grown(&a), grown(&page));
+    // Whether box `b` (its corners in any order) overlaps box `a`, not only at an edge.
+    let overlaps = |b: &[f32; 4], a: &[f32; 4]| {
+        b[0].min(b[2]) < a[2]
+            && b[0].max(b[2]) > a[0]
+            && b[1].min(b[3]) < a[3]
+            && b[1].max(b[3]) > a[1]
+    };
+    let around = |b: &[f32; 4]| b[0] <= a[0] && b[1] <= a[1] && b[2] >= a[2] && b[3] >= a[3];
+    items.shapes_cut
+        || items.drawings_cut
+        || items.rules_cut
+        || items.shapes.iter().any(|b| overlaps(b, &near))
+        || items.drawings.iter().any(|b| overlaps(b, &near))
+        || annots.iter().any(|b| overlaps(b, &near_page))
+        || items.marks.iter().any(|b| !around(b) && overlaps(b, &near))
+        || items.rules.iter().any(|r| {
+            let b = [
+                r.x0.min(r.x1),
+                r.y0.min(r.y1),
+                r.x0.max(r.x1),
+                r.y0.max(r.y1),
+            ];
+            match r.kind {
+                // A line that points at the area from within reach (the side of a bar over
+                // a label, a tick by it) is part of it; one that runs along a side of it (a
+                // rule over or under it, the side of a frame) parts it from what is beyond.
+                tables::RuleKind::Line | tables::RuleKind::MarkSide => {
+                    let along = if b[3] - b[1] <= b[2] - b[0] {
+                        b[1] >= a[3] || b[3] <= a[1]
+                    } else {
+                        b[0] >= a[2] || b[2] <= a[0]
+                    };
+                    overlaps(&b, &near) && !along
+                }
+                tables::RuleKind::Rect | tables::RuleKind::MarkBox => {
+                    !around(&b) && overlaps(&b, &near)
+                }
+            }
+        })
+        || items.images.iter().any(|b| overlaps(b, &near_page))
+        || items.codes.iter().any(|c| overlaps(&c.b, &near_page))
+}
+
+/// A box in the frame of a page's text in its visible page box (see [`page_box`]).
+type ToPage<'a> = dyn Fn(layoutregions::Bounds) -> [f32; 4] + 'a;
+
+/// Whether something is drawn by a box in the frame of a page's text within a reach in points
+/// (see [`drawn_in`]).
+type DrawnBy<'a> = dyn Fn(layoutregions::Bounds, f32) -> bool + 'a;
+
 /// The pictures of the regions of text kept as laid out, over the whole file: a region no
 /// type had clear evidence for is listed as a picture that needs vision, cut from the render
 /// of its page, so the calling agent can look at what the lines cannot say.
@@ -670,15 +757,14 @@ impl RegionPictures {
     /// the frame of the page's text; `to_page` gives a box in the visible page box). A block
     /// without such a region, or with an empty box, gets none. Past the cap of the file the
     /// regions that would have got a picture are counted for one loss: a block without a
-    /// region is not among them. The boxes are one map for the page, built once.
+    /// region is not among them. The boxes are one map for the page, built once. A region
+    /// read whole gets none: no glyph of its lines is unread ([`unread_text`]) and `drawn`
+    /// finds nothing drawn by its area within one line pitch of it (see [`drawn_in`]).
     fn list(
         &mut self,
         n: u32,
         (blocks, base): (&[Block], usize),
-        (regions, to_page): (
-            &[layoutregions::Region],
-            &dyn Fn(layoutregions::Bounds) -> [f32; 4],
-        ),
+        (regions, to_page, drawn): (&[layoutregions::Region], &ToPage<'_>, &DrawnBy<'_>),
         budget: &Budget,
         media: &mut AtPlace<Block>,
         out: &mut Out,
@@ -752,6 +838,32 @@ impl RegionPictures {
             let Some(area) = area.filter(|a| a.x1 > a.x0 && a.y1 > a.y0) else {
                 continue;
             };
+            // A region whose text is read whole, with nothing drawn in it, has nothing more
+            // for a look: its lines say all it holds. It gets no picture and takes no place
+            // under the cap, so a region that needs a look keeps its picture.
+            let unread = shown.iter().any(|&b| match &blocks[b] {
+                Block::Spatial { lines, .. } => unread_text(lines),
+                _ => false,
+            });
+            // What is drawn near counts within one line pitch of the region (its height over
+            // its lines with text): the bars of a chart stand that close over its labels, a
+            // block further off stands apart by more than its own lines do. A share of the
+            // region's own lines, not a fixed size, so it scales with the text.
+            let lines = shown
+                .iter()
+                .map(|&b| match &blocks[b] {
+                    Block::Spatial { lines, .. } => lines
+                        .iter()
+                        .filter(|l| l.pieces.iter().any(|p| !p.text.trim().is_empty()))
+                        .count(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+                .max(1);
+            let pitch = (area.y1 - area.y0) / lines as f32;
+            if !unread && !drawn(area, pitch) {
+                continue;
+            }
             // Past the cap a region that would have got a picture is only counted: the
             // look-up in the page's map is all that is worked out for it.
             if self.made >= render::MAX_REGION_PICTURES {
@@ -1745,12 +1857,36 @@ fn lay_out(
                     // Each region of text kept as laid out gets a picture of its area, right after it.
                     // On a page listed whole that page is its picture.
                     if page_media.is_none() {
+                        // The annotations that draw over the page, in the frame of its
+                        // pictures: their rectangles are in user space.
+                        let (ox, oy) = items.origin;
+                        let drawn_annots: Vec<[f32; 4]> = on_page
+                            .get(&n)
+                            .map_or(&[][..], Vec::as_slice)
+                            .iter()
+                            .map(|&i| &annots[i])
+                            .filter(|a| a.appearance)
+                            .map(|a| {
+                                let [x0, y0, x1, y1] = a.rect;
+                                [
+                                    x0.min(x1) - ox,
+                                    y0.min(y1) - oy,
+                                    x0.max(x1) - ox,
+                                    y0.max(y1) - oy,
+                                ]
+                            })
+                            .collect();
                         let crops = region_pictures.list(
                             n,
                             (&blocks[base..base + laid_blocks], base),
-                            (&page_regions.regions, &|b| {
-                                page_box(b, &items, info.width, info.height)
-                            }),
+                            (
+                                &page_regions.regions,
+                                &|b| page_box(b, &items, info.width, info.height),
+                                &|b, reach| {
+                                    let framed = page_box(b, &items, info.width, info.height);
+                                    drawn_in(&items, &drawn_annots, b, framed, reach)
+                                },
+                            ),
                             budget,
                             &mut media,
                             out,
@@ -3073,6 +3209,8 @@ impl Out {
             p.title = Some(title);
             p.title_from = Some(layout::TITLE_FROM.to_string());
         }
+        // No soft hyphen is written anywhere: each one joins its word or goes.
+        soft::settle_document(&mut self.doc);
         ReadOutcome {
             blobs: self.blobs,
             targets: self.targets.map(|t| t.found).unwrap_or_default(),
@@ -3287,7 +3425,7 @@ mod tests {
             let crops = pictures.list(
                 1,
                 (&blocks, 0),
-                (&regions, &|b| [b.x0, b.y0, b.x1, b.y1]),
+                (&regions, &|b| [b.x0, b.y0, b.x1, b.y1], &|_, _| true),
                 &Budget::new(Limits::default()),
                 &mut media,
                 &mut out,
@@ -3679,9 +3817,10 @@ mod tests {
     #[test]
     fn the_render_cap_for_targets_names_every_page_left() {
         // Three pages with a region kept as laid out each: without files only a vision run
-        // renders them.
+        // renders them. A short slanted stroke between the columns is drawn in each region,
+        // so it still needs a look: a region read whole is no target.
         let rows = |p: usize| {
-            let mut c = String::new();
+            let mut c = String::from("150 594 m 200 602 l S\n");
             for (k, (a, b)) in [("Linde Nord", "Ahorn West"), ("Birke Ost", "Erle Mitte")]
                 .iter()
                 .enumerate()

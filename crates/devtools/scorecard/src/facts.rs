@@ -33,7 +33,7 @@
 
 use std::fmt;
 
-use crate::text::{Number, norm};
+use crate::text::{Number, has_soft, norm_truth, soft_as};
 
 /// What a fact counts for in the scorecard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -102,7 +102,7 @@ impl Term {
     pub fn exact(text: &str) -> Term {
         Term {
             mode: Mode::Exact,
-            text: norm(text),
+            text: norm_truth(text),
             line: None,
         }
     }
@@ -111,7 +111,7 @@ impl Term {
     pub fn contains(text: &str) -> Term {
         Term {
             mode: Mode::Contains,
-            text: norm(text),
+            text: norm_truth(text),
             line: None,
         }
     }
@@ -301,6 +301,36 @@ impl Fact {
         matches!(self.kind, Kind::NotRow(..) | Kind::NotCell(..))
     }
 
+    /// Whether a text of the fact holds a word broken by a soft hyphen: the check reads it
+    /// both ways (see [`Fact::soft_as`]).
+    pub fn has_soft(&self) -> bool {
+        self.terms().into_iter().any(|t| has_soft(&t.text))
+    }
+
+    /// The fact with each word broken by a soft hyphen read as `with` (`-` or nothing).
+    pub fn soft_as(&self, with: &str) -> Fact {
+        let mut fact = self.clone();
+        let at = |t: &mut Term| t.text = soft_as(&t.text, with, t.mode == Mode::Contains);
+        match &mut fact.kind {
+            Kind::Row(t) | Kind::SameRow(t) => t.iter_mut().for_each(at),
+            Kind::NotRow(a, b) | Kind::NotCell(a, b) | Kind::Order(a, b) => {
+                at(a);
+                at(b);
+            }
+            Kind::CellUnder { header, value } => {
+                at(header);
+                at(value);
+            }
+            Kind::Pair { label, value } => {
+                at(label);
+                at(value);
+            }
+            Kind::Heading { text, .. } | Kind::Text(text) => at(text),
+            Kind::Link(_) => {}
+        }
+        fact
+    }
+
     /// The texts of the fact, in the order it names them.
     pub fn terms(&self) -> Vec<&Term> {
         match &self.kind {
@@ -407,7 +437,7 @@ fn term(raw: &str) -> Result<Term, String> {
     }
     let term = Term {
         mode,
-        text: norm(&text),
+        text: norm_truth(&text),
         line,
     };
     if term.is_empty() {

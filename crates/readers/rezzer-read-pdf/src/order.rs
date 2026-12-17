@@ -21,6 +21,11 @@ use crate::text::{Gl, Link, Texts, is_monospaced};
 /// A gap wider than this many font sizes between two glyphs of a line separates two words.
 const WORD_GAP: f32 = 0.15;
 
+/// A glyph whose baseline is at most this share of the larger size off the baseline of a
+/// fragment goes on that fragment's line (a quarter size: raised or lowered marks stay, the
+/// next line never comes this near).
+const ON_LINE: f32 = 0.25;
+
 /// A gap wider than this many font sizes splits a line into pieces, which may stand in
 /// different columns (see `layoutregions::line::PIECE_GAP`).
 pub(crate) use layoutregions::line::PIECE_GAP;
@@ -208,6 +213,9 @@ struct Frag {
     /// The white space between words: where in `text` the word after it starts, the end of
     /// the ink before it and the start of the ink after it.
     gaps: Vec<(u32, f32, f32)>,
+    /// A glyph that reads as a soft hyphen and takes room on the line (a hyphen the file
+    /// calls soft) is in the fragment: see [`crate::soft::drawn_hyphens`].
+    soft_drawn: bool,
 }
 
 /// A frame that turns glyph positions so their text reads along +x.
@@ -300,6 +308,75 @@ impl Turn {
     }
 }
 
+/// A show tells its letter spacing by at least this many pairs of glyphs with ink that follow
+/// each other on its line (see [`letter_spacing`]): three pairs are a word of four letters,
+/// so one wide gap (two words set apart in one show, a table row of two cells) never is one.
+const SPACING_PAIRS: usize = 3;
+
+/// Letter spacing is narrower than this share of the size: a quarter em, about the narrowest
+/// space of a text face (Times 0.25 em, Helvetica 0.278 em). Spacing as wide as a space would
+/// part every word inside as widely as between words, so no producer sets it to justify a
+/// line, while glyphs set apart by a space or more are words of their own.
+const SPACING_MOST: f32 = 0.25;
+
+/// The letter spacing of the show each of `glyphs` stands in, as one value per glyph (empty
+/// when no show has one): the room a show sets between every two glyphs of it (character
+/// spacing, `Tc`, as a line set full by its letters has), which is no word gap. It is the
+/// median of the gaps between the glyphs with ink of the show that follow each other on its
+/// line, when it is above 0 and at least two thirds of those gaps are within half a
+/// [`WORD_GAP`] of it: the letters of a word stand that evenly, while the gaps of words set
+/// apart in one show differ. Half a word gap, so the spacing never takes a word gap of its own
+/// away. The spacing is under [`SPACING_MOST`] of the size: single glyphs set apart by equal
+/// offsets (a scale of 1 to 5, a row of letters) stand that far apart or further, as words do.
+/// A show with fewer than [`SPACING_PAIRS`] such pairs has none. Glyphs without an advance say
+/// nothing of their gap.
+fn letter_spacing(glyphs: &[Gl], text: &Texts<'_>, turn: Turn) -> Vec<f32> {
+    let mut out: Vec<f32> = Vec::new();
+    let mut start = 0;
+    while start < glyphs.len() {
+        let end = glyphs[start + 1..]
+            .iter()
+            .position(|g| g.head)
+            .map_or(glyphs.len(), |k| start + 1 + k);
+        let show = &glyphs[start..end];
+        crate::work::add(show.len() as u64);
+        let inked = |g: &Gl| {
+            let t = text.of(g);
+            !t.is_empty() && !t.chars().all(is_pad)
+        };
+        let mut gaps: Vec<f32> = show
+            .windows(2)
+            .filter(|w| inked(&w[0]) && inked(&w[1]))
+            .filter_map(|w| {
+                let (ax, ay) = turn.apply(w[0].x, w[0].y);
+                let (bx, by) = turn.apply(w[1].x, w[1].y);
+                let size = w[0].size.max(0.1);
+                ((by - ay).abs() <= ON_LINE * size)
+                    .then_some(w[0].adv.map(|a| bx - (ax + a)))
+                    .flatten()
+            })
+            .filter(|g| g.is_finite())
+            .collect();
+        if gaps.len() >= SPACING_PAIRS {
+            gaps.sort_by(f32::total_cmp);
+            let m = gaps[gaps.len() / 2];
+            let size = show[0].size.max(0.1);
+            let near = gaps
+                .iter()
+                .filter(|g| (*g - m).abs() <= 0.5 * WORD_GAP * size)
+                .count();
+            if m > 0.0 && m < SPACING_MOST * size && 3 * near >= 2 * gaps.len() {
+                if out.is_empty() {
+                    out = vec![0.0; glyphs.len()];
+                }
+                out[start..end].fill(m);
+            }
+        }
+        start = end;
+    }
+    out
+}
+
 /// Builds the runs of a set of glyphs that all read along +x in the frame `turn`, in content
 /// order: a new run at a change of style, line or a jump; a space inside a run at a word gap.
 /// Each run also keeps where it starts in the frame `page` the page is read in.
@@ -309,14 +386,32 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
     let mut out: Vec<Frag> = Vec::with_capacity(glyphs.len());
     // Blanks the next show is printed over are no gap and no text.
     let covered = covered_blanks(glyphs, text, turn);
+    // The letter spacing of each show, which is no word gap.
+    let spacing = letter_spacing(glyphs, text, turn);
     for (i, g) in glyphs.iter().enumerate() {
         if covered.get(i) == Some(&true) {
             continue;
         }
         let (x, y) = turn.apply(g.x, g.y);
         let t = text.of(g);
+        // An ActualText word that ends in a soft hyphen: the glyphs of the span draw it (see
+        // [`crate::soft::drawn_at_end`]).
+        let at_end = g.actual.and_then(|_| crate::soft::drawn_at_end(t, None));
+        let t = at_end.as_deref().unwrap_or(t);
         let size = g.size.max(0.1);
         let adv = g.adv.unwrap_or(size * 0.5);
+        // A soft hyphen that takes room on its line is seen: the next glyph on its baseline
+        // (by the bound a glyph joins a fragment with, below) starts more than a word gap
+        // after it. Its advance cannot say it: a font gives a glyph of no width no advance,
+        // and then the advance is guessed. With no glyph after it on its line, its own
+        // advance says it. A longer text that holds one (an ActualText that says a word)
+        // draws no hyphen of it.
+        let soft_drawn = at_end.is_some()
+            || crate::soft::only_soft(t)
+                && match glyphs.get(i + 1).map(|n| turn.apply(n.x, n.y)) {
+                    Some((nx, ny)) if (ny - y).abs() <= ON_LINE * size => nx - x > WORD_GAP * size,
+                    _ => g.adv.is_some_and(|a| a > 0.0),
+                };
         if let Some(f) = out.last_mut() {
             // A monospaced face starts a run of its own: code set in a line of text.
             let same_style = f.bold == g.bold
@@ -329,7 +424,7 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
             // it, so a wide stretch of white space between two words splits them.
             let pad = !t.is_empty() && t.chars().all(is_pad);
             let gap = x - if pad || !f.inked { f.pen } else { f.free };
-            let on_line = (y - f.y).abs() <= 0.25 * f.size.max(size);
+            let on_line = (y - f.y).abs() <= ON_LINE * f.size.max(size);
             // A glyph with no finite place goes on no run: at infinity every distance is within
             // every bound (`inf <= inf`), and it would take the place of the run before it.
             let placed = [x, y, size, adv].iter().all(|v| v.is_finite());
@@ -337,7 +432,13 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
                 let glued = g.joined
                     || f.text.ends_with(char::is_whitespace)
                     || t.starts_with(char::is_whitespace);
-                let spaced = gap > WORD_GAP * size && !glued;
+                // Inside a show the letter spacing it sets is no part of a word gap.
+                let spread = if g.head {
+                    0.0
+                } else {
+                    spacing.get(i).copied().unwrap_or(0.0)
+                };
+                let spaced = gap - spread > WORD_GAP * size && !glued;
                 if spaced {
                     f.units.push(f.text.len() as u32);
                     f.text.push(' ');
@@ -351,6 +452,7 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
                     f.units.push(f.text.len() as u32);
                 }
                 f.text.push_str(t);
+                f.soft_drawn |= soft_drawn;
                 f.pen = f.pen.max(x + adv);
                 if pad {
                     if !f.padded {
@@ -396,6 +498,7 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
             chars: 0,
             units: vec![0],
             gaps: Vec::new(),
+            soft_drawn,
         });
     }
     // Padding is no text: only the characters from the first ink to the last count, so a
@@ -511,20 +614,28 @@ fn pieces(frags: &[Frag]) -> Vec<Piece> {
 fn pieces_in(frags: &[Frag], ids: &[usize], head: &[usize], base: usize) -> (Vec<Piece>, usize) {
     let mut order: Vec<usize> = ids.to_vec();
     // The fragments with no place come last, in the order they were given (a stable sort).
-    order.sort_by(|&a, &b| {
-        placeless(&frags[a])
-            .cmp(&placeless(&frags[b]))
-            .then_with(|| {
-                if placeless(&frags[a]) {
-                    std::cmp::Ordering::Equal
-                } else {
-                    frags[b]
-                        .y
-                        .total_cmp(&frags[a].y)
-                        .then(frags[a].x.total_cmp(&frags[b].x))
-                }
-            })
-    });
+    let by_place = |order: &mut Vec<usize>, y: &dyn Fn(usize) -> f32| {
+        order.sort_by(|&a, &b| {
+            placeless(&frags[a])
+                .cmp(&placeless(&frags[b]))
+                .then_with(|| {
+                    if placeless(&frags[a]) {
+                        std::cmp::Ordering::Equal
+                    } else {
+                        y(b).total_cmp(&y(a))
+                            .then(frags[a].x.total_cmp(&frags[b].x))
+                    }
+                })
+        });
+    };
+    by_place(&mut order, &|i| frags[i].y);
+    // A raised marker stands in the row of the word it is raised after: it is sorted at that
+    // word's baseline and weighed by that word's height.
+    let host = raised_hosts(frags, &order);
+    let stand = |i: usize| host.get(&i).copied().unwrap_or(i);
+    if !host.is_empty() {
+        by_place(&mut order, &|i| frags[stand(i)].y);
+    }
     let mut rows: Vec<Vec<usize>> = Vec::new();
     let mut core = (0.0f32, 0.0f32);
     for i in order {
@@ -536,7 +647,7 @@ fn pieces_in(frags: &[Frag], ids: &[usize], head: &[usize], base: usize) -> (Vec
             }
             continue;
         }
-        let (lo, hi) = extent(&frags[i]);
+        let (lo, hi) = extent(&frags[stand(i)]);
         if let Some(row) = rows.last_mut() {
             let overlap = hi.min(core.1) - lo.max(core.0);
             let smaller = (hi - lo).min(core.1 - core.0).max(0.01);
@@ -655,6 +766,106 @@ fn pieces_in(frags: &[Frag], ids: &[usize], head: &[usize], base: usize) -> (Vec
         out.extend(piece);
     }
     (out, count)
+}
+
+/// The most a raised marker's baseline stands over the baseline of the word it follows, as a
+/// share of that word's size: the top of the word's height in [`extent`] (three quarters of
+/// the size over the baseline). A small number whose baseline stands higher than the top of
+/// the word under it is set over that word, a line of its own, not raised after it.
+pub(crate) const RAISED_TOP: f32 = 0.75;
+
+/// The smallest share of its word's size a raised marker is set in: a footnote number at 0.4
+/// of a 10 point word is 4 points, about the least print shows as a number. It bounds where the
+/// word of a marker is looked for: within [`layoutregions::line::TOUCH`] of the word's size,
+/// so within `TOUCH / RAISED_SMALLEST` of the marker's own size. A smaller run keeps the row
+/// its height gives it.
+pub(crate) const RAISED_SMALLEST: f32 = 0.4;
+
+/// The most words a marker is weighed against: the words whose ink ends within its reach,
+/// nearest first. Words of other lines end there too when a page sets its labels flush right,
+/// one a line, and a page holds fewer lines than this at any size that is read. It bounds the
+/// work of a page of many small runs (a grid of digits) to a fixed number of looks for each.
+pub(crate) const HOST_LOOKS: usize = 128;
+
+/// The word each raised marker among the fragments `ids` is raised after (see
+/// [`raised_after`]), by fragment: of the words whose ink ends near where the marker starts
+/// (by the marker's own size, see [`RAISED_SMALLEST`]), the one whose end is nearest. A
+/// footnote number set high enough that its height overlaps its word's by less than half (a
+/// number of 0.6 of the size raised more than 0.6 of it) would else be a row of its own, read
+/// before its word, or join the row of a larger text beside its word (a value in a box right of
+/// a label) and stand apart from its word. Where the file draws the marker (right after its
+/// word, or elsewhere) does not matter.
+fn raised_hosts(frags: &[Frag], ids: &[usize]) -> std::collections::HashMap<usize, usize> {
+    use layoutregions::extract::pairs::marker_text;
+    let mut host = std::collections::HashMap::new();
+    let candidate = |f: &Frag| !placeless(f) && f.inked && marker_text(&f.text);
+    if !ids.iter().any(|&i| candidate(&frags[i])) {
+        return host;
+    }
+    let mut ends: Vec<(f32, usize)> = ids
+        .iter()
+        .filter(|&&i| !placeless(&frags[i]) && frags[i].inked)
+        .map(|&i| (frags[i].end, i))
+        .collect();
+    ends.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    crate::work::add(ends.len() as u64 * (usize::BITS - ends.len().leading_zeros()) as u64);
+    for &m in ids {
+        let f = &frags[m];
+        if !candidate(f) {
+            continue;
+        }
+        let reach = layoutregions::line::TOUCH * f.size / RAISED_SMALLEST;
+        let from = ends.partition_point(|e| e.0 < f.x - reach);
+        let to = ends.partition_point(|e| e.0 <= f.x + reach);
+        // Nearest end first, out from where the marker starts.
+        let at = ends[from..to].partition_point(|e| e.0 < f.x) + from;
+        let (mut left, mut right) = (at, at);
+        let mut best: Option<(f32, usize)> = None;
+        let mut looks = 0;
+        while looks < HOST_LOOKS && (left > from || right < to) {
+            let take_left =
+                right >= to || (left > from && f.x - ends[left - 1].0 <= ends[right].0 - f.x);
+            let (end, w) = if take_left {
+                left -= 1;
+                ends[left]
+            } else {
+                right += 1;
+                ends[right - 1]
+            };
+            looks += 1;
+            let g = &frags[w];
+            if w != m && f.size >= RAISED_SMALLEST * g.size && raised_after(f, g) {
+                let d = (f.x - end).abs();
+                if best.is_none_or(|(e, _)| d < e) {
+                    best = Some((d, w));
+                }
+            }
+        }
+        crate::work::add(looks as u64 + 1);
+        if let Some((_, w)) = best {
+            host.insert(m, w);
+        }
+    }
+    host
+}
+
+/// Whether the fragment `m` is a raised marker of the word that `w` ends with: its text reads
+/// as a marker and its place is raised against `w` (the engine's test,
+/// [`layoutregions::extract::pairs::raised_place`]), its baseline under the top of `w` (see
+/// [`RAISED_TOP`]), and it starts where the ink of `w` ends, closer than a space
+/// ([`layoutregions::line::TOUCH`] of the size of `w`, either way).
+fn raised_after(m: &Frag, w: &Frag) -> bool {
+    use layoutregions::extract::pairs::{marker_text, raised_place};
+    !placeless(m)
+        && !placeless(w)
+        && m.inked
+        && w.inked
+        && m.region == w.region
+        && marker_text(&m.text)
+        && raised_place(m.size, m.y, w.size, w.y)
+        && m.y - w.y <= RAISED_TOP * w.size
+        && m.x > w.x
+        && (m.x - w.end).abs() <= layoutregions::line::TOUCH * w.size
 }
 
 /// Pieces in reading order, and where the second side of a column gutter starts.
@@ -1443,8 +1654,14 @@ pub(crate) fn runs_in(
     // The runs no rule crosses that have word gaps: they keep only the gaps that end where
     // another run starts (see `keep_gaps_at_starts`).
     let mut sparse: Vec<usize> = Vec::new();
+    // For each run, whether it holds a soft hyphen drawn with an advance: a line with
+    // right-to-left text is no run for each fragment, and keeps its soft hyphens.
+    let mut drawn: Vec<bool> = Vec::new();
     for ids in lines_in(&frags, true, &turned, &ruled) {
-        let r = line_runs(page, &frags, from_first_ink(&frags, &ids), line, links);
+        let ids = from_first_ink(&frags, &ids);
+        let r = line_runs(page, &frags, ids, line, links);
+        let rtl = ids.iter().any(|&i| frags[i].text.chars().any(is_rtl));
+        drawn.extend((0..r.len()).map(|k| !rtl && frags[ids[k]].soft_drawn));
         // A line with a wide gap after a sentence end keeps its word gaps: they tell whether
         // it is justified prose (see `layoutregions::extract::table::grid::pieces_of`).
         let prose_gap = r.windows(2).any(|w| {
@@ -1464,6 +1681,9 @@ pub(crate) fn runs_in(
         runs.extend(r);
         line += 1;
     }
+    // The page knows no blocks yet: a soft hyphen at the end of its piece with ink after it
+    // on the line is left to the block that joins its lines.
+    crate::soft::drawn_hyphens(&mut runs, &drawn, &|_, _| None);
     keep_gaps_at_starts(&mut runs, &sparse);
     for (dir, list) in others {
         // Lines are found in the frame where this text reads along +x; the runs keep the
@@ -1597,7 +1817,112 @@ mod tests {
             chars: text.chars().count(),
             units: vec![0],
             gaps: Vec::new(),
+            soft_drawn: false,
         }
+    }
+
+    /// The texts of the rows of `frags`, top to bottom.
+    fn rows_in(frags: &[Frag]) -> Vec<Vec<String>> {
+        let ps = pieces(frags);
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        let mut last = None;
+        for p in &ps {
+            let texts = p.frags.iter().map(|&i| frags[i].text.clone());
+            if last == Some(p.row) {
+                rows.last_mut().expect("a row").extend(texts);
+            } else {
+                rows.push(texts.collect());
+            }
+            last = Some(p.row);
+        }
+        rows
+    }
+
+    /// A word of 10 points, a marker of `size` raised `rise` (both shares of 10 points)
+    /// starting `gap` points after the word's ink, and a larger value 40 points right of the
+    /// word on its baseline, drawn in the order `drawn` (indices of word, marker, value).
+    fn drawn_in(size: f32, rise: f32, gap: f32, drawn: [usize; 3]) -> Vec<Frag> {
+        let word = frag("Tally", 40.0, 700.0);
+        let mut mark = frag("1", word.end + gap, 700.0 + rise * 10.0);
+        mark.size = size * 10.0;
+        let mut value = frag("Quill", word.end + 40.0, 699.0);
+        value.size = 14.0;
+        let all = [word, mark, value];
+        drawn.iter().map(|&k| all[k].clone()).collect()
+    }
+
+    /// The rows of [`drawn_in`] in the order word, marker, value.
+    fn rows_of(size: f32, rise: f32, gap: f32) -> Vec<Vec<String>> {
+        rows_in(&drawn_in(size, rise, gap, [0, 1, 2]))
+    }
+
+    /// A raised marker stands in the row of the word it is raised after, also raised so high
+    /// that its height shares less than half of the word's, and beside a larger value whose
+    /// height it shares more of; in whatever order the file draws the three.
+    #[test]
+    fn a_raised_marker_stands_in_the_row_of_its_word() {
+        for (size, rise) in [(0.6, 0.35), (0.6, 0.7), (0.5, 0.7), (0.7, 0.62)] {
+            for drawn in [[0, 1, 2], [1, 0, 2], [0, 2, 1], [2, 1, 0]] {
+                assert_eq!(
+                    rows_in(&drawn_in(size, rise, 0.0, drawn)),
+                    [["Tally", "1", "Quill"]],
+                    "{size} {rise} {drawn:?}"
+                );
+            }
+        }
+    }
+
+    /// [`RAISED_TOP`] both ways: a marker whose baseline stands at the top of its word's
+    /// height joins its row; one that stands higher than that top is set over the word, a row
+    /// of its own.
+    #[test]
+    fn a_marker_over_the_top_of_its_word_is_a_row_of_its_own() {
+        let top = RAISED_TOP;
+        assert_eq!(rows_of(0.6, top - 0.02, 0.0).len(), 1);
+        assert_eq!(rows_of(0.6, top + 0.05, 0.0).len(), 2);
+    }
+
+    /// The touch both ways ([`layoutregions::line::TOUCH`] of the word's size): a marker
+    /// that starts where its word's ink ends joins the word's row; one a space or more right
+    /// of it is no marker of that word.
+    #[test]
+    fn a_marker_apart_from_its_word_is_no_marker_of_it() {
+        let touch = layoutregions::line::TOUCH * 10.0;
+        assert_eq!(rows_of(0.6, 0.7, touch - 0.5).len(), 1);
+        assert_eq!(rows_of(0.6, 0.7, -(touch - 0.5)).len(), 1);
+        assert_eq!(rows_of(0.6, 0.7, touch + 0.5).len(), 2);
+    }
+
+    /// [`RAISED_SMALLEST`] both ways: a marker of just over that share of its word's size is
+    /// one; a run just under it keeps the row its height gives it.
+    #[test]
+    fn a_run_far_smaller_than_the_word_is_no_marker_of_it() {
+        assert_eq!(rows_of(RAISED_SMALLEST + 0.02, 0.7, 0.0).len(), 1);
+        assert_eq!(rows_of(RAISED_SMALLEST - 0.02, 0.7, 0.0).len(), 2);
+    }
+
+    /// [`HOST_LOOKS`] both ways: words of other lines that end where a marker starts (labels
+    /// set flush right, one a line, far under the marker) are weighed nearest first; with
+    /// fewer than the looks the marker's own word is still reached, with more it is not.
+    #[test]
+    fn the_looks_for_a_markers_word_are_bounded() {
+        let rows = |others: usize| {
+            // The marker starts half a point after its word's ink; each other word ends right
+            // where the marker starts, nearer than its own word, so it is weighed first.
+            let mut frags = drawn_in(0.6, 0.7, 0.5, [0, 1, 2]);
+            let start = frags[1].x;
+            for k in 0..others {
+                let mut o = frag("Bran", 0.0, 600.0 - 12.0 * k as f32);
+                (o.x, o.end) = (start - 24.0, start);
+                frags.push(o);
+            }
+            rows_in(&frags)
+                .into_iter()
+                .filter(|r| r.iter().any(|t| t == "Tally" || t == "1"))
+                .count()
+        };
+        assert_eq!(rows(HOST_LOOKS - 1), 1);
+        assert_eq!(rows(HOST_LOOKS), 2);
     }
 
     /// The reader's pieces read as the engine's do

@@ -20,42 +20,19 @@ const BULLET: char = '\u{2022}';
 const MAX_LIST_DIGITS: usize = 9;
 
 /// `text` with every run of white space as one space, `<br>` as white space, and none at the
-/// ends. A soft hyphen before white space or at the end is a hyphen and the white space goes
-/// (a word broken there); a soft hyphen elsewhere goes. A hyphen and a space inside the text
-/// stay (`Brim- und Quill`); only where lines meet does a broken word join ([`join_lines`]).
-/// A bullet with white space at the start goes: it marks the text, it is no word of it. A
-/// start of 1 to 9 digits, `)` and a space reads the `)` as `.` (`22) Ink` is `22. Ink`).
+/// ends. A soft hyphen stays as it is: a read that writes one is no read of a word (see
+/// [`norm_truth`] for the truth). A hyphen and a space inside the text stay (`Brim- und
+/// Quill`); only where lines meet does a broken word join ([`join_lines`]). A bullet with white
+/// space at the start goes: it marks the text, it is no word of it. A start of 1 to 9 digits,
+/// `)` and a space reads the `)` as `.` (`22) Ink` is `22. Ink`).
 pub fn norm(text: &str) -> String {
     let text = text.replace(BREAK, " ");
-    let mut spaced = String::with_capacity(text.len());
+    let mut out = String::with_capacity(text.len());
     for word in text.split_whitespace() {
-        if !spaced.is_empty() {
-            spaced.push(' ');
+        if !out.is_empty() {
+            out.push(' ');
         }
-        spaced.push_str(word);
-    }
-    let chars: Vec<char> = spaced.chars().collect();
-    let mut out = String::with_capacity(spaced.len());
-    let mut k = 0;
-    while k < chars.len() {
-        let c = chars[k];
-        let next = chars.get(k + 1).copied();
-        if c == SOFT_HYPHEN {
-            match next {
-                Some(' ') => {
-                    out.push('-');
-                    k += 2;
-                }
-                None => {
-                    out.push('-');
-                    k += 1;
-                }
-                Some(_) => k += 1,
-            }
-            continue;
-        }
-        out.push(c);
-        k += 1;
+        out.push_str(word);
     }
     let mut start = out.chars();
     if start.next() == Some(BULLET) && start.next() == Some(' ') {
@@ -68,6 +45,58 @@ pub fn norm(text: &str) -> String {
         out.replace_range(digits..digits + 1, ".");
     }
     out
+}
+
+/// A text of the truth, normalised as [`norm`] does, with its soft hyphens marked: a soft
+/// hyphen before white space or at the end is a word broken there. It stays as one soft hyphen
+/// and the white space goes; the check reads it as a hyphen and as nothing (see [`soft_as`]),
+/// as a read may write either. A soft hyphen elsewhere goes: the word was not broken there.
+pub fn norm_truth(text: &str) -> String {
+    let text = norm(text);
+    if !text.contains(SOFT_HYPHEN) {
+        return text;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut k = 0;
+    while k < chars.len() {
+        let c = chars[k];
+        if c != SOFT_HYPHEN {
+            out.push(c);
+            k += 1;
+            continue;
+        }
+        match chars.get(k + 1) {
+            Some(' ') => {
+                out.push(c);
+                k += 2;
+            }
+            None => {
+                out.push(c);
+                k += 1;
+            }
+            Some(_) => k += 1,
+        }
+    }
+    out
+}
+
+/// A text of the truth (see [`norm_truth`]) with each word broken by a soft hyphen read as
+/// `with`: `-` for the hyphen a page draws, `` for the word joined. A text compared by its
+/// start (`open`) that ends at such a break keeps the soft hyphen at its end either way: the
+/// truth was cut there, inside the word, and [`find_words`] wants the word to go on after it
+/// (`quill-work` or `quillwork`, never `quill- und`).
+pub fn soft_as(text: &str, with: &str, open: bool) -> String {
+    let mut out = text.replace(SOFT_HYPHEN, with);
+    if open && text.ends_with(SOFT_HYPHEN) {
+        out.push(SOFT_HYPHEN);
+    }
+    out
+}
+
+/// Whether a text of the truth holds a word broken by a soft hyphen (see [`norm_truth`]).
+pub fn has_soft(text: &str) -> bool {
+    text.contains(SOFT_HYPHEN)
 }
 
 /// Normalised lines joined into one text: with a space, but without one after a hyphen that
@@ -100,7 +129,15 @@ fn wordy(c: char) -> bool {
 /// Where `needle` stands in `hay` at or after byte `from`, at word bounds: an end of the
 /// needle that is a letter or a digit has no letter or digit next to it in `hay`. Both texts
 /// are normalised by the caller. An empty needle is never found.
+///
+/// A needle that ends in a soft hyphen ends inside a word (see [`soft_as`]): the word goes on
+/// after it with a letter or a digit. The end of the text, a space or a soft hyphen after it is
+/// no joined word: the read split the word there.
 pub fn find_words(hay: &str, needle: &str, from: usize) -> Option<usize> {
+    let (needle, open) = match needle.strip_suffix(SOFT_HYPHEN) {
+        Some(cut) => (cut, true),
+        None => (needle, false),
+    };
     if needle.is_empty() || from > hay.len() {
         return None;
     }
@@ -111,8 +148,10 @@ pub fn find_words(hay: &str, needle: &str, from: usize) -> Option<usize> {
         let at = start + at;
         let end = at + needle.len();
         let before = hay[..at].chars().next_back().is_some_and(wordy);
-        let after = hay[end..].chars().next().is_some_and(wordy);
-        if !(first && before) && !(last && after) {
+        let next = hay[end..].chars().next();
+        let after = next.is_some_and(wordy);
+        let ends = if open { after } else { !(last && after) };
+        if !(first && before) && ends {
             return Some(at);
         }
         // The next place to look: one character on.
@@ -416,7 +455,8 @@ pub fn first_numbers(text: &str, decimal: Decimal) -> Vec<Number> {
 
 /// Whether `text` starts with `needle`, ending at a word bound.
 pub fn starts_with_words(text: &str, needle: &str) -> bool {
-    !needle.is_empty() && text.starts_with(needle) && find_words(text, needle, 0) == Some(0)
+    let start = needle.strip_suffix(SOFT_HYPHEN).unwrap_or(needle);
+    !start.is_empty() && text.starts_with(start) && find_words(text, needle, 0) == Some(0)
 }
 
 /// Whether `text` holds the amount `number`, in a document that parts decimals with

@@ -39,7 +39,7 @@ pub const EDGE_SIZES: f32 = 0.1;
 
 /// A run that starts less than this many sizes right of where the ink of the run before it
 /// ends touches it (see [`apart`]): less than a space.
-const TOUCH: f32 = 0.2;
+pub const TOUCH: f32 = 0.2;
 
 /// A run that starts this many of its sizes or more left of where the ink of the run before it
 /// on its line ends is printed over that run: far more than a kerning pair takes back.

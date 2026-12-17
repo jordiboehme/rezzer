@@ -4,7 +4,7 @@ source: crates/rezzer/tests/corpus.rs
 ---
 type: source
 title: "Standard Form 1199A, Direct Deposit Sign-up Form, June 1987"
-description: "PDF, 4 pages, \"Standard Form 1199A, Direct Deposit Sign-up Form, June 1987\", 2015-11-24. 35 form fields, 13 regions to look at."
+description: "PDF, 4 pages, \"Standard Form 1199A, Direct Deposit Sign-up Form, June 1987\", 2015-11-24. 35 form fields, 12 regions to look at."
 resource: "<corpus>/pdf/pdfbox-sf1199a-direct-deposit.pdf"
 tags: ["rezzer", "pdf", "form"]
 generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
@@ -383,8 +383,6 @@ Financial institutions should refer to the GREEN BOOK for further instructions.\
 NSN 7540-01-058-0224   **PAYEE COPY**   1199-207\
                                 Designed using Perform Pro, WHS/DIOR, Mar 97
 
-Picture page-3-region-4 (image/png, text kept as laid out at p3:b47, box 40, 29 to 576, 48) is not extracted. :status[Needs vision]{yellow}
-
 :status[Page 4]{grey}
 
 SF 1199A (Back)
@@ -607,7 +605,6 @@ AFDate_KeystrokeEx("mm/dd/yyyy");
 | page-3-region-1 | not extracted |  | text kept as laid out at p3:b30, box 310, 511 to 539, 542 |
 | page-3-region-2 | not extracted |  | text kept as laid out at p3:b31 to p3:b33, box 326, 480 to 490, 507 |
 | page-3-region-3 | not extracted |  | text kept as laid out at p3:b34, box 310, 448 to 559, 480 |
-| page-3-region-4 | not extracted |  | text kept as laid out at p3:b47, box 40, 29 to 576, 48 |
 | page-4-region-1 | not extracted |  | text kept as laid out at p4:b7, box 56, 496 to 282, 514 |
 | page-4-region-2 | not extracted |  | text kept as laid out at p4:b8, box 56, 455 to 282, 489 |
 | page-4-region-3 | not extracted |  | text kept as laid out at p4:b12, box 367, 521 to 412, 534 |

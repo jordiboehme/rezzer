@@ -497,8 +497,12 @@ fn apply(text: &str, decided: &mut dyn Iterator<Item = Option<char>>) -> String 
     for c in text.chars() {
         if is_sep(c) {
             out.extend(decided.next().flatten());
-        } else if !is_placeholder(c) || crate::ticks::mark_of(c).is_some() {
+        } else if !is_placeholder(c)
+            || crate::ticks::mark_of(c).is_some()
+            || c == crate::soft::UNSURE
+        {
             // A check box's placeholder stays: it becomes the box where the runs become text.
+            // An unsure soft hyphen's mark stays too: the block that joins its lines settles it.
             out.push(c);
         }
     }
@@ -1122,6 +1126,14 @@ pub(crate) fn dashed_rules(marks: &mut Vec<[f32; 4]>) -> Vec<Rule> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unsure_soft_hyphen_keeps_its_mark_beside_a_separator() {
+        let unsure = crate::soft::UNSURE;
+        let text = format!("1{SEP}234 Quill{unsure} und");
+        let out = apply(&text, &mut [Some('.')].into_iter());
+        assert_eq!(out, format!("1.234 Quill{unsure} und"));
+    }
 
     fn vote_of(won: u32, of: u32) -> Vote {
         Vote { won, of }

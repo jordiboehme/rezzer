@@ -983,6 +983,7 @@ fn names_kept(
                 colon: t.ends_with(':'),
                 numeric: !t.chars().any(char::is_alphabetic),
                 claim: Some((k, gap)),
+                key: layoutregions::extract::pairs::fields::text_key(t),
             }
         })
         .collect();

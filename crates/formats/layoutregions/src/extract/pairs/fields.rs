@@ -46,6 +46,14 @@ pub const CLEAR_SHARE: f32 = 0.5;
 /// own (an instruction, a sentence), not the label of the box.
 pub const WIDE_SHARE: f32 = 1.5;
 
+/// Two rows of a form stand in one column when their label edges, their box edges and the
+/// rise of the label against its box each differ by less than this share of the text's size:
+/// half a size, the slack of hand-placed boxes and of labels set in one face. Up to the
+/// [`TIE_SHARE`] a difference is no difference; from there to this share it lowers the support
+/// of the row step by step (a soft ramp), so a row a little out of line counts as part of a
+/// row; see [`column_support`].
+pub const ALIGN_SHARE: f32 = 0.5;
+
 /// One piece of text that may be a label: the ink box of a run that stands in no field's box,
 /// its size, and what its text holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,6 +71,24 @@ pub struct Piece {
     /// stands beside it, see `segment::ticks`): the box's index and the gap to it. The piece
     /// still names one box only: the nearer of that box and the boxes it may name here.
     pub claim: Option<(usize, f32)>,
+    /// The key of its text ([`text_key`]): two pieces of one text have one key; 0 when the
+    /// host gives none, which makes no two pieces the same.
+    pub key: u64,
+}
+
+/// The key of a text for [`Piece::key`]: of its words, so that spacing makes no difference
+/// (FNV-1a, never 0).
+pub fn text_key(text: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (k, w) in text.split_whitespace().enumerate() {
+        if k > 0 {
+            h = (h ^ u64::from(b' ')).wrapping_mul(0x0100_0000_01b3);
+        }
+        for b in w.bytes() {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h.max(1)
 }
 
 /// Where a piece went (see [`field_labels_owned`]).
@@ -86,6 +112,9 @@ pub enum Side {
     Under,
     Over,
     Left,
+    /// Right of its box on its line: only by the support of its column (see
+    /// [`column_support`]).
+    Right,
 }
 
 /// A field's box: what the page shows of it. Its edges are the ones the page draws (a box
@@ -136,8 +165,54 @@ fn phrase(pieces: &[Piece], t: usize) -> Vec<usize> {
         x0 = x0.min(pieces[o].b.x0);
         out.insert(0, o);
     }
+    // A raised marker right after a piece of the phrase is the phrase's (a footnote number
+    // after a label): set high, it may share too little of the line's height for `on_line`.
+    let top = pieces.partition_point(|p| p.b.y0 <= first.y1 + h);
+    let mut marks: Vec<usize> = Vec::new();
+    for m in lo..top {
+        if !out.contains(&m) && out.iter().any(|&w| mark_after(&pieces[m], &pieces[w])) {
+            marks.push(m);
+        }
+    }
+    work::add(((top - lo) * out.len()) as u64);
+    out.extend(marks);
     out.sort_unstable();
     out
+}
+
+/// How far under its baseline a piece's lower edge stands, as a share of its size: the readers
+/// make the lower edge of a label piece a fifth of the size under the baseline (the descent
+/// of a common face). A piece that is laid out otherwise only moves the raised test by the
+/// difference of the two descents.
+pub const DESCENT: f32 = 0.2;
+
+/// Whether the piece `m` is a raised marker right after the piece `w`: one word of one or two
+/// characters, raised against `w` by the engine's test (see [`super::raised_place`]), and it
+/// starts where `w` ends, closer than a space (see [`crate::line::TOUCH`]). A piece carries no
+/// baseline: its lower edge stands [`DESCENT`] of its size under it (as the readers make the
+/// pieces), so the baseline is taken back from the lower edge.
+fn mark_after(m: &Piece, w: &Piece) -> bool {
+    let base = |p: &Piece| p.b.y0 + DESCENT * p.size;
+    m.words == 1
+        && (1..=2).contains(&m.chars)
+        && super::raised_place(m.size, base(m), w.size, base(w))
+        && m.b.x0 > w.b.x0
+        && (m.b.x0 - w.b.x1).abs() <= crate::line::TOUCH * w.size
+}
+
+/// The piece whose colon says the phrase `ids` (of `pieces`) ends with one: its last piece left
+/// to right that is no raised marker of the piece before it (a label's colon stands before its
+/// footnote number).
+fn colon_end(pieces: &[Piece], ids: &[usize]) -> Option<usize> {
+    let mut order = ids.to_vec();
+    order.sort_by(|&a, &b| pieces[a].b.x0.total_cmp(&pieces[b].b.x0).then(a.cmp(&b)));
+    let mut end = order.first().copied();
+    for w in order.windows(2) {
+        if !mark_after(&pieces[w[1]], &pieces[w[0]]) {
+            end = Some(w[1]);
+        }
+    }
+    end
 }
 
 fn span(pieces: &[Piece], ids: &[usize]) -> Bounds {
@@ -166,6 +241,7 @@ fn gap(b: &Bounds, t: &Bounds, side: Side) -> Option<f32> {
         Side::Under => (my < b.y0, b.y0 - t.y1),
         Side::Over => (my > b.y1, t.y0 - b.y1),
         Side::Left => (mx < b.x0 && t.x1 <= b.x0 + 0.5 * (t.y1 - t.y0), b.x0 - t.x1),
+        Side::Right => (mx > b.x1 && t.x0 >= b.x1 - 0.5 * (t.y1 - t.y0), t.x0 - b.x1),
     };
     beyond.then_some(d.max(0.0))
 }
@@ -200,6 +276,11 @@ struct Phrase {
     size: f32,
     colon: bool,
     bold: bool,
+    /// Its characters, the spaces between its pieces counted.
+    chars: usize,
+    /// The key of its text (see [`Piece::key`]): its pieces' keys in their order, or 0 when
+    /// one of them has none.
+    key: u64,
 }
 
 /// The label of each of `fields` among `pieces` (each piece's ink box; they are named by their
@@ -255,37 +336,31 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
         if !(1..=LABEL_WORDS).contains(&words) || chars > LABEL_CHARS || heading || numeric {
             continue;
         }
-        let last = ids.last().copied().unwrap_or(t);
+        let last = colon_end(&sorted, &ids).unwrap_or(t);
+        let key = ids.iter().try_fold(0xcbf2_9ce4_8422_2325u64, |h, &i| {
+            let k = sorted[i].key;
+            (k != 0).then(|| (h ^ k).wrapping_mul(0x0100_0000_01b3))
+        });
         phrases.push(Phrase {
             b: span(&sorted, &ids),
             colon: sorted[last].colon,
             ids,
             size,
             bold,
+            chars,
+            key: key.map_or(0, |k| k.max(1)),
         });
     }
-    // The boxes a phrase may name, each with the side and the distance.
-    let reaches = |p: &Phrase, k: usize, side: Side| -> Option<f32> {
+    // No other box stands between the phrase and box `k` on that side, at the gap `d`, and the
+    // phrase reaches over no other box.
+    let clear = |p: &Phrase, k: usize, side: Side, d: f32| -> bool {
         let b = &fields[k].b;
-        let d = gap(b, &p.b, side)?;
-        let reach = LABEL_REACH * p.size;
-        let ok = match side {
-            Side::Left => on_line(&p.b, b) && (d <= reach || p.colon),
-            _ => {
-                d <= reach
-                    && across(b, &p.b) >= ACROSS_SHARE
-                    && p.b.x1 - p.b.x0 < WIDE_SHARE * (b.x1 - b.x0)
-            }
-        };
-        if !ok {
-            return None;
-        }
         // Another box nearer on that side, across the text, stands between.
         let between = fields.iter().enumerate().any(|(o, f)| {
             o != k
                 && gap(b, &f.b, side).is_some_and(|e| e < d)
                 && match side {
-                    Side::Left => overlap(f.b.y0, f.b.y1, p.b.y0, p.b.y1) > 0.0,
+                    Side::Left | Side::Right => overlap(f.b.y0, f.b.y1, p.b.y0, p.b.y1) > 0.0,
                     _ => overlap(f.b.x0, f.b.x1, p.b.x0, p.b.x1) > 0.0,
                 }
         });
@@ -295,15 +370,34 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
                 && overlap(f.b.x0, f.b.x1, p.b.x0, p.b.x1) > 0.0
                 && overlap(f.b.y0, f.b.y1, p.b.y0, p.b.y1) > 0.0
         });
-        (!between && !over_box).then_some(d)
+        !between && !over_box
+    };
+    // The boxes a phrase may name, each with the side and the distance.
+    let reaches = |p: &Phrase, k: usize, side: Side| -> Option<f32> {
+        let b = &fields[k].b;
+        let d = gap(b, &p.b, side)?;
+        let reach = LABEL_REACH * p.size;
+        let ok = match side {
+            Side::Left => on_line(&p.b, b) && (d <= reach || p.colon),
+            // Only by its column (see `column_support`).
+            Side::Right => false,
+            _ => {
+                d <= reach
+                    && across(b, &p.b) >= ACROSS_SHARE
+                    && p.b.x1 - p.b.x0 < WIDE_SHARE * (b.x1 - b.x0)
+            }
+        };
+        (ok && clear(p, k, side, d)).then_some(d)
     };
     // What each box owns: on each side, the nearest phrase and its distance.
     let mut owns: Vec<[Option<(usize, f32)>; 3]> = vec![[None; 3]; fields.len()];
     let slot = |side: Side| match side {
         Side::Under => 0,
         Side::Over => 1,
-        Side::Left => 2,
+        Side::Left | Side::Right => 2,
     };
+    // The side of the text each box owns beside it.
+    let mut beside: Vec<Side> = vec![Side::Left; fields.len()];
     let reach_max = phrases.iter().map(|p| p.size).fold(0.0f32, f32::max) * LABEL_REACH;
     // The boxes by their lower edge, and the highest box: the boxes whose height meets the
     // band `lo..hi` are found among those whose lower edge is in `lo - tallest..hi`.
@@ -373,8 +467,10 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
                 None => near.push((d, k, Side::Left)),
             }
         }
-        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         nears.push(near);
+    }
+    for near in &mut nears {
+        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     }
     // A support count: where more of the texts near the boxes are set regular than bold, the
     // page sets its labels regular, and a bold one is a title of a part of the form.
@@ -387,6 +483,22 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
     };
     let titles_bold = near_boxes(false) > near_boxes(true);
     let may = |p: &Phrase| !(titles_bold && p.bold);
+    // The labels beside their boxes beyond the reach, without a colon: by their columns. A
+    // phrase that names a box by the nearer rules keeps those: the column is the weaker cue
+    // and only fills in what they leave. They come after the count above: they are never
+    // bold, and a weak cue must not turn the page's bold labels into titles.
+    // The boxes a nearer rule may name: a column label never takes their place.
+    let mut named = vec![false; fields.len()];
+    for near in &nears {
+        for &(_, k, _) in near {
+            named[k] = true;
+        }
+    }
+    for (n, c) in column_labels(fields, &sorted, &phrases, &named, &meets, &clear) {
+        if nears[n].is_empty() {
+            nears[n].push(c);
+        }
+    }
     // The text fields that own a text beyond doubt (no other box may take it, or it is clearly
     // nearer to this one), on each side with the gap of the nearest: each field counts once
     // a side, however many texts stand there.
@@ -395,7 +507,7 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
         let Some(&(d, k, side)) = near.first() else {
             continue;
         };
-        if !may(p) || fields[k].mark || side == Side::Left {
+        if !may(p) || fields[k].mark || matches!(side, Side::Left | Side::Right) {
             continue;
         }
         let other = near.iter().find(|c| c.1 != k);
@@ -438,6 +550,9 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
         let s = &mut owns[k][slot(side)];
         if s.is_none_or(|(_, e)| d < e) {
             *s = Some((n, d));
+            if slot(side) == 2 {
+                beside[k] = side;
+            }
         }
     }
     // A title not aligned with its box (neither its left edge nor its middle within reach), or
@@ -479,12 +594,355 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
                         })
                     }
                 },
-                (None, None) => o[2].map(|l| (Side::Left, l.0)),
+                (None, None) => o[2].map(|l| (beside[k], l.0)),
             };
             pick.map(|(side, n)| (side, phrases[n].ids.iter().map(|&i| order[i]).collect()))
         })
         .collect();
     (found, owner)
+}
+
+/// One label beside its box that only its column can make one (see [`column_labels`]).
+struct Beside {
+    n: usize,
+    k: usize,
+    side: Side,
+    d: f32,
+    size: f32,
+    /// The left and right edges of the label and of its box.
+    label: (f32, f32),
+    boxed: (f32, f32),
+    /// The middle of the label's height, and how far it stands over the middle of its box.
+    y: f32,
+    rise: f32,
+}
+
+/// How much row `o` supports row `c` as a row of its column, from 0 to 1: their label edges
+/// (the left ones, or with `right_edges` the right ones), their box edges (the nearer pair)
+/// and the rise of the label against its box each within [`ALIGN_SHARE`] of the size; a
+/// difference up to the [`TIE_SHARE`] takes nothing off, one between the two shares takes off
+/// its part of the way (a soft ramp). Two rows of one label or one box are no column.
+fn column_weight(c: &Beside, o: &Beside, right_edges: bool) -> f32 {
+    if o.n == c.n || o.k == c.k || o.side != c.side {
+        return 0.0;
+    }
+    let size = c.size.max(o.size).max(f32::EPSILON);
+    let ramp = |x: f32| {
+        ((ALIGN_SHARE * size - x.abs()) / ((ALIGN_SHARE - TIE_SHARE) * size)).clamp(0.0, 1.0)
+    };
+    let label = if right_edges {
+        c.label.1 - o.label.1
+    } else {
+        c.label.0 - o.label.0
+    };
+    let boxed = (c.boxed.0 - o.boxed.0)
+        .abs()
+        .min((c.boxed.1 - o.boxed.1).abs());
+    ramp(label) * ramp(boxed) * ramp(c.rise - o.rise)
+}
+
+/// The support of each row of `rows` from the other rows of its column (see [`column_weight`]):
+/// the larger of the sums by left label edges and by right label edges. A sum is taken only
+/// as far as 1, the weight of one other row in line: a row with that much support stands in a
+/// column of two rows or more. The rows near in each edge are found by a binary search, so a
+/// page of many rows costs about its rows.
+fn column_support(rows: &[Beside]) -> Vec<f32> {
+    let mut out = vec![0.0f32; rows.len()];
+    for right_edges in [false, true] {
+        let edge = |r: &Beside| if right_edges { r.label.1 } else { r.label.0 };
+        let mut by: Vec<usize> = (0..rows.len()).collect();
+        by.sort_by(|&a, &b| edge(&rows[a]).total_cmp(&edge(&rows[b])).then(a.cmp(&b)));
+        work::add(rows.len() as u64 * (usize::BITS - rows.len().leading_zeros()) as u64);
+        let largest = rows.iter().map(|r| r.size).fold(0.0f32, f32::max);
+        for (c, row) in rows.iter().enumerate() {
+            let tol = ALIGN_SHARE * row.size.max(largest);
+            let from = by.partition_point(|&o| edge(&rows[o]) < edge(row) - tol);
+            let mut sum = 0.0f32;
+            for &o in &by[from..] {
+                if edge(&rows[o]) > edge(row) + tol || sum >= 1.0 {
+                    break;
+                }
+                work::add(1);
+                sum += column_weight(row, &rows[o], right_edges);
+            }
+            out[c] = out[c].max(sum.min(1.0));
+        }
+    }
+    out
+}
+
+/// The labels beside their boxes that only their columns make labels: a phrase on the line of
+/// a box, left of it beyond the label reach with no colon, or right of it within that reach,
+/// with no other box or text between. No such label is bold (a bold text beside a box is a
+/// title) or a single glyph (one letter names nothing; a stack of them is a word set
+/// upright). A box that a nearer rule names (`named`: a label near it, or one with a colon)
+/// keeps that label, and a box with a row left of it takes no row right of it (the text right
+/// of a box is its unit or a note on it when the label stands left). The same text in two
+/// rows of one column right of the boxes (a unit, a sign) names neither; left of them it is a
+/// label set twice (two address blocks).
+///
+/// One row alone says nothing: the row is a label only when the rows of its column support it
+/// ([`column_support`] of 1, at least one other row in line), and only when each line of the
+/// stack over and under it (each line across the last, no farther than the next supporting
+/// row) that could be a label is a supported row too, of a box of its own (a line of a
+/// paragraph or a list beside a column of fields: its lines come at the text's leading, and
+/// not each of them is a row of its own box). A line that could be no label (a heading, a
+/// bold title, a long line, a line across the boxes) ends the stack: it bounds the column.
+/// The stack must hold another row: a row whose stack ends at once is alone, however well a
+/// row far from it lines up (the same row on another copy of a form).
+///
+/// Each phrase with its box, the gap and the side. The rows are looked up by their height on
+/// the page and each step of a walk is taken once, so the work grows with the rows (times
+/// their logarithm), not with their square.
+fn column_labels(
+    fields: &[FieldBox],
+    pieces: &[Piece],
+    phrases: &[Phrase],
+    named: &[bool],
+    meets: &dyn Fn(f32, f32) -> Vec<usize>,
+    clear: &dyn Fn(&Phrase, usize, Side, f32) -> bool,
+) -> Vec<(usize, (f32, usize, Side))> {
+    let mid = |b: &Bounds| (b.y0 + b.y1) / 2.0;
+    // The pieces on the band `lo..hi` (`pieces` are sorted by their lower edge).
+    let tallest = pieces
+        .iter()
+        .map(|q| q.b.y1 - q.b.y0)
+        .fold(0.0f32, f32::max);
+    let band_at = |lo: f32, hi: f32| {
+        let from = pieces.partition_point(|q| q.b.y0 < lo - tallest);
+        let to = pieces.partition_point(|q| q.b.y0 <= hi);
+        work::add((to.max(from) - from) as u64);
+        from..to.max(from)
+    };
+    let band = |lo: f32, hi: f32| &pieces[band_at(lo, hi)];
+    // The pieces that may stand in a label: those of a phrase set plain. A bold line, a
+    // heading, a long line or a number is none.
+    let mut label_like = vec![false; pieces.len()];
+    for p in phrases.iter().filter(|p| !p.bold) {
+        for &i in &p.ids {
+            label_like[i] = true;
+        }
+    }
+    let mut rows: Vec<Beside> = Vec::new();
+    for (n, p) in phrases.iter().enumerate() {
+        if p.bold || p.chars < 2 {
+            continue;
+        }
+        let reach = LABEL_REACH * p.size;
+        for side in [Side::Left, Side::Right] {
+            let best = meets(p.b.y0, p.b.y1)
+                .into_iter()
+                .filter(|&k| on_line(&p.b, &fields[k].b))
+                .filter_map(|k| Some((gap(&fields[k].b, &p.b, side)?, k)))
+                .filter(|&(d, _)| match side {
+                    Side::Left => d > reach && !p.colon,
+                    _ => d <= reach,
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let Some((d, k)) = best else {
+                continue;
+            };
+            if named[k] {
+                continue;
+            }
+            let b = &fields[k].b;
+            let (lo, hi) = match side {
+                Side::Left => (p.b.x1, b.x0),
+                _ => (b.x1, p.b.x0),
+            };
+            let between = band(p.b.y0, p.b.y1).iter().any(|q| {
+                let qm = (q.b.x0 + q.b.x1) / 2.0;
+                on_line(&q.b, &p.b) && qm > lo && qm < hi
+            });
+            if between || !clear(p, k, side, d) {
+                continue;
+            }
+            rows.push(Beside {
+                n,
+                k,
+                side,
+                d,
+                size: p.size,
+                label: (p.b.x0, p.b.x1),
+                boxed: (b.x0, b.x1),
+                y: mid(&p.b),
+                rise: mid(&p.b) - mid(b),
+            });
+        }
+    }
+    // A box with a row left of it takes none right of it.
+    let mut left_of = vec![false; fields.len()];
+    for r in rows.iter().filter(|r| r.side == Side::Left) {
+        left_of[r.k] = true;
+    }
+    rows.retain(|r| r.side == Side::Left || !left_of[r.k]);
+    // The same text in two rows of one column right of the boxes names neither: a unit or a
+    // sign set after each value. Left of the boxes the same text twice is a label set twice
+    // (two address blocks with the same labels), and a unit there is no row (a box with a
+    // row left of it takes none right of it, and a box a nearer text may name takes none).
+    let mut by_key: std::collections::HashMap<u64, Vec<usize>> = std::collections::HashMap::new();
+    for (c, r) in rows.iter().enumerate() {
+        let key = phrases[r.n].key;
+        if key != 0 && r.side == Side::Right {
+            by_key.entry(key).or_default().push(c);
+        }
+    }
+    let mut same = vec![false; rows.len()];
+    for group in by_key.values().filter(|g| g.len() > 1) {
+        work::add((group.len() * group.len()) as u64);
+        for &a in group {
+            same[a] = group.iter().any(|&o| {
+                o != a
+                    && (column_weight(&rows[a], &rows[o], false) > 0.0
+                        || column_weight(&rows[a], &rows[o], true) > 0.0)
+            });
+        }
+    }
+    let mut keep = same.iter().map(|s| !s);
+    rows.retain(|_| keep.next().unwrap_or(true));
+    let support = column_support(&rows);
+    // The rows by their height on the page.
+    let mut by_y: Vec<usize> = (0..rows.len()).collect();
+    by_y.sort_by(|&a, &b| rows[a].y.total_cmp(&rows[b].y).then(a.cmp(&b)));
+    work::add(rows.len() as u64 * (usize::BITS - rows.len().leading_zeros()) as u64);
+    let ys: Vec<f32> = by_y.iter().map(|&c| rows[c].y).collect();
+    // The pitch of the column at each row: the nearest row in line with it, looked for
+    // outward from the row by height, as far as the nearest found so far.
+    let mut pitch = vec![f32::INFINITY; rows.len()];
+    for (at, &c) in by_y.iter().enumerate() {
+        let row = &rows[c];
+        let in_line = |o: usize| {
+            column_weight(row, &rows[o], false) > 0.0 || column_weight(row, &rows[o], true) > 0.0
+        };
+        for dir in [-1isize, 1] {
+            let mut i = at as isize + dir;
+            while i >= 0 && (i as usize) < by_y.len() {
+                let o = by_y[i as usize];
+                let dy = (rows[o].y - row.y).abs();
+                if dy >= pitch[c] {
+                    break;
+                }
+                work::add(1);
+                if in_line(o) {
+                    pitch[c] = dy;
+                    break;
+                }
+                i += dir;
+            }
+        }
+    }
+    // The pitch of each phrase: the least of its rows'.
+    let mut phrase_pitch = vec![f32::INFINITY; phrases.len()];
+    for (c, r) in rows.iter().enumerate() {
+        if support[c] >= 1.0 {
+            phrase_pitch[r.n] = phrase_pitch[r.n].min(pitch[c]);
+        }
+    }
+    // The supported rows whose labels stand on the line of `q`, by phrase and box: a text
+    // there is part of those rows. Lines share half their height, so their middles stand
+    // within the tallest piece of each other.
+    let rows_on = |q: &Bounds| -> Vec<(usize, usize)> {
+        let m = mid(q);
+        let from = ys.partition_point(|&y| y < m - tallest);
+        let to = ys.partition_point(|&y| y <= m + tallest);
+        work::add((to.max(from) - from) as u64);
+        by_y[from..to.max(from)]
+            .iter()
+            .filter(|&&c| support[c] >= 1.0 && on_line(q, &phrases[rows[c].n].b))
+            .map(|&c| (rows[c].n, rows[c].k))
+            .collect()
+    };
+    // One step of the walk from the label of phrase `n` over it (`up`) or under it: the
+    // stack ends there (`Some(None)`), the label is a line of a text (`None`), or it goes on
+    // at the label of another row (`Some(Some(m))`). The stack is looked at as far as the
+    // pitch, with the slack of a tie (a line at the pitch is the next row or a line in its
+    // place). A line that could be no label (a heading, a bold title, a long or numeric line,
+    // a line across the boxes: a paragraph over the page) ends it as the column's boundary.
+    // A line that could be a label but is no row, or one that takes a box of this line (two
+    // lines of one box are two lines of one text), makes the label a line of a paragraph, a
+    // list or a note.
+    let step = |n: usize, up: bool| -> Option<Option<usize>> {
+        let at = phrases[n].b;
+        let own = rows_on(&at);
+        let reach = phrase_pitch[n] + TIE_SHARE * phrases[n].size;
+        let y = mid(&at);
+        let next = band_at(y - reach, y + reach)
+            .filter(|&i| {
+                let q = &pieces[i];
+                let d = mid(&q.b) - y;
+                (if up { d > 0.0 } else { d < 0.0 })
+                    && d.abs() <= reach
+                    && !on_line(&q.b, &at)
+                    && overlap(q.b.x0, q.b.x1, at.x0, at.x1) > 0.0
+            })
+            .min_by(|&a, &b| {
+                (mid(&pieces[a].b) - y)
+                    .abs()
+                    .total_cmp(&(mid(&pieces[b].b) - y).abs())
+                    .then(a.cmp(&b))
+            });
+        let Some(i) = next else {
+            return Some(None);
+        };
+        let q = &pieces[i];
+        let across = own
+            .iter()
+            .any(|&(_, k)| overlap(q.b.x0, q.b.x1, fields[k].b.x0, fields[k].b.x1) > 0.0);
+        if !label_like[i] || across {
+            return Some(None);
+        }
+        let there = rows_on(&q.b);
+        if there.is_empty() || there.iter().any(|t| own.iter().any(|o| o.1 == t.1)) {
+            return None;
+        }
+        Some(Some(there[0].0))
+    };
+    // Whether the walk from each phrase holds, each way: a step is taken once per phrase.
+    let mut holds: [Vec<Option<bool>>; 2] = [vec![None; phrases.len()], vec![None; phrases.len()]];
+    #[allow(clippy::type_complexity)]
+    let mut first: [Vec<Option<Option<Option<usize>>>>; 2] =
+        [vec![None; phrases.len()], vec![None; phrases.len()]];
+    let mut walk = |n: usize, up: bool| -> (bool, bool) {
+        let w = usize::from(up);
+        let mut path = Vec::new();
+        let mut at = n;
+        let result = loop {
+            if let Some(h) = holds[w][at] {
+                break h;
+            }
+            let s = match first[w][at] {
+                Some(s) => s,
+                None => {
+                    let s = step(at, up);
+                    first[w][at] = Some(s);
+                    s
+                }
+            };
+            path.push(at);
+            match s {
+                None => break false,
+                Some(None) => break true,
+                Some(Some(m)) => at = m,
+            }
+        };
+        for p in path {
+            holds[w][p] = Some(result);
+        }
+        let linked = matches!(first[w][n], Some(Some(Some(_))));
+        (result, linked)
+    };
+    let mut out = Vec::new();
+    for (c, row) in rows.iter().enumerate() {
+        if support[c] < 1.0 {
+            continue;
+        }
+        let (up_ok, up_linked) = walk(row.n, true);
+        let (down_ok, down_linked) = walk(row.n, false);
+        if up_ok && down_ok && (up_linked || down_linked) {
+            out.push((row.n, (row.d, row.k, row.side)));
+        }
+    }
+    out
 }
 
 /// What the text fields that own a text beyond doubt show about the page: for each such field,
@@ -561,6 +1019,7 @@ mod tests {
             colon: false,
             numeric: false,
             claim: None,
+            key: 0,
         }
     }
 
@@ -569,6 +1028,48 @@ mod tests {
             b: b(x0, y0, x1, y1),
             mark: false,
         }
+    }
+
+    /// A label `Tally:` of 7 points left of its box at 100, ending at 80, with a marker of
+    /// `size` raised `rise` (shares of 7 points) right after its colon.
+    fn marked_label(size: f32, rise: f32) -> Vec<Piece> {
+        let mut l = label(40.0, 80.0, 693.0, 7.0);
+        l.colon = true;
+        let s = size * 7.0;
+        let mut m = label(80.0, 80.0 + 0.55 * s, 693.0 + rise * 7.0, s);
+        (m.chars, m.numeric) = (1, true);
+        vec![l, m]
+    }
+
+    /// A raised marker after a label's colon is a part of the label: the colon still says it
+    /// is a label (it may stand far from its box), and the box names both pieces, at a rise
+    /// that keeps the marker on the label's line and at one that does not.
+    #[test]
+    fn a_raised_marker_after_a_colon_stays_with_its_label() {
+        let fields = [field(100.0, 690.0, 300.0, 704.0)];
+        for (size, rise) in [(0.6, 0.35), (0.6, 0.7), (0.5, 0.68)] {
+            let found = field_labels(&fields, &marked_label(size, rise));
+            assert_eq!(found, vec![Some((Side::Left, vec![0, 1]))], "{size} {rise}");
+        }
+    }
+
+    /// The marker's shares both ways ([`super::super::MARK_SIZE`] and
+    /// [`super::super::MARK_RISE`], by the baselines taken back from the lower edges, see
+    /// [`DESCENT`]): a number as large as the label is no marker of it, and neither is a small
+    /// number raised by less than the share.
+    #[test]
+    fn a_number_as_large_as_the_label_is_no_marker() {
+        let p = marked_label(0.6, 0.35);
+        assert!(mark_after(&p[1], &p[0]));
+        let p = marked_label(super::super::MARK_SIZE + 0.05, 0.35);
+        assert!(!mark_after(&p[1], &p[0]));
+        // Raised just over the share by its baseline, then just under it.
+        let edge = |rise: f32| {
+            let p = marked_label(0.6, rise);
+            mark_after(&p[1], &p[0])
+        };
+        assert!(edge(super::super::MARK_RISE + 0.02));
+        assert!(!edge(super::super::MARK_RISE - 0.02));
     }
 
     /// Three boxes one under the other, each label under its box: the label under a box also
@@ -778,6 +1279,427 @@ mod tests {
             Some((Side::Left, vec![0]))
         );
     }
+    /// `rows` labels of 7 points from x 40 to 80 without colons, one every `pitch` points from
+    /// 693 down, each on the line of a box from 200 (moved right by `shift` for each row after
+    /// the first) to 400; with `right`, the boxes stand left (40 to 200) and the labels right
+    /// of them from 203, within the label reach.
+    fn column(rows: usize, pitch: f32, shift: f32, right: bool) -> (Vec<FieldBox>, Vec<Piece>) {
+        let mut fields = Vec::new();
+        let mut pieces = Vec::new();
+        for r in 0..rows {
+            let y = 693.0 - pitch * r as f32;
+            let dx = if r == 0 { 0.0 } else { shift };
+            if right {
+                fields.push(field(40.0 + dx, y - 3.0, 200.0 + dx, y + 8.0));
+                pieces.push(label(203.0, 243.0, y, 7.0));
+            } else {
+                fields.push(field(200.0 + dx, y - 3.0, 400.0 + dx, y + 8.0));
+                pieces.push(label(40.0, 80.0, y, 7.0));
+            }
+        }
+        (fields, pieces)
+    }
+
+    /// Labels without a colon far left of their boxes, or right of them, pair when their
+    /// column supports them: two rows or more with the label column and the box column in
+    /// line. One row alone pairs with nothing.
+    #[test]
+    fn labels_beside_far_boxes_pair_by_their_column() {
+        for right in [false, true] {
+            let side = if right { Side::Right } else { Side::Left };
+            for rows in [2, 3, 7] {
+                let (fields, pieces) = column(rows, 20.0, 0.0, right);
+                let found = field_labels(&fields, &pieces);
+                for (k, f) in found.iter().enumerate() {
+                    assert_eq!(f, &Some((side, vec![k])), "{right} {rows}");
+                }
+            }
+            let (fields, pieces) = column(1, 20.0, 0.0, right);
+            assert_eq!(field_labels(&fields, &pieces), vec![None], "{right}");
+        }
+    }
+
+    /// [`ALIGN_SHARE`] both ways, with the flat part up to [`TIE_SHARE`]: boxes out of line
+    /// by less than the tie share are in line; by more than the align share they are no
+    /// column; in between a row supports its column by a part, so two rows are not enough and
+    /// more rows are (a support count on a soft ramp).
+    #[test]
+    fn a_column_holds_within_the_align_share() {
+        let all = |rows: usize, shift: f32| {
+            let (fields, pieces) = column(rows, 20.0, shift * 7.0, false);
+            field_labels(&fields, &pieces).iter().all(Option::is_some)
+        };
+        assert!(all(2, TIE_SHARE - 0.05));
+        assert!(!all(2, ALIGN_SHARE + 0.05));
+        let part = (TIE_SHARE + ALIGN_SHARE) / 2.0;
+        assert!(!all(2, part));
+        assert!(all(5, part));
+    }
+
+    /// A bold text is a title, never a label by its column; and the lines of a paragraph
+    /// beside a column of boxes are no labels: its lines stand closer than the rows of the
+    /// boxes, and the lines between them stand on the line of no box.
+    #[test]
+    fn titles_and_paragraph_lines_are_no_column_labels() {
+        let (fields, mut pieces) = column(3, 20.0, 0.0, false);
+        for p in &mut pieces {
+            p.bold = true;
+        }
+        assert!(field_labels(&fields, &pieces).iter().all(Option::is_none));
+        // A paragraph of lines 8.4 points apart from 693, boxes every 25.2 points: every
+        // third line meets a box.
+        let fields: Vec<FieldBox> = (0..3)
+            .map(|r| {
+                let y = 693.0 - 25.2 * r as f32;
+                field(200.0, y - 3.0, 400.0, y + 8.0)
+            })
+            .collect();
+        let pieces: Vec<Piece> = (0..9)
+            .map(|r| label(40.0, 80.0, 693.0 - 8.4 * r as f32, 7.0))
+            .collect();
+        assert!(field_labels(&fields, &pieces).iter().all(Option::is_none));
+    }
+
+    /// A line next to a column of rows, nearer than the pitch, that could be no label (a bold
+    /// heading over it, a line across the boxes under it) bounds the column: the rows still
+    /// pair. A short plain line in the label column without a box there is a line of the
+    /// labels' text: the rows next to it pair with nothing.
+    #[test]
+    fn a_heading_or_a_line_across_bounds_a_column() {
+        let pitch = 20.0;
+        let (fields, rows) = column(3, pitch, 0.0, false);
+        let near = 0.9 * pitch;
+        let mut heading = label(40.0, 90.0, 693.0 + near, 7.0);
+        heading.bold = true;
+        let mut across = label(37.0, 420.0, 693.0 - 2.0 * pitch - near, 7.0);
+        across.chars = 90;
+        across.words = 16;
+        for extra in [vec![heading], vec![across], vec![heading, across]] {
+            let mut pieces = rows.clone();
+            pieces.extend(extra.iter().copied());
+            let found = field_labels(&fields, &pieces);
+            assert!(found.iter().all(Option::is_some), "{extra:?}: {found:?}");
+        }
+        let mut plain = heading;
+        plain.bold = false;
+        let mut pieces = rows.clone();
+        pieces.push(plain);
+        let found = field_labels(&fields, &pieces);
+        assert_eq!(found[0], None, "{found:?}");
+    }
+
+    /// Two rows in line but far apart, each bounded by bold titles over and under it (the
+    /// same row on two copies of one form): their stacks hold no other row, so they are no
+    /// column and pair with nothing. Moved near (one pitch apart, no title between), the same
+    /// rows pair.
+    #[test]
+    fn rows_in_line_far_apart_are_no_column() {
+        for apart in [200.0f32, 20.0] {
+            let (fields, mut pieces) = column(2, apart, 0.0, false);
+            if apart > 50.0 {
+                for y in [693.0 + 12.0, 693.0 - 12.0, 493.0 + 12.0, 493.0 - 12.0] {
+                    let mut t = label(40.0, 90.0, y, 7.0);
+                    t.bold = true;
+                    pieces.push(t);
+                }
+            }
+            let found = field_labels(&fields, &pieces);
+            let paired = found.iter().all(Option::is_some);
+            assert_eq!(paired, apart < 50.0, "{apart}: {found:?}");
+        }
+    }
+
+    /// `text` as a piece of 7 points from `x0` to `x1` on the baseline `y`, keyed by its text.
+    fn named(text: &str, x0: f32, x1: f32, y: f32) -> Piece {
+        Piece {
+            chars: text.chars().count(),
+            words: text.split_whitespace().count(),
+            colon: text.ends_with(':'),
+            key: text_key(text),
+            ..label(x0, x1, y, 7.0)
+        }
+    }
+
+    /// Four rows of boxes from 200 to 300, each with a unit right of it at 306 (the same two
+    /// letters on every row, or with `mixed` another unit on each) and a label left of it from
+    /// `x0` to `x1`, with a colon or not.
+    fn units(x0: f32, x1: f32, colon: bool, mixed: bool) -> (Vec<FieldBox>, Vec<Piece>) {
+        let names = [
+            "Bins of the yard",
+            "Carts of the gate",
+            "Sacks of the mill",
+            "Bales of hay",
+        ];
+        let mut fields = Vec::new();
+        let mut pieces = Vec::new();
+        for (r, name) in names.iter().enumerate() {
+            let y = 693.0 - 20.0 * r as f32;
+            fields.push(field(200.0, y - 3.0, 300.0, y + 8.0));
+            let text = if colon {
+                format!("{name}:")
+            } else {
+                name.to_string()
+            };
+            pieces.push(named(&text, x0, x1, y));
+            let unit = if mixed {
+                ["kg", "lb", "EUR", "pcs"][r]
+            } else {
+                "kg"
+            };
+            pieces.push(named(unit, 306.0, 318.0, y));
+        }
+        (fields, pieces)
+    }
+
+    /// A unit right of every box of a column names no box: the label left of the box keeps
+    /// it, near or far, with a colon or without, and a colon label 10 points away too, the
+    /// units alike or each another. With no label left of the boxes, the unit (the same text
+    /// on every row) names nothing either.
+    #[test]
+    fn a_unit_column_right_of_the_boxes_names_no_box() {
+        for (x0, x1, colon) in [
+            (40.0, 80.0, false),
+            (40.0, 80.0, true),
+            (150.0, 196.0, true),
+            (130.0, 190.0, true),
+            (150.0, 196.0, false),
+        ] {
+            for mixed in [false, true] {
+                let (fields, pieces) = units(x0, x1, colon, mixed);
+                let found = field_labels(&fields, &pieces);
+                for (k, f) in found.iter().enumerate() {
+                    let want = Some((Side::Left, vec![2 * k]));
+                    assert_eq!(f, &want, "{x0} {colon} {mixed}: {found:?}");
+                }
+            }
+        }
+        let (fields, pieces) = units(40.0, 80.0, false, false);
+        let alone: Vec<Piece> = pieces.into_iter().filter(|p| p.b.x0 > 300.0).collect();
+        let found = field_labels(&fields, &alone);
+        assert!(found.iter().all(Option::is_none), "{found:?}");
+    }
+
+    /// Two address blocks in one column, the same three labels in each (no colons, far left
+    /// of their boxes), the second block one pitch and a half under the first, or right under
+    /// it: each label names its own box. The same text on two rows names nothing only right of
+    /// the boxes (a unit); left of them it is a label set twice.
+    #[test]
+    fn two_blocks_with_the_same_labels_pair_each_row() {
+        for gap in [30.0f32, 20.0] {
+            let mut fields = Vec::new();
+            let mut pieces = Vec::new();
+            let mut y = 693.0;
+            for block in 0..2 {
+                if block == 1 {
+                    y -= gap - 20.0;
+                }
+                for name in ["Name", "Street", "Town"] {
+                    fields.push(field(200.0, y - 3.0, 400.0, y + 8.0));
+                    pieces.push(named(name, 40.0, 70.0, y));
+                    y -= 20.0;
+                }
+            }
+            let found = field_labels(&fields, &pieces);
+            for (k, f) in found.iter().enumerate() {
+                assert_eq!(f, &Some((Side::Left, vec![k])), "{gap}: {found:?}");
+            }
+        }
+    }
+
+    /// A text right of a box names it by its column only within the label reach, as a text
+    /// left of it does by the near rule: a column of labels right of the boxes at half a size
+    /// pairs, the same column three reaches away does not.
+    #[test]
+    fn a_right_column_label_stands_within_the_reach() {
+        for (gap, pairs) in [(0.5f32, true), (3.0 * LABEL_REACH, false)] {
+            let names = ["Bins of the yard", "Carts of the gate", "Sacks of the mill"];
+            let mut fields = Vec::new();
+            let mut pieces = Vec::new();
+            for (r, name) in names.iter().enumerate() {
+                let y = 693.0 - 20.0 * r as f32;
+                fields.push(field(40.0, y - 3.0, 200.0, y + 8.0));
+                let x0 = 200.0 + gap * 7.0;
+                pieces.push(named(name, x0, x0 + 60.0, y));
+            }
+            let found = field_labels(&fields, &pieces);
+            assert_eq!(found.iter().all(Option::is_some), pairs, "{gap}: {found:?}");
+            assert!(
+                found.iter().flatten().all(|l| l.0 == Side::Right),
+                "{found:?}"
+            );
+        }
+    }
+
+    /// Bold labels near their boxes keep them when a larger column of plain labels without
+    /// colons stands elsewhere on the page: the column labels come after the count of bold
+    /// labels and cannot turn the bold ones into titles (a form whose month rows are set
+    /// bold beside their boxes, with a block of plain rows lower on the page).
+    #[test]
+    fn bold_near_labels_keep_their_boxes_beside_a_plain_column() {
+        let mut fields = Vec::new();
+        let mut pieces = Vec::new();
+        for (r, name) in ["Month one", "Month two", "Month three"].iter().enumerate() {
+            let y = 693.0 - 20.0 * r as f32;
+            fields.push(field(100.0, y - 3.0, 200.0, y + 8.0));
+            pieces.push(Piece {
+                bold: true,
+                ..named(name, 40.0, 92.0, y)
+            });
+        }
+        for (r, name) in ["Lane", "Town", "Shed", "Gate", "Yard"].iter().enumerate() {
+            let y = 500.0 - 20.0 * r as f32;
+            fields.push(field(200.0, y - 3.0, 400.0, y + 8.0));
+            pieces.push(named(&format!("{name} of the mill"), 40.0, 100.0, y));
+        }
+        let found = field_labels(&fields, &pieces);
+        for k in 0..3 {
+            assert_eq!(found[k], Some((Side::Left, vec![k])), "{found:?}");
+        }
+        assert!(found[3..].iter().all(Option::is_some), "{found:?}");
+    }
+
+    /// Single letters stacked at their own leading beside a stack of touching boxes on the
+    /// same pitch (a word set upright beside a column of fields, as "Code" beside the boxes of
+    /// a tax form) name no box: one letter is no label, at several sizes and leadings.
+    #[test]
+    fn stacked_single_letters_name_no_box() {
+        for (size, lead) in [(7.0f32, 9.0f32), (9.0, 11.0), (6.0, 6.5)] {
+            let fields: Vec<FieldBox> = (0..6)
+                .map(|r| {
+                    let y = 693.0 - lead * r as f32;
+                    field(
+                        200.0,
+                        y - 0.5 * (lead - size),
+                        300.0,
+                        y + 0.5 * (lead + size),
+                    )
+                })
+                .collect();
+            let pieces: Vec<Piece> = "CODEAB"
+                .chars()
+                .enumerate()
+                .map(|(r, c)| Piece {
+                    size,
+                    ..named(
+                        &c.to_string(),
+                        40.0,
+                        40.0 + 0.7 * size,
+                        693.0 - lead * r as f32,
+                    )
+                })
+                .collect();
+            let found = field_labels(&fields, &pieces);
+            assert!(
+                found.iter().all(Option::is_none),
+                "{size} {lead}: {found:?}"
+            );
+        }
+    }
+
+    /// The column rule costs work in about the rows, not their square or cube: a column of 800
+    /// rows takes less than 40 times the steps of one of 50 (16 times the rows; a log factor
+    /// and the sort leave room, a square would be 256 times).
+    #[test]
+    fn a_long_column_costs_work_in_its_rows() {
+        let steps = |rows: usize| {
+            let (fields, pieces) = column(rows, 20.0, 0.0, false);
+            let before = crate::work::work_steps();
+            let found = field_labels(&fields, &pieces);
+            let after = crate::work::work_steps();
+            assert!(found.iter().all(Option::is_some), "{rows}");
+            after.zip(before).map(|(a, b)| a - b)
+        };
+        if let (Some(small), Some(large)) = (steps(50), steps(800)) {
+            assert!(large < 40 * small, "{small} {large}");
+        }
+    }
+
+    /// A small change that keeps the meaning keeps the read of a column: the labels split
+    /// into two pieces each, the page scaled by 1.7 and shifted, at four and seven rows.
+    #[test]
+    fn a_column_reads_the_same_split_scaled_and_shifted() {
+        for rows in [4, 7] {
+            let (fields, pieces) = column(rows, 20.0, 0.0, false);
+            let want = field_labels(&fields, &pieces);
+            let split: Vec<Piece> = pieces
+                .iter()
+                .flat_map(|p| {
+                    let m = (p.b.x0 + p.b.x1) / 2.0;
+                    [
+                        Piece {
+                            b: Bounds { x1: m - 1.0, ..p.b },
+                            ..*p
+                        },
+                        Piece {
+                            b: Bounds { x0: m + 1.0, ..p.b },
+                            ..*p
+                        },
+                    ]
+                })
+                .collect();
+            let got = field_labels(&fields, &split);
+            let sides = |l: &[Label]| {
+                l.iter()
+                    .map(|f| f.as_ref().map(|x| x.0))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(sides(&got), sides(&want), "split {rows}");
+            let move_b = |b: &Bounds| Bounds {
+                x0: 1.7 * b.x0 + 13.0,
+                y0: 1.7 * b.y0 - 400.0,
+                x1: 1.7 * b.x1 + 13.0,
+                y1: 1.7 * b.y1 - 400.0,
+            };
+            let fields2: Vec<FieldBox> = fields
+                .iter()
+                .map(|f| FieldBox {
+                    b: move_b(&f.b),
+                    ..*f
+                })
+                .collect();
+            let pieces2: Vec<Piece> = pieces
+                .iter()
+                .map(|p| Piece {
+                    b: move_b(&p.b),
+                    size: 1.7 * p.size,
+                    ..*p
+                })
+                .collect();
+            assert_eq!(field_labels(&fields2, &pieces2), want, "scaled {rows}");
+        }
+    }
+
+    /// A side note wrapped into short lines at its leading, beside a stack of tall boxes that
+    /// touch each other: each line stands on some box, and a few lines may even be set alike
+    /// against theirs, but the note is one text and names no box (the shape of a note beside
+    /// a table of fields). The walk over the lines finds the lines that are no row.
+    #[test]
+    fn a_wrapped_note_beside_stacked_boxes_names_none() {
+        for (size, lead, tall) in [(9.0f32, 1.1f32, 1.6f32), (7.0, 1.2, 1.4), (12.0, 1.15, 2.0)] {
+            let fields: Vec<FieldBox> = (0..5)
+                .map(|r| {
+                    let y1 = 700.0 - tall * size * r as f32;
+                    field(200.0, y1 - tall * size, 400.0, y1)
+                })
+                .collect();
+            let pieces: Vec<Piece> = (0..7)
+                .map(|r| {
+                    label(
+                        40.0,
+                        70.0 + 9.0 * (r % 3) as f32,
+                        690.0 - lead * size * r as f32,
+                        size,
+                    )
+                })
+                .collect();
+            let found = field_labels(&fields, &pieces);
+            assert!(
+                found.iter().all(Option::is_none),
+                "{size} {lead} {tall}: {found:?}"
+            );
+        }
+    }
+
     /// Two boxes far to the right, each with a text over it at `gap`: the page prints its
     /// labels over the boxes. And, with `under`, as many boxes with a text under them.
     fn support(over: usize, under: usize, gap: f32) -> (Vec<FieldBox>, Vec<Piece>) {
