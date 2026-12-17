@@ -1125,9 +1125,14 @@ mod tests {
         let f = Folder::create(dir.path()).unwrap();
         let force = |errno| super::unix::FORCED_LINK_ERRNO.with(|c| c.set(errno));
         let mut expected = Vec::new();
-        for errno in [libc::ENOTSUP, libc::EPERM, libc::EMLINK, libc::EOPNOTSUPP] {
+        // Named by position, not by number: on Linux `ENOTSUP` and `EOPNOTSUPP` are one value,
+        // so a name from the number would be written twice and the second `New` refused.
+        for (i, errno) in [libc::ENOTSUP, libc::EPERM, libc::EMLINK, libc::EOPNOTSUPP]
+            .into_iter()
+            .enumerate()
+        {
             force(Some(errno));
-            let name = format!("{errno}.md");
+            let name = format!("{i}-{errno}.md");
             assert_eq!(
                 f.write_atomic(&name, b"one", WriteMode::New, None).unwrap(),
                 super::Written::Created
@@ -1145,7 +1150,6 @@ mod tests {
         assert!(f.write_atomic("io.md", b"x", WriteMode::New, None).is_err());
         force(None);
         expected.sort();
-        expected.dedup();
         let mut names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
