@@ -1400,7 +1400,7 @@ async fn runs_that_do_not_stop_in_time_are_named() {
     jobs.cancel_all();
     assert!(!jobs.wait_all(Duration::from_millis(50)));
     let working = jobs.still_working();
-    let run = std::fs::canonicalize(&out).unwrap().join("src0");
+    let run = rezzer_pipeline::strip_verbatim(std::fs::canonicalize(&out).unwrap()).join("src0");
     assert_eq!(working, std::slice::from_ref(&run));
     let line = stop_wait_line(&working, Duration::from_secs(10)).expect("a line");
     assert!(!line.contains('\n'), "{line}");

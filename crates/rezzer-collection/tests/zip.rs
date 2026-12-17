@@ -151,14 +151,11 @@ fn a_zip_becomes_a_level_with_one_unit_per_member() {
     );
     assert!(!out.join("src/docs.zip.md").exists());
     assert!(out.join("src/docs.zip/_overview.md").is_file());
-    let zip = std::fs::canonicalize(src.join("docs.zip")).unwrap();
+    let zip = quoted_path(&src.join("docs.zip"));
     let md = std::fs::read_to_string(out.join("src/docs.zip/specs/b.txt.md")).unwrap();
-    let resource = format!("resource: \"{}#specs/b.txt\"", zip.display());
+    let resource = format!("resource: \"{zip}#specs/b.txt\"");
     assert!(md.contains(&resource), "{md}");
-    assert!(
-        md.contains(&format!("container: \"{}\"", zip.display())),
-        "{md}"
-    );
+    assert!(md.contains(&format!("container: \"{zip}\"")), "{md}");
     assert!(md.contains("container_member: \"specs/b.txt\""), "{md}");
     assert!(md.contains("address: \"src/docs.zip/specs/b.txt\""), "{md}");
     assert_eq!(r.summary.units, 3);
@@ -1461,22 +1458,16 @@ fn a_nested_member_keeps_its_full_path() {
         entries(&r.run_dir)["src/outer.zip/inner.zip"].kind,
         JournalKind::Level
     );
-    let outer = std::fs::canonicalize(src.join("outer.zip")).unwrap();
+    let outer = quoted_path(&src.join("outer.zip"));
     let md = std::fs::read_to_string(out.join("src/outer.zip/inner.zip/a.txt.md")).unwrap();
     assert!(
         md.contains("address: \"src/outer.zip/inner.zip/a.txt\""),
         "{md}"
     );
-    assert!(
-        md.contains(&format!("container: \"{}\"", outer.display())),
-        "{md}"
-    );
+    assert!(md.contains(&format!("container: \"{outer}\"")), "{md}");
     assert!(md.contains("container_member: \"inner.zip/a.txt\""), "{md}");
     assert!(
-        md.contains(&format!(
-            "resource: \"{}#inner.zip/a.txt\"",
-            outer.display()
-        )),
+        md.contains(&format!("resource: \"{outer}#inner.zip/a.txt\"")),
         "{md}"
     );
     assert!(out.join("src/outer.zip/inner.zip/_overview.md").is_file());
@@ -2142,4 +2133,13 @@ fn damaged_inner_bytes_found_by_the_walk_are_settled() {
     // The bytes stay damaged: the next run opens nothing.
     let (_, events) = run_events(&p, opts(&src, &out));
     assert!(opens(&events).is_empty(), "{events:?}");
+}
+
+/// The real path of the source file `path` as the frontmatter quotes it: the source's own path
+/// (without the `\\?\` prefix canonicalize gives on Windows), each backslash escaped.
+fn quoted_path(path: &Path) -> String {
+    rezzer_pipeline::strip_verbatim(std::fs::canonicalize(path).unwrap())
+        .display()
+        .to_string()
+        .replace('\\', "\\\\")
 }

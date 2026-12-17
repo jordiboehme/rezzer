@@ -292,7 +292,8 @@ fn another_source_with_the_same_name_is_refused() {
     let ConvertError::OtherSource { run, theirs } = &err else {
         panic!("{err}");
     };
-    let a_real = std::fs::canonicalize(&a).unwrap();
+    // The run stores the path without the `\\?\` prefix canonicalize gives on Windows.
+    let a_real = rezzer_pipeline::strip_verbatim(std::fs::canonicalize(&a).unwrap());
     assert_eq!(theirs, &a_real.to_string_lossy());
     assert_eq!(run, &out.join("docs"));
     let message = err.to_string();
@@ -407,7 +408,9 @@ fn written_files_are_synced_before_their_journal_line() {
     assert!(r.run_dir.join("sub/b.txt.assets").is_dir());
     let events = events.lock().unwrap().clone();
     let sync = |p: PathBuf| format!("sync {}", p.display());
-    let tmp = sync(r.run_dir.join(".rezzer/tmp"));
+    // Joined part by part, as the run joins folder names: a `/` in a joined part would stay a
+    // `/` on Windows and never equal the path the run syncs.
+    let tmp = sync(r.run_dir.join(".rezzer").join("tmp"));
     // With one worker its own events are in order: a unit's folder syncs lie between the
     // previous unit's `synced` marker and its own. The calling thread appends the line after
     // the marker, at a time the test does not fix.
@@ -419,7 +422,7 @@ fn written_files_are_synced_before_their_journal_line() {
                 "src/a.txt" => (r.run_dir.clone(), vec![]),
                 "src/sub/b.txt" => (
                     r.run_dir.join("sub"),
-                    vec![r.run_dir.join("sub/b.txt.assets")],
+                    vec![r.run_dir.join("sub").join("b.txt.assets")],
                 ),
                 "src/sub/c.txt" => (r.run_dir.join("sub"), vec![]),
                 other => panic!("{other}"),
@@ -643,7 +646,19 @@ fn a_clashing_folder_made_between_plan_and_lock_moves_the_run_once() {
     let mut want = vec!["docs".to_string(), r.address.clone()];
     want.sort();
     assert_eq!(names(&out), want);
-    assert!(names(&out.join("docs")).is_empty());
+    assert_eq!(names(&out.join("docs")), left_by_a_moved_run());
+}
+
+/// What a run that moved to another leaf leaves in the folder it first locked. Windows cannot
+/// remove the lock file while the lock is held, and removing it after would let another run
+/// that took the lock in between lose its lock file, so there `.rezzer/` with only the lock
+/// stays (the folder then counts as an unfinished run folder, see `is_run_state`).
+fn left_by_a_moved_run() -> Vec<String> {
+    if cfg!(windows) {
+        vec![".rezzer".to_string()]
+    } else {
+        Vec::new()
+    }
 }
 
 #[test]
@@ -676,7 +691,11 @@ fn an_output_that_keeps_changing_while_planning_is_refused() {
     let left = names(&out);
     assert_eq!(left.len(), 2, "{left:?}");
     for name in left {
-        assert!(names(&out.join(&name)).is_empty(), "{name}");
+        let inside = names(&out.join(&name));
+        assert!(
+            inside.is_empty() || inside == left_by_a_moved_run(),
+            "{name}: {inside:?}"
+        );
     }
 }
 

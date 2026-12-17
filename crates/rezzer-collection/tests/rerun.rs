@@ -700,18 +700,14 @@ fn an_output_that_is_now_a_link_is_left_and_named() {
 
 /// Every output a journal line names exists, and no output file in the run folder is unnamed
 /// (as an output or a pending one).
-/// A file's identity as the file system gives it; the path itself where it gives none.
+/// A file's identity as the file system gives it (on Windows the volume serial number and file
+/// id); the path itself where it gives none.
 fn file_id(path: &Path) -> String {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let m = std::fs::symlink_metadata(path).unwrap();
-        format!("{}:{}", m.dev(), m.ino())
+    let m = rezzer_pipeline::file_meta(&std::fs::File::open(path).unwrap()).unwrap();
+    if m.ino == 0 {
+        return path.to_string_lossy().into_owned();
     }
-    #[cfg(not(unix))]
-    {
-        path.to_string_lossy().into_owned()
-    }
+    format!("{}:{}", m.dev, m.ino)
 }
 
 fn all_tracked(run: &Path) {
@@ -745,7 +741,11 @@ fn all_tracked(run: &Path) {
                 stack.push(path);
                 continue;
             }
-            let key = format!("{leaf}/{}", rel.to_string_lossy());
+            let rel: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            let key = format!("{leaf}/{}", rel.join("/"));
             assert!(
                 named.contains(&file_id(&path)),
                 "an output no line names: {key}"

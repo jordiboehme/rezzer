@@ -155,16 +155,21 @@ fn one_owner(r: &RunReport, out: &Path) {
     }
     for top in ["mail", "attachment"] {
         for file in files_under(&out.join(top)) {
-            let rel = file
-                .strip_prefix(out)
-                .unwrap()
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
+            let rel = rel(&file, out);
             assert!(owner.contains_key(&rel), "{rel} is named by no line");
         }
     }
+}
+
+/// The path of `path` under `base` with `/` between its parts on every system, as the journal
+/// writes output paths.
+fn rel(path: &Path, base: &Path) -> String {
+    path.strip_prefix(base)
+        .unwrap()
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Every file under `dir`, at any depth.
@@ -2512,7 +2517,7 @@ fn snapshot(root: &Path) -> BTreeMap<String, (Vec<u8>, std::time::SystemTime)> {
     files_under(root)
         .into_iter()
         .map(|p| {
-            let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+            let rel = rel(&p, root);
             let meta = std::fs::symlink_metadata(&p).unwrap();
             (rel, (std::fs::read(&p).unwrap(), meta.modified().unwrap()))
         })
@@ -2803,7 +2808,7 @@ fn shared_tree(out: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut t = BTreeMap::new();
     for top in ["mail", "attachment"] {
         for f in files_under(&out.join(top)) {
-            let rel = f.strip_prefix(out).unwrap().to_string_lossy().into_owned();
+            let rel = rel(&f, out);
             t.insert(rel, std::fs::read(&f).unwrap());
         }
     }
@@ -2910,11 +2915,7 @@ fn owned_and_named(r: &RunReport, out: &Path) {
     }
     for top in ["mail", "attachment"] {
         for file in files_under(&out.join(top)) {
-            let rel = file
-                .strip_prefix(out)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
+            let rel = rel(&file, out);
             assert!(named.contains(&rel), "{rel} is named by no line");
         }
     }
@@ -3041,11 +3042,7 @@ fn a_line_names_the_attachment_inside_its_forward() {
     assert_eq!(r.status, RunStatus::Done, "{r:?}");
     let attachments = files_under(&out.join("attachment"));
     assert_eq!(attachments.len(), 1, "{attachments:?}");
-    let path = attachments[0]
-        .strip_prefix(&out)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
+    let path = rel(&attachments[0], &out);
     assert!(names_output(&r, "src/Box/w.eml", &path), "{path}");
     owned_and_named(&r, &out);
 }
@@ -6094,7 +6091,7 @@ fn a_broken_attachment_in_the_mail_keeps_its_damaged_document() {
         let on_disk: BTreeSet<String> = files_under(&out.join("attachment"))
             .into_iter()
             .chain(files_under(&out.join("mail")))
-            .map(|p| p.strip_prefix(&out).unwrap().to_string_lossy().into_owned())
+            .map(|p| rel(&p, &out))
             .collect();
         if named != on_disk || !named.iter().any(|n| n.starts_with("attachment/")) {
             fails.push(format!("{tag}: named {named:?} on disk {on_disk:?}"));
