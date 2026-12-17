@@ -269,6 +269,7 @@ fn render_sizes(file: &Path, asset: &str, selection: VisionSelection) -> Vec<(u3
     let src = Source {
         path: None,
         name: "file.pdf".to_string(),
+        mime: None,
         size: bytes.len() as u64,
         bytes: Bytes::Owned(Arc::new(bytes)),
         sha256: "00".repeat(32),
