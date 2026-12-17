@@ -30,6 +30,8 @@ enum Seg<'a> {
     Actual,
     /// Text drawn as the first and read as the second (an ActualText span in the content).
     Says(&'a str, &'a str),
+    /// The pen moved on by this many sizes, with nothing drawn.
+    Gap(f32),
 }
 
 /// A paragraph of a generated page: where its first baseline starts and its lines.
@@ -155,6 +157,7 @@ fn file_with(pages: &[Vec<Para<'_>>], m: Make, drawn: &[String], cols: usize) ->
                         Seg::T(t) => (format!("{} Tj", lit(t)), None),
                         Seg::B(t) => (format!("/F2 {size} Tf {} Tj /F1 {size} Tf", lit(t)), None),
                         Seg::Hard => ("(-) Tj".to_string(), None),
+                        Seg::Gap(em) => (format!("[{}] TJ", -1000.0 * em), None),
                         Seg::Drawn => ("<AD> Tj".to_string(), None),
                         Seg::Zero => (format!("/F3 {size} Tf <AD> Tj /F1 {size} Tf"), None),
                         Seg::Actual => ("(-) Tj".to_string(), Some("<FEFF00AD>".to_string())),
@@ -692,5 +695,86 @@ fn no_soft_hyphen_is_ever_written() {
         }];
         let out = read(&file(&[paras], m));
         assert_eq!(soft_hyphens_in(&out), 0, "{}", markdown(&out));
+    }
+}
+
+/// A drawn soft hyphen inside a line with a wide space after it (a justified line) is still a
+/// hyphen the page shows: the words after it are no part of its word. Past the gap that parts
+/// the pieces of a line (0.8 sizes) the page cannot tell it from the end of a cell with the
+/// next cell beside it; the block that joins the line's pieces can.
+#[test]
+fn a_wide_space_after_a_drawn_soft_hyphen_keeps_it_a_hyphen() {
+    use Seg::*;
+    for gap in [0.6, 0.9, 1.2, 2.0, 4.0] {
+        for (kind, tagged) in [
+            (Drawn, false),
+            (Drawn, true),
+            (Actual, true),
+            (Actual, false),
+        ] {
+            for m in makes(tagged) {
+                let short = prose(
+                    vec![
+                        T("Schreiber mit Quill"),
+                        kind,
+                        Gap(gap),
+                        T("und Ink am Tisch"),
+                    ],
+                    vec![T("der Stadt im Hof")],
+                );
+                has(&file(&[short], m), "Quill- und Ink");
+                let long = vec![Para {
+                    x: 72.0,
+                    y: 700.0,
+                    lines: vec![
+                        vec![T(
+                            "The tally of the day was kept in the big book by the clerk",
+                        )],
+                        vec![T("who wrote it all down at his desk by the window of the")],
+                        vec![
+                            T("old hall, and his quill"),
+                            kind,
+                            Gap(gap),
+                            T("and ink lay on the desk"),
+                        ],
+                        vec![T("all day long while the bran was weighed and kept in")],
+                        vec![T("the tally box under the stairs of the old hall in the")],
+                        vec![T("town, where the clerk kept the book and the keys of")],
+                        vec![T("the hall for the day and the night and the weekend.")],
+                    ],
+                }];
+                has(&file(&[long], m), "his quill- and ink lay");
+            }
+        }
+    }
+}
+
+/// A soft hyphen glyph is seen when the next glyph on its line starts more than a word gap
+/// (`WORD_GAP`, 0.15 sizes) after it: at 0.1 sizes it takes no room and joins its word, at 0.2
+/// sizes it is a hyphen the page shows.
+#[test]
+fn a_soft_hyphen_is_seen_by_the_room_it_takes() {
+    use Seg::*;
+    for m in makes(false) {
+        let near = prose(
+            vec![
+                T("clerk who wrote with a quil"),
+                Zero,
+                Gap(0.1),
+                T(" ling pen"),
+            ],
+            vec![T("of brass in blue ink")],
+        );
+        has(&file(&[near], m), "a quilling pen");
+        let far = prose(
+            vec![
+                T("clerk who wrote with a quil"),
+                Zero,
+                Gap(0.2),
+                T(" ling pen"),
+            ],
+            vec![T("of brass in blue ink")],
+        );
+        has(&file(&[far], m), "a quil- ling pen");
     }
 }

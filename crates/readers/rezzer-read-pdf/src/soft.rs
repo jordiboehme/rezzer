@@ -36,11 +36,27 @@ pub(crate) fn only_soft(text: &str) -> bool {
     !t.is_empty() && t.chars().all(|c| c == SOFT_HYPHEN)
 }
 
+/// A drawn soft hyphen that ends its piece of a line while more ink stands after it on the line,
+/// past the gap that parts pieces: a hyphen when the block it lands in goes on with that ink on
+/// the same line (a wide space of a justified line), a cut word when it goes on with the next
+/// line (the next cell of a row stands after it). Only the place that joins a block's lines
+/// knows which: it is written as two soft hyphens until then (see [`same_line_after`]); left
+/// alone it reads as one soft hyphen.
+pub(crate) const UNSURE: &str = "\u{AD}\u{AD}";
+
 /// Writes the soft hyphens of `runs` that the page shows as hyphens as `-` (see the module
 /// notes): `drawn[k]` says that run `k` holds a soft hyphen drawn with an advance. The runs of
 /// one line are next to each other. A soft hyphen with ink after it in its piece of the line is
 /// a hyphen; when one is found on the page, a drawn one that ends its piece is a hyphen too.
-pub(crate) fn drawn_hyphens(runs: &mut [Run], drawn: &[bool]) {
+///
+/// One that ends its piece with more ink after it on its line asks `same(k, j)` whether run `k`
+/// and the next run with ink `j` stand in one block (the tags say so): yes is a hyphen, no is
+/// the end of its block's line; with no answer it is written [`UNSURE`].
+pub(crate) fn drawn_hyphens(
+    runs: &mut [Run],
+    drawn: &[bool],
+    same: &dyn Fn(usize, usize) -> Option<bool>,
+) {
     if !drawn.iter().any(|&d| d) {
         return;
     }
@@ -57,27 +73,31 @@ pub(crate) fn drawn_hyphens(runs: &mut [Run], drawn: &[bool]) {
             if !drawn.get(k).copied().unwrap_or(false) {
                 continue;
             }
-            // Ink after the run in its piece of the line: the next run with ink starts within
-            // the engine's piece gap of its end. Past it stands another piece (the next cell
-            // of a row, another column), and the soft hyphen ends its own.
+            // The next run with ink on the line, and whether it goes on the run's piece: it
+            // starts within the engine's piece gap of its end.
             let (r, size) = (&runs[k], runs[k].size);
-            let later_ink = (k + 1..end)
-                .find(|&j| !runs[j].text.trim().is_empty())
-                .is_some_and(|j| runs[j].x - (r.x + r.w) <= PIECE_GAP * size.max(runs[j].size));
-            let mut text = String::with_capacity(runs[k].text.len());
+            let next = (k + 1..end).find(|&j| !runs[j].text.trim().is_empty());
+            let near =
+                next.is_some_and(|j| runs[j].x - (r.x + r.w) <= PIECE_GAP * size.max(runs[j].size));
+            let far = match next {
+                Some(j) if !near => same(k, j),
+                _ => Some(false),
+            };
+            let mut text = String::with_capacity(runs[k].text.len() + 2);
             for (at, c) in runs[k].text.char_indices() {
                 if c != SOFT_HYPHEN {
                     text.push(c);
                     continue;
                 }
                 let after = &runs[k].text[at + c.len_utf8()..];
-                if later_ink
-                    || after
-                        .chars()
-                        .any(|c| !c.is_whitespace() && c != SOFT_HYPHEN)
-                {
+                let inside = after
+                    .chars()
+                    .any(|c| !c.is_whitespace() && c != SOFT_HYPHEN);
+                if inside || near || far == Some(true) {
                     shown = true;
                     text.push('-');
+                } else if far.is_none() {
+                    text.push_str(UNSURE);
                 } else {
                     ends.push((k, text.len()));
                     text.push(c);
@@ -94,6 +114,15 @@ pub(crate) fn drawn_hyphens(runs: &mut [Run], drawn: &[bool]) {
                 .text
                 .replace_range(at..at + SOFT_HYPHEN.len_utf8(), "-");
         }
+    }
+}
+
+/// Where a block's text goes on after `text` on the same line of the page: an [`UNSURE`] soft
+/// hyphen at its end (white space after it aside) is a hyphen the line shows, written `-`.
+pub(crate) fn same_line_after(text: &mut String) {
+    let kept = text.trim_end().len();
+    if text[..kept].ends_with(UNSURE) {
+        text.replace_range(kept - UNSURE.len()..kept, "-");
     }
 }
 
@@ -118,6 +147,13 @@ pub(crate) fn settle(blocks: &mut [Block]) {
             }
             Block::Code { text, .. } => settle_string(text),
             Block::Spatial { lines, .. } => {
+                // A piece with another after it on its line goes on with that ink.
+                for l in lines.iter_mut() {
+                    let n = l.pieces.len();
+                    for p in l.pieces.iter_mut().take(n.saturating_sub(1)) {
+                        same_line_after(&mut p.text);
+                    }
+                }
                 for p in lines.iter_mut().flat_map(|l| &mut l.pieces) {
                     if !p.text.contains(SOFT_HYPHEN) {
                         continue;
@@ -164,10 +200,12 @@ fn settle_opt(text: &mut Option<String>) {
 }
 
 /// [`settle`] for one list of inlines: a soft hyphen at the end of a text joins the text of the
-/// next text inline over white space and one line break, as it would inside one text.
+/// next text inline over white space and one line break, as it would inside one text. One pass:
+/// the inlines that go (a line break joined over, a text that was only a soft hyphen) are
+/// marked and taken out at the end.
 fn settle_inlines(inlines: &mut Vec<Inline>) {
-    let mut k = 0;
-    while k < inlines.len() {
+    let mut gone = vec![false; inlines.len()];
+    for k in 0..inlines.len() {
         match &mut inlines[k] {
             Inline::Link { inlines: inner, .. } => settle_inlines(inner),
             Inline::Image { alt, title, .. } => {
@@ -178,11 +216,9 @@ fn settle_inlines(inlines: &mut Vec<Inline>) {
             _ => {}
         }
         let Inline::Text { text, .. } = &inlines[k] else {
-            k += 1;
             continue;
         };
         if !text.contains(SOFT_HYPHEN) {
-            k += 1;
             continue;
         }
         // The text that follows this inline's end: past one line break, the next text.
@@ -202,22 +238,22 @@ fn settle_inlines(inlines: &mut Vec<Inline>) {
         // between them go.
         let joined = goes_on && ends_soft(text);
         *text = settled(text, goes_on).0;
-        let gone = text.is_empty();
+        // A text that was only a soft hyphen (a run of its own) goes with it.
+        gone[k] = text.is_empty();
         if joined {
-            if broken {
-                inlines.remove(k + 1);
-            }
-            if let Some(Inline::Text { text, .. }) = inlines.get_mut(k + 1) {
+            gone[k + 1] |= broken;
+            if let Some(Inline::Text { text, .. }) = inlines.get_mut(next) {
                 let start = text.len() - text.trim_start().len();
                 text.replace_range(..start, "");
             }
         }
-        // A text that was only a soft hyphen (a run of its own) goes with it.
-        if gone {
-            inlines.remove(k);
-        } else {
+    }
+    if gone.iter().any(|&g| g) {
+        let mut k = 0;
+        inlines.retain(|_| {
             k += 1;
-        }
+            !gone[k - 1]
+        });
     }
 }
 
@@ -360,6 +396,43 @@ mod tests {
             &p.text[p.spans[0].start as usize..p.spans[0].end as usize],
             "Ink"
         );
+    }
+
+    #[test]
+    fn an_unsure_soft_hyphen_is_settled_by_what_follows_it() {
+        // The block goes on with ink of the same line: a hyphen the line shows.
+        let mut t = format!("Quill{UNSURE} ");
+        same_line_after(&mut t);
+        assert_eq!(t, "Quill- ");
+        // The block goes on with its next line, or ends: one soft hyphen.
+        assert_eq!(s(&format!("Quill{UNSURE} anteil")), "Quillanteil");
+        assert_eq!(s(&format!("Quill{UNSURE} Tally")), "Quill Tally");
+        assert_eq!(s(&format!("Quill{UNSURE}")), "Quill");
+        // Laid out: a piece with another after it on its line.
+        use rezzer_model::{SpatialLine, SpatialPiece};
+        let piece = |text: &str| SpatialPiece {
+            col: 0,
+            text: text.into(),
+            spans: Vec::new(),
+        };
+        let mut blocks = vec![Block::Spatial {
+            lines: vec![SpatialLine {
+                pieces: vec![
+                    piece(&format!("Quill{UNSURE}")),
+                    piece("und Ink"),
+                    piece(&format!("Bran{UNSURE}")),
+                ],
+            }],
+            links: Vec::new(),
+            grid: None,
+            anchor: None,
+        }];
+        settle(&mut blocks);
+        let Block::Spatial { lines, .. } = &blocks[0] else {
+            unreachable!()
+        };
+        let texts: Vec<&str> = lines[0].pieces.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(texts, ["Quill-", "und Ink", "Bran"]);
     }
 
     #[test]

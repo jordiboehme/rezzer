@@ -5276,6 +5276,11 @@ fn inlines(
             };
             before = Some(r);
         }
+        // A soft hyphen the page left unsure goes on with this run on its own line: it is a
+        // hyphen the line shows (see [`crate::soft::UNSURE`]).
+        if !new_line && let Some(p) = pieces.last_mut() {
+            crate::soft::same_line_after(&mut p.text);
+        }
         // A line that ends in a check box ends there: the box is the answer of its line, and
         // the next line is the next statement, never its label.
         let broken = new_line && (box_end || breaks.binary_search(&(r.page, r.line)).is_ok());
@@ -6070,7 +6075,12 @@ fn classified(
         kept.push(r);
         drawn.push(soft);
     }
-    crate::soft::drawn_hyphens(&mut kept, &drawn);
+    // The tags say which runs stand in one block: a paragraph, heading, item or cell element.
+    let same = |k: usize, j: usize| match (slots[k], slots[j]) {
+        (Slot::Free, _) | (_, Slot::Free) => None,
+        (a, b) => Some(a == b),
+    };
+    crate::soft::drawn_hyphens(&mut kept, &drawn, &same);
     marker_slots(&kept, &mut slots);
     (kept, slots)
 }

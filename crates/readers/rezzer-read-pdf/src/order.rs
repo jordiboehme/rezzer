@@ -21,6 +21,11 @@ use crate::text::{Gl, Link, Texts, is_monospaced};
 /// A gap wider than this many font sizes between two glyphs of a line separates two words.
 const WORD_GAP: f32 = 0.15;
 
+/// A glyph whose baseline is at most this share of the larger size off the baseline of a
+/// fragment goes on that fragment's line (a quarter size: raised or lowered marks stay, the
+/// next line never comes this near).
+const ON_LINE: f32 = 0.25;
+
 /// A gap wider than this many font sizes splits a line into pieces, which may stand in
 /// different columns (see `layoutregions::line::PIECE_GAP`).
 pub(crate) use layoutregions::line::PIECE_GAP;
@@ -328,7 +333,7 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
         // draws no hyphen of it.
         let soft_drawn = crate::soft::only_soft(t)
             && match glyphs.get(i + 1).map(|n| turn.apply(n.x, n.y)) {
-                Some((nx, ny)) if (ny - y).abs() <= 0.25 * size => nx - x > WORD_GAP * size,
+                Some((nx, ny)) if (ny - y).abs() <= ON_LINE * size => nx - x > WORD_GAP * size,
                 _ => g.adv.is_some_and(|a| a > 0.0),
             };
         if let Some(f) = out.last_mut() {
@@ -343,7 +348,7 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
             // it, so a wide stretch of white space between two words splits them.
             let pad = !t.is_empty() && t.chars().all(is_pad);
             let gap = x - if pad || !f.inked { f.pen } else { f.free };
-            let on_line = (y - f.y).abs() <= 0.25 * f.size.max(size);
+            let on_line = (y - f.y).abs() <= ON_LINE * f.size.max(size);
             // A glyph with no finite place goes on no run: at infinity every distance is within
             // every bound (`inf <= inf`), and it would take the place of the run before it.
             let placed = [x, y, size, adv].iter().all(|v| v.is_finite());
@@ -1594,7 +1599,9 @@ pub(crate) fn runs_in(
         runs.extend(r);
         line += 1;
     }
-    crate::soft::drawn_hyphens(&mut runs, &drawn);
+    // The page knows no blocks yet: a soft hyphen at the end of its piece with ink after it
+    // on the line is left to the block that joins its lines.
+    crate::soft::drawn_hyphens(&mut runs, &drawn, &|_, _| None);
     keep_gaps_at_starts(&mut runs, &sparse);
     for (dir, list) in others {
         // Lines are found in the frame where this text reads along +x; the runs keep the
