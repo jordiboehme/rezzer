@@ -24,8 +24,7 @@ pub(super) fn page_number(b: &Block) -> Option<u32> {
             ..
         } => anchor
             .as_ref()
-            .and_then(|a| a.0.strip_prefix('p'))
-            .and_then(|n| n.parse().ok()),
+            .and_then(|a| rezzer_model::page_number(&a.0)),
         _ => None,
     }
 }

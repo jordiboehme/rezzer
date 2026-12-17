@@ -34,7 +34,7 @@ pub use clock::{ManualHandle, VisionClock};
 #[cfg(feature = "fake")]
 pub use fake::{FAKE_MODEL, FakeAnswer, FakeCall, FakeEngine, paragraph};
 pub use memory::{WORK_ROOM_BYTES, available_memory, check_memory, mem_available, model_need};
-pub use merge::{CERTAINTY_FLOOR, PDF_ONLY, apply, note_unreachable};
+pub use merge::{CERTAINTY_FLOOR, PDF_ONLY, apply, note_unreachable, pdf_shaped};
 #[cfg(feature = "pull")]
 pub use pull::{
     CONNECT_TIMEOUT, PULL_TRIES, PullError, PullTimeouts, READ_TIMEOUT, download, download_with,

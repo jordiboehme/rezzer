@@ -406,3 +406,64 @@ fn a_scan_in_a_forwarded_mail_is_read_by_its_chained_id() {
         doc.losses
     );
 }
+
+/// Every anchor of a document's body, in order: blocks, table cells and anchor marks.
+fn anchors(blocks: &[Block], out: &mut Vec<String>) {
+    for b in blocks {
+        let json = serde_json::to_value(b).unwrap();
+        collect(&json, out);
+    }
+}
+
+fn collect(v: &serde_json::Value, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                match (k.as_str(), v) {
+                    ("anchor", serde_json::Value::String(a)) => out.push(a.clone()),
+                    _ => collect(v, out),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|v| collect(v, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn attachment_anchors_are_tagged_with_and_without_vision() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = tempfile::tempdir().unwrap();
+    let parts = format!("{}{}", pdf_part("a.pdf"), pdf_part("b.pdf"));
+    let path = dir.path().join("two.eml");
+    std::fs::write(&path, mail_of("anchors@example.org", &parts)).unwrap();
+    let plain = Request {
+        generated_at: Some("2026-12-07T10:00:00Z".to_string()),
+        ..Request::default()
+    };
+    let without = read_inline(&pipeline(models.path()), &path, &plain, true);
+    let mut seen = Vec::new();
+    anchors(&without.document.as_ref().unwrap().body, &mut seen);
+    assert!(seen.contains(&"att1-p1".to_string()), "{seen:?}");
+    assert!(seen.contains(&"att2-p1:m1".to_string()), "{seen:?}");
+    let mut unique = seen.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        seen.len(),
+        "two parts share an anchor: {seen:?}"
+    );
+
+    // With vision the file's own anchors are the same; the readings add their own.
+    let with = read_inline(
+        &pipeline(models.path()),
+        &path,
+        &request(VisionSelection::Needs),
+        true,
+    );
+    let mut read = Vec::new();
+    anchors(&with.document.as_ref().unwrap().body, &mut read);
+    let own: Vec<&String> = read.iter().filter(|a| !a.contains(":v")).collect();
+    assert_eq!(own, seen.iter().collect::<Vec<_>>());
+}

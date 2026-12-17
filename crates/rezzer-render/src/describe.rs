@@ -271,9 +271,7 @@ fn walk_tables<'d>(
                     _ => sheet,
                 };
                 let page = match kind {
-                    SectionKind::Page => anchor
-                        .and_then(|a| a.strip_prefix('p')?.parse().ok())
-                        .or(page),
+                    SectionKind::Page => anchor.and_then(rezzer_model::page_number).or(page),
                     _ => page,
                 };
                 walk_tables(blocks, depth + 1, sheet, page, f);

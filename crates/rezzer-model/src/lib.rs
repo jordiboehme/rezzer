@@ -27,7 +27,8 @@ mod work;
 
 pub use block::{
     Align, Block, CalloutKind, Cell, CellMedia, QuoteKind, SectionKind, SpatialGrid, SpatialLine,
-    SpatialPiece, SpatialSpan, TaskState, column_letter, spatial_runs,
+    SpatialPiece, SpatialSpan, TaskState, column_letter, page_number, spatial_runs,
+    without_part_tags,
 };
 pub use document::{
     Asset, Barcode, Confidence, Detection, Document, FoundDate, IMPORTED_ASSET_EXTENSIONS,

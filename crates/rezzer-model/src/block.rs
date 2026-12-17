@@ -289,6 +289,30 @@ pub enum Block {
     },
 }
 
+/// The part of an anchor after the tags of the parts it lies in: a mail read inline puts its
+/// attachment's tag before every anchor of the attachment (`att1-p3`, `att1-att2-p3` for an
+/// attachment of a forwarded mail). An anchor of the file itself has none.
+pub fn without_part_tags(anchor: &str) -> &str {
+    let mut rest = anchor;
+    while let Some(after) = rest.strip_prefix("att") {
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        match after[digits..].strip_prefix('-') {
+            Some(next) if digits > 0 => rest = next,
+            _ => break,
+        }
+    }
+    rest
+}
+
+/// The page number of a page section's anchor: `p3`, also with part tags (`att1-p3`).
+pub fn page_number(anchor: &str) -> Option<u32> {
+    let digits = without_part_tags(anchor).strip_prefix('p')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
 impl Block {
     /// A paragraph without role or anchor.
     pub fn paragraph(inlines: Vec<Inline>) -> Block {

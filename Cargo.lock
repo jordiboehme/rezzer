@@ -3199,6 +3199,7 @@ dependencies = [
  "rezzer-read-pdf",
  "rezzer-read-text",
  "rezzer-vision",
+ "serde_json",
  "sha2",
  "tempfile",
  "zip",

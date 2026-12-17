@@ -16,7 +16,7 @@
 //! `.emlx` in `Messages/` reads the bodies Apple Mail keeps in `Attachments/<stem>/<part>/`
 //! next to `Messages/`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
@@ -30,8 +30,8 @@ use mailstore::{
 };
 use rezzer_limits::Budget;
 use rezzer_model::{
-    Anchor, Block, Completeness, Document, FormatId, Loss, LossReason, MailCopies, ReadOptions,
-    ReadOutcome, Severity, Source, VisionSelection,
+    Anchor, Block, Completeness, Document, FormatId, Inline, Loss, LossReason, MailCopies,
+    ReadOptions, ReadOutcome, Severity, Source, VisionSelection,
 };
 use rezzer_pipeline::{EntryKind, Folder, Pipeline, Request, RunResult, Written, WrittenFile};
 use rezzer_read_mail::{
@@ -1868,29 +1868,22 @@ fn append_section(
     } = part;
     let mut blocks = document.body;
     rename_media(&mut blocks, tag);
-    // The part's vision targets go with it, under its tag: their IDs as its assets, the anchors
-    // they are placed at (the block a reading follows, the page section) as its blocks, and
-    // its losses under `shown`. The anchors of two attachments' pages are then never the same.
-    if !targets.is_empty() {
-        let mut anchors: HashSet<String> = HashSet::new();
-        for t in &targets {
-            if let Some(after) = &t.after {
-                anchors.insert(after.0.clone());
-            }
-            anchors.insert(t.page_anchor().0);
-        }
-        rename_anchors(&mut blocks, &anchors, tag);
-        outcome.targets.extend(targets.into_iter().map(|mut t| {
-            t.id = format!("{tag}{}", t.id);
-            t.part = format!("{tag}{}", t.part);
-            t.after = t.after.map(|a| Anchor(format!("{tag}{}", a.0)));
-            t.scope = Some(match t.scope {
-                Some(inner) => format!("{shown}: {inner}"),
-                None => shown.to_string(),
-            });
-            t
-        }));
-    }
+    // Every anchor of the part gets its tag, with or without vision: two attachments never
+    // share an anchor (both have a page `p1`), and the anchors of a mail are the same whatever
+    // the options of the read.
+    rename_anchors(&mut blocks, tag);
+    // The part's vision targets go with it, under its tag: their IDs as its assets, the
+    // anchors they are placed at as its blocks, and their losses under `shown`.
+    outcome.targets.extend(targets.into_iter().map(|mut t| {
+        t.id = format!("{tag}{}", t.id);
+        t.part = format!("{tag}{}", t.part);
+        t.after = t.after.map(|a| Anchor(format!("{tag}{}", a.0)));
+        t.scope = Some(match t.scope {
+            Some(inner) => format!("{shown}: {inner}"),
+            None => shown.to_string(),
+        });
+        t
+    }));
     let doc = &mut outcome.document;
     doc.body.push(Block::Section {
         kind: rezzer_model::SectionKind::Part,
@@ -1904,6 +1897,7 @@ fn append_section(
     }));
     doc.assets.extend(document.assets.into_iter().map(|mut a| {
         a.id = format!("{tag}{}", a.id);
+        a.shows = a.shows.map(|s| Anchor(format!("{tag}{}", s.0)));
         a
     }));
     outcome.blobs.extend(blobs.into_iter().map(|mut b| {
@@ -1915,39 +1909,64 @@ fn append_section(
     }
 }
 
-/// Puts `tag` before each anchor of `anchors` the blocks carry, at any depth. A walk with a
-/// stack: a hostile file can nest blocks very deeply.
-fn rename_anchors(blocks: &mut [Block], anchors: &HashSet<String>, tag: &str) {
+/// Puts `tag` before every anchor the blocks carry, at any depth: block anchors, table cell
+/// anchors and anchor marks in the text. A walk with a stack: a hostile file can nest blocks
+/// very deeply. In-page links are left: they name a heading's fragment, not an anchor.
+fn rename_anchors(blocks: &mut [Block], tag: &str) {
+    let tagged = |anchor: &mut Option<Anchor>| {
+        if let Some(a) = anchor {
+            a.0 = format!("{tag}{}", a.0);
+        }
+    };
     let mut stack: Vec<&mut Block> = blocks.iter_mut().collect();
     while let Some(block) = stack.pop() {
-        let anchor = match block {
-            Block::Section { anchor, .. }
-            | Block::Heading { anchor, .. }
-            | Block::Paragraph { anchor, .. }
-            | Block::List { anchor, .. }
-            | Block::Table { anchor, .. }
-            | Block::Code { anchor, .. }
-            | Block::Spatial { anchor, .. }
-            | Block::Quote { anchor, .. }
-            | Block::Math { anchor, .. }
-            | Block::Media { anchor, .. }
-            | Block::Callout { anchor, .. }
-            | Block::Rule { anchor }
-            | Block::ModelRead { anchor, .. }
-            | Block::Task { anchor, .. } => anchor,
-        };
-        if let Some(anchor) = anchor
-            && anchors.contains(&anchor.0)
-        {
-            anchor.0 = format!("{tag}{}", anchor.0);
-        }
         match block {
-            Block::Section { blocks, .. }
-            | Block::Quote { blocks, .. }
-            | Block::Callout { blocks, .. } => stack.extend(blocks.iter_mut()),
-            Block::List { items, .. } => {
+            Block::Section { anchor, blocks, .. }
+            | Block::Quote { anchor, blocks, .. }
+            | Block::Callout { anchor, blocks, .. }
+            | Block::ModelRead { anchor, blocks, .. } => {
+                tagged(anchor);
+                stack.extend(blocks.iter_mut());
+            }
+            Block::Heading {
+                anchor, inlines, ..
+            }
+            | Block::Paragraph {
+                anchor, inlines, ..
+            }
+            | Block::Task {
+                anchor, inlines, ..
+            } => {
+                tagged(anchor);
+                rename_marks(inlines, tag);
+            }
+            Block::List { anchor, items, .. } => {
+                tagged(anchor);
                 stack.extend(items.iter_mut().flat_map(|item| item.iter_mut()));
             }
+            Block::Table { anchor, rows, .. } => {
+                tagged(anchor);
+                for cell in rows.iter_mut().flatten() {
+                    tagged(&mut cell.anchor);
+                    rename_marks(&mut cell.inlines, tag);
+                }
+            }
+            Block::Code { anchor, .. }
+            | Block::Spatial { anchor, .. }
+            | Block::Math { anchor, .. }
+            | Block::Media { anchor, .. }
+            | Block::Rule { anchor } => tagged(anchor),
+        }
+    }
+}
+
+/// Puts `tag` before the anchor of every anchor mark in `inlines`, inside links too.
+fn rename_marks(inlines: &mut [Inline], tag: &str) {
+    let mut stack: Vec<&mut Inline> = inlines.iter_mut().collect();
+    while let Some(inline) = stack.pop() {
+        match inline {
+            Inline::AnchorMark { anchor } => anchor.0 = format!("{tag}{}", anchor.0),
+            Inline::Link { inlines, .. } => stack.extend(inlines.iter_mut()),
             _ => {}
         }
     }

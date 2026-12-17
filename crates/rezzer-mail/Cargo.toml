@@ -25,3 +25,4 @@ tempfile.workspace = true
 rezzer-vision = { path = "../rezzer-vision", features = ["fake"] }
 pagevision = { path = "../formats/pagevision" }
 image.workspace = true
+serde_json.workspace = true

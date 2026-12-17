@@ -196,23 +196,11 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
     warned
 }
 
-/// Whether `id` has the shape of a PDF picture: `page-N...`, after any attachment prefixes
-/// (`att1-att2-page-3-pic-1`).
-fn pdf_shaped(id: &str) -> bool {
-    let mut rest = id;
-    loop {
-        if rest.starts_with("page-") {
-            return true;
-        }
-        let Some(after) = rest.strip_prefix("att") else {
-            return false;
-        };
-        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-        match after[digits..].strip_prefix('-') {
-            Some(next) if digits > 0 => rest = next,
-            _ => return false,
-        }
-    }
+/// Whether `id` has the shape of a PDF picture: `page-N...`, after any attachment tags
+/// (`att1-att2-page-3-pic-1`). Only the PDF reader makes such IDs: a test of every other
+/// reader keeps it so, since the note on pictures vision cannot read leaves these out.
+pub fn pdf_shaped(id: &str) -> bool {
+    rezzer_model::without_part_tags(id).starts_with("page-")
 }
 
 /// Notes, once per document, the pictures that still need vision and have no part the model

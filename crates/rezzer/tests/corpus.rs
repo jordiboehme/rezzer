@@ -302,6 +302,43 @@ fn corpus_facts() {
     );
 }
 
+/// Only the PDF reader makes picture IDs of the shape `page-N...`. The vision step relies on
+/// it: a picture of that shape without a vision target is left to the losses of its page, so a
+/// picture of another reader with that shape would get no note when vision cannot read it. Every
+/// corpus file of another format (a mail as its own document) is read and its asset IDs are
+/// checked; a new reader's corpus files are checked once its folder is walked.
+#[test]
+fn no_reader_but_pdf_makes_page_shaped_picture_ids() {
+    let pipeline = pipeline();
+    let mut checked = 0;
+    let mut wrong = Vec::new();
+    for file in corpus_files() {
+        if file
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        {
+            continue;
+        }
+        let out = run(&pipeline, &file);
+        if out.json.pointer("/source/format") == Some(&Value::from("pdf")) {
+            continue;
+        }
+        checked += 1;
+        for asset in out.json["assets"].as_array().into_iter().flatten() {
+            let id = asset["id"].as_str().unwrap_or_default();
+            if rezzer_model::without_part_tags(id).starts_with("page-") {
+                wrong.push(format!("{}: {id}", relative(&file)));
+            }
+        }
+    }
+    assert!(checked >= 30, "corpus not found: {checked} files");
+    assert!(
+        wrong.is_empty(),
+        "page-shaped picture IDs:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// File system facts that exist on some machines and not on others: their lines are left
 /// out of a snapshot, so it is the same on every machine.
 const MACHINE_KEYS: [&str; 3] = ["file_created: ", "downloaded_from: ", "file_tags: "];
