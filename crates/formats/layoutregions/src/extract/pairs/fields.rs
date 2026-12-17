@@ -678,7 +678,8 @@ fn column_support(rows: &[Beside]) -> Vec<f32> {
 /// upright). A box that a nearer rule names (`named`: a label near it, or one with a colon)
 /// keeps that label, and a box with a row left of it takes no row right of it (the text right
 /// of a box is its unit or a note on it when the label stands left). The same text in two
-/// rows of one column (a unit, a sign) names neither.
+/// rows of one column right of the boxes (a unit, a sign) names neither; left of them it is a
+/// label set twice (two address blocks).
 ///
 /// One row alone says nothing: the row is a label only when the rows of its column support it
 /// ([`column_support`] of 1, at least one other row in line), and only when each line of the
@@ -775,16 +776,15 @@ fn column_labels(
         left_of[r.k] = true;
     }
     rows.retain(|r| r.side == Side::Left || !left_of[r.k]);
-    // The same text in two rows of one column names neither.
-    let mut by_key: std::collections::HashMap<(u64, bool), Vec<usize>> =
-        std::collections::HashMap::new();
+    // The same text in two rows of one column right of the boxes names neither: a unit or a
+    // sign set after each value. Left of the boxes the same text twice is a label set twice
+    // (two address blocks with the same labels), and a unit there is no row (a box with a
+    // row left of it takes none right of it, and a box a nearer text may name takes none).
+    let mut by_key: std::collections::HashMap<u64, Vec<usize>> = std::collections::HashMap::new();
     for (c, r) in rows.iter().enumerate() {
         let key = phrases[r.n].key;
-        if key != 0 {
-            by_key
-                .entry((key, r.side == Side::Left))
-                .or_default()
-                .push(c);
+        if key != 0 && r.side == Side::Right {
+            by_key.entry(key).or_default().push(c);
         }
     }
     let mut same = vec![false; rows.len()];
@@ -1477,6 +1477,33 @@ mod tests {
         let alone: Vec<Piece> = pieces.into_iter().filter(|p| p.b.x0 > 300.0).collect();
         let found = field_labels(&fields, &alone);
         assert!(found.iter().all(Option::is_none), "{found:?}");
+    }
+
+    /// Two address blocks in one column, the same three labels in each (no colons, far left
+    /// of their boxes), the second block one pitch and a half under the first, or right under
+    /// it: each label names its own box. The same text on two rows names nothing only right of
+    /// the boxes (a unit); left of them it is a label set twice.
+    #[test]
+    fn two_blocks_with_the_same_labels_pair_each_row() {
+        for gap in [30.0f32, 20.0] {
+            let mut fields = Vec::new();
+            let mut pieces = Vec::new();
+            let mut y = 693.0;
+            for block in 0..2 {
+                if block == 1 {
+                    y -= gap - 20.0;
+                }
+                for name in ["Name", "Street", "Town"] {
+                    fields.push(field(200.0, y - 3.0, 400.0, y + 8.0));
+                    pieces.push(named(name, 40.0, 70.0, y));
+                    y -= 20.0;
+                }
+            }
+            let found = field_labels(&fields, &pieces);
+            for (k, f) in found.iter().enumerate() {
+                assert_eq!(f, &Some((Side::Left, vec![k])), "{gap}: {found:?}");
+            }
+        }
     }
 
     /// A text right of a box names it by its column only within the label reach, as a text

@@ -973,3 +973,43 @@ fn a_unit_right_of_every_box_takes_no_label() {
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
+
+/// Two address blocks in one column with the same labels (a billing and a delivery address).
+const ADDRESSES: [Row; 6] = [
+    ("Name", "Text1", "Wexa Mill"),
+    ("Street", "Text2", "Quill Lane 4"),
+    ("Town", "Text3", "Vorn Ash"),
+    ("Name", "Text4", "Bran Tally"),
+    ("Street", "Text5", "Gate Row 9"),
+    ("Town", "Text6", "Ashby"),
+];
+
+/// Two address blocks in one column, the same labels in each, without colons and far left of
+/// their boxes: each label pairs with its own value, tagged and untagged, at two pitches, and
+/// every value is written once.
+#[test]
+fn two_address_blocks_with_the_same_labels_pair_each_row() {
+    let mut fails = Vec::new();
+    for pitch in [22.0, 30.0] {
+        let l = Layout {
+            rows: &ADDRESSES,
+            colon: false,
+            pitch,
+            ..FORM
+        };
+        for tagged in [true, false] {
+            let out = read(&sheets_tagged(&[rows_page(l, l.rows)], tagged));
+            let md = common::markdown(&out);
+            let found = pairs(&out);
+            let want = want_pairs(l, l.rows);
+            let lost = not_once(&md, l.rows);
+            if found != want || !lost.is_empty() {
+                fails.push(format!(
+                    "pitch {pitch} tagged {tagged}: {found:?} against {want:?}, {lost:?}\n{}",
+                    rows_text(&md)
+                ));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
