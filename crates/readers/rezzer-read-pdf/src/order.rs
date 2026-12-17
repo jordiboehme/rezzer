@@ -675,13 +675,12 @@ fn pieces_in(frags: &[Frag], ids: &[usize], head: &[usize], base: usize) -> (Vec
             if kept[from..].iter().any(|&k| copy_of(&frags[k], &frags[i])) {
                 continue;
             }
-            match kept[from..]
-                .iter()
-                .position(|&k| copy_of(&frags[i], &frags[k]))
-            {
-                Some(p) => kept[from + p] = i,
-                None => kept.push(i),
-            }
+            // Every cut copy kept before the whole goes (a head and a tail both drawn first).
+            // Only the last few are looked at, so the work stays linear in the row.
+            let mut tail = kept.split_off(from);
+            tail.retain(|&j| !copy_of(&frags[i], &frags[j]));
+            kept.extend(tail);
+            kept.push(i);
         }
         kept.sort_by(|&a, &b| {
             frags[head[a]]
@@ -2133,6 +2132,18 @@ mod tests {
         assert!(!copy_of(&tail(148.0), &a));
         assert!(!copy_of(&a, &frag("ice Lust", 148.0, 700.0)));
         assert!(!copy_of(&a, &frag("t", 190.0, 700.0)));
+    }
+
+    #[test]
+    fn a_head_and_a_tail_kept_before_the_whole_are_dropped() {
+        // `frag` sets 6 points a character: the head and the tail drawn first, as runs of
+        // their own, then the whole.
+        let frags = vec![
+            frag("Quill Pri", 100.0, 700.0),
+            frag("ice List", 148.0, 700.0),
+            frag("Quill Price List", 100.0, 700.0),
+        ];
+        assert_eq!(lines_of(&frags, true), [vec![2]]);
     }
 
     #[test]

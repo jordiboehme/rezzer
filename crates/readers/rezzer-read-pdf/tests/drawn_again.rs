@@ -193,3 +193,16 @@ fn real_repeats_are_written_as_often_as_they_stand() {
     assert_eq!(count(&text, "12"), 4, "{text}");
     assert_eq!(count(&text, "."), 6, "{text}");
 }
+
+#[test]
+fn a_title_drawn_twice_on_a_turned_page_is_written_once() {
+    // The page drawn a quarter turn round: the title reads up the page.
+    let title = |_: u32| {
+        format!(
+            "q 0 1 -1 0 595 0 cm {}{}Q\n",
+            show("F1", 14.0, 72.0, 500.0, TITLE),
+            show("F1", 14.0, 72.6, 500.5, TITLE),
+        )
+    };
+    assert_title_once(&pages(&title), "turned");
+}
