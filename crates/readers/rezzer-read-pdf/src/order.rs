@@ -667,16 +667,20 @@ fn pieces_in(frags: &[Frag], ids: &[usize], head: &[usize], base: usize) -> (Vec
         }
         // The same text drawn again on top of itself (a fake bold) is read once: in x order
         // its copies stand next to each other.
+        // A copy cut at its start or its end (drawn under a clip, or only its tail drawn
+        // again) is the same text: the whole is kept, wherever it comes in x order.
         let mut kept: Vec<usize> = Vec::with_capacity(row.len());
         for i in row {
-            let dup = kept.iter().rev().take(4).any(|&k| {
-                let (a, b) = (&frags[k], &frags[i]);
-                a.text == b.text
-                    && (a.x - b.x).abs() < 0.3 * a.size
-                    && (a.y - b.y).abs() < 0.1 * a.size
-            });
-            if !dup {
-                kept.push(i);
+            let from = kept.len().saturating_sub(TWIN_LOOK);
+            if kept[from..].iter().any(|&k| copy_of(&frags[k], &frags[i])) {
+                continue;
+            }
+            match kept[from..]
+                .iter()
+                .position(|&k| copy_of(&frags[i], &frags[k]))
+            {
+                Some(p) => kept[from + p] = i,
+                None => kept.push(i),
             }
         }
         kept.sort_by(|&a, &b| {
@@ -1709,6 +1713,42 @@ pub(crate) fn runs_in(
 /// Fragments drawn before one that are looked at for the copy it may be of.
 const TWIN_LOOK: usize = 8;
 
+/// A text drawn again at an offset under this share of its size, across and along its line,
+/// is the same text drawn twice (a fake bold by two to four offsets, a shadow, a running title
+/// drawn twice a little apart). Lines of text stand at least about one size apart, so two
+/// lines never come this close across; along the line the offset must also stay under half
+/// the text's own width (see [`copy_of`]), so a word written twice beside itself, a value in
+/// two cells and a row of dots each stand their whole width on and stay.
+const AGAIN: f32 = 0.3;
+
+/// Whether `b` is a copy of `a` drawn again over it: the same text, or a part of it cut at
+/// the start or the end (a copy drawn under a clip), in the same size, at an offset under
+/// [`AGAIN`] of the size across the line. A whole copy stands under [`AGAIN`] sizes along the
+/// line too, and under half the width of its ink; a cut copy ends where `a` ends (a part cut
+/// at the start) or starts where `a` starts (cut at the end), within [`AGAIN`] sizes, so it
+/// lies over the same glyphs. A cut copy holds two letters or digits or more: one glyph alone
+/// proves no copy. Two different texts, and the same text a word or a cell apart, are never
+/// copies.
+fn copy_of(a: &Frag, b: &Frag) -> bool {
+    let near = AGAIN * a.size.max(b.size);
+    if !layoutregions::line::same_size(a.size, b.size) || (a.y - b.y).abs() >= near {
+        return false;
+    }
+    let (whole, part) = (a.text.trim(), b.text.trim());
+    if part.is_empty() {
+        return false;
+    }
+    if whole == part {
+        let width = (a.end - a.x).max(b.end - b.x).max(0.0);
+        return (a.x - b.x).abs() < near.min(0.5 * width);
+    }
+    if part.len() >= whole.len() || part.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
+        return false;
+    }
+    (whole.ends_with(part) && (a.end - b.end).abs() < near && b.x > a.x)
+        || (whole.starts_with(part) && (a.x - b.x).abs() < near && b.end < a.end)
+}
+
 /// Tags each fragment with the innermost of `boxes` its middle lies in (see
 /// [`crate::regions::regions_of`]; a middle on a box's edge lies in neither box beside it). Past the bounds no fragment is tagged, and the reason is
 /// given.
@@ -1727,14 +1767,16 @@ fn tag_regions(frags: &mut [Frag], boxes: &[[f32; 4]]) -> Result<(), String> {
             // A copy drawn a little apart (a fake bold) is read with the first copy, in its
             // box, so it is dropped as a copy there even where a box's edge parts the two.
             for k in 1..frags.len() {
-                let twin = (k.saturating_sub(TWIN_LOOK)..k).rev().find(|&j| {
-                    let (a, b) = (&frags[j], &frags[k]);
-                    a.text == b.text
-                        && (a.x - b.x).abs() < 0.3 * a.size
-                        && (a.y - b.y).abs() < 0.1 * a.size
-                });
-                if let Some(j) = twin {
-                    frags[k].region = frags[j].region;
+                // A cut copy drawn first goes with the whole drawn after it.
+                for j in (k.saturating_sub(TWIN_LOOK)..k).rev() {
+                    if copy_of(&frags[j], &frags[k]) {
+                        frags[k].region = frags[j].region;
+                        break;
+                    }
+                    if copy_of(&frags[k], &frags[j]) {
+                        frags[j].region = frags[k].region;
+                        break;
+                    }
                 }
             }
             Ok(())
@@ -2039,6 +2081,58 @@ mod tests {
         ];
         let lines = lines_of(&frags, true);
         assert_eq!(lines, [vec![2, 3, 4, 0, 1]]);
+    }
+
+    #[test]
+    fn a_copy_stands_under_again_sizes_away_both_ways() {
+        // Size 10: a copy under 3 points across or along is the same text; at 3 points or
+        // more it is another.
+        let a = frag("Quill Price List", 100.0, 700.0);
+        for (dx, dy, copy) in [
+            (0.0, 2.9, true),
+            (0.0, 3.1, false),
+            (2.9, 0.0, true),
+            (3.1, 0.0, false),
+            (2.0, -2.0, true),
+        ] {
+            let b = frag("Quill Price List", 100.0 + dx, 700.0 + dy);
+            assert_eq!(copy_of(&a, &b), copy, "{dx} {dy}");
+        }
+        // Along the line also under half the width of the ink: a short word written again
+        // beside itself is another word.
+        let dot = |x: f32| Frag {
+            end: x + 2.8,
+            pen: x + 2.8,
+            ..frag(".", x, 700.0)
+        };
+        assert!(!copy_of(&dot(100.0), &dot(102.8)));
+        assert!(copy_of(&dot(100.0), &dot(101.0)));
+        // Another size is another text.
+        let big = Frag {
+            size: 14.0,
+            ..frag("Quill Price List", 100.0, 700.0)
+        };
+        assert!(!copy_of(&a, &big));
+    }
+
+    #[test]
+    fn a_cut_copy_lies_over_the_same_glyphs() {
+        // `frag` sets 6 points a character: `Quill Price List` ends at 196.
+        let a = frag("Quill Price List", 100.0, 700.0);
+        // The tail, ending where the whole ends: a copy; a little off: still; 3 points or more
+        // off: another text.
+        let tail = |x: f32| frag("ice List", x, 700.0);
+        assert!(copy_of(&a, &tail(148.0)));
+        assert!(copy_of(&a, &tail(150.9)));
+        assert!(!copy_of(&a, &tail(151.1)));
+        assert!(!copy_of(&a, &tail(144.9)));
+        // The head, starting where the whole starts.
+        assert!(copy_of(&a, &frag("Quill Pri", 100.0, 700.0)));
+        assert!(!copy_of(&a, &frag("Quill Pri", 103.1, 700.0)));
+        // Never the other way round, never a text that is no part of it, never one glyph.
+        assert!(!copy_of(&tail(148.0), &a));
+        assert!(!copy_of(&a, &frag("ice Lust", 148.0, 700.0)));
+        assert!(!copy_of(&a, &frag("t", 190.0, 700.0)));
     }
 
     #[test]
