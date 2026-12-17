@@ -314,7 +314,13 @@ fn a_justified_column_with_a_hyphenated_line_end_reads_as_one_paragraph() {
 /// read as a line of a paragraph, set full or not. A table never becomes a paragraph.
 #[test]
 fn a_table_of_short_cells_never_reads_as_a_stretched_paragraph() {
-    let size = 10.0;
+    for size in [8.0f32, 10.0, 12.0] {
+        table_of_short_cells(size);
+    }
+}
+
+/// The tables of [`a_table_of_short_cells_never_reads_as_a_stretched_paragraph`] at `size`.
+fn table_of_short_cells(size: f32) {
     let rows2 = [
         ("Quill pens", "4.50"),
         ("Ink bottles", "12.00"),
@@ -360,7 +366,7 @@ fn a_table_of_short_cells_never_reads_as_a_stretched_paragraph() {
         // No paragraph holds the first cells of two rows: no rows were joined as prose.
         for p in &found {
             let held = words.iter().filter(|w| p.contains(*w)).count();
-            assert!(held <= 1, "{name}: {p:?} in {found:?}");
+            assert!(held <= 1, "{name} at {size}: {p:?} in {found:?}");
         }
     }
 }
@@ -566,4 +572,119 @@ fn a_row_of_cells_under_justified_prose_stays_out_of_it() {
         }
     }
     assert!(joined.is_empty(), "{joined:?}");
+}
+
+/// `words` spread evenly across `width` at `x` on the baseline `y`: equal gaps, the first
+/// flush left and the last flush right, as a row of cells set across a measure.
+fn spread_row(words: &[&str], x: f32, y: f32, size: f32, width: f32) -> String {
+    let inked: f32 = words
+        .iter()
+        .map(|w| common::font_width("FL", w, size))
+        .sum();
+    let gap = (width - inked) / (words.len() - 1) as f32;
+    let mut c = String::new();
+    let mut at = x;
+    for w in words {
+        c += &common::show("F1", size, at, y, w);
+        at += common::font_width("FL", w, size) + gap;
+    }
+    c
+}
+
+/// The rows of a form or a table spread evenly across the measure of justified prose, flush
+/// with both its edges and at its leading, stay out of the prose, between two paragraphs or
+/// inside one, at 8 to 12 points: a label with its value, a number and a date, or prices in
+/// a paragraph are a wrong read. Before, each of them read as a stretched line of the prose
+/// next to it.
+#[test]
+fn a_row_of_cells_between_or_inside_justified_prose_stays_out_of_it() {
+    let rows: [[&str; 4]; 3] = [
+        ["Order no.", "4711", "Date", "12.12.2026"],
+        ["Name:", "Quill", "Phone:", "0815"],
+        ["12.50", "13.75", "14.00", "15.25"],
+    ];
+    let before = [
+        "The Quill office sends each order of ink to the",
+        "Bran depot before noon.",
+    ];
+    let after = [
+        "The buyer can check it at once. A late order waits",
+        "for the next cart, which leaves the yard at dawn and",
+        "comes back with the empty crates in the evening.",
+    ];
+    let inside_a = [
+        "The Quill office sends each order of ink to the",
+        "Bran depot before noon, and the clerk writes the",
+        "tally of every crate into the ledger so that the",
+    ];
+    let inside_b = [
+        "buyer can check it at once. A late order waits for",
+        "the next cart, which leaves the yard at dawn and",
+        "comes back with the empty crates in the evening.",
+    ];
+    let own = |l: &[&str]| l.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    let mut wrong = Vec::new();
+    for size in [8.0f32, 9.0, 10.0, 11.0, 12.0] {
+        let (x, width) = (50.0, 22.0 * size);
+        for row in &rows {
+            for (place, head, tail, head_full) in [
+                ("between", &before[..], &after[..], false),
+                ("inside", &inside_a[..], &inside_b[..], true),
+            ] {
+                let mut c = String::new();
+                for (k, l) in head.iter().enumerate() {
+                    // The head of one paragraph has its last line set full too.
+                    let last = k + 1 == head.len() && !head_full;
+                    let stretch = if last {
+                        Stretch::Ragged
+                    } else {
+                        Stretch::Words
+                    };
+                    let y = 700.0 - 1.2 * size * k as f32;
+                    c += &set(&own(&[l, "-"]), x, y, size, width, stretch)
+                        .lines()
+                        .next()
+                        .map(|l| format!("{l}\n"))
+                        .unwrap_or_default();
+                }
+                let y = 700.0 - 1.2 * size * head.len() as f32;
+                c += &spread_row(row, x, y, size, width);
+                c += &set(&own(tail), x, y - 1.2 * size, size, width, Stretch::Words);
+                let out = common::read(&common::pdf(&[common::Page::text(c)], ""));
+                if paragraphs(&out)
+                    .iter()
+                    .any(|p| p.contains(row[1]) && (p.contains("noon") || p.contains("buyer")))
+                {
+                    wrong.push(format!("{place} {} at {size}", row[0]));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// A word gap set by a `TJ` offset just over the word gap of the reader stays a word gap
+/// when the show also spaces its letters a little: the spacing taken off each gap is the
+/// median gap between its letters, the spacing the offset gap holds besides its own width,
+/// so what is left is the offset. The same offset without letter spacing parts the words
+/// too.
+#[test]
+fn a_narrow_offset_word_gap_stays_a_gap_under_letter_spacing() {
+    let size = 10.0;
+    // No letter spacing, and letter spacing of 0.06 sizes, under a quarter of the size, which
+    // the reader takes off every gap of the show.
+    for tc in [0.0f32, 0.06 * size] {
+        // The offset gap is 0.17 sizes besides the letter spacing: just over the word gap of
+        // the reader (0.15 sizes) once the spacing is taken off.
+        let off = -(0.17 * size) * 1000.0 / size;
+        let c = format!(
+            "BT /F1 {size} Tf {tc} Tc 0 Tw 50 700 Td [(Quill) {off} (Bran) {off} (Tally)] TJ ET\n"
+        );
+        let out = common::read(&common::pdf(&[common::Page::text(c)], ""));
+        let found = paragraphs(&out);
+        assert!(
+            found.iter().any(|p| p.contains("Quill Bran Tally")),
+            "letter spacing {tc}: {found:?}"
+        );
+    }
 }

@@ -542,18 +542,88 @@ fn paragraph_pieces<R: LineRun>(lines: &[TextLine<'_, R>]) -> Vec<usize> {
     // The last line of a paragraph is never stretched: a paragraph set full ends short of the
     // measure, and a row of cells right under it, flush with both edges, is no line of it.
     let last = lines.len() - 1;
-    counts
-        .iter()
-        .enumerate()
-        .map(|(k, &n)| {
-            if n > 1 && k < last && stretched(&lines[k], edges[k], &block, &ends) {
-                1
+    // The mean word gap of each line that may be stretched, in its sizes.
+    let spread: Vec<Option<f32>> = (0..lines.len())
+        .map(|k| {
+            if counts[k] > 1 && k < last {
+                stretched(&lines[k], edges[k], &block, &ends)
             } else {
-                n
+                None
             }
+        })
+        .collect();
+    // What each line that shares both edges of the block says of the word gaps of the block,
+    // in its sizes: a stretched line its mean gap, a line of one piece at most a cell gap.
+    let gaps_of: Vec<Option<f32>> = (0..lines.len())
+        .map(|k| match spread[k] {
+            Some(g) => Some(g),
+            None if counts[k] <= 1
+                && edges[k].is_some_and(|(x0, x1)| {
+                    let tol = STRETCH_SHARE * lines[k].size.max(1.0);
+                    (x0 - block.left).abs() <= tol && (x1 - block.right).abs() <= tol
+                }) =>
+            {
+                Some(crate::extract::table::CELL_GAP)
+            }
+            None => None,
+        })
+        .collect();
+    (0..lines.len())
+        .map(|k| match spread[k] {
+            Some(g) if in_a_stretched_run(g, k, &gaps_of) => 1,
+            _ => counts[k],
         })
         .collect()
 }
+
+/// Whether a line whose mean word gap is `gap` sizes stands in a run of lines set full: the
+/// lines right over and under it that share both edges of the block (`gaps`, what each line
+/// of the block says of its word gaps, see [`paragraph_pieces`]) have word gaps of about its
+/// width. Each such neighbour adds its likeness ([`gap_likeness`]), and the line is stretched
+/// when they add up to one: one neighbour of the same gaps, or two of gaps a little apart. A
+/// row of cells set between lines of prose has gutters many times their word gaps, so a lone
+/// row is no line of the prose; a line alone or between lines that do not share the edges has
+/// no run to stand in.
+fn in_a_stretched_run(gap: f32, k: usize, gaps: &[Option<f32>]) -> bool {
+    let near = [k.checked_sub(1), Some(k + 1)];
+    let like: f32 = near
+        .iter()
+        .flatten()
+        .filter_map(|&j| gaps.get(j).copied().flatten())
+        .map(|g| gap_likeness(gap / g.max(f32::EPSILON)))
+        .sum();
+    like >= 1.0
+}
+
+/// How alike the word gaps of two lines set full in one measure are, by the ratio of the
+/// wider to the narrower (`ratio`, a line's mean gap over its neighbour's): 1 up to
+/// [`GAP_LIKE`], 0 from [`GAP_UNLIKE`], linear between, so a ratio near a limit lowers the
+/// support instead of flipping it. A ratio under 1 (the line's gaps narrower than its
+/// neighbour's) counts as its inverse.
+fn gap_likeness(ratio: f32) -> f32 {
+    let r = if ratio < 1.0 {
+        1.0 / ratio.max(f32::EPSILON)
+    } else {
+        ratio
+    };
+    ((GAP_UNLIKE - r) / (GAP_UNLIKE - GAP_LIKE)).clamp(0.0, 1.0)
+}
+
+/// Word gaps of two lines set full in one measure are alike up to this ratio of the wider to
+/// the narrower. Lines of one measure differ by about a word, so the room each spreads over
+/// its spaces differs by about a space: a line of three gaps over one of four takes a third
+/// more, and a line just under a cell gap stands for a neighbour of one piece (see
+/// [`paragraph_pieces`]), whose gaps are at most that. Twice is that with room.
+const GAP_LIKE: f32 = 2.0;
+
+/// Word gaps of two lines are not alike from this ratio on. A line of one piece stands for a
+/// gap of a cell gap, which is at most what its gaps are, so a stretched line next to it seems
+/// wider than it is: four short words that fill a narrow column (12.7 sizes) leave gaps of
+/// about two and a half sizes, and with a line of one piece over and under it the line keeps
+/// its run. A row of cells spread across a measure between lines of prose has gutters of
+/// three and more cell gaps (four short cells across 22 sizes leave about four sizes), and
+/// with two such neighbours it adds up to under one from 2.75 cell gaps on.
+const GAP_UNLIKE: f32 = 3.5;
 
 /// What a paragraph's lines share, for [`stretched`]: the left and right edges of their
 /// measure, how many lines have ink and how many of those are one piece, and how far each
@@ -593,10 +663,8 @@ fn stretched<R: LineRun>(
     edge: Option<(f32, f32)>,
     block: &Measure,
     ends: &[f32],
-) -> bool {
-    let Some((x0, x1)) = edge else {
-        return false;
-    };
+) -> Option<f32> {
+    let (x0, x1) = edge?;
     let tol = STRETCH_SHARE * line.size.max(1.0);
     let mut end: Option<f32> = None;
     let gaps: Vec<f32> = line
@@ -614,15 +682,35 @@ fn stretched<R: LineRun>(
         .iter()
         .fold((f32::MAX, f32::MIN), |(a, b), &g| (a.min(g), b.max(g)));
     if gaps.len() < 2 || hi - lo > tol {
-        return false;
+        return None;
     }
     if (x0 - block.left).abs() > tol || (x1 - block.right).abs() > tol {
-        return false;
+        return None;
+    }
+    // Cells of numbers or labels with their values are a row of a form or a table, however
+    // evenly they are spread.
+    if line
+        .runs
+        .iter()
+        .any(|r| number_like(r.text()) || r.text().trim_end().ends_with(':'))
+    {
+        return None;
     }
     // The line itself is in pieces, so it is in neither count of lines of one piece.
     let others = block.inked - 1;
     let full = ends.partition_point(|&d| d <= tol);
-    full >= 2 && 2 * block.whole > others
+    (full >= 2 && 2 * block.whole > others)
+        .then(|| gaps.iter().sum::<f32>() / gaps.len() as f32 / line.size.max(1.0))
+}
+
+/// Whether `text` is a number as a cell holds it: digits with the marks that part or sign
+/// them (`4711`, `12.50`, `12.12.2026`, `-3,5 %`), at least one digit and no letter.
+fn number_like(text: &str) -> bool {
+    let t = text.trim();
+    t.chars().any(|c| c.is_ascii_digit())
+        && t.chars().all(|c| {
+            c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '/' | '+' | '%' | ' ' | '\'')
+        })
 }
 
 /// The share of a line's text size within which the gaps of a line set full agree and its ends
@@ -1155,6 +1243,43 @@ pub fn type_title_block(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
 mod tests {
     use super::*;
     use crate::line::{LineRun, TextLine};
+
+    /// A stretched line needs neighbours of about its gaps that share the edges: one of the
+    /// same gaps is enough, a gap ratio up to [`GAP_LIKE`] counts whole, from [`GAP_UNLIKE`]
+    /// not at all, and between it counts in part, so two neighbours a little apart add up.
+    #[test]
+    fn a_stretched_line_stands_in_a_run_of_lines_of_like_gaps() {
+        let one = Some(crate::extract::table::CELL_GAP);
+        // A line of one piece over it: gaps up to twice a cell gap are alike.
+        assert!(in_a_stretched_run(1.9, 1, &[one, Some(1.9), None]));
+        assert!(in_a_stretched_run(GAP_LIKE, 1, &[one, Some(2.0), None]));
+        // Past twice, one neighbour no longer holds it; two do, until each adds half (at
+        // 2.75 cell gaps).
+        assert!(!in_a_stretched_run(2.2, 1, &[one, Some(2.2), None]));
+        assert!(in_a_stretched_run(2.7, 1, &[one, Some(2.7), one]));
+        assert!(!in_a_stretched_run(2.8, 1, &[one, Some(2.8), one]));
+        // From [`GAP_UNLIKE`] cell gaps no neighbour of one piece counts: a row of cells.
+        assert!(!in_a_stretched_run(GAP_UNLIKE, 1, &[one, Some(3.5), one]));
+        assert!(!in_a_stretched_run(4.4, 1, &[one, Some(4.4), one]));
+        // Two stretched lines of like gaps stand in a run, also with wide gaps.
+        assert!(in_a_stretched_run(4.4, 0, &[Some(4.4), Some(4.0)]));
+        // A line with no neighbour that shares the edges has no run.
+        assert!(!in_a_stretched_run(1.2, 1, &[None, Some(1.2), None]));
+        // Likeness is the same either way round.
+        assert_eq!(gap_likeness(2.5), gap_likeness(1.0 / 2.5));
+        assert_eq!(gap_likeness(0.5), 1.0);
+    }
+
+    /// Cells of numbers are numbers with their marks; a word with a digit is not.
+    #[test]
+    fn number_like_cells_are_digits_with_their_marks() {
+        for t in ["4711", "12.50", "12.12.2026", "0815", "-3,5 %", "1/2"] {
+            assert!(number_like(t), "{t}");
+        }
+        for t in ["Quill", "2nd", "Ink4", "-", ".", ""] {
+            assert!(!number_like(t), "{t}");
+        }
+    }
 
     /// A line of the walk is borrowed from the page: the line type takes borrowed runs.
     #[test]
