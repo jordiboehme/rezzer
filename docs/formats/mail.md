@@ -15,7 +15,7 @@ Rezzer detects the format by content, not by extension. A mail is found by its h
 
 Rezzer opens mail read-only and never through a symlink. It never sends, changes or deletes mail.
 
-Built on (versions as checked on 2026-12-16):
+Built on (versions as checked on 2026-12-17):
 
 - [mail-parser](https://crates.io/crates/mail-parser) 1.0.1 for the MIME parts of one message. Rezzer uses a copy with a few changes: limits on the work and on the size of the header block, so that a hostile mail cannot make Rezzer slow. Within these limits the parts are the same as with the published crate
 - Rezzer's own readers for the mailbox layouts, the keys, the threads and the attachments

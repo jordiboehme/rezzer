@@ -6,11 +6,11 @@ Status: ✅ available since 0.1.0, the first release.
 
 File types: `.md`, `.markdown`. Rezzer detects the format by content, not by extension.
 
-Built on (versions as used in the development version):
+Built on (versions as checked on 2026-12-17):
 
-- [pulldown-cmark](https://crates.io/crates/pulldown-cmark) 0.13.5 for the structure, with source positions, YAML and TOML frontmatter blocks and wikilinks
-- [saphyr-parser](https://crates.io/crates/saphyr-parser) 0.3.3 for YAML frontmatter, read as events with Rezzer's own limits on depth and alias expansion
-- [toml](https://crates.io/crates/toml) 1.1.8 for TOML frontmatter
+- [pulldown-cmark](https://crates.io/crates/pulldown-cmark) 0.13.6 for the structure, with source positions, YAML and TOML frontmatter blocks and wikilinks
+- [saphyr-parser](https://crates.io/crates/saphyr-parser) 0.4.1 for YAML frontmatter, read as events with Rezzer's own limits on depth and alias expansion
+- [toml](https://crates.io/crates/toml) 1.2.3 for TOML frontmatter
 - Rezzer's own reader for the frontmatter values and the link table
 
 ## What Rezzer reads

@@ -6,9 +6,9 @@ Status: ✅ available since 0.1.0, the first release.
 
 File types: `.txt` and other plain text files. Rezzer detects the format by content, not by extension. A `.txt` file is also checked for delimited data (see [CSV and TSV](csv.md)), mbox `From ` lines and mail headers (see [mail](mail.md)). The output says how the format was decided.
 
-Built on (versions as tested on 2026-10-19):
+Built on (versions as checked on 2026-12-17):
 
-- [encoding_rs](https://crates.io/crates/encoding_rs) 0.8.42 and [chardetng](https://crates.io/crates/chardetng) 1.0.0 for the encoding. The order is: byte order mark first, then strict UTF-8, then a guess with chardetng
+- [encoding_rs](https://crates.io/crates/encoding_rs) 0.8.44 and [chardetng](https://crates.io/crates/chardetng) 1.0.0 for the encoding. The order is: byte order mark first, then strict UTF-8, then a guess with chardetng
 - [whatlang](https://crates.io/crates/whatlang) 0.18.0 for a language hint
 - Rezzer's own reader for line endings and the byte order mark
 

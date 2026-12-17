@@ -8,7 +8,7 @@ File types: `.html`, `.htm`, `.xhtml`, and web pages saved as one file (MHTML: `
 
 A file is HTML when it has an HTML doctype or its first element is `html`, `head` or `body`. A file that starts with `meta`, `title`, `base`, `link` or `div` is HTML too when its lines are mostly tags, it closes a common HTML element and it holds no Markdown, such as a mail body saved as a file. Other files that start with a tag are read as Markdown or as text, like a README that opens with a centred logo and goes on in Markdown.
 
-Built on (versions as used in the development version):
+Built on (versions as checked on 2026-12-17):
 
 - Rezzer's own crate htmlparts for the document tree, with its own bounds on depth, attributes and work. It parses HTML with [html5ever](https://crates.io/crates/html5ever) 0.40.1 and XHTML with [xml5ever](https://crates.io/crates/xml5ever) 0.40.0. Rezzer carries a copy of both with a work counter, so it can stop a parser that works too long. A page that is not well-formed XML is read as HTML
 - [encoding_rs](https://crates.io/crates/encoding_rs) 0.8.44 for the character encoding. Rezzer finds it by the WHATWG rules: byte order mark, the type given with the file, the `meta` element (for XHTML also the XML declaration), then the bytes themselves: valid UTF-8, else Rezzer's own guess from the bytes. The output says which one decided
