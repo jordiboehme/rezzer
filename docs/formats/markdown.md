@@ -32,6 +32,10 @@ Built on (versions as checked on 2026-12-17):
 - Wikilinks as relations. They are kept in the link graph. In the body they are written as plain text, because Rezzer does not know the name of the linked note in the output. In the Markdown file this looks like `\[\[graph-view\]\]`. Wikilinks inside code stay as they are
 - Frontmatter keys that point to other pages, like aliases or redirects
 
+### HTML in Markdown
+
+A block of HTML is read by the same reader as an [HTML](html.md) page, so an HTML table becomes a Markdown table and a picture is listed like a Markdown image. This needs the block to close every tag it opens. A block that does not, like `<details>` around Markdown text, stays a code block. A block of only HTML comments is left out, and a line under Not read counts these blocks. A comment inside a block that is read is left out without a count, as on a web page. A `script` block or a `link` to a style sheet is listed as on a page (under Embedded, with a line under Not read), and its code is not shown. A block that gives nothing at all stays a code block, so its text is still there: for example a lone `style`, `title` or `meta` element, a doctype, a processing instruction such as `<?php ... ?>` or a CDATA section. Inside a paragraph, `<br>` is a line break and a whole `<img>` tag is a picture. Other inline tags stay as text.
+
 ## How it shows up in the output
 
 The original frontmatter stays as it is. Rezzer's own keys are added after it. The links of the file show up as a Mermaid graph in the Logic section.
