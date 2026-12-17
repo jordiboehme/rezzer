@@ -301,7 +301,6 @@ impl Fact {
         matches!(self.kind, Kind::NotRow(..) | Kind::NotCell(..))
     }
 
-    /// The texts of the fact, in the order it names them.
     /// Whether a text of the fact holds a word broken by a soft hyphen: the check reads it
     /// both ways (see [`Fact::soft_as`]).
     pub fn has_soft(&self) -> bool {
@@ -332,6 +331,7 @@ impl Fact {
         fact
     }
 
+    /// The texts of the fact, in the order it names them.
     pub fn terms(&self) -> Vec<&Term> {
         match &self.kind {
             Kind::Row(t) | Kind::SameRow(t) => t.iter().collect(),

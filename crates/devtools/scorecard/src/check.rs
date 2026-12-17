@@ -45,7 +45,8 @@ use crate::doc::{Placed, Stack, Table, Unit, View};
 use crate::facts::{Fact, Kind, Mode, Term};
 use crate::generate::LEAD_WORDS;
 use crate::text::{
-    Decimal, find_words, first_numbers, has_number, has_words, join_lines, starts_with_words,
+    Decimal, find_words, find_words_ending, first_numbers, has_number, has_words, join_lines,
+    starts_with_words,
 };
 
 /// What the read says about one fact.
@@ -669,13 +670,31 @@ fn heading_of_another_level(view: &View, text: &Term, level: u8) -> bool {
         .any(|u| u.heading.is_some_and(|l| l != level) && fits(text, &u.text, view.decimal))
 }
 
+/// Where the text of each unit ends in [`View::stream`], in order.
+fn unit_ends(view: &View) -> Vec<usize> {
+    let mut at = 0;
+    let mut ends = Vec::new();
+    for unit in view.units.iter().filter(|u| !u.text.is_empty()) {
+        at += unit.said().len();
+        ends.push(at);
+        at += 1;
+    }
+    ends
+}
+
 /// Where the text of `term` stands first in the document's text.
 fn first_place(view: &View, term: &Term) -> Option<usize> {
     match &term.mode {
         // A place inside a list number alone is no place of the text.
         Mode::Exact | Mode::Contains => {
+            // A text the truth cut inside a word may end where its unit ends.
+            let stops = if term.text.ends_with('\u{AD}') {
+                unit_ends(view)
+            } else {
+                Vec::new()
+            };
             let mut from = 0;
-            while let Some(at) = find_words(&view.stream, &term.text, from) {
+            while let Some(at) = find_words_ending(&view.stream, &term.text, from, &stops) {
                 let end = at + term.text.len();
                 if !view.labels.iter().any(|r| r.start <= at && end <= r.end) {
                     return Some(at);
@@ -785,18 +804,24 @@ fn holds_fact(view: &View, fact: &Fact) -> bool {
 ///
 /// A word the source broke with a soft hyphen holds two ways: joined (`Xy`, the soft hyphen
 /// read) and with a hyphen (`X-y`, the drawn glyph read: a copy without tags cannot tell a soft
-/// hyphen from a hard one). The fact holds when one way holds; else the hyphen way decides.
-/// Nothing else holds it: not `X y`, and not a soft hyphen written in the read.
+/// hyphen from a hard one). The fact holds when one way holds; else the way whose texts all
+/// stand in the read says why (the hyphen way when both or neither do). Nothing else holds it:
+/// not `X y`, and not a soft hyphen written in the read.
 pub fn check(view: &View, fact: &Fact) -> Outcome {
     if !fact.has_soft() {
         return check_one(view, fact);
     }
-    let hard = check_one(view, &fact.soft_as("-"));
+    let (hard_fact, joined_fact) = (fact.soft_as("-"), fact.soft_as(""));
+    let hard = check_one(view, &hard_fact);
     if hard.verdict == Verdict::Held {
         return hard;
     }
-    let joined = check_one(view, &fact.soft_as(""));
+    let joined = check_one(view, &joined_fact);
     if joined.verdict == Verdict::Held {
+        return joined;
+    }
+    let stand = |f: &Fact| f.terms().into_iter().all(|t| stands(view, t));
+    if !stand(&hard_fact) && stand(&joined_fact) {
         joined
     } else {
         hard

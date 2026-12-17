@@ -83,11 +83,12 @@ pub fn norm_truth(text: &str) -> String {
 
 /// A text of the truth (see [`norm_truth`]) with each word broken by a soft hyphen read as
 /// `with`: `-` for the hyphen a page draws, `` for the word joined. A text compared by its
-/// start (`open`) that ends at such a break keeps the soft hyphen at its end when joined: the
-/// truth was cut there, inside the word, and [`find_words`] lets the word go on after it.
+/// start (`open`) that ends at such a break keeps the soft hyphen at its end either way: the
+/// truth was cut there, inside the word, and [`find_words`] wants the word to go on after it
+/// (`quill-work` or `quillwork`, never `quill- und`).
 pub fn soft_as(text: &str, with: &str, open: bool) -> String {
     let mut out = text.replace(SOFT_HYPHEN, with);
-    if open && with.is_empty() && text.ends_with(SOFT_HYPHEN) {
+    if open && text.ends_with(SOFT_HYPHEN) {
         out.push(SOFT_HYPHEN);
     }
     out
@@ -133,6 +134,12 @@ fn wordy(c: char) -> bool {
 /// after it with a letter or a digit, or the text ends there; a space or a soft hyphen after it
 /// is no joined word.
 pub fn find_words(hay: &str, needle: &str, from: usize) -> Option<usize> {
+    find_words_ending(hay, needle, from, &[])
+}
+
+/// [`find_words`], where a needle that ends inside a word may also end at one of `stops`
+/// (sorted byte places of `hay`): the ends of the texts `hay` joins with spaces.
+pub fn find_words_ending(hay: &str, needle: &str, from: usize, stops: &[usize]) -> Option<usize> {
     let (needle, open) = match needle.strip_suffix(SOFT_HYPHEN) {
         Some(cut) => (cut, true),
         None => (needle, false),
@@ -150,7 +157,7 @@ pub fn find_words(hay: &str, needle: &str, from: usize) -> Option<usize> {
         let next = hay[end..].chars().next();
         let after = next.is_some_and(wordy);
         let ends = if open {
-            next.is_none_or(wordy)
+            next.is_none_or(wordy) || stops.binary_search(&end).is_ok()
         } else {
             !(last && after)
         };

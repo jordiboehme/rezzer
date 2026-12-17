@@ -1096,25 +1096,37 @@ fn a_word_broken_by_a_soft_hyphen_holds_joined_or_hyphened() {
             assert_eq!(verdict(&d, line) == Held, want == Held, "{word:?}: {line}");
         }
     }
-    // A text compared by its start that the truth cut at the break: the word goes on in a
-    // joined read, and nothing else holds it.
-    for (word, want) in [
-        ("quillwork", true),
-        ("quill-work", true),
-        ("quill work", false),
-        ("quill\u{AD}work", false),
-        ("quill\u{AD} work", false),
+    // A text compared by its start that the truth cut at the break: the word goes on after
+    // the cut, joined or with a hyphen, or its text ends there; nothing else holds it.
+    for (text, want) in [
+        ("the quillwork goes on", true),
+        ("the quill-work goes on", true),
+        ("the quill-", true),
+        ("the quill", true),
+        ("the quill- und ink", false),
+        ("the quill- work goes on", false),
+        ("the quill work goes on", false),
+        ("the quill\u{AD}work goes on", false),
+        ("the quill\u{AD} work goes on", false),
     ] {
         let d = doc(vec![
-            paragraph("p1:b1", &format!("the {word} goes on")),
+            paragraph("p1:b1", text),
             paragraph("p1:b2", "and ink lay on the desk"),
         ]);
-        assert_eq!(
-            verdict(&d, "order: ~the quill\u{AD} << ~and ink lay [order]") == Held,
-            want,
-            "{word:?}"
-        );
+        for line in [
+            "order: ~the quill\u{AD} << ~and ink lay [order]",
+            "text: ~the quill\u{AD} [text]",
+        ] {
+            assert_eq!(verdict(&d, line) == Held, want, "{text:?}: {line}");
+        }
     }
+    // A fact that says two texts are no one cell: a joined read that puts them in one cell
+    // is wrong, not missing (the joined way's texts stand there).
+    let joined = doc(vec![table("p1:t1", 0, &[&["quillwork twelve"]])]);
+    assert_eq!(
+        verdict(&joined, "not_cell: quill\u{AD} work | twelve [table]"),
+        Wrong
+    );
     // A fact with no soft hyphen is read one way only.
     let d = read("quillwork");
     assert_ne!(verdict(&d, "text: the quill-work goes on [text]"), Held);
