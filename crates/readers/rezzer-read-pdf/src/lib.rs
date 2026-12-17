@@ -2996,12 +2996,6 @@ impl Out {
     }
 
     pub fn finish(mut self) -> ReadOutcome {
-        // No soft hyphen is written: each one joins its word or goes.
-        soft::settle(&mut self.doc.body);
-        soft::settle_assets(&mut self.doc.assets);
-        if let Some(t) = self.found_title.as_mut() {
-            soft::settle_string(t);
-        }
         // The title found on page 1 stands in for a title the file does not give.
         let p = &mut self.doc.properties;
         if p.title.as_deref().is_none_or(|t| t.trim().is_empty())
@@ -3010,6 +3004,8 @@ impl Out {
             p.title = Some(title);
             p.title_from = Some(layout::TITLE_FROM.to_string());
         }
+        // No soft hyphen is written anywhere: each one joins its word or goes.
+        soft::settle_document(&mut self.doc);
         ReadOutcome {
             blobs: self.blobs,
             document: self.doc,

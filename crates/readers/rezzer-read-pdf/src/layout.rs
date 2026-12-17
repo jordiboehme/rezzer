@@ -6067,7 +6067,15 @@ fn classified(
                 let space = if r.text.starts_with(' ') { " " } else { "" };
                 let says = tree.elems[a].actual_text.as_deref().unwrap_or("");
                 soft = r.w > 0.0 && crate::soft::only_soft(says);
-                r.text = format!("{space}{says}");
+                // A word that says a soft hyphen at its end over a drawn hyphen: that hyphen
+                // is judged by the ink after it like one that says nothing else.
+                match crate::soft::drawn_at_end(says, Some(&r.text)).filter(|_| r.w > 0.0) {
+                    Some(text) => {
+                        soft = true;
+                        r.text = format!("{space}{text}");
+                    }
+                    None => r.text = format!("{space}{says}"),
+                }
             }
             None => {}
         }

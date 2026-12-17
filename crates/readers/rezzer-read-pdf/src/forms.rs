@@ -103,8 +103,10 @@ fn facts(
     }
 }
 
-/// The anchor of the field `name`.
+/// The anchor of the field `name`: with the name as it is written, so no soft hyphen.
 fn anchor(name: &str) -> Anchor {
+    let mut name = name.to_string();
+    crate::soft::settle_string(&mut name);
     Anchor(format!("field:{name}"))
 }
 

@@ -696,6 +696,97 @@ fn no_soft_hyphen_is_ever_written() {
         let out = read(&file(&[paras], m));
         assert_eq!(soft_hyphens_in(&out), 0, "{}", markdown(&out));
     }
+    // Texts the file stores of its own: properties, outline, form field, annotation.
+    let out = read(&stored());
+    let md = markdown(&out);
+    let json = serde_json::to_string(&out.document).expect("json");
+    assert_eq!(soft_hyphens_in(&out), 0, "{md}\n{json}");
+    let front = md.split("\n---\n").next().unwrap_or_default();
+    assert!(!front.contains('\u{AD}'), "{front}");
+    // Inside one value a soft hyphen goes; before white space and a small letter it joins.
+    for want in [
+        "Quillbrandwerk der Stadt",
+        "Bran Tally",
+        "Inkfass",
+        "Quillfeld",
+        "Tallyanteil",
+        "Brandzahl",
+        "Talbuch der Stadt",
+        "Quill Bran",
+    ] {
+        assert!(json.contains(want), "no {want:?} in {json}");
+    }
+}
+
+/// A UTF-16 string of a PDF file, in hex.
+fn utf16(text: &str) -> String {
+    let mut hex = String::from("<FEFF");
+    for u in text.encode_utf16() {
+        hex += &format!("{u:04X}");
+    }
+    hex + ">"
+}
+
+/// A page of text whose file stores soft hyphens in its own texts: the document properties, an
+/// outline entry, a form field (name, label, value) and a note annotation (text and author).
+fn stored() -> Vec<u8> {
+    let mut b = Builder::default();
+    let catalog = b.reserve();
+    let tree = b.reserve();
+    let page = b.reserve();
+    let outlines = b.reserve();
+    let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let cs = b.stream(
+        "",
+        b"BT /F1 12 Tf 72 700 Td (The tally of the day was kept in the book.) Tj ET",
+    );
+    let field = b.add(format!(
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T {} /TU {} /V {} /Rect [72 600 300 620] \
+         /P {page} 0 R >>",
+        utf16("Quill\u{AD}feld"),
+        utf16("Tally\u{AD} anteil"),
+        utf16("Brand\u{AD}zahl"),
+    ));
+    let note = b.add(format!(
+        "<< /Type /Annot /Subtype /Text /Rect [72 650 90 668] /Contents {} /T {} >>",
+        utf16("Tal\u{AD} buch der Stadt"),
+        utf16("Quill\u{AD} Bran"),
+    ));
+    b.set(
+        page,
+        format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+             /Resources << /Font << /F1 {font} 0 R >> >> /Contents {cs} 0 R \
+             /Annots [{field} 0 R {note} 0 R] >>"
+        ),
+    );
+    let item = b.add(format!(
+        "<< /Title {} /Parent {outlines} 0 R /Dest [{page} 0 R /XYZ 0 842 0] >>",
+        utf16("Ink\u{AD}fass")
+    ));
+    b.set(
+        outlines,
+        format!("<< /Type /Outlines /First {item} 0 R /Last {item} 0 R /Count 1 >>"),
+    );
+    b.set(
+        tree,
+        format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"),
+    );
+    b.set(
+        catalog,
+        format!(
+            "<< /Type /Catalog /Pages {tree} 0 R /Outlines {outlines} 0 R \
+             /AcroForm << /Fields [{field} 0 R] >> >>"
+        ),
+    );
+    let info = b.add(format!(
+        "<< /Title {} /Author {} /Subject {} /Keywords {} >>",
+        utf16("Quill\u{AD}brand\u{AD} werk der Stadt"),
+        utf16("Bran\u{AD} Tally"),
+        utf16("\u{AD}Ink\u{AD}"),
+        utf16("Tal\u{AD}ly, Quill\u{AD}"),
+    ));
+    b.finish_with(catalog, &format!("/Info {info} 0 R"))
 }
 
 /// A drawn soft hyphen inside a line with a wide space after it (a justified line) is still a
@@ -776,5 +867,63 @@ fn a_soft_hyphen_is_seen_by_the_room_it_takes() {
             vec![T("of brass in blue ink")],
         );
         has(&file(&[far], m), "a quil- ling pen");
+    }
+}
+
+/// A word whose ActualText ends in a soft hyphen over a drawn hyphen, inside a line with more
+/// words after it: the page shows the hyphen, so it stays. At a line end the word joins the
+/// next line as any soft hyphen does.
+#[test]
+fn an_actual_text_word_ending_in_a_soft_hyphen_over_a_drawn_hyphen_keeps_it_inside_a_line() {
+    use Seg::*;
+    for tagged in [false, true] {
+        for m in makes(tagged) {
+            let inside = prose(
+                vec![
+                    T("Schreiber mit "),
+                    Says("Quill-", "Quill\u{AD}"),
+                    T(" und Ink am Tisch"),
+                ],
+                vec![T("der Stadt im Hof")],
+            );
+            has(&file(&[inside], m), "mit Quill- und Ink");
+            let inner = prose(
+                vec![
+                    T("clerk who kept the "),
+                    Says("bran-", "br\u{AD}an\u{AD}"),
+                    T(" and ink"),
+                ],
+                vec![T("of the hall in the book")],
+            );
+            has(&file(&[inner], m), "the bran- and ink");
+            let end = prose(
+                vec![T("Schreiber mit der "), Says("Quill-", "Quill\u{AD}")],
+                vec![T("brandwerkerei im Hof")],
+            );
+            has(&file(&[end], m), "der Quillbrandwerkerei im");
+        }
+    }
+}
+
+/// A hyphen at a line end that the font maps to a soft hyphen, with nothing on its page that
+/// shows the font calls hard hyphens soft, is the same file as a real soft hyphen: it joins as
+/// the file says. A hyphen on the page that the font calls soft inside a line is that
+/// evidence, and then it stays (see `a_soft_hyphen_drawn_inside_a_line_is_a_hyphen`).
+#[test]
+fn a_hard_hyphen_a_font_calls_soft_at_a_line_end_reads_as_the_file_says() {
+    use Seg::*;
+    for tagged in [false, true] {
+        for m in makes(tagged) {
+            let alone = prose(
+                vec![T("Schreiber mit Quill"), Drawn],
+                vec![T("und Ink am Tisch der Stadt")],
+            );
+            has(&file(&[alone], m), "mit Quillund Ink");
+            let shown = prose(
+                vec![T("Schreiber mit Quill"), Drawn],
+                vec![T("und Ink"), Drawn, T(" und Bran am Tisch")],
+            );
+            has(&file(&[shown], m), "mit Quill-und Ink- und Bran");
+        }
     }
 }

@@ -20,7 +20,7 @@
 //!   part kept. A block holds the text of one region, so no word joins text of another region,
 //!   column or page.
 
-use rezzer_model::{Asset, Block, Inline};
+use rezzer_model::{Annotation, Asset, Block, Document, Inline, Value};
 
 use layoutregions::line::PIECE_GAP;
 
@@ -34,6 +34,30 @@ pub(crate) const SOFT_HYPHEN: char = '\u{AD}';
 pub(crate) fn only_soft(text: &str) -> bool {
     let t = text.trim();
     !t.is_empty() && t.chars().all(|c| c == SOFT_HYPHEN)
+}
+
+/// An ActualText `says` that ends in a soft hyphen over drawn text `shown` that ends in a
+/// hyphen glyph: the soft hyphen at its end is that drawn glyph, as [`only_soft`] is for one
+/// that says nothing else. With `shown` unknown (an ActualText of the content, whose glyphs
+/// give no text of their own) it is taken as drawn: the evidence is weak, and a hyphen kept
+/// before more words of its line is better than two words joined into one. Gives the text with
+/// its other soft hyphens settled (they are not drawn) and the one at the end kept, for
+/// [`drawn_hyphens`] to judge by the ink after it: at a line end it still joins the next line.
+/// None when `says` is no such text.
+pub(crate) fn drawn_at_end(says: &str, shown: Option<&str>) -> Option<String> {
+    let body = says.trim_end();
+    let head = body.strip_suffix(SOFT_HYPHEN)?;
+    let hyphen = shown.is_none_or(|s| {
+        s.trim_end()
+            .ends_with(['-', '\u{2010}', '\u{2011}', SOFT_HYPHEN])
+    });
+    if !hyphen || head.trim().is_empty() || head.ends_with(SOFT_HYPHEN) {
+        return None;
+    }
+    let mut out = settled(head, false).0;
+    out.push(SOFT_HYPHEN);
+    out.push_str(&says[body.len()..]);
+    Some(out)
 }
 
 /// A drawn soft hyphen that ends its piece of a line while more ink stands after it on the line,
@@ -174,6 +198,112 @@ pub(crate) fn settle(blocks: &mut [Block]) {
             Block::Media { alt, .. } => settle_opt(alt),
             Block::Math { .. } | Block::Rule { .. } => {}
         }
+    }
+}
+
+/// [`settle`] for the whole document: the body, the pictures and every text the file stores of
+/// its own (properties, outline titles, form field names and values, annotations, signatures,
+/// embedded files, losses). Inside one stored value a soft hyphen goes, and joins its word only
+/// by the rule of a soft hyphen inside a line (see [`settled`]).
+pub(crate) fn settle_document(doc: &mut Document) {
+    settle(&mut doc.body);
+    settle_assets(&mut doc.assets);
+    let p = &mut doc.properties;
+    settle_opt(&mut p.title);
+    settle_opt(&mut p.description);
+    settle_opt(&mut p.language);
+    settle_opt(&mut p.title_from);
+    p.authors.iter_mut().for_each(settle_string);
+    p.keywords.iter_mut().for_each(settle_string);
+    p.custom.values_mut().for_each(settle_value);
+    if let Some(v) = p.created.as_mut() {
+        settle_value(v);
+    }
+    if let Some(v) = p.modified.as_mut() {
+        settle_value(v);
+    }
+    if let Some(d) = p.document_date.as_mut() {
+        settle_string(&mut d.date);
+        settle_string(&mut d.from);
+    }
+    let f = &mut doc.facets;
+    for o in &mut f.outline {
+        settle_string(&mut o.title);
+    }
+    for a in &mut f.annotations {
+        settle_annotation(a);
+    }
+    for x in &mut f.fields {
+        settle_string(&mut x.name);
+        settle_opt(&mut x.label);
+        settle_opt(&mut x.printed_label);
+        settle_opt(&mut x.display);
+        settle_opt(&mut x.format);
+        if let Some(v) = x.value.as_mut() {
+            settle_value(v);
+        }
+        x.options.iter_mut().for_each(settle_string);
+        for a in &mut x.actions {
+            settle_string(&mut a.script);
+            settle_opt(&mut a.words);
+        }
+    }
+    for s in &mut f.signatures {
+        settle_opt(&mut s.signer);
+        settle_opt(&mut s.reason);
+        settle_opt(&mut s.location);
+    }
+    for e in &mut f.embedded {
+        settle_string(&mut e.name);
+        settle_opt(&mut e.detail);
+        settle_opt(&mut e.target);
+        settle_opt(&mut e.text);
+    }
+    for e in &mut f.timeline {
+        settle_opt(&mut e.actor);
+        settle_opt(&mut e.text);
+    }
+    for x in &mut f.parameters {
+        settle_opt(&mut x.name);
+        settle_opt(&mut x.label);
+        if let Some(v) = x.value.as_mut() {
+            settle_value(v);
+        }
+    }
+    for r in &mut f.rules {
+        settle_string(&mut r.detail);
+        settle_opt(&mut r.message);
+    }
+    for g in &mut f.graphs {
+        for n in &mut g.nodes {
+            settle_string(&mut n.label);
+        }
+    }
+    for l in &mut doc.losses {
+        settle_string(&mut l.location);
+        settle_string(&mut l.what);
+    }
+}
+
+/// [`settle_document`] for one annotation and its replies.
+fn settle_annotation(a: &mut Annotation) {
+    settle_opt(&mut a.author);
+    settle_opt(&mut a.quoted);
+    settle_inlines(&mut a.body);
+    for r in &mut a.replies {
+        settle_annotation(r);
+    }
+}
+
+/// [`settle_document`] for a stored value: its texts.
+fn settle_value(v: &mut Value) {
+    match v {
+        Value::Text { value } | Value::Date { value } | Value::DateTime { value } => {
+            settle_string(value)
+        }
+        Value::Number { unit, .. } => settle_opt(unit),
+        Value::List { value } => value.iter_mut().for_each(settle_value),
+        Value::Percent { .. } | Value::Bool { .. } => {}
     }
 }
 

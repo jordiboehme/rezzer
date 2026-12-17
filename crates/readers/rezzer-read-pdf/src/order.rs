@@ -323,6 +323,10 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
         }
         let (x, y) = turn.apply(g.x, g.y);
         let t = text.of(g);
+        // An ActualText word that ends in a soft hyphen: the glyphs of the span draw it (see
+        // [`crate::soft::drawn_at_end`]).
+        let at_end = g.actual.and_then(|_| crate::soft::drawn_at_end(t, None));
+        let t = at_end.as_deref().unwrap_or(t);
         let size = g.size.max(0.1);
         let adv = g.adv.unwrap_or(size * 0.5);
         // A soft hyphen that takes room on its line is seen: the next glyph on its baseline
@@ -331,11 +335,12 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
         // and then the advance is guessed. With no glyph after it on its line, its own
         // advance says it. A longer text that holds one (an ActualText that says a word)
         // draws no hyphen of it.
-        let soft_drawn = crate::soft::only_soft(t)
-            && match glyphs.get(i + 1).map(|n| turn.apply(n.x, n.y)) {
-                Some((nx, ny)) if (ny - y).abs() <= ON_LINE * size => nx - x > WORD_GAP * size,
-                _ => g.adv.is_some_and(|a| a > 0.0),
-            };
+        let soft_drawn = at_end.is_some()
+            || crate::soft::only_soft(t)
+                && match glyphs.get(i + 1).map(|n| turn.apply(n.x, n.y)) {
+                    Some((nx, ny)) if (ny - y).abs() <= ON_LINE * size => nx - x > WORD_GAP * size,
+                    _ => g.adv.is_some_and(|a| a > 0.0),
+                };
         if let Some(f) = out.last_mut() {
             // A monospaced face starts a run of its own: code set in a line of text.
             let same_style = f.bold == g.bold
