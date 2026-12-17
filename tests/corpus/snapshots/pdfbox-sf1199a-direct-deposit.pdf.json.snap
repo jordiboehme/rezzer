@@ -76,14 +76,6 @@ source: crates/rezzer/tests/corpus.rs
       "shows": "p3:b34"
     },
     {
-      "alt": "text kept as laid out at p3:b47, box 40, 29 to 576, 48",
-      "id": "page-3-region-4",
-      "mime": "image/png",
-      "needs_vision": true,
-      "sha256": "",
-      "shows": "p3:b47"
-    },
-    {
       "alt": "text kept as laid out at p4:b7, box 56, 496 to 282, 514",
       "id": "page-4-region-1",
       "mime": "image/png",
@@ -99,7 +91,14 @@ source: crates/rezzer/tests/corpus.rs
       "sha256": "",
       "shows": "p4:b8"
     },
-    "<1 more items>"
+    {
+      "alt": "text kept as laid out at p4:b12, box 367, 521 to 412, 534",
+      "id": "page-4-region-3",
+      "mime": "image/png",
+      "needs_vision": true,
+      "sha256": "",
+      "shows": "p4:b12"
+    }
   ],
   "body": [
     {
@@ -565,7 +564,7 @@ source: crates/rezzer/tests/corpus.rs
           "role": "page-header",
           "type": "paragraph"
         },
-        "<40 more items>"
+        "<39 more items>"
       ],
       "kind": "page",
       "type": "section"

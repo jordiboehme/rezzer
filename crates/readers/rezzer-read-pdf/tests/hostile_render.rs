@@ -1375,6 +1375,9 @@ fn a_region_kept_as_laid_out_on_a_page_that_is_not_rendered_keeps_the_read_compl
         c += &format!("BT /F1 8 Tf 40 {y} Td ({}) Tj ET\n", row[0]);
         c += &format!("BT /F1 8 Tf 300 {y} Td ({}) Tj ET\n", row[1]);
     }
+    // A slanted stroke between the columns: a drawing the text does not say, so the region
+    // needs a look (a region read whole gets no picture).
+    c += "150 594 m 200 602 l S\n";
     let with = |bomb: bool, b: &mut Builder| {
         let mut c = c.clone();
         if bomb {

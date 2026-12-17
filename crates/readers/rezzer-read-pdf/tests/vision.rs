@@ -4926,7 +4926,10 @@ fn a_picture_under_a_title_at_the_top_of_the_right_column_stays_there() {
 }
 
 /// A page of `rows` lines of two short texts side by side at `top`: no rule, no colon and no
-/// value shape, so no region type has clear evidence and the block is kept as laid out.
+/// value shape, so no region type has clear evidence and the block is kept as laid out. A
+/// short slanted stroke between its columns is drawn in it (a mark of a sketch the text does
+/// not say), so it still needs a look: a region read whole gets no picture (see
+/// `a_laid_out_text_region_needs_no_vision`).
 fn unsure_rows(top: f32, rows: &[[&str; 2]]) -> String {
     let mut c = String::new();
     for (n, row) in rows.iter().enumerate() {
@@ -4934,7 +4937,13 @@ fn unsure_rows(top: f32, rows: &[[&str; 2]]) -> String {
         c += &common::show("F1", 8.0, 40.0, y, row[0]);
         c += &common::show("F1", 8.0, 300.0, y, row[1]);
     }
-    c
+    c + &stroke_between(top)
+}
+
+/// A short slanted stroke between the columns of [`unsure_rows`] at `top`: a drawing in the
+/// region that is no rule, no box and no text.
+fn stroke_between(top: f32) -> String {
+    format!("150 {} m 200 {} l S\n", top - 6.0, top + 2.0)
 }
 
 const UNSURE: [[&str; 2]; 2] = [["Linde Nord", "Ahorn West"], ["Birke Ost", "Erle Mitte"]];
@@ -5011,8 +5020,10 @@ fn lines_kept_as_laid_out_in_the_same_columns_are_one_aligned_block_with_one_pic
     // A line of small labels over the line of their values, where the first
     // value reaches under two labels, is cut into two regions of one line each. Which value
     // stands under which label is meaning: the run is written as one block aligned in
-    // columns and gets one picture of the box around both lines, after its last block.
-    let content = common::show("F1", 7.5, 40.0, 640.0, "Bank")
+    // columns and gets one picture of the box around both lines, after its last block,
+    // as a slanted stroke is drawn between the lines (a region read whole gets none).
+    let content = "120 631 m 180 639 l S\n".to_string()
+        + &common::show("F1", 7.5, 40.0, 640.0, "Bank")
         + &common::show("F1", 7.5, 68.0, 640.0, "Account")
         + &common::show("F1", 7.5, 205.0, 640.0, "Paid")
         + &common::show("F1", 9.0, 42.7, 629.2, "Oakfield Bank")
@@ -5492,4 +5503,192 @@ fn a_page_listed_whole_is_the_picture_of_its_regions() {
     );
     assert_eq!(needing(&out), ["page-1"]);
     assert!(common::region_pictures(&out).is_empty());
+}
+
+/// The rows of [`UNSURE`] at `top` as [`unsure_rows`] sets them, with nothing drawn: a region
+/// kept as laid out whose text is all read.
+fn plain_rows(top: f32) -> String {
+    let mut c = String::new();
+    for (n, row) in UNSURE.iter().enumerate() {
+        let y = top - 10.0 * n as f32;
+        c += &common::show("F1", 8.0, 40.0, y, row[0]);
+        c += &common::show("F1", 8.0, 300.0, y, row[1]);
+    }
+    c
+}
+
+/// Whether page 1 of `out` holds a block kept as laid out with `word`.
+fn laid_out_with(out: &ReadOutcome, word: &str) -> bool {
+    page(out, 1).iter().any(|b| match b {
+        Block::Spatial { lines, .. } => lines
+            .iter()
+            .flat_map(|l| &l.pieces)
+            .any(|p| p.text.contains(word)),
+        _ => false,
+    })
+}
+
+/// A region kept as laid out whose text is all read (every glyph mapped, no picture, nothing
+/// drawn in it) has nothing more for a look: its lines say all it holds. It is kept as laid
+/// out and its note says so, but it gets no picture and is in no list of pictures that need
+/// vision. A frame or a shade around the whole region carries nothing of its own either, nor
+/// does a rule along its side; a line drawn across it does (see `a_region_with_a_picture_still_needs_vision`).
+#[test]
+fn a_laid_out_text_region_needs_no_vision() {
+    let frame = "35 580 320 35 re S\n";
+    let shade = "q 0.9 g 35 580 320 35 re f Q\n";
+    // A rule just under the rows runs along the region: it parts it from what is below.
+    let ruled = "35 586 m 355 586 l S\n";
+    for (name, drawn) in [
+        ("bare", ""),
+        ("framed", frame),
+        ("shaded", shade),
+        ("ruled", ruled),
+    ] {
+        let file = common::pdf(
+            &[common::Page::text(format!("{drawn}{}", plain_rows(600.0)))],
+            "",
+        );
+        let out = read_opts(&file, false, Limits::default());
+        assert!(
+            laid_out_with(&out, "Linde Nord"),
+            "{name}: {:#?}",
+            page(&out, 1)
+        );
+        let notes: Vec<&str> = out
+            .document
+            .losses
+            .iter()
+            .map(|l| l.what.as_str())
+            .filter(|w| w.contains("kept as laid out"))
+            .collect();
+        assert_eq!(notes.len(), 1, "{name}: {notes:?}");
+        assert!(common::region_pictures(&out).is_empty(), "{name}");
+        assert!(
+            out.document.assets.iter().all(|a| !a.needs_vision),
+            "{name}: {:#?}",
+            out.document.assets
+        );
+        let md = markdown(&out);
+        assert!(!md.contains("Needs vision"), "{name}: {md}");
+        assert!(!md.contains("region-"), "{name}: {md}");
+        assert_eq!(out.completeness, Completeness::Complete, "{name}");
+    }
+}
+
+/// A region kept as laid out that holds something its text does not say keeps its picture
+/// and needs vision: a picture drawn in it, a line drawn across it (the frame of
+/// `a_laid_out_text_region_needs_no_vision` cut to one side), a slanted stroke, or glyphs
+/// without a Unicode mapping.
+#[test]
+fn a_region_with_a_picture_still_needs_vision() {
+    // A small picture between the columns.
+    let pictured = format!("{}q 8 0 0 8 150 590 cm /Im1 Do Q\n", plain_rows(600.0));
+    let out = read(&image_page(595, 842, &pictured, 21, 21, &[90u8; 441]));
+    assert_eq!(
+        common::region_pictures(&out),
+        ["page-1-region-1"],
+        "picture"
+    );
+    // A line across the region, and a slanted stroke in it.
+    for (name, drawn) in [
+        ("line", "35 596 m 355 596 l S\n"),
+        ("stroke", "150 594 m 200 602 l S\n"),
+    ] {
+        let file = common::pdf(
+            &[common::Page::text(format!("{}{drawn}", plain_rows(600.0)))],
+            "",
+        );
+        let out = read(&file);
+        assert!(
+            laid_out_with(&out, "Linde Nord"),
+            "{name}: {:#?}",
+            page(&out, 1)
+        );
+        assert_eq!(common::region_pictures(&out), ["page-1-region-1"], "{name}");
+        assert!(markdown(&out).contains("Needs vision"), "{name}");
+    }
+}
+
+/// Glyphs without a Unicode mapping in a region kept as laid out are not read: a look may read
+/// them, so the region keeps its picture. The same rows all mapped get none.
+#[test]
+fn a_laid_out_region_with_unmapped_glyphs_still_needs_vision() {
+    let page_with = |content: &str| {
+        let mut b = Builder::default();
+        let catalog = b.reserve();
+        let tree = b.reserve();
+        let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        let desc = b.add(
+            "<< /Type /FontDescriptor /FontName /NoSuchFont /Flags 4 \
+             /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 \
+             /CapHeight 700 /StemV 80 >>",
+        );
+        let cid = b.add(format!(
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /NoSuchFont \
+             /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
+             /FontDescriptor {desc} 0 R /DW 500 >>"
+        ));
+        let unmapped = b.add(format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /NoSuchFont /Encoding /Identity-H \
+             /DescendantFonts [{cid} 0 R] >>"
+        ));
+        let c = b.stream("", content.as_bytes());
+        let kid = b.add(format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+             /Resources << /Font << /F1 {font} 0 R /F2 {unmapped} 0 R >> >> \
+             /Contents {c} 0 R >>"
+        ));
+        b.set(
+            tree,
+            format!("<< /Type /Pages /Kids [{kid} 0 R] /Count 1 >>"),
+        );
+        b.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+        b.finish(catalog)
+    };
+    // The second piece of the last row in the unmapped font.
+    let mut c = common::show("F1", 8.0, 40.0, 600.0, UNSURE[0][0]);
+    c += &common::show("F1", 8.0, 300.0, 600.0, UNSURE[0][1]);
+    c += &common::show("F1", 8.0, 40.0, 590.0, UNSURE[1][0]);
+    let out = read(&page_with(&format!(
+        "{c}BT /F2 8 Tf 300 590 Td <000100020003> Tj ET\n"
+    )));
+    assert!(common::all_text(&out).contains('\u{FFFD}'));
+    assert!(laid_out_with(&out, "Linde Nord"), "{:#?}", page(&out, 1));
+    assert_eq!(common::region_pictures(&out), ["page-1-region-1"]);
+    let all = read(&page_with(&plain_rows(600.0)));
+    assert!(laid_out_with(&all, "Linde Nord"));
+    assert!(common::region_pictures(&all).is_empty());
+}
+
+/// A chart drawn with straight lines (an axis line, stroked bars) over two lines of labels
+/// under its bars, that no region type reads, is a drawing its text does not say: the labels
+/// are kept as laid out and keep their picture, as the bars stand within one line pitch of
+/// them. The same bars far above the labels (three pitches and more) are no part of them: the
+/// labels alone are read whole and get none.
+#[test]
+fn a_chart_of_lines_and_labels_still_needs_vision() {
+    let chart = |gap: f32| {
+        let base = 568.0 + gap;
+        let mut c = format!("60 {base} m 300 {base} l S\n");
+        let names = ["Quill", "Ink", "Bran", "Tally"];
+        let kinds = ["north", "south", "east", "west"];
+        for (k, h) in [60, 90, 40, 75].into_iter().enumerate() {
+            let x = 80.0 + 55.0 * k as f32;
+            c += &format!("{x} {base} 30 {h} re S\n");
+            c += &common::show("F1", 8.0, x + 2.0, 558.0, names[k]);
+            c += &common::show("F1", 8.0, x + 2.0, 548.0, kinds[k]);
+        }
+        read(&common::pdf(&[common::Page::text(c)], ""))
+    };
+    for gap in [0.0, 4.0] {
+        let out = chart(gap);
+        assert!(laid_out_with(&out, "Quill"), "{gap}: {:#?}", page(&out, 1));
+        assert_eq!(common::region_pictures(&out), ["page-1-region-1"], "{gap}");
+    }
+    for gap in [30.0, 60.0] {
+        let out = chart(gap);
+        assert!(laid_out_with(&out, "Quill"), "{gap}: {:#?}", page(&out, 1));
+        assert!(common::region_pictures(&out).is_empty(), "{gap}");
+    }
 }
