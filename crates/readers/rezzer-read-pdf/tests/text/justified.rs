@@ -19,7 +19,8 @@ pub(crate) enum Stretch {
     Ragged,
     /// Word spacing (`Tw`) set for the line.
     Words,
-    /// Character spacing (`Tc`) set for the line.
+    /// Character spacing (`Tc`) set for the line, up to a fifth of the size (a producer
+    /// spreads its letters that little at most), the rest of the room by word spacing.
     Chars,
     /// The words of a line in one `TJ`, the extra room as offsets after its spaces.
     Offsets,
@@ -85,20 +86,23 @@ pub(crate) fn set(
                 format!("BT /F1 {size} Tf 0 Tw 0 Tc {x} {y} Td ({}) Tj ET\n", esc(l))
             }
             (Stretch::Words, false) => format!(
-                "BT /F1 {size} Tf {} Tw {x} {y} Td ({}) Tj ET\n",
+                "BT /F1 {size} Tf 0 Tc {} Tw {x} {y} Td ({}) Tj ET\n",
                 slack / spaces,
                 esc(l)
             ),
-            (Stretch::Chars, false) => format!(
-                "BT /F1 {size} Tf {} Tc {x} {y} Td ({}) Tj ET\n",
-                slack / glyphs,
-                esc(l)
-            ),
+            (Stretch::Chars, false) => {
+                let tc = (slack / glyphs).min(0.2 * size);
+                let tw = (slack - tc * glyphs).max(0.0) / spaces;
+                format!(
+                    "BT /F1 {size} Tf {tc} Tc {tw} Tw {x} {y} Td ({}) Tj ET\n",
+                    esc(l)
+                )
+            }
             (Stretch::Offsets, false) => {
                 let off = -(slack / spaces) * 1000.0 / size;
                 let words: Vec<String> = l.split(' ').map(|w| format!("({})", esc(w))).collect();
                 format!(
-                    "BT /F1 {size} Tf {x} {y} Td [{}] TJ ET\n",
+                    "BT /F1 {size} Tf 0 Tc 0 Tw {x} {y} Td [{}] TJ ET\n",
                     words.join(&format!(" ( ) {off} "))
                 )
             }
@@ -483,10 +487,12 @@ fn a_stretched_line_must_be_even_and_full_within_half_its_size() {
 }
 
 /// Letter spacing set for a whole show (`Tc`) is no word gap: a word of four letters or more
-/// spread by it reads as one word, at a spacing over the word gap of the size. A word of three
-/// letters gives two gaps only, too few to tell its spacing ([`SPACING_PAIRS`] in the reader):
-/// its letters stay apart as before. Two words in one show set apart by an offset keep their
-/// gap: the offset is one gap, not the show's spacing.
+/// spread by it reads as one word, at a spacing over the word gap of the size (0.15 sizes)
+/// and under a quarter of it ([`SPACING_MOST`] in the reader). A word of three letters gives
+/// two gaps only, too few to tell its spacing ([`SPACING_PAIRS`]): its letters stay apart as
+/// before; and so do the letters of a word spread by 0.3 sizes, as wide as a space. Two words
+/// in one show set apart by an offset keep their gap: the offset is one gap, not the show's
+/// spacing.
 #[test]
 fn letter_spacing_of_a_show_is_no_word_gap() {
     let size = 10.0;
@@ -494,15 +500,70 @@ fn letter_spacing_of_a_show_is_no_word_gap() {
         let out = common::read(&common::pdf(&[common::Page::text(content)], ""));
         collapsed(&common::all_text(&out).replace("Page 1", ""))
     };
-    // 2 points of spacing at 10 points: over the word gap of 1.5 points.
-    for word in ["Quill", "Bran"] {
-        let got = read(format!("BT /F1 {size} Tf 2 Tc 50 700 Td ({word}) Tj ET\n"));
-        assert_eq!(got, word);
+    for words in ["Quill", "Bran", "Quill pens"] {
+        let got = read(format!("BT /F1 {size} Tf 2 Tc 50 700 Td ({words}) Tj ET\n"));
+        assert_eq!(got, words);
     }
     let got = read(format!("BT /F1 {size} Tf 2 Tc 50 700 Td (Ink) Tj ET\n"));
     assert_eq!(got, "I n k");
+    let got = read(format!("BT /F1 {size} Tf 3 Tc 50 700 Td (Quill) Tj ET\n"));
+    assert_eq!(got, "Q u i l l");
     let got = read(format!(
         "BT /F1 {size} Tf 50 700 Td [(Quill) -400 (Bran)] TJ ET\n"
     ));
     assert_eq!(got, "Quill Bran");
+}
+
+/// Values of one character set apart by equal offsets in one show (a scale from 1 to 5, a row
+/// of letters) are words of their own: equal gaps between single glyphs are no letter spacing.
+#[test]
+fn single_glyphs_apart_by_equal_offsets_stay_apart() {
+    for (show, want) in [
+        ("[(1) -600 (2) -600 (3) -600 (4) -600 (5)]", "1 2 3 4 5"),
+        ("[(A) -600 (B) -600 (C) -600 (D) -600 (E)]", "A B C D E"),
+        ("[(1) -300 (2) -300 (3) -300 (4) -300 (5)]", "1 2 3 4 5"),
+    ] {
+        let c = format!("BT /F1 10 Tf 50 700 Td {show} TJ ET\n");
+        let out = common::read(&common::pdf(&[common::Page::text(c)], ""));
+        let got = collapsed(&common::all_text(&out).replace("Page 1", ""));
+        assert_eq!(got, want);
+    }
+}
+
+/// A row of three short cells right under a justified paragraph, at its leading, flush with
+/// both edges of the measure and its gaps even, is no stretched line of the paragraph: the
+/// last line of a paragraph is never taken for one, so its cells never end up in the
+/// paragraph's text by that rule (8 to 10 points; the column is kept as laid out). At 11 and
+/// 12 points the table rule's older reading of the whole region as a paragraph set full
+/// (`grid::set_full`) takes the row in, with and without the stretched rule: a named limit.
+#[test]
+fn a_row_of_cells_under_justified_prose_stays_out_of_it() {
+    let mut joined = Vec::new();
+    for size in [8.0f32, 9.0, 10.0] {
+        let (xs, width) = grid(3, size);
+        let lines = wrap(PROSE[2], size, width);
+        let mut c = set(&lines, xs[0], 760.0, size, width, Stretch::Words);
+        // The cells: equal gaps, the last one ending at the measure.
+        let words = ["Quill", "Ink", "Bran"];
+        let inked: f32 = words
+            .iter()
+            .map(|w| common::font_width("FL", w, size))
+            .sum();
+        let gap = (width - inked) / 2.0;
+        let y = 760.0 - 1.2 * size * lines.len() as f32;
+        let mut x = xs[0];
+        for w in words {
+            c += &common::show("F1", size, x, y, w);
+            x += common::font_width("FL", w, size) + gap;
+        }
+        let file = common::pdf(&[common::Page::text(c)], "");
+        let out = common::read(&file);
+        if paragraphs(&out)
+            .iter()
+            .any(|p| p.contains("crates.") && p.contains("Quill"))
+        {
+            joined.push(size);
+        }
+    }
+    assert!(joined.is_empty(), "{joined:?}");
 }

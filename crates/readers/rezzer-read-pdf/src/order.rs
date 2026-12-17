@@ -313,6 +313,12 @@ impl Turn {
 /// so one wide gap (two words set apart in one show, a table row of two cells) never is one.
 const SPACING_PAIRS: usize = 3;
 
+/// Letter spacing is narrower than this share of the size: a quarter em, about the narrowest
+/// space of a text face (Times 0.25 em, Helvetica 0.278 em). Spacing as wide as a space would
+/// part every word inside as widely as between words, so no producer sets it to justify a
+/// line, while glyphs set apart by a space or more are words of their own.
+const SPACING_MOST: f32 = 0.25;
+
 /// The letter spacing of the show each of `glyphs` stands in, as one value per glyph (empty
 /// when no show has one): the room a show sets between every two glyphs of it (character
 /// spacing, `Tc`, as a line set full by its letters has), which is no word gap. It is the
@@ -320,8 +326,10 @@ const SPACING_PAIRS: usize = 3;
 /// line, when it is above 0 and at least two thirds of those gaps are within half a
 /// [`WORD_GAP`] of it: the letters of a word stand that evenly, while the gaps of words set
 /// apart in one show differ. Half a word gap, so the spacing never takes a word gap of its own
-/// away. A show with fewer than [`SPACING_PAIRS`] such pairs has none. Glyphs without an
-/// advance say nothing of their gap.
+/// away. The spacing is under [`SPACING_MOST`] of the size: single glyphs set apart by equal
+/// offsets (a scale of 1 to 5, a row of letters) stand that far apart or further, as words do.
+/// A show with fewer than [`SPACING_PAIRS`] such pairs has none. Glyphs without an advance say
+/// nothing of their gap.
 fn letter_spacing(glyphs: &[Gl], text: &Texts<'_>, turn: Turn) -> Vec<f32> {
     let mut out: Vec<f32> = Vec::new();
     let mut start = 0;
@@ -357,7 +365,7 @@ fn letter_spacing(glyphs: &[Gl], text: &Texts<'_>, turn: Turn) -> Vec<f32> {
                 .iter()
                 .filter(|g| (*g - m).abs() <= 0.5 * WORD_GAP * size)
                 .count();
-            if m > 0.0 && 3 * near >= 2 * gaps.len() {
+            if m > 0.0 && m < SPACING_MOST * size && 3 * near >= 2 * gaps.len() {
                 if out.is_empty() {
                     out = vec![0.0; glyphs.len()];
                 }

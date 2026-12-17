@@ -539,11 +539,14 @@ fn paragraph_pieces<R: LineRun>(lines: &[TextLine<'_, R>]) -> Vec<usize> {
     };
     let mut ends = block.ends.clone();
     ends.sort_by(f32::total_cmp);
+    // The last line of a paragraph is never stretched: a paragraph set full ends short of the
+    // measure, and a row of cells right under it, flush with both edges, is no line of it.
+    let last = lines.len() - 1;
     counts
         .iter()
         .enumerate()
         .map(|(k, &n)| {
-            if n > 1 && stretched(&lines[k], edges[k], &block, &ends) {
+            if n > 1 && k < last && stretched(&lines[k], edges[k], &block, &ends) {
                 1
             } else {
                 n
@@ -571,10 +574,9 @@ fn ink_span<R: LineRun>(line: &TextLine<'_, R>) -> Option<(f32, f32)> {
     (x0 <= x1).then_some((x0, x1))
 }
 
-/// Whether `line` (in pieces, its ink from `edge`), a line of the paragraph `block`, is a line
-/// of prose set full (justified), stretched to the measure of its block, and not a row of
-/// cells. The walk may end a paragraph at a line that ends a sentence, so the last line of
-/// its block may be one stretched too:
+/// Whether `line` (in pieces, its ink from `edge`), a line of the paragraph `block` but its
+/// last, is a line of prose set full (justified), stretched to the measure of its block, and
+/// not a row of cells:
 /// - its gaps between runs with ink are two or more and all of one width, within
 ///   [`STRETCH_SHARE`] of its size: a line set full spreads its room evenly over its word
 ///   spaces, while the gutters of cells differ with the widths of the cells. One gap says
