@@ -1098,6 +1098,47 @@ async fn rez_table_style_and_sheets() {
     assert_eq!(sheets["items"]["type"], "string", "{sheets}");
 }
 
+/// The Markdown with the time of its `generated` line taken out. Each answer stamps the second
+/// it was made, so two answers for the same file differ there when a second ends between them
+/// (seen once on windows-latest: `at: 2026-12-05T08:23:56Z` against `08:23:57Z`). A test that
+/// compares two answers compares them without it; the version in the line still counts.
+fn without_generated_time(markdown: &str) -> String {
+    markdown
+        .lines()
+        .map(|line| match line.strip_prefix("generated: { by: ") {
+            Some(rest) => match rest.split_once(", at: ") {
+                Some((by, _)) => format!("generated: {{ by: {by}, at: _ }}"),
+                None => line.to_string(),
+            },
+            None => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The cause of the flake in `rez_notes_reaches_the_renderer`: two answers for one file made
+/// in two seconds differ in the time of the `generated` line, and only there.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_answers_a_second_apart_differ_only_in_the_generated_time() {
+    let client = connect(config()).await;
+    let args = json!({ "path": office("DataValidations-49244.xlsx") });
+    let first = text(&call(&client, "rez", args.clone()).await).to_string();
+    // Over a second later the clock has passed at least one full second.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let second = text(&call(&client, "rez", args).await).to_string();
+    assert_ne!(first, second, "the generated time moved on");
+    assert_eq!(
+        without_generated_time(&first),
+        without_generated_time(&second)
+    );
+    let other = first.replacen("generated: { by: rezzer/", "generated: { by: rezzer/9", 1);
+    assert_ne!(
+        without_generated_time(&first),
+        without_generated_time(&other),
+        "the version still counts"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rez_notes_reaches_the_renderer() {
     let client = connect(config()).await;
@@ -1115,7 +1156,10 @@ async fn rez_notes_reaches_the_renderer() {
     assert!(!default.contains("empty-row gaps"), "{default}");
     assert!(default.contains("`--notes full` shows them."), "{default}");
     let brief = call(&client, "rez", read(Some("brief"))).await;
-    assert_eq!(default, text(&brief));
+    assert_eq!(
+        without_generated_time(&default),
+        without_generated_time(text(&brief))
+    );
     let bad = call(&client, "rez", read(Some("some"))).await;
     assert_eq!(bad.is_error, Some(true));
     let message = structured(&bad)["message"].as_str().unwrap().to_string();
