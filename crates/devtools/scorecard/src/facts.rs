@@ -311,7 +311,7 @@ impl Fact {
     /// The fact with each word broken by a soft hyphen read as `with` (`-` or nothing).
     pub fn soft_as(&self, with: &str) -> Fact {
         let mut fact = self.clone();
-        let at = |t: &mut Term| t.text = soft_as(&t.text, with);
+        let at = |t: &mut Term| t.text = soft_as(&t.text, with, t.mode == Mode::Contains);
         match &mut fact.kind {
             Kind::Row(t) | Kind::SameRow(t) => t.iter_mut().for_each(at),
             Kind::NotRow(a, b) | Kind::NotCell(a, b) | Kind::Order(a, b) => {

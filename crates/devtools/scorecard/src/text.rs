@@ -82,9 +82,15 @@ pub fn norm_truth(text: &str) -> String {
 }
 
 /// A text of the truth (see [`norm_truth`]) with each word broken by a soft hyphen read as
-/// `with`: `-` for the hyphen a page draws, `` for the word joined.
-pub fn soft_as(text: &str, with: &str) -> String {
-    text.replace(SOFT_HYPHEN, with)
+/// `with`: `-` for the hyphen a page draws, `` for the word joined. A text compared by its
+/// start (`open`) that ends at such a break keeps the soft hyphen at its end when joined: the
+/// truth was cut there, inside the word, and [`find_words`] lets the word go on after it.
+pub fn soft_as(text: &str, with: &str, open: bool) -> String {
+    let mut out = text.replace(SOFT_HYPHEN, with);
+    if open && with.is_empty() && text.ends_with(SOFT_HYPHEN) {
+        out.push(SOFT_HYPHEN);
+    }
+    out
 }
 
 /// Whether a text of the truth holds a word broken by a soft hyphen (see [`norm_truth`]).
@@ -122,7 +128,15 @@ fn wordy(c: char) -> bool {
 /// Where `needle` stands in `hay` at or after byte `from`, at word bounds: an end of the
 /// needle that is a letter or a digit has no letter or digit next to it in `hay`. Both texts
 /// are normalised by the caller. An empty needle is never found.
+///
+/// A needle that ends in a soft hyphen ends inside a word (see [`soft_as`]): the word goes on
+/// after it with a letter or a digit, or the text ends there; a space or a soft hyphen after it
+/// is no joined word.
 pub fn find_words(hay: &str, needle: &str, from: usize) -> Option<usize> {
+    let (needle, open) = match needle.strip_suffix(SOFT_HYPHEN) {
+        Some(cut) => (cut, true),
+        None => (needle, false),
+    };
     if needle.is_empty() || from > hay.len() {
         return None;
     }
@@ -133,8 +147,14 @@ pub fn find_words(hay: &str, needle: &str, from: usize) -> Option<usize> {
         let at = start + at;
         let end = at + needle.len();
         let before = hay[..at].chars().next_back().is_some_and(wordy);
-        let after = hay[end..].chars().next().is_some_and(wordy);
-        if !(first && before) && !(last && after) {
+        let next = hay[end..].chars().next();
+        let after = next.is_some_and(wordy);
+        let ends = if open {
+            next.is_none_or(wordy)
+        } else {
+            !(last && after)
+        };
+        if !(first && before) && ends {
             return Some(at);
         }
         // The next place to look: one character on.
@@ -438,7 +458,8 @@ pub fn first_numbers(text: &str, decimal: Decimal) -> Vec<Number> {
 
 /// Whether `text` starts with `needle`, ending at a word bound.
 pub fn starts_with_words(text: &str, needle: &str) -> bool {
-    !needle.is_empty() && text.starts_with(needle) && find_words(text, needle, 0) == Some(0)
+    let start = needle.strip_suffix(SOFT_HYPHEN).unwrap_or(needle);
+    !start.is_empty() && text.starts_with(start) && find_words(text, needle, 0) == Some(0)
 }
 
 /// Whether `text` holds the amount `number`, in a document that parts decimals with

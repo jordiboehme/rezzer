@@ -1096,6 +1096,25 @@ fn a_word_broken_by_a_soft_hyphen_holds_joined_or_hyphened() {
             assert_eq!(verdict(&d, line) == Held, want == Held, "{word:?}: {line}");
         }
     }
+    // A text compared by its start that the truth cut at the break: the word goes on in a
+    // joined read, and nothing else holds it.
+    for (word, want) in [
+        ("quillwork", true),
+        ("quill-work", true),
+        ("quill work", false),
+        ("quill\u{AD}work", false),
+        ("quill\u{AD} work", false),
+    ] {
+        let d = doc(vec![
+            paragraph("p1:b1", &format!("the {word} goes on")),
+            paragraph("p1:b2", "and ink lay on the desk"),
+        ]);
+        assert_eq!(
+            verdict(&d, "order: ~the quill\u{AD} << ~and ink lay [order]") == Held,
+            want,
+            "{word:?}"
+        );
+    }
     // A fact with no soft hyphen is read one way only.
     let d = read("quillwork");
     assert_ne!(verdict(&d, "text: the quill-work goes on [text]"), Held);
