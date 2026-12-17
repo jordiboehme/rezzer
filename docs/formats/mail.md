@@ -2,7 +2,7 @@
 
 Rezzer reads single mails and whole mailboxes: senders, recipients, dates, the reply graph of a thread and the attachments, which it reads as documents of their own.
 
-Status: works in the development version and comes with 0.2.0, for EML, Apple Mail (EMLX and mailboxes), mbox and Maildir. Outlook MSG, PST and OST come in a later release.
+Status: ✅ available for EML, Apple Mail (EMLX and mailboxes), mbox and Maildir. It is part of 0.2.0. Outlook MSG, PST and OST come in a later release.
 
 File types: `.eml`, `.emlx` and `.partial.emlx` (Apple Mail), mbox files (with or without the `.mbox` extension) and these mail stores:
 

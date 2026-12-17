@@ -2,7 +2,7 @@
 
 Rezzer reads web pages as structure, not as a text dump: the main content apart from the page chrome, tables with spans, math, page metadata, typed entities from JSON-LD and microdata, forms with their rules and the link facts.
 
-Status: works in the development version and comes with 0.2.0, for HTML, XHTML and MHTML.
+Status: ✅ available for HTML, XHTML and MHTML. It is part of 0.2.0.
 
 File types: `.html`, `.htm`, `.xhtml`, and web pages saved as one file (MHTML: `.mhtml`, `.mht`). Rezzer detects the format by content, not by extension.
 

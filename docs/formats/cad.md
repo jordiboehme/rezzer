@@ -2,7 +2,7 @@
 
 For engineering files Rezzer gives the agent what matters to an engineer: units, layers, parts lists, assembly and feature trees, sketch constraints, parameters and what drives them, materials, nets and print settings. Trees and dependencies come out as Mermaid.
 
-Status: 🔭 planned for a later release, after 0.2.0. DWG and the closed native formats come after that (see below). Nothing is implemented yet.
+Status: 🔭 planned for a later release. DWG and the closed native formats come after that (see below). Nothing is implemented yet.
 
 File types: see the table. Rezzer detects the format by content, not by extension. This matters for CAD: `.prt` is used by both PTC Creo and Siemens NX. A Creo file starts with a `#UGC:` line. An NX file is an OLE compound file. A DWG file names its version in the first 6 bytes (for example `AC1032`).
 
