@@ -644,7 +644,9 @@ fn column_support(rows: &[Beside]) -> Vec<f32> {
 /// row) that could be a label is a supported row too, of a box of its own (a line of a
 /// paragraph or a list beside a column of fields: its lines come at the text's leading, and
 /// not each of them is a row of its own box). A line that could be no label (a heading, a
-/// bold title, a long line, a line across the boxes) ends the stack: it bounds the column. Each phrase with the nearest box on each
+/// bold title, a long line, a line across the boxes) ends the stack: it bounds the column.
+/// The stack must hold another row: a row whose stack ends at once is alone, however well a
+/// row far from it lines up (the same row on another copy of a form). Each phrase with the nearest box on each
 /// side, its gap and side.
 fn column_labels(
     fields: &[FieldBox],
@@ -750,6 +752,9 @@ fn column_labels(
         // two lines of one text), makes the label a line of a paragraph, a list or a note.
         let reach = pitch + TIE_SHARE * row.size;
         let mut text_between = false;
+        // Whether the walk reached another row: the column must hold together. Rows in line
+        // far apart (the same row on two copies of a form) are no column.
+        let mut linked = false;
         for up in [true, false] {
             let mut at = phrases[row.n].b;
             let mut last = boxes_of(&at);
@@ -784,12 +789,13 @@ fn column_labels(
                 }
                 at = q.b;
                 last = boxes;
+                linked = true;
             }
             if text_between {
                 break;
             }
         }
-        if !text_between {
+        if !text_between && linked {
             out.push((row.n, (row.d, row.k, row.side)));
         }
     }
@@ -1236,6 +1242,27 @@ mod tests {
         pieces.push(plain);
         let found = field_labels(&fields, &pieces);
         assert_eq!(found[0], None, "{found:?}");
+    }
+
+    /// Two rows in line but far apart, each bounded by bold titles over and under it (the
+    /// same row on two copies of one form): their stacks hold no other row, so they are no
+    /// column and pair with nothing. Moved near (one pitch apart, no title between), the same
+    /// rows pair.
+    #[test]
+    fn rows_in_line_far_apart_are_no_column() {
+        for apart in [200.0f32, 20.0] {
+            let (fields, mut pieces) = column(2, apart, 0.0, false);
+            if apart > 50.0 {
+                for y in [693.0 + 12.0, 693.0 - 12.0, 493.0 + 12.0, 493.0 - 12.0] {
+                    let mut t = label(40.0, 90.0, y, 7.0);
+                    t.bold = true;
+                    pieces.push(t);
+                }
+            }
+            let found = field_labels(&fields, &pieces);
+            let paired = found.iter().all(Option::is_some);
+            assert_eq!(paired, apart < 50.0, "{apart}: {found:?}");
+        }
     }
 
     /// A side note wrapped into short lines at its leading, beside a stack of tall boxes that
