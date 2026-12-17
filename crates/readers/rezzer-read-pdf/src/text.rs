@@ -106,6 +106,15 @@ pub(crate) struct PageItems {
     /// The page draws more such paths than `shapes` holds: a table that looks for icons in
     /// its cells says that it looked at the drawings only in part.
     pub shapes_cut: bool,
+    /// The boxes of the inked paths that have straight pieces and curves both, in the frame of
+    /// the runs: a stamp with its frame and letters in one path, a signature with a flat
+    /// flourish. `shapes` leaves them out, as their straight pieces are rules. At most
+    /// [`MAX_SHAPES`].
+    pub drawings: Vec<[f32; 4]>,
+    /// The page draws more such paths than `drawings` holds.
+    pub drawings_cut: bool,
+    /// The page draws more lines than `rules` holds: what is past the cap is not kept.
+    pub rules_cut: bool,
     /// The lower left corner of the visible page box in user space: what moves boxes of the
     /// object layer (links, form fields) into the frame of the runs.
     pub origin: (f32, f32),
@@ -921,6 +930,8 @@ impl<'p, 'a> PageReader<'p, 'a> {
             drawn_marks_held: 0,
             shapes: Vec::new(),
             shapes_cut: false,
+            drawings: Vec::new(),
+            drawings_cut: false,
             fills: Vec::new(),
             shape_strokes: Vec::new(),
             strokes: Vec::new(),
@@ -1351,6 +1362,8 @@ impl<'p, 'a> PageReader<'p, 'a> {
         items.marks = std::mem::take(&mut dev.drawn_marks);
         items.shapes = std::mem::take(&mut dev.shapes);
         items.shapes_cut = dev.shapes_cut;
+        items.drawings = std::mem::take(&mut dev.drawings);
+        items.drawings_cut = dev.drawings_cut;
         // What the page keeps of the marks counts against the kept bytes from here on.
         self.origin.release_copy(dev.drawn_marks_held);
         if items.turned {
@@ -1361,7 +1374,12 @@ impl<'p, 'a> PageReader<'p, 'a> {
                     .place_box([r.x0, r.y0, r.x1, r.y1], width, height);
                 (r.x0, r.y0, r.x1, r.y1) = (b[0], b[1], b[2], b[3]);
             }
-            for m in items.marks.iter_mut().chain(&mut items.shapes) {
+            for m in items
+                .marks
+                .iter_mut()
+                .chain(&mut items.shapes)
+                .chain(&mut items.drawings)
+            {
                 *m = items.turn.place_box(*m, width, height);
             }
             for f in &mut field_boxes {
@@ -1371,6 +1389,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
         items.fields = field_boxes;
         items.field_labels = box_labels;
         items.origin = (crop.x0 as f32, crop.y0 as f32);
+        items.rules_cut = dev.rules_cut;
         if dev.rules_cut {
             notes.push(Note::Limit(format!(
                 "drawn lines of page {n} past the first {} are not used to find tables: the \
@@ -3326,6 +3345,10 @@ struct TextDevice<'d> {
     /// [`MAX_SHAPES`], and whether more were drawn.
     shapes: Vec<[f32; 4]>,
     shapes_cut: bool,
+    /// The boxes of the drawn paths that are rules and curves both (see
+    /// [`PageItems::drawings`]), at most [`MAX_SHAPES`], and whether more were drawn.
+    drawings: Vec<[f32; 4]>,
+    drawings_cut: bool,
     /// The about square rectangles the page fills, in the order drawn, at most
     /// [`crate::ticks::MAX_FILLS`] (see [`crate::ticks::TickInput::fills`]).
     fills: Vec<crate::ticks::Fill>,
@@ -4391,6 +4414,20 @@ impl<'a> Device<'a> for TextDevice<'_> {
                 self.shape_strokes.push(
                     matches!(mode, DrawMode::Stroke(_)) && crate::ticks::straight_strokes(path),
                 );
+            }
+        }
+        // A path with curves is a drawing even when it also has straight pieces, which went to
+        // the rules: a stamp drawn with its frame, a signature with a flat flourish.
+        let curved = || {
+            path.elements()
+                .iter()
+                .any(|el| matches!(el, kurbo::PathEl::QuadTo(..) | kurbo::PathEl::CurveTo(..)))
+        };
+        if ruled && inked && !self.drawings_cut && curved() {
+            if self.drawings.len() >= MAX_SHAPES {
+                self.drawings_cut = true;
+            } else if let Some(b) = shape_box(path, props.transform) {
+                self.drawings.push(b);
             }
         }
     }

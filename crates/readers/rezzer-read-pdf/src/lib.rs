@@ -659,9 +659,19 @@ fn unread_text(lines: &[rezzer_model::SpatialLine]) -> bool {
 /// its picture. A straight line that runs along a side of the area is no part of it: a rule
 /// under a heading, a line that parts two blocks, the side of a frame. A rectangle or a filled bar
 /// around the whole area (a frame, a shade behind the text) carries nothing of its own; a path
-/// of curves around it may be a chart the text is part of, so it counts. A page that draws
-/// more paths than were kept may draw one there: it counts as drawn.
-fn drawn_in(items: &PageItems, area: layoutregions::Bounds, page: [f32; 4], reach: f32) -> bool {
+/// of curves around it may be a chart the text is part of, so it counts, and so does a path
+/// with curves and straight pieces both (a stamp with its frame, a signature with a flat
+/// flourish). An annotation that draws its own appearance over the area (`annots`, boxes in
+/// the frame of the pictures: an ink signature, a stamp) counts. A page that draws more paths
+/// or lines than were kept may draw one there: it counts as drawn. When unsure the region
+/// keeps its picture: a needless look costs time, a lost signature is a silent gap.
+fn drawn_in(
+    items: &PageItems,
+    annots: &[[f32; 4]],
+    area: layoutregions::Bounds,
+    page: [f32; 4],
+    reach: f32,
+) -> bool {
     let a = [area.x0, area.y0, area.x1, area.y1];
     let grown = |a: &[f32; 4]| [a[0] - reach, a[1] - reach, a[2] + reach, a[3] + reach];
     let (near, near_page) = (grown(&a), grown(&page));
@@ -674,7 +684,11 @@ fn drawn_in(items: &PageItems, area: layoutregions::Bounds, page: [f32; 4], reac
     };
     let around = |b: &[f32; 4]| b[0] <= a[0] && b[1] <= a[1] && b[2] >= a[2] && b[3] >= a[3];
     items.shapes_cut
+        || items.drawings_cut
+        || items.rules_cut
         || items.shapes.iter().any(|b| overlaps(b, &near))
+        || items.drawings.iter().any(|b| overlaps(b, &near))
+        || annots.iter().any(|b| overlaps(b, &near_page))
         || items.marks.iter().any(|b| !around(b) && overlaps(b, &near))
         || items.rules.iter().any(|r| {
             let b = [
@@ -1787,6 +1801,25 @@ fn lay_out(
                     // Each region of text kept as laid out gets a picture of its area, right after it.
                     // On a page listed whole that page is its picture.
                     if page_media.is_none() {
+                        // The annotations that draw over the page, in the frame of its
+                        // pictures: their rectangles are in user space.
+                        let (ox, oy) = items.origin;
+                        let drawn_annots: Vec<[f32; 4]> = on_page
+                            .get(&n)
+                            .map_or(&[][..], Vec::as_slice)
+                            .iter()
+                            .map(|&i| &annots[i])
+                            .filter(|a| a.appearance)
+                            .map(|a| {
+                                let [x0, y0, x1, y1] = a.rect;
+                                [
+                                    x0.min(x1) - ox,
+                                    y0.min(y1) - oy,
+                                    x0.max(x1) - ox,
+                                    y0.max(y1) - oy,
+                                ]
+                            })
+                            .collect();
                         let crops = region_pictures.list(
                             n,
                             (&blocks[base..base + laid_blocks], base),
@@ -1795,7 +1828,7 @@ fn lay_out(
                                 &|b| page_box(b, &items, info.width, info.height),
                                 &|b, reach| {
                                     let framed = page_box(b, &items, info.width, info.height);
-                                    drawn_in(&items, b, framed, reach)
+                                    drawn_in(&items, &drawn_annots, b, framed, reach)
                                 },
                             ),
                             budget,

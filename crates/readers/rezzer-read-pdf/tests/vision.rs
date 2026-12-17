@@ -5610,6 +5610,92 @@ fn a_region_with_a_picture_still_needs_vision() {
     }
 }
 
+/// A page of `content` with one annotation of `subtype` in `rect` that draws `ap` as its
+/// normal appearance, with `extra` entries and the flags `flags`.
+fn annotated_page(content: &str, subtype: &str, rect: [f32; 4], ap: &str, flags: u32) -> Vec<u8> {
+    let mut b = Builder::default();
+    let catalog = b.reserve();
+    let tree = b.reserve();
+    let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let [x0, y0, x1, y1] = rect;
+    let look = b.stream(
+        &format!("/Type /XObject /Subtype /Form /BBox [{x0} {y0} {x1} {y1}]"),
+        ap.as_bytes(),
+    );
+    let annot = b.add(format!(
+        "<< /Type /Annot /Subtype /{subtype} /Rect [{x0} {y0} {x1} {y1}] \
+         /AP << /N {look} 0 R >> /F {flags} >>"
+    ));
+    let cs = b.stream("", content.as_bytes());
+    let kid = b.add(format!(
+        "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+         /Resources << /Font << /F1 {font} 0 R >> >> /Contents {cs} 0 R /Annots [{annot} 0 R] >>"
+    ));
+    b.set(
+        tree,
+        format!("<< /Type /Pages /Kids [{kid} 0 R] /Count 1 >>"),
+    );
+    b.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    b.finish(catalog)
+}
+
+/// A signature or a stamp over a region kept as laid out may carry what its text does not:
+/// the region keeps its picture. An annotation that draws its own appearance over the rows
+/// (an ink signature, a stamp) counts; the same annotation hidden, or one away from the rows,
+/// does not. A path with curves counts even when it also has straight pieces, which are rules:
+/// a stamp drawn as one path with its frame around the rows and its letters as curves inside,
+/// filled or stroked, and a signature with a flat flourish under the rows.
+#[test]
+fn a_signature_or_stamp_over_a_laid_out_region_keeps_its_picture() {
+    let rows = plain_rows(600.0);
+    let ink = "0 0 1 RG 1 w 150 590 m 170 608 190 586 220 604 c S";
+    let stamp = "1 0 0 RG 2 w 142 587 86 21 re S 150 592 m 160 606 l 170 592 l S";
+    let over = [140.0, 585.0, 230.0, 610.0];
+    let away = [140.0, 300.0, 230.0, 325.0];
+    // Flag 4 is Print, 2 is Hidden.
+    for (name, subtype, rect, ap, flags, kept) in [
+        ("ink over", "Ink", over, ink, 4, true),
+        ("stamp over", "Stamp", over, stamp, 4, true),
+        ("ink hidden", "Ink", over, ink, 6, false),
+        ("ink away", "Ink", away, ink, 4, false),
+    ] {
+        let out = read(&annotated_page(&rows, subtype, rect, ap, flags));
+        assert!(
+            laid_out_with(&out, "Linde Nord"),
+            "{name}: {:#?}",
+            page(&out, 1)
+        );
+        let want: &[&str] = if kept { &["page-1-region-1"] } else { &[] };
+        assert_eq!(common::region_pictures(&out), want, "{name}");
+    }
+    let stamp_filled = "0.8 0 0 rg 30 575 m 360 575 l 360 615 l 30 615 l h \
+        32 577 m 358 577 l 358 613 l 32 613 l h \
+        150 590 m 160 610 170 580 180 600 c 190 610 200 585 210 595 c h f*\n";
+    let stamp_stroked = "0.8 0 0 RG 30 575 m 360 575 l 360 615 l 30 615 l h \
+        150 590 m 160 610 170 580 180 600 c 190 610 200 585 210 595 c S\n";
+    let signature = "150 584 m 220 584 l 230 600 200 610 190 596 c 180 584 170 606 160 598 c S\n";
+    // The same frame and flourish without the curves carry nothing of their own.
+    let frame_only = "0.8 0 0 RG 30 575 m 360 575 l 360 615 l 30 615 l h S\n";
+    let flourish_only = "150 584 m 220 584 l S\n";
+    for (name, drawn, kept) in [
+        ("stamp filled", stamp_filled, true),
+        ("stamp stroked", stamp_stroked, true),
+        ("signature", signature, true),
+        ("frame only", frame_only, false),
+        ("flourish only", flourish_only, false),
+    ] {
+        let file = common::pdf(&[common::Page::text(format!("{drawn}{rows}"))], "");
+        let out = read(&file);
+        assert!(
+            laid_out_with(&out, "Linde Nord"),
+            "{name}: {:#?}",
+            page(&out, 1)
+        );
+        let want: &[&str] = if kept { &["page-1-region-1"] } else { &[] };
+        assert_eq!(common::region_pictures(&out), want, "{name}");
+    }
+}
+
 /// Glyphs without a Unicode mapping in a region kept as laid out are not read: a look may read
 /// them, so the region keeps its picture. The same rows all mapped get none.
 #[test]
