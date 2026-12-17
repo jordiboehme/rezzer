@@ -3,6 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 mod common;
+#[path = "text/soft_hyphens.rs"]
+mod soft_hyphens;
 
 use std::path::PathBuf;
 

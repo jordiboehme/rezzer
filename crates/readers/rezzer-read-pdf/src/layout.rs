@@ -6047,25 +6047,30 @@ fn classified(
     let mut kept = Vec::with_capacity(runs.len());
     // ActualText of an element replaces the text of all its runs: the first run carries it.
     let mut replaced: HashSet<usize> = HashSet::new();
+    // For each kept run, whether its ActualText is a soft hyphen that stands for glyphs with
+    // an advance (a drawn hyphen the tags call soft): see [`crate::soft::drawn_hyphens`].
+    let mut drawn = Vec::with_capacity(runs.len());
     for mut r in runs {
         let (slot, actual) = match r.mcid().and_then(roles) {
             Some(e) if e < tree.elems.len() => classify(tree, e),
             _ => (Slot::Free, None),
         };
+        let mut soft = false;
         match actual {
             Some(a) if !replaced.insert(a) => continue,
             Some(a) => {
                 let space = if r.text.starts_with(' ') { " " } else { "" };
-                r.text = format!(
-                    "{space}{}",
-                    tree.elems[a].actual_text.as_deref().unwrap_or("")
-                );
+                let says = tree.elems[a].actual_text.as_deref().unwrap_or("");
+                soft = r.w > 0.0 && crate::soft::only_soft(says);
+                r.text = format!("{space}{says}");
             }
             None => {}
         }
         slots.push(slot);
         kept.push(r);
+        drawn.push(soft);
     }
+    crate::soft::drawn_hyphens(&mut kept, &drawn);
     marker_slots(&kept, &mut slots);
     (kept, slots)
 }

@@ -208,6 +208,9 @@ struct Frag {
     /// The white space between words: where in `text` the word after it starts, the end of
     /// the ink before it and the start of the ink after it.
     gaps: Vec<(u32, f32, f32)>,
+    /// A glyph that reads as a soft hyphen and takes room on the line (a hyphen the file
+    /// calls soft) is in the fragment: see [`crate::soft::drawn_hyphens`].
+    soft_drawn: bool,
 }
 
 /// A frame that turns glyph positions so their text reads along +x.
@@ -317,6 +320,17 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
         let t = text.of(g);
         let size = g.size.max(0.1);
         let adv = g.adv.unwrap_or(size * 0.5);
+        // A soft hyphen that takes room on its line is seen: the next glyph on its baseline
+        // (by the bound a glyph joins a fragment with, below) starts more than a word gap
+        // after it. Its advance cannot say it: a font gives a glyph of no width no advance,
+        // and then the advance is guessed. With no glyph after it on its line, its own
+        // advance says it. A longer text that holds one (an ActualText that says a word)
+        // draws no hyphen of it.
+        let soft_drawn = crate::soft::only_soft(t)
+            && match glyphs.get(i + 1).map(|n| turn.apply(n.x, n.y)) {
+                Some((nx, ny)) if (ny - y).abs() <= 0.25 * size => nx - x > WORD_GAP * size,
+                _ => g.adv.is_some_and(|a| a > 0.0),
+            };
         if let Some(f) = out.last_mut() {
             // A monospaced face starts a run of its own: code set in a line of text.
             let same_style = f.bold == g.bold
@@ -351,6 +365,7 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
                     f.units.push(f.text.len() as u32);
                 }
                 f.text.push_str(t);
+                f.soft_drawn |= soft_drawn;
                 f.pen = f.pen.max(x + adv);
                 if pad {
                     if !f.padded {
@@ -396,6 +411,7 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
             chars: 0,
             units: vec![0],
             gaps: Vec::new(),
+            soft_drawn,
         });
     }
     // Padding is no text: only the characters from the first ink to the last count, so a
@@ -1551,8 +1567,14 @@ pub(crate) fn runs_in(
     // The runs no rule crosses that have word gaps: they keep only the gaps that end where
     // another run starts (see `keep_gaps_at_starts`).
     let mut sparse: Vec<usize> = Vec::new();
+    // For each run, whether it holds a soft hyphen drawn with an advance: a line with
+    // right-to-left text is no run for each fragment, and keeps its soft hyphens.
+    let mut drawn: Vec<bool> = Vec::new();
     for ids in lines_in(&frags, true, &turned, &ruled) {
-        let r = line_runs(page, &frags, from_first_ink(&frags, &ids), line, links);
+        let ids = from_first_ink(&frags, &ids);
+        let r = line_runs(page, &frags, ids, line, links);
+        let rtl = ids.iter().any(|&i| frags[i].text.chars().any(is_rtl));
+        drawn.extend((0..r.len()).map(|k| !rtl && frags[ids[k]].soft_drawn));
         // A line with a wide gap after a sentence end keeps its word gaps: they tell whether
         // it is justified prose (see `layoutregions::extract::table::grid::pieces_of`).
         let prose_gap = r.windows(2).any(|w| {
@@ -1572,6 +1594,7 @@ pub(crate) fn runs_in(
         runs.extend(r);
         line += 1;
     }
+    crate::soft::drawn_hyphens(&mut runs, &drawn);
     keep_gaps_at_starts(&mut runs, &sparse);
     for (dir, list) in others {
         // Lines are found in the frame where this text reads along +x; the runs keep the
@@ -1705,6 +1728,7 @@ mod tests {
             chars: text.chars().count(),
             units: vec![0],
             gaps: Vec::new(),
+            soft_drawn: false,
         }
     }
 
