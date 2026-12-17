@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Writes THIRD-PARTY-NOTICES.txt for the release archives: the licenses of the
 # crates built into the rezzer binary (cargo-about with about.toml and
-# about.hbs), then the notices of data bundled inside crates
+# about.hbs), then the crates built from a copy in vendor/
+# (scripts/vendored-crate-notices.sh: cargo-about lists only crates with a
+# registry source), then the notices of data bundled inside crates
 # (licenses/bundled-data.txt), of the C and C++ code that llama-cpp-sys-2
 # compiles into the vision builds (licenses/vendored-native-code.txt) and of
 # the C library musl that the static Linux builds link (licenses/linked-runtime.txt).
 #
 # Usage: scripts/third-party-notices.sh <out-file>
 #
-# Needs cargo-about on PATH and the crates fetched (cargo fetch --locked).
-# Exit 2 on a usage error, 1 when cargo-about fails or its output lists no
-# crate.
+# Needs cargo-about and jq on PATH and the crates fetched (cargo fetch
+# --locked). Exit 2 on a usage error, 1 when cargo-about fails or its output
+# lists no crate, or when the vendored crates cannot be listed.
 set -euo pipefail
 
 usage() {
@@ -33,6 +35,8 @@ runtime="$root/licenses/linked-runtime.txt"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 raw="$work/raw.txt"
+metadata="$work/metadata.json"
+vendored="$work/vendored.txt"
 listed="$work/listed.txt"
 count="$work/count.txt"
 
@@ -83,8 +87,16 @@ if [ "$crates" -eq 0 ]; then
   exit 1
 fi
 
+# The vendored crates in rezzer's graph: [patch.crates-io] points them at
+# vendor/, so they have no source and the template leaves them out.
+cargo metadata --locked --format-version 1 \
+  --manifest-path "$root/crates/rezzer/Cargo.toml" > "$metadata"
+bash "$root/scripts/vendored-crate-notices.sh" "$root" "$metadata" > "$vendored"
+
 {
   cat "$listed"
+  echo
+  cat "$vendored"
   echo
   cat "$bundled"
   echo

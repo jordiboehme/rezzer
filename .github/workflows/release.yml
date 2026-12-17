@@ -270,7 +270,8 @@ jobs:
   # THIRD-PARTY-NOTICES.txt for every archive: the licenses of the crates in
   # the rezzer binary for all six targets (cargo-about with about.toml and
   # about.hbs) and the notices of data bundled inside crates
-  # (licenses/bundled-data.txt). Built once here, so every leg ships the same
+  # (licenses/bundled-data.txt), with the vendored crates from vendor/
+  # (scripts/vendored-crate-notices.sh). Built once here, so every leg ships the same
   # file. The collect job downloads only the rezzer-* and sboms artifacts, so
   # this one does not become a release asset.
   notices:
@@ -359,13 +360,27 @@ jobs:
             'Copyright (c) 2017 Sean Barrett' 'Copyright 2026 David Reid' \
             'https://github.com/sheredom/subprocess.h' 'William Casarin' \
             'Copyright (c) 2012-2021 Yann Collet' 'Igor Pavlov : Public domain' \
-            'By Steve Reid' 'Copyright © 2005-2020 Rich Felker, et al.'; do
+            'By Steve Reid' 'Copyright © 2005-2020 Rich Felker, et al.' \
+            'Copyright (C) 2020, Stalwart Labs LLC' \
+            'Copyright (c) 2014 The html5ever Project Developers'; do
             grep -qF -- "$text" "$file" || { echo "::error::$file lacks '$text'"; missing=1; }
           done
           for crate in rxing hayro-interpret calamine windows-sys llama-cpp-sys-2 ring; do
             grep -qE -- "^  - $crate [0-9]" "$file" \
               || { echo "::error::$file does not list the crate $crate"; missing=1; }
           done
+          # Every vendored crate (a vendor/<crate>/VENDORED.md names it on its
+          # "- Crate: " line) must be listed, so a crate vendored later cannot
+          # drop out of the notices unseen.
+          vendored=0
+          for notes in vendor/*/VENDORED.md; do
+            crate="$(sed -n 's/^- Crate: \([^ ]*\) .*/\1/p' "$notes")"
+            [ -n "$crate" ] || { echo "::error::$notes has no '- Crate: ' line"; missing=1; continue; }
+            vendored=$((vendored + 1))
+            grep -qE -- "^  - $crate [0-9]" "$file" \
+              || { echo "::error::$file does not list the vendored crate $crate"; missing=1; }
+          done
+          [ "$vendored" -gt 0 ] || { echo "::error::no vendor/*/VENDORED.md found"; missing=1; }
           exit "$missing"
 
       - name: Upload the notices

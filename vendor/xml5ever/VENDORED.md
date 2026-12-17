@@ -1,6 +1,7 @@
 # Vendored xml5ever
 
 - Crate: xml5ever 0.40.0 from crates.io, MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE).
+- Copyright: Copyright (c) 2014 The html5ever Project Developers
 - Source: the published package `xml5ever-0.40.0.crate`, SHA-256
   `73290529dc9bc6c6155bf77fdd70ce0061f98ad387586aa3104cddab29206961` (the checksum in
   Cargo.lock before the patch entry), upstream git commit

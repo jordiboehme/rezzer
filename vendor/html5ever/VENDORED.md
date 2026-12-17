@@ -1,6 +1,7 @@
 # Vendored html5ever
 
 - Crate: html5ever 0.40.1 from crates.io, MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE).
+- Copyright: Copyright (c) 2014 The html5ever Project Developers
 - Source: the published package `html5ever-0.40.1.crate`, SHA-256
   `456a1a377e608e555d22ddab27ac0114bc7a7b4199078108e34c2aeae6c9b130` (the checksum in
   Cargo.lock), upstream git commit `d7232d746d3112f08926d169591576bd12fe2fdf`.

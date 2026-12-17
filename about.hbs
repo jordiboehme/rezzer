@@ -3,8 +3,9 @@
   Triple braces: cargo-about does not turn off HTML escaping, so double braces
   would write &quot; into the license texts.
   The @@rezzer lines are markers for the script. It drops a block without any
-  crate line (a license used only by Rezzer's own path crates, which have no
-  registry source) and turns "@@rezzer-crate" into a list item.
+  crate line (a license used only by path crates, which have no registry
+  source) and turns "@@rezzer-crate" into a list item. Path crates under
+  vendor/ are listed by scripts/vendored-crate-notices.sh instead.
 --}}
 Third-party notices for Rezzer
 ==============================
@@ -13,7 +14,8 @@ Rezzer is licensed under the Mozilla Public License 2.0, see LICENSE.
 
 The rezzer binary is built from the Rust crates listed below. For each
 license, this file names the crates that use it and gives the license text.
-Data that some of these crates bundle under other licenses follows at the end.
+The crates built from a copy in Rezzer's source tree (vendor/) follow after
+them, then the data that some of these crates bundle under other licenses.
 
 {{#each licenses}}
 @@rezzer-block

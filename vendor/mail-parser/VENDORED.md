@@ -2,6 +2,7 @@
 
 - Crate: mail-parser 1.0.1 from crates.io, Apache-2.0 OR MIT (LICENSES/Apache-2.0.txt,
   LICENSES/MIT.txt).
+- Copyright: Copyright (C) 2020, Stalwart Labs LLC
 - Source: the published package `mail-parser-1.0.1.crate`, SHA-256
   `3d4ea9311ef3ca6189aa85c5f984bd47b2f12079bcabae28917d900ab26c9ecc` (the checksum in
   Cargo.lock), upstream git commit `a56d5f1dc0050a9de123df926081e436334ba9e5`
