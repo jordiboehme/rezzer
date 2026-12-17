@@ -22,7 +22,9 @@
 //! checks the entry with `symlink_metadata` and then opens it by name, as before. A folder
 //! under the output folder that someone swaps for a link between that check and the call can
 //! still redirect a write or a removal there. Handle-relative calls on Windows need
-//! `NtCreateFile` with a root handle, which this code does not use yet.
+//! `NtCreateFile` with a root handle, which this code does not use yet. The file identity
+//! ([`Meta::dev`], [`Meta::ino`]) is there on Windows too: the volume serial number and the file
+//! id of a handle opened for the entry (`GetFileInformationByHandleEx` with `FileIdInfo`).
 //!
 //! Writes are atomic ([`Folder::write_atomic`]): the bytes go to a temporary file
 //! `.<name>.rezzer-<pid>-<n>` (in the folder or in a given temporary folder on the same file
@@ -190,9 +192,11 @@ pub struct Meta {
     pub size: u64,
     /// The modification time in nanoseconds since the Unix epoch (negative before it).
     pub modified_ns: i128,
-    /// The device of the entry; 0 where the system does not say.
+    /// The device of the entry (on Windows the volume serial number); 0 where the system does
+    /// not say.
     pub dev: u64,
-    /// The inode of the entry; 0 where the system does not say.
+    /// The inode of the entry (on Windows the file id on the volume); 0 where the system does
+    /// not say (on Windows also an id longer than 64 bits, as ReFS gives, which would not fit).
     pub ino: u64,
 }
 
@@ -708,8 +712,8 @@ mod by_path {
 
     use super::{EntryKind, Folder, Meta, appeared, component, not_plain};
 
-    /// The [`Meta`] of std metadata; `dev` and `ino` are 0 here.
-    fn meta_of(meta: &std::fs::Metadata) -> Meta {
+    /// The [`Meta`] of std metadata with the identity `(dev, ino)` (0 when not known).
+    fn meta_of(meta: &std::fs::Metadata, (dev, ino): (u64, u64)) -> Meta {
         let modified_ns =
             meta.modified()
                 .map_or(0, |time| match time.duration_since(std::time::UNIX_EPOCH) {
@@ -721,14 +725,106 @@ mod by_path {
             symlink: meta.file_type().is_symlink(),
             size: meta.len(),
             modified_ns,
-            dev: 0,
-            ino: 0,
+            dev,
+            ino,
         }
     }
 
-    /// The [`Meta`] of an open file.
+    /// The [`Meta`] of an open file, with its identity.
     pub fn file_meta(file: &File) -> io::Result<Meta> {
-        Ok(meta_of(&file.metadata()?))
+        Ok(meta_of(&file.metadata()?, handle_id(file)))
+    }
+
+    /// The identity of an open handle: the volume serial number and the file id
+    /// (`GetFileInformationByHandleEx` with `FileIdInfo`). `(0, 0)` where the file system gives
+    /// none (the call fails or gives 0, as some network shares do), and where the id needs more
+    /// than 64 bits (ReFS): a shortened id could name two files, so it is "not known" instead.
+    #[cfg(windows)]
+    fn handle_id(file: &File) -> (u64, u64) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ID_128, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+        };
+        const SIZE: u32 = std::mem::size_of::<FILE_ID_INFO>() as u32;
+        let mut info = FILE_ID_INFO {
+            VolumeSerialNumber: 0,
+            FileId: FILE_ID_128 {
+                Identifier: [0; 16],
+            },
+        };
+        // SAFETY: the handle is open for as long as `file` is borrowed, and `info` is a
+        // FILE_ID_INFO of `SIZE` bytes that only this call writes, as the class asks for.
+        let done = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                (&raw mut info).cast(),
+                SIZE,
+            )
+        };
+        if done == 0 {
+            return (0, 0);
+        }
+        // The id is little-endian; a 64-bit NTFS id fills the first 8 bytes only.
+        match u64::try_from(u128::from_le_bytes(info.FileId.Identifier)) {
+            Ok(ino) if ino != 0 => (info.VolumeSerialNumber, ino),
+            _ => (0, 0),
+        }
+    }
+
+    /// No identity on the other systems without Unix calls.
+    #[cfg(not(windows))]
+    fn handle_id(_: &File) -> (u64, u64) {
+        (0, 0)
+    }
+
+    /// The [`Meta`] of `path` with its identity, from a handle opened for its metadata only
+    /// (no read or write access, every share mode, so it never blocks another program), a link
+    /// itself and never its target unless `follow`. `None` when it is missing. Where no handle
+    /// can be opened (a file another program holds without sharing), the std metadata of the
+    /// path without an identity.
+    fn path_meta(path: &Path, follow: bool) -> io::Result<Option<Meta>> {
+        match open_for_meta(path, follow) {
+            Ok(file) => Ok(Some(file_meta(&file)?)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(_) => {
+                let meta = if follow {
+                    std::fs::metadata(path)
+                } else {
+                    std::fs::symlink_metadata(path)
+                };
+                match meta {
+                    Ok(meta) => Ok(Some(meta_of(&meta, (0, 0)))),
+                    Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(e),
+                }
+            }
+        }
+    }
+
+    /// Opens `path` for its metadata only: a folder too (`FILE_FLAG_BACKUP_SEMANTICS`), and a
+    /// link itself unless `follow` (`FILE_FLAG_OPEN_REPARSE_POINT`), as std's own metadata does.
+    #[cfg(windows)]
+    fn open_for_meta(path: &Path, follow: bool) -> io::Result<File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        let flags = if follow {
+            FILE_FLAG_BACKUP_SEMANTICS
+        } else {
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        };
+        std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(flags)
+            .open(path)
+    }
+
+    /// Without Windows calls a handle gives nothing more than the path: the std metadata.
+    #[cfg(not(windows))]
+    fn open_for_meta(_: &Path, _: bool) -> io::Result<File> {
+        Err(io::Error::from(ErrorKind::Unsupported))
     }
 
     /// The kind of a file type, a symlink as [`EntryKind::Other`].
@@ -743,20 +839,17 @@ mod by_path {
     }
 
     impl Folder {
-        /// What `name` is with its size and time, without following a symlink; `None` when it
-        /// is missing.
+        /// What `name` is with its size, time and identity, without following a symlink;
+        /// `None` when it is missing.
         pub fn meta(&self, name: &OsStr) -> io::Result<Option<Meta>> {
-            match std::fs::symlink_metadata(self.path.join(component(name)?)) {
-                Ok(meta) => Ok(Some(meta_of(&meta))),
-                Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(e),
-            }
+            path_meta(&self.path.join(component(name)?), false)
         }
 
-        /// The [`Meta`] of the folder itself, by its path (not an `fstat` of a handle, so a
-        /// symlink at the path is followed; the known limit in the module docs).
+        /// The [`Meta`] of the folder itself, by its path (a handle opened now, not one kept
+        /// for the folder, so a symlink at the path is followed; the known limit in the module
+        /// docs).
         pub fn self_meta(&self) -> io::Result<Meta> {
-            Ok(meta_of(&std::fs::metadata(&self.path)?))
+            path_meta(&self.path, true)?.ok_or_else(|| io::Error::from(ErrorKind::NotFound))
         }
 
         /// The existing subfolder `name`; anything but a plain directory is refused.

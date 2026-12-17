@@ -1446,10 +1446,6 @@ mod tests {
 
     /// `read_text` alone, with no name guard in front of it: only the identity check can
     /// refuse another run's folder or a state folder.
-    #[cfg_attr(
-        windows,
-        ignore = "Folder metadata has no identity on Windows (dev and ino are 0)"
-    )]
     #[test]
     fn the_identity_check_refuses_on_its_own() {
         let (_dir, nav) = folder_with(&["a/ok.md", "b/y.md", "a/.rezzer/note.md"]);

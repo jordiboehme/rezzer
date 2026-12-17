@@ -1241,23 +1241,18 @@ struct MboxFile {
     source_rel: String,
     /// The stamp of the handle the walk split, taken before the split.
     stamp: String,
-    /// The device and inode of that handle (Unix): a file put in its place is another file.
+    /// The device and inode of that handle: a file put in its place is another file.
     id: Option<(u64, u64)>,
 }
 
-/// The device and inode of an open file; `None` where the platform has none.
+/// The device and inode of an open file (on Windows the volume serial number and file id);
+/// `None` where the file system gives none.
 #[cfg_attr(not(feature = "mail"), allow(dead_code))]
 fn file_id(file: &std::fs::File) -> Option<(u64, u64)> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        file.metadata().ok().map(|m| (m.dev(), m.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        None
-    }
+    rezzer_pipeline::file_meta(file)
+        .ok()
+        .filter(|m| m.ino != 0)
+        .map(|m| (m.dev, m.ino))
 }
 
 /// The mbox handles the feeder opened that are still open, and the most at once.
@@ -1462,6 +1457,13 @@ fn lock_run(opts: &ConvertOptions, mail: bool) -> Result<Start, ConvertError> {
         }
         Form::ZipFile(_) | Form::ZipBytes(_) => None,
     };
+    // Taken now, from the folder just opened: on Unix the handle keeps the identity whatever
+    // happens to the path; on Windows a `Folder` keeps its path, so a source moved after this
+    // point would have no identity left to compare.
+    let src_id = src_root
+        .as_ref()
+        .and_then(|root| root.self_meta().ok())
+        .map(|m| (m.dev, m.ino));
     if let Some(hook) = &opts.hooks.after_plan {
         hook(&plan.leaf);
     }
@@ -1476,10 +1478,6 @@ fn lock_run(opts: &ConvertOptions, mail: bool) -> Result<Start, ConvertError> {
         out_root.sync().map_err(|e| write_error(&opts.output, e))?;
     }
     // The path check of the plan cannot see a folder moved since; the identity can.
-    let src_id = src_root
-        .as_ref()
-        .and_then(|root| root.self_meta().ok())
-        .map(|m| (m.dev, m.ino));
     let run_id = run.self_meta().ok().map(|m| (m.dev, m.ino));
     if run_id.is_some_and(|id| id.1 != 0) && run_id == src_id {
         return Err(same_as_source(&run_path));

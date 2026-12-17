@@ -64,6 +64,39 @@ fn self_meta_and_file_meta_match_std_metadata() {
     assert_eq!(meta.kind, EntryKind::File);
 }
 
+/// Every system Rezzer runs on gives a file identity on its usual file systems (on Windows the
+/// volume serial number and file id): a hard link is the same file by name and by handle, a
+/// second file and a folder are others. The removal step and the identity checks rely on it.
+#[test]
+fn every_entry_has_an_identity_and_a_hard_link_shares_it() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("a.txt"), b"a").unwrap();
+    std::fs::write(root.path().join("b.txt"), b"b").unwrap();
+    std::fs::hard_link(root.path().join("a.txt"), root.path().join("A2.txt")).unwrap();
+    std::fs::create_dir(root.path().join("d")).unwrap();
+    let out = Folder::open(root.path()).unwrap().unwrap();
+    let id = |name: &str| {
+        let m = out.meta(OsStr::new(name)).unwrap().unwrap();
+        (m.dev, m.ino)
+    };
+    let a = id("a.txt");
+    assert_ne!(a.1, 0, "no file identity");
+    assert_eq!(id("A2.txt"), a);
+    assert_ne!(id("b.txt"), a);
+    let d = id("d");
+    assert_ne!(d.1, 0, "no folder identity");
+    assert_ne!(d, a);
+    let sub = out.sub("d", false).unwrap().self_meta().unwrap();
+    assert_eq!((sub.dev, sub.ino), d);
+    let me = out.self_meta().unwrap();
+    assert_ne!(me.ino, 0, "no identity of the folder itself");
+    assert_ne!((me.dev, me.ino), d);
+    let by_handle =
+        rezzer_pipeline::file_meta(&std::fs::File::open(root.path().join("A2.txt")).unwrap())
+            .unwrap();
+    assert_eq!((by_handle.dev, by_handle.ino), a);
+}
+
 #[cfg(unix)]
 #[test]
 fn sub_os_refuses_a_symlink_and_a_path() {

@@ -28,6 +28,10 @@ tempfile.workspace = true
 # Folder handles: every write, read and removal under the output folder.
 rustix.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# The file identity of an open handle (GetFileInformationByHandleEx with FileIdInfo).
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 fileattrs = { path = "../formats/fileattrs", features = ["test-support"] }
 rezzer-read-text = { path = "../readers/rezzer-read-text" }
