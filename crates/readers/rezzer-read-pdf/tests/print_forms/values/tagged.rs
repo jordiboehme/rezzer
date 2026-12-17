@@ -749,3 +749,195 @@ fn headings_and_prose_beside_boxes_do_not_pair() {
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
+
+/// Rows set as a grid of two columns: how wide the label cells and the value cells are, the
+/// step from row to row, whether the cells are ruled (thin strokes on all sides), how far
+/// over the first row's baseline the heading's baseline stands and how far under the last
+/// row's the paragraph after the rows starts, as shares of the pitch.
+#[derive(Clone, Copy, Debug)]
+struct Grid {
+    rows: &'static [Row],
+    size: f32,
+    pitch: f32,
+    label_w: f32,
+    value_w: f32,
+    ruled: bool,
+    heading: f32,
+    after: f32,
+}
+
+/// As the order form sets its rows: four rows of 11 points every 22 points, label cells 170
+/// points wide and value cells 283, ruled, the heading and the paragraph after closer than
+/// the pitch.
+const GRID: Grid = Grid {
+    rows: &ROWS,
+    size: ROW,
+    pitch: 22.0,
+    label_w: 170.0,
+    value_w: 283.0,
+    ruled: true,
+    heading: 0.9,
+    after: 0.9,
+};
+
+/// The grids the tests read: the form's; unruled; other pitches, widths, sizes and rows; the
+/// heading and the paragraph nearer still, and farther than the pitch.
+fn grids() -> Vec<(&'static str, Grid)> {
+    let g = |f: fn(&mut Grid)| {
+        let mut g = GRID;
+        f(&mut g);
+        g
+    };
+    vec![
+        ("grid", GRID),
+        ("unruled", g(|g| g.ruled = false)),
+        ("pitch 30", g(|g| g.pitch = 30.0)),
+        ("pitch 17", g(|g| g.pitch = 17.0)),
+        (
+            "narrow",
+            g(|g| {
+                g.label_w = 110.0;
+                g.value_w = 200.0;
+            }),
+        ),
+        ("wide", g(|g| g.label_w = 240.0)),
+        (
+            "size 9",
+            g(|g| {
+                g.size = 9.0;
+                g.pitch = 16.0;
+                g.label_w = 130.0;
+            }),
+        ),
+        ("two rows", g(|g| g.rows = &TWO)),
+        ("seven rows", g(|g| g.rows = &SEVEN)),
+        (
+            "tight",
+            g(|g| {
+                g.heading = 0.75;
+                g.after = 0.75;
+            }),
+        ),
+        (
+            "loose",
+            g(|g| {
+                g.heading = 1.6;
+                g.after = 1.6;
+                g.ruled = false;
+            }),
+        ),
+    ]
+}
+
+/// The page of a grid of rows: a heading bar (a filled grey band with a bold heading, `H2`)
+/// over the first row, each row a label cell (the label, `P`, 3 points inside it) and a value
+/// cell (a read-only widget, the value's baseline 0.189 of the size under the label's), and a
+/// paragraph (`P`) across the page under the last row, starting 3 points left of the labels.
+/// The paragraph is set in the size of the rows and is the most text on the page, so the
+/// rows are not larger than the page's body (see
+/// `rows_over_smaller_body_text_read_the_same_tagged_and_untagged` for that).
+fn grid_page(g: Grid) -> Sheet {
+    let size = g.size;
+    let mut s = Sheet::default();
+    let x = 60.0;
+    let top = 600.0;
+    let hy = top + g.heading * g.pitch;
+    s.content += &format!(
+        "q 0.85 g {x} {} {} {} re f Q\n",
+        hy - 0.4 * size,
+        g.label_w + g.value_w,
+        1.5 * size
+    );
+    s.tags.push((
+        "H2",
+        common::show("F2", 12.0, x + 3.0, hy, "Yard of the mill"),
+    ));
+    let mut y = top;
+    for &(label, name, value) in g.rows {
+        let bottom = y - 0.5 * (g.pitch - size) - 0.2 * size;
+        if g.ruled {
+            s.content += &format!(
+                "q 0.7 w {x} {bottom} {} {} re S {} {bottom} {} {} re S Q\n",
+                g.label_w,
+                g.pitch,
+                x + g.label_w,
+                g.value_w,
+                g.pitch
+            );
+        }
+        s.tags.push(("P", text(size, x + 3.0, y, label)));
+        let x0 = x + g.label_w + 3.0;
+        let wb = y - 0.371 * size;
+        let w = g.value_w - 6.0;
+        s.widgets.push(Widget {
+            name,
+            kind: "Tx",
+            value: Some(format!("({value})")),
+            rect: [x0, wb, x0 + w, wb + size],
+            shows: Some(appearance(value, size, w, size)),
+            extra: "/Ff 1".into(),
+            da: Some(Box::leak(format!("/Helv {size} Tf 0 g").into_boxed_str())),
+        });
+        y -= g.pitch;
+    }
+    let after = y + g.pitch - g.after * g.pitch;
+    let lines = [
+        "The yard takes the bins and carts named above for the whole term of the plan, and each",
+        "count is checked at the gate before the carts may leave the yard again. A cart that",
+        "comes late is counted on the next day, and a bin that is not full counts as one bin",
+        "all the same, as the terms of the yard say in their first part.",
+    ];
+    let mut para = String::new();
+    for (k, line) in lines.iter().enumerate() {
+        para += &text(size, x, after - 1.25 * size * k as f32, line);
+    }
+    s.tags.push(("P", para));
+    s
+}
+
+/// Rows set as a ruled or unruled grid of two columns, under a heading bar and over a
+/// paragraph that stand nearer than the pitch: each label (no colon) pairs with its widget's
+/// value, top to bottom, tagged and untagged; every value is written once; the heading and
+/// the paragraph are no labels.
+#[test]
+fn grid_rows_under_a_heading_bar_pair_their_cells() {
+    let mut fails = Vec::new();
+    for (name, g) in grids() {
+        for tagged in [true, false] {
+            let out = read(&sheets_tagged(&[grid_page(g)], tagged));
+            let md = common::markdown(&out);
+            let found = pairs(&out);
+            let want: Vec<(String, String)> = g
+                .rows
+                .iter()
+                .filter(|(_, _, v)| !v.is_empty())
+                .map(|(l, _, v)| (l.to_string(), v.to_string()))
+                .collect();
+            let order: Vec<&(String, String)> = found.iter().filter(|p| want.contains(p)).collect();
+            let at = md.find("Yard of the mill").unwrap_or(0);
+            let end = md.find("## Logic").unwrap_or(md.len());
+            let text = &md[at..end.max(at)];
+            let once = g
+                .rows
+                .iter()
+                .filter(|(_, _, v)| !v.is_empty())
+                .all(|(_, _, v)| {
+                    if v.contains(' ') {
+                        text.matches(v).count() == 1
+                    } else {
+                        text.split(|c: char| c.is_whitespace() || c == '|')
+                            .filter(|w| w.trim_matches(['*', '\\']) == *v)
+                            .count()
+                            == 1
+                    }
+                });
+            let stray = found
+                .iter()
+                .any(|(k, _)| k.contains("Yard of") || k.contains("The yard takes"));
+            if !order.iter().copied().eq(want.iter()) || !once || stray {
+                fails.push(format!("{name} tagged {tagged}: {found:?}\n{text}"));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}

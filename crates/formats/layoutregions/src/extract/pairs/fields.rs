@@ -641,10 +641,10 @@ fn column_support(rows: &[Beside]) -> Vec<f32> {
 /// nothing: the row is a label only when the rows of its column support it
 /// ([`column_support`] of 1, at least one other row in line), and only when each line of the
 /// stack over and under it (each line across the last, no farther than the next supporting
-/// row)
-/// is a supported row too, of a box of its own (a line of a paragraph or a list beside a
-/// column of fields: its lines come at the text's leading, and not each of them is a row of
-/// its own box). Each phrase with the nearest box on each
+/// row) that could be a label is a supported row too, of a box of its own (a line of a
+/// paragraph or a list beside a column of fields: its lines come at the text's leading, and
+/// not each of them is a row of its own box). A line that could be no label (a heading, a
+/// bold title, a long line, a line across the boxes) ends the stack: it bounds the column. Each phrase with the nearest box on each
 /// side, its gap and side.
 fn column_labels(
     fields: &[FieldBox],
@@ -659,12 +659,21 @@ fn column_labels(
         .iter()
         .map(|q| q.b.y1 - q.b.y0)
         .fold(0.0f32, f32::max);
-    let band = |lo: f32, hi: f32| {
+    let band_at = |lo: f32, hi: f32| {
         let from = pieces.partition_point(|q| q.b.y0 < lo - tallest);
         let to = pieces.partition_point(|q| q.b.y0 <= hi);
         work::add((to.max(from) - from) as u64);
-        &pieces[from..to.max(from)]
+        from..to.max(from)
     };
+    let band = |lo: f32, hi: f32| &pieces[band_at(lo, hi)];
+    // The pieces that may stand in a label: those of a phrase set plain. A bold line, a
+    // heading, a long line or a number is none.
+    let mut label_like = vec![false; pieces.len()];
+    for p in phrases.iter().filter(|p| !p.bold) {
+        for &i in &p.ids {
+            label_like[i] = true;
+        }
+    }
     let mut rows: Vec<Beside> = Vec::new();
     for (n, p) in phrases.iter().enumerate() {
         if p.bold {
@@ -731,11 +740,14 @@ fn column_labels(
             .map(|o| (o.y - row.y).abs())
             .fold(f32::INFINITY, f32::min);
         work::add(rows.len() as u64);
-        // Walk the stack of lines over and under the label, each across the last one and
-        // nearer to it than the pitch: a line in it that is no row is a line of a paragraph,
-        // and the label is a line of that paragraph too.
-        // A line at the pitch is the next row or a line in its place: it is looked at too,
-        // with the slack of a tie.
+        // Walk the stack of lines over and under the label, each across the last one and no
+        // farther from it than the pitch (a line at the pitch is the next row or a line in
+        // its place; it is looked at with the slack of a tie). The stack ends at a line that
+        // could be no label: a heading, a bold title, a long or numeric line, or a line that
+        // reaches across the column of the boxes (a paragraph over the page). It is the
+        // boundary of the column, not a line of it. A line in the stack that could be a label
+        // but is no row, or a line that takes a box of the last line (two lines of one box are
+        // two lines of one text), makes the label a line of a paragraph, a list or a note.
         let reach = pitch + TIE_SHARE * row.size;
         let mut text_between = false;
         for up in [true, false] {
@@ -743,19 +755,28 @@ fn column_labels(
             let mut last = boxes_of(&at);
             loop {
                 let y = mid(&at);
-                let next = band(y - reach, y + reach)
-                    .iter()
-                    .filter(|q| {
+                let range = band_at(y - reach, y + reach);
+                let next = range
+                    .filter(|&i| {
+                        let q = &pieces[i];
                         let d = mid(&q.b) - y;
                         (if up { d > 0.0 } else { d < 0.0 })
                             && d.abs() <= reach
                             && !on_line(&q.b, &at)
                             && overlap(q.b.x0, q.b.x1, at.x0, at.x1) > 0.0
                     })
-                    .min_by(|a, b| (mid(&a.b) - y).abs().total_cmp(&(mid(&b.b) - y).abs()));
-                let Some(q) = next else { break };
-                // A line of no row, or a line that takes a box of the last line: two lines
-                // of one box are two lines of one text.
+                    .min_by(|&a, &b| {
+                        (mid(&pieces[a].b) - y)
+                            .abs()
+                            .total_cmp(&(mid(&pieces[b].b) - y).abs())
+                            .then(a.cmp(&b))
+                    });
+                let Some(i) = next else { break };
+                let q = &pieces[i];
+                let across = overlap(q.b.x0, q.b.x1, row.boxed.0, row.boxed.1) > 0.0;
+                if !label_like[i] || across {
+                    break;
+                }
                 let boxes = boxes_of(&q.b);
                 if boxes.is_empty() || boxes.iter().any(|k| last.contains(k)) {
                     text_between = true;
@@ -1187,6 +1208,34 @@ mod tests {
             .map(|r| label(40.0, 80.0, 693.0 - 8.4 * r as f32, 7.0))
             .collect();
         assert!(field_labels(&fields, &pieces).iter().all(Option::is_none));
+    }
+
+    /// A line next to a column of rows, nearer than the pitch, that could be no label (a bold
+    /// heading over it, a line across the boxes under it) bounds the column: the rows still
+    /// pair. A short plain line in the label column without a box there is a line of the
+    /// labels' text: the rows next to it pair with nothing.
+    #[test]
+    fn a_heading_or_a_line_across_bounds_a_column() {
+        let pitch = 20.0;
+        let (fields, rows) = column(3, pitch, 0.0, false);
+        let near = 0.9 * pitch;
+        let mut heading = label(40.0, 90.0, 693.0 + near, 7.0);
+        heading.bold = true;
+        let mut across = label(37.0, 420.0, 693.0 - 2.0 * pitch - near, 7.0);
+        across.chars = 90;
+        across.words = 16;
+        for extra in [vec![heading], vec![across], vec![heading, across]] {
+            let mut pieces = rows.clone();
+            pieces.extend(extra.iter().copied());
+            let found = field_labels(&fields, &pieces);
+            assert!(found.iter().all(Option::is_some), "{extra:?}: {found:?}");
+        }
+        let mut plain = heading;
+        plain.bold = false;
+        let mut pieces = rows.clone();
+        pieces.push(plain);
+        let found = field_labels(&fields, &pieces);
+        assert_eq!(found[0], None, "{found:?}");
     }
 
     /// A side note wrapped into short lines at its leading, beside a stack of tall boxes that
