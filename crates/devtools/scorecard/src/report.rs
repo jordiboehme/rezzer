@@ -1135,10 +1135,11 @@ fn verdict_in(scored: &Scored, (set, file, fact): &Named) -> Option<Verdict> {
     let line = if lines.contains_key(fact) {
         fact.clone()
     } else {
-        let wanted = fact_of(fact)?;
+        // A word broken by a soft hyphen is the same fact as the word with a hyphen.
+        let wanted = fact_of(fact)?.soft_as("-");
         lines
             .keys()
-            .find(|l| fact_of(l).as_ref() == Some(&wanted))?
+            .find(|l| fact_of(l).map(|f| f.soft_as("-")).as_ref() == Some(&wanted))?
             .clone()
     };
     let (_, failing) = scored.files.get(&key)?;

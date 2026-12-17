@@ -20,42 +20,19 @@ const BULLET: char = '\u{2022}';
 const MAX_LIST_DIGITS: usize = 9;
 
 /// `text` with every run of white space as one space, `<br>` as white space, and none at the
-/// ends. A soft hyphen before white space or at the end is a hyphen and the white space goes
-/// (a word broken there); a soft hyphen elsewhere goes. A hyphen and a space inside the text
-/// stay (`Brim- und Quill`); only where lines meet does a broken word join ([`join_lines`]).
-/// A bullet with white space at the start goes: it marks the text, it is no word of it. A
-/// start of 1 to 9 digits, `)` and a space reads the `)` as `.` (`22) Ink` is `22. Ink`).
+/// ends. A soft hyphen stays as it is: a read that writes one is no read of a word (see
+/// [`norm_truth`] for the truth). A hyphen and a space inside the text stay (`Brim- und
+/// Quill`); only where lines meet does a broken word join ([`join_lines`]). A bullet with white
+/// space at the start goes: it marks the text, it is no word of it. A start of 1 to 9 digits,
+/// `)` and a space reads the `)` as `.` (`22) Ink` is `22. Ink`).
 pub fn norm(text: &str) -> String {
     let text = text.replace(BREAK, " ");
-    let mut spaced = String::with_capacity(text.len());
+    let mut out = String::with_capacity(text.len());
     for word in text.split_whitespace() {
-        if !spaced.is_empty() {
-            spaced.push(' ');
+        if !out.is_empty() {
+            out.push(' ');
         }
-        spaced.push_str(word);
-    }
-    let chars: Vec<char> = spaced.chars().collect();
-    let mut out = String::with_capacity(spaced.len());
-    let mut k = 0;
-    while k < chars.len() {
-        let c = chars[k];
-        let next = chars.get(k + 1).copied();
-        if c == SOFT_HYPHEN {
-            match next {
-                Some(' ') => {
-                    out.push('-');
-                    k += 2;
-                }
-                None => {
-                    out.push('-');
-                    k += 1;
-                }
-                Some(_) => k += 1,
-            }
-            continue;
-        }
-        out.push(c);
-        k += 1;
+        out.push_str(word);
     }
     let mut start = out.chars();
     if start.next() == Some(BULLET) && start.next() == Some(' ') {
@@ -68,6 +45,51 @@ pub fn norm(text: &str) -> String {
         out.replace_range(digits..digits + 1, ".");
     }
     out
+}
+
+/// A text of the truth, normalised as [`norm`] does, with its soft hyphens marked: a soft
+/// hyphen before white space or at the end is a word broken there. It stays as one soft hyphen
+/// and the white space goes; the check reads it as a hyphen and as nothing (see [`soft_as`]),
+/// as a read may write either. A soft hyphen elsewhere goes: the word was not broken there.
+pub fn norm_truth(text: &str) -> String {
+    let text = norm(text);
+    if !text.contains(SOFT_HYPHEN) {
+        return text;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut k = 0;
+    while k < chars.len() {
+        let c = chars[k];
+        if c != SOFT_HYPHEN {
+            out.push(c);
+            k += 1;
+            continue;
+        }
+        match chars.get(k + 1) {
+            Some(' ') => {
+                out.push(c);
+                k += 2;
+            }
+            None => {
+                out.push(c);
+                k += 1;
+            }
+            Some(_) => k += 1,
+        }
+    }
+    out
+}
+
+/// A text of the truth (see [`norm_truth`]) with each word broken by a soft hyphen read as
+/// `with`: `-` for the hyphen a page draws, `` for the word joined.
+pub fn soft_as(text: &str, with: &str) -> String {
+    text.replace(SOFT_HYPHEN, with)
+}
+
+/// Whether a text of the truth holds a word broken by a soft hyphen (see [`norm_truth`]).
+pub fn has_soft(text: &str) -> bool {
+    text.contains(SOFT_HYPHEN)
 }
 
 /// Normalised lines joined into one text: with a space, but without one after a hyphen that

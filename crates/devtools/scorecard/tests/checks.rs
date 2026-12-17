@@ -1027,7 +1027,7 @@ fn a_long_lead_may_end_inside_its_last_unit() {
 
 #[test]
 fn a_soft_hyphen_and_a_line_end_hyphen_read_alike() {
-    use scorecard::text::norm;
+    use scorecard::text::{norm, norm_truth};
     let cell = doc(vec![table("p1:t1", 0, &[&["QUILL-\nWORK"]])]);
     judge(&cell, &[("row: QUILL-WORK [table]", Held)]);
     let lines = doc(vec![paragraph("p1:b1", "the quill-\nwork goes on")]);
@@ -1039,7 +1039,66 @@ fn a_soft_hyphen_and_a_line_end_hyphen_read_alike() {
         ],
     );
     assert_eq!(norm("a - b"), "a - b");
-    assert_eq!(norm("mid\u{AD}way"), "midway");
+    // The truth: a soft hyphen inside a word broke nothing; one before a space or at the end
+    // broke the word there and is kept as the mark.
+    assert_eq!(norm_truth("mid\u{AD}way"), "midway");
+    assert_eq!(norm_truth("quill\u{AD} work"), "quill\u{AD}work");
+    assert_eq!(norm_truth("quill\u{AD}"), "quill\u{AD}");
+    // A read keeps what it wrote.
+    assert_eq!(norm("quill\u{AD} work"), "quill\u{AD} work");
+}
+
+/// A word the source broke with a soft hyphen holds joined and with a hyphen, and in no other
+/// way: not parted by a space, not with the soft hyphen written.
+#[test]
+fn a_word_broken_by_a_soft_hyphen_holds_joined_or_hyphened() {
+    let truth = [
+        "text: the quill\u{AD} work goes on [text]",
+        "row: Brand\u{AD} halter | twelve [table]",
+        "pair: Quill\u{AD} anteil: == 12 [pair]",
+    ];
+    let read = |word: &str| {
+        doc(vec![
+            paragraph("p1:b1", &format!("the {} goes on", word.to_lowercase())),
+            table(
+                "p1:t1",
+                0,
+                &[&[
+                    &word.replace("quill", "Brand").replace("work", "halter"),
+                    "twelve",
+                ]],
+            ),
+            paragraph(
+                "p1:b2",
+                &format!(
+                    "{}: 12",
+                    word.replace("quill", "Quill").replace("work", "anteil")
+                ),
+            ),
+        ])
+    };
+    for (word, want) in [
+        ("quillwork", Held),
+        ("quill-work", Held),
+        ("quill-\nwork", Held),
+        ("quill work", Missing),
+        ("quill\u{AD}work", Missing),
+        ("quill\u{AD} work", Missing),
+        ("quill\u{AD}\nwork", Missing),
+        ("quill_work", Missing),
+    ] {
+        let d = read(word);
+        for line in truth {
+            // A label and its value are read on one line only.
+            if word.contains('\n') && line.starts_with("pair:") {
+                continue;
+            }
+            assert_eq!(verdict(&d, line) == Held, want == Held, "{word:?}: {line}");
+        }
+    }
+    // A fact with no soft hyphen is read one way only.
+    let d = read("quillwork");
+    assert_ne!(verdict(&d, "text: the quill-work goes on [text]"), Held);
 }
 
 #[test]

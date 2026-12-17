@@ -130,8 +130,11 @@ A cell text that holds a literal `|` is written as `\|`.
 - White space is normalised: every run of white space is one space, and there is none at the
   ends.
 - `<br>` is a line break. For the whole text of a cell a line break is white space.
-- A word broken at a line end reads as one word: a soft hyphen before white space or at the
-  end is a hyphen and the white space goes, and any other soft hyphen goes. Where the lines of
+- A word the truth breaks with a soft hyphen (before white space or at the end) holds two
+  ways: joined (`quillwork`) and with a hyphen (`quill-work`). A copy without tags cannot tell
+  a soft hyphen from a hard one, so both reads are honest. Nothing else holds it: not
+  `quill work`, and not a read that writes the soft hyphen. Any other soft hyphen in the truth
+  goes; a soft hyphen in a read stays. Where the lines of
   a block or cell join into its whole text, a line that ends in a hyphen after a letter joins
   the next line without a space when it starts with a letter (`quill-` and `work` give
   `quill-work`). Inside one line a hyphen and a space stay (`Brim- und Quill`).
