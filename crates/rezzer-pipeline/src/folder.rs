@@ -567,6 +567,17 @@ mod unix {
             Ok(File::from(fd))
         }
 
+        /// Opens the file `name` to hold a lock on it (`File::try_lock`), made when missing,
+        /// never truncated, never through a symlink (`O_CREAT | O_RDWR | O_NOFOLLOW`). Read and
+        /// write access, not append only: Windows locks a file only through a handle with read
+        /// or write access, and the same call serves both systems.
+        pub fn open_lock(&self, name: &str) -> io::Result<File> {
+            let name = component(OsStr::new(name))?;
+            let flags = OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let fd = rustix::fs::openat(&self.fd, name, flags, Mode::from_raw_mode(0o666))?;
+            Ok(File::from(fd))
+        }
+
         /// Gives the file `name` of this folder the name `to_name` in `to` as a second hard
         /// link, which fails on an existing entry; then the old name is unlinked by the
         /// caller. Where hard links are not possible (`ENOTSUP`, `EPERM`, `EMLINK`) it checks
@@ -800,10 +811,14 @@ mod by_path {
             }
         }
 
-        /// The regular file `name`, opened for reading; `None` for anything else.
+        /// The regular file `name`, opened for reading; `None` for anything else, an error
+        /// ([`ErrorKind::NotFound`]) when it is missing.
         pub fn open_file(&self, name: &OsStr) -> io::Result<Option<File>> {
-            if self.kind(name)? != Some(EntryKind::File) {
-                return Ok(None);
+            match self.kind(name)? {
+                Some(EntryKind::File) => {}
+                // Missing is an error, as from `openat` on Unix, not "no regular file".
+                None => return Err(io::Error::from(ErrorKind::NotFound)),
+                Some(_) => return Ok(None),
             }
             let file = File::open(self.path.join(name))?;
             Ok(file.metadata()?.is_file().then_some(file))
@@ -827,6 +842,23 @@ mod by_path {
             std::fs::OpenOptions::new()
                 .append(true)
                 .create(true)
+                .open(self.path.join(os))
+        }
+
+        /// Opens the file `name` to hold a lock on it, made when missing, never truncated; a
+        /// symlink is refused (by a check first, the known limit in the module docs).
+        /// `LockFileEx` needs a handle with `GENERIC_READ` or `GENERIC_WRITE`; an append-only
+        /// handle (`FILE_APPEND_DATA`) fails with "Access is denied", so this asks for both.
+        pub fn open_lock(&self, name: &str) -> io::Result<File> {
+            let os = component(OsStr::new(name))?;
+            if matches!(self.kind(os)?, Some(kind) if kind != EntryKind::File) {
+                return Err(io::Error::other("it is not a regular file"));
+            }
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
                 .open(self.path.join(os))
         }
 

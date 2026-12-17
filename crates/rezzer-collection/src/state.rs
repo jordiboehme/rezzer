@@ -200,7 +200,7 @@ fn read_all(mut file: File) -> io::Result<Vec<u8>> {
 /// the system turns into a release). It is an advisory lock on `.rezzer/lock`.
 #[derive(Debug)]
 pub struct RunLock {
-    _file: File,
+    file: File,
     state: PathBuf,
 }
 
@@ -216,6 +216,14 @@ const LOCK_TRIES: u32 = 6;
 /// start may take before it says so (ruling of the mail plan, Task 16-2).
 const LOCK_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(15);
 
+impl Drop for RunLock {
+    /// Lets go of the lock before the file is closed: Windows releases the lock of a closed
+    /// file only "when resources allow", and the next run should not wait for that.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
 impl RunLock {
     /// Takes the lock, or fails with [`ConvertError::Locked`] naming the run folder when
     /// another run (this process or another one) holds it after [`LOCK_TRIES`] tries,
@@ -228,14 +236,14 @@ impl RunLock {
     /// two tries (a test counts the waits instead of timing them).
     fn acquire_with(state: &Folder, mut wait: impl FnMut(u32)) -> Result<RunLock, ConvertError> {
         let file = state
-            .open_append(LOCK_FILE)
+            .open_lock(LOCK_FILE)
             .map_err(|e| ConvertError::State(format!("{LOCK_FILE}: {e}")))?;
         let mut tried = 1;
         loop {
             match file.try_lock() {
                 Ok(()) => {
                     return Ok(RunLock {
-                        _file: file,
+                        file,
                         state: state.path().to_path_buf(),
                     });
                 }
@@ -297,7 +305,11 @@ pub(crate) fn lock_held(state: &Folder) -> io::Result<bool> {
         Err(e) => return Err(e),
     };
     match file.try_lock_shared() {
-        Ok(()) => Ok(false),
+        // Let go at once: Windows releases a lock on close only "when resources allow".
+        Ok(()) => {
+            let _ = file.unlock();
+            Ok(false)
+        }
         Err(TryLockError::WouldBlock) => Ok(true),
         Err(TryLockError::Error(e)) => Err(e),
     }

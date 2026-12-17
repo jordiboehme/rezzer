@@ -361,6 +361,48 @@ fn open_append_and_create_file_never_follow_a_symlink() {
     assert!(f.create_file("a/b").is_err());
 }
 
+/// A lock file is made when missing, never emptied, and its handle takes an exclusive and a
+/// shared lock (on Windows an append-only handle is refused by `LockFileEx`). A missing file is
+/// `NotFound` for `open_file`, on every system.
+#[test]
+fn open_lock_makes_a_lockable_file_and_keeps_its_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Folder::create(dir.path()).unwrap();
+    let missing = f.open_file(OsStr::new("lock")).unwrap_err();
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    let lock = f.open_lock("lock").unwrap();
+    lock.try_lock().unwrap();
+    let probe = f.open_file(OsStr::new("lock")).unwrap().unwrap();
+    assert!(matches!(
+        probe.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    lock.unlock().unwrap();
+    probe.try_lock_shared().unwrap();
+    probe.unlock().unwrap();
+    drop((lock, probe));
+    std::fs::write(dir.path().join("lock"), "keep").unwrap();
+    drop(f.open_lock("lock").unwrap());
+    assert_eq!(std::fs::read(dir.path().join("lock")).unwrap(), b"keep");
+    assert!(f.open_lock("a/b").is_err());
+    std::fs::create_dir(dir.path().join("d")).unwrap();
+    assert!(f.open_lock("d").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn open_lock_never_follows_a_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Folder::create(dir.path()).unwrap();
+    std::fs::write(dir.path().join("target"), "keep").unwrap();
+    std::os::unix::fs::symlink(dir.path().join("target"), dir.path().join("lock")).unwrap();
+    assert!(f.open_lock("lock").is_err());
+    std::os::unix::fs::symlink(dir.path().join("none"), dir.path().join("dangling")).unwrap();
+    assert!(f.open_lock("dangling").is_err());
+    assert!(!dir.path().join("none").exists());
+    assert_eq!(std::fs::read(dir.path().join("target")).unwrap(), b"keep");
+}
+
 #[test]
 fn an_old_file_much_longer_than_the_new_one_is_replaced() {
     let dir = tempfile::tempdir().unwrap();
