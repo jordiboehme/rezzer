@@ -106,9 +106,10 @@ pub(crate) struct PageItems {
     /// The page draws more such paths than `shapes` holds: a table that looks for icons in
     /// its cells says that it looked at the drawings only in part.
     pub shapes_cut: bool,
-    /// The boxes of the inked paths that have straight pieces and curves both, in the frame of
-    /// the runs: a stamp with its frame and letters in one path, a signature with a flat
-    /// flourish. `shapes` leaves them out, as their straight pieces are rules. At most
+    /// The boxes of the inked paths that have pieces along the axes and curves or slanted
+    /// pieces both, in the frame of the runs: a stamp with its frame and letters in one path, a
+    /// signature with a flat flourish. `shapes` leaves them out, as their pieces along the axes
+    /// are rules. At most
     /// [`MAX_SHAPES`].
     pub drawings: Vec<[f32; 4]>,
     /// The page draws more such paths than `drawings` holds.
@@ -3345,7 +3346,7 @@ struct TextDevice<'d> {
     /// [`MAX_SHAPES`], and whether more were drawn.
     shapes: Vec<[f32; 4]>,
     shapes_cut: bool,
-    /// The boxes of the drawn paths that are rules and curves both (see
+    /// The boxes of the drawn paths that are rules and curves or slanted pieces both (see
     /// [`PageItems::drawings`]), at most [`MAX_SHAPES`], and whether more were drawn.
     drawings: Vec<[f32; 4]>,
     drawings_cut: bool,
@@ -4103,6 +4104,22 @@ fn rules_of(
     }
 }
 
+/// Whether `path` (drawn through `transform`) has a curve or a slanted straight piece: a
+/// piece that moves more than half a point along both axes, the bound within which
+/// [`rules_of`] takes a piece for one along an axis. Linear in its elements.
+fn drawn_path(path: &BezPath, transform: Affine) -> bool {
+    use kurbo::PathEl;
+    let curved = path
+        .elements()
+        .iter()
+        .any(|el| matches!(el, PathEl::QuadTo(..) | PathEl::CurveTo(..)));
+    let mut slanted = false;
+    crate::ticks::straight_pieces(path, transform, &mut |[x0, y0, x1, y1]| {
+        slanted |= (x1 - x0).abs() > 0.5 && (y1 - y0).abs() > 0.5;
+    });
+    curved || slanted
+}
+
 /// Shapes one page keeps (see [`PageItems::shapes`]): 128 KiB of boxes at most, so they need
 /// no share of the object pool. An icon is a handful of paths; a page that draws more paths
 /// of curves than this is a drawing (a map, a chart), and what it holds in the cells of a
@@ -4416,14 +4433,10 @@ impl<'a> Device<'a> for TextDevice<'_> {
                 );
             }
         }
-        // A path with curves is a drawing even when it also has straight pieces, which went to
-        // the rules: a stamp drawn with its frame, a signature with a flat flourish.
-        let curved = || {
-            path.elements()
-                .iter()
-                .any(|el| matches!(el, kurbo::PathEl::QuadTo(..) | kurbo::PathEl::CurveTo(..)))
-        };
-        if ruled && inked && !self.drawings_cut && curved() {
+        // A path with curves or slanted pieces is a drawing even when it also has pieces along
+        // the axes, which went to the rules: a stamp drawn with its frame, letters of zigzag
+        // strokes or slanted polygons, a signature with a flat flourish.
+        if ruled && inked && !self.drawings_cut && drawn_path(path, props.transform) {
             if self.drawings.len() >= MAX_SHAPES {
                 self.drawings_cut = true;
             } else if let Some(b) = shape_box(path, props.transform) {

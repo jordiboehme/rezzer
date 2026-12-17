@@ -5644,7 +5644,9 @@ fn annotated_page(content: &str, subtype: &str, rect: [f32; 4], ap: &str, flags:
 /// (an ink signature, a stamp) counts; the same annotation hidden, or one away from the rows,
 /// does not. A path with curves counts even when it also has straight pieces, which are rules:
 /// a stamp drawn as one path with its frame around the rows and its letters as curves inside,
-/// filled or stroked, and a signature with a flat flourish under the rows.
+/// filled or stroked, and a signature with a flat flourish under the rows; so does a path of
+/// straight pieces with slanted ones among them (zigzag or polygon letters in a frame, a
+/// polyline signature).
 #[test]
 fn a_signature_or_stamp_over_a_laid_out_region_keeps_its_picture() {
     let rows = plain_rows(600.0);
@@ -5674,6 +5676,14 @@ fn a_signature_or_stamp_over_a_laid_out_region_keeps_its_picture() {
     let stamp_stroked = "0.8 0 0 RG 30 575 m 360 575 l 360 615 l 30 615 l h \
         150 590 m 160 610 170 580 180 600 c 190 610 200 585 210 595 c S\n";
     let signature = "150 584 m 220 584 l 230 600 200 610 190 596 c 180 584 170 606 160 598 c S\n";
+    // The same shapes of straight pieces only, slanted ones among them: a stroked frame with
+    // letters of zigzag strokes, a filled frame with a letter of a slanted polygon, a
+    // signature of a polyline with a flat flourish.
+    let zigzag_stamp = "0.8 0 0 RG 30 575 m 360 575 l 360 615 l 30 615 l h \
+        150 590 m 160 606 l 170 590 l 180 606 l S\n";
+    let polygon_stamp = "0.8 0 0 rg 30 575 m 360 575 l 360 615 l 30 615 l h \
+        32 577 m 358 577 l 358 613 l 32 613 l h 150 590 m 165 606 l 180 590 l h f*\n";
+    let polyline_signature = "150 584 m 220 584 l 200 606 l 185 592 l 170 604 l S\n";
     // The same frame and flourish without the curves carry nothing of their own.
     let frame_only = "0.8 0 0 RG 30 575 m 360 575 l 360 615 l 30 615 l h S\n";
     let flourish_only = "150 584 m 220 584 l S\n";
@@ -5681,6 +5691,9 @@ fn a_signature_or_stamp_over_a_laid_out_region_keeps_its_picture() {
         ("stamp filled", stamp_filled, true),
         ("stamp stroked", stamp_stroked, true),
         ("signature", signature, true),
+        ("stamp of zigzag strokes", zigzag_stamp, true),
+        ("stamp with a polygon letter", polygon_stamp, true),
+        ("signature of a polyline", polyline_signature, true),
         ("frame only", frame_only, false),
         ("flourish only", flourish_only, false),
     ] {
