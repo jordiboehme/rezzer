@@ -422,6 +422,10 @@ For search, filters and recall across everything you have read, use [Crystalline
 - **Self-contained.** Every reader runs inside the one binary. No LibreOffice, no Ghostscript, no helper programs.
 - **Clean licenses.** Rezzer links only libraries with permissive or MPL licenses.
 
+## Feedback and contributing
+
+Found a file Rezzer reads wrong, or missing a format? [Open an issue](https://github.com/jordiboehme/rezzer/issues). Pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build, test and send one. Please report security problems in private, as described in [SECURITY.md](SECURITY.md).
+
 ## Support
 
 Rezzer is free and open source. If it earned its place in your workflow, you can support or sponsor the work here:
