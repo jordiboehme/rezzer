@@ -329,6 +329,7 @@ pub(crate) fn field_values(
                     colon: t.ends_with(':'),
                     numeric: !t.chars().any(char::is_alphabetic),
                     claim: claim_of(r).map(|(k, gap, _)| (k, gap)),
+                    key: layoutregions::extract::pairs::fields::text_key(t),
                 }
             })
             .collect();

@@ -242,11 +242,15 @@ fn rows_page_at(l: Layout, rows: &[Row]) -> (Sheet, Vec<(f32, f32)>) {
     (s, ends)
 }
 
-/// The page's body text from the heading on, without the form's tables after it.
+/// The page's body text from the heading on (the rows page's or the grid page's), without
+/// the form's tables after it.
 fn rows_text(md: &str) -> &str {
-    let at = md.find("Terms of the yard").unwrap_or(0);
+    let at = md
+        .find("Terms of the yard")
+        .or_else(|| md.find("Yard of the mill"))
+        .unwrap_or(0);
     let end = md.find("## Logic").unwrap_or(md.len());
-    &md[at..end]
+    &md[at..end.max(at)]
 }
 
 /// How often `value` is written in the page from the heading on: a value of one word as a
@@ -281,15 +285,13 @@ fn want_pairs(l: Layout, rows: &[Row]) -> Vec<(String, String)> {
 }
 
 /// On a tagged page, form rows whose labels are paragraph elements pair each label with the
-/// value of its widget, as on the same page without tags, in every layout of [`layouts`] but
-/// a label right of its box: no page pairs that one, tagged or not (the label search looks
-/// left of a box, over it and under it), so it is read by
-/// `a_tagged_and_an_untagged_copy_read_the_same_rows` only. An empty field pairs with
+/// value of its widget, as on the same page without tags, in every layout of [`layouts`], the
+/// label right of its box too (its column makes it the label). An empty field pairs with
 /// nothing: its label stays text.
 #[test]
 fn tagged_form_rows_pair_labels_with_widget_values() {
     let mut fails = Vec::new();
-    for (name, l) in layouts().into_iter().filter(|(_, l)| !l.right) {
+    for (name, l) in layouts() {
         let out = read(&sheets_tagged(&[rows_page(l, l.rows)], true));
         let md = common::markdown(&out);
         let found = pairs(&out);
@@ -380,8 +382,8 @@ fn a_single_digit_zero_widget_value_is_written() {
 
 /// The tags change nothing in what the rows read: the pairs of a tagged page are those of
 /// the same page without tags, and each value is written as often, with and without colons
-/// (without colons a label beside its box is too far from it to pair, tagged or not), in
-/// every layout, the label right of its box and the rows in reverse structure order too.
+/// (without colons a label far beside its box pairs by its column, tagged or not), in every
+/// layout, the label right of its box and the rows in reverse structure order too.
 #[test]
 fn a_tagged_and_an_untagged_copy_read_the_same_rows() {
     let mut fails = Vec::new();
@@ -496,7 +498,7 @@ fn trace_tagged_form_rows() {
             .into_iter()
             .find(|(n, _)| *n == name)
             .expect("a layout");
-        let bytes = sheets_tagged(&[rows_page(l, l.rows)], false);
+        let bytes = sheets_tagged(&[rows_page(l, l.rows)], true);
         let (out, pages) = common::read_engine_pages(&bytes);
         println!("{}", rows_text(&common::markdown(&out)));
         for p in &pages {
@@ -914,28 +916,58 @@ fn grid_rows_under_a_heading_bar_pair_their_cells() {
                 .map(|(l, _, v)| (l.to_string(), v.to_string()))
                 .collect();
             let order: Vec<&(String, String)> = found.iter().filter(|p| want.contains(p)).collect();
-            let at = md.find("Yard of the mill").unwrap_or(0);
-            let end = md.find("## Logic").unwrap_or(md.len());
-            let text = &md[at..end.max(at)];
-            let once = g
-                .rows
-                .iter()
-                .filter(|(_, _, v)| !v.is_empty())
-                .all(|(_, _, v)| {
-                    if v.contains(' ') {
-                        text.matches(v).count() == 1
-                    } else {
-                        text.split(|c: char| c.is_whitespace() || c == '|')
-                            .filter(|w| w.trim_matches(['*', '\\']) == *v)
-                            .count()
-                            == 1
-                    }
-                });
+            let text = rows_text(&md);
+            let once = not_once(&md, g.rows).is_empty();
             let stray = found
                 .iter()
                 .any(|(k, _)| k.contains("Yard of") || k.contains("The yard takes"));
             if !order.iter().copied().eq(want.iter()) || !once || stray {
                 fails.push(format!("{name} tagged {tagged}: {found:?}\n{text}"));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// A unit printed right of every value box (the same short text on each row) names no box:
+/// the labels left of the boxes keep their values, with colons (near the boxes or far) and
+/// without, tagged and untagged; the unit is never a label and each value is written once.
+#[test]
+fn a_unit_right_of_every_box_takes_no_label() {
+    let mut fails = Vec::new();
+    let mut cases: Vec<(&str, Layout)> = vec![
+        ("form", FORM),
+        (
+            "offset 120",
+            Layout {
+                offset: 120.0,
+                ..FORM
+            },
+        ),
+    ];
+    cases.extend(columns().into_iter().filter(|(_, l)| !l.right));
+    for (name, l) in cases {
+        let (mut sheet, _) = rows_page_at(l, l.rows);
+        let mut y = l.top;
+        for _ in l.rows {
+            let x = 72.0 + l.offset + 277.0 + 0.3 * l.size;
+            sheet.tags.push(("P", text(l.size, x, y, "kg")));
+            y -= l.pitch;
+        }
+        for tagged in [true, false] {
+            let out = read(&sheets_tagged(&[sheet.clone()], tagged));
+            let md = common::markdown(&out);
+            let found = pairs(&out);
+            let want = want_pairs(l, l.rows);
+            let missing: Vec<_> = want.iter().filter(|p| !found.contains(p)).collect();
+            let unit = found.iter().any(|(k, _)| k.contains("kg"));
+            let lost = not_once(&md, l.rows);
+            if !missing.is_empty() || unit || !lost.is_empty() {
+                fails.push(format!(
+                    "{name} colon {} tagged {tagged}: {missing:?} not in {found:?}, {lost:?}\n{}",
+                    l.colon,
+                    rows_text(&md)
+                ));
             }
         }
     }
