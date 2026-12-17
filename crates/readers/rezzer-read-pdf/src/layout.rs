@@ -6066,7 +6066,11 @@ fn classified(
             Some(a) => {
                 let space = if r.text.starts_with(' ') { " " } else { "" };
                 let says = tree.elems[a].actual_text.as_deref().unwrap_or("");
-                soft = r.w > 0.0 && crate::soft::only_soft(says);
+                // A run whose own glyphs read as soft hyphens was judged by the room they take
+                // when the runs were made (`order::fragments`): only a drawn glyph of another
+                // text (a hyphen) that the tags call soft is judged here.
+                let judged = crate::soft::only_soft(&r.text);
+                soft = r.w > 0.0 && !judged && crate::soft::only_soft(says);
                 // A word that says a soft hyphen at its end over a drawn hyphen: that hyphen
                 // is judged by the ink after it like one that says nothing else.
                 match crate::soft::drawn_at_end(says, Some(&r.text)).filter(|_| r.w > 0.0) {

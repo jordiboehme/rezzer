@@ -28,6 +28,8 @@ enum Seg<'a> {
     /// A hyphen glyph read as U+002D in a span of its own whose ActualText is U+00AD: in a
     /// tagged file the structure element says so, in an untagged one the marked content.
     Actual,
+    /// A glyph with no advance in a span of its own whose ActualText is U+00AD.
+    ZeroActual,
     /// Text drawn as the first and read as the second (an ActualText span in the content).
     Says(&'a str, &'a str),
     /// The pen moved on by this many sizes, with nothing drawn.
@@ -43,13 +45,15 @@ struct Para<'a> {
 }
 
 /// How a generated file is made: the size of its text, a scale and a shift of the whole
-/// page, and whether it is tagged (one `P` element for each paragraph).
+/// page, a jitter of each line's start (up to `jitter` sizes across and up, the same for every
+/// read), and whether it is tagged (one `P` element for each paragraph).
 #[derive(Clone, Copy)]
 struct Make {
     size: f32,
     scale: f32,
     dx: f32,
     dy: f32,
+    jitter: f32,
     tagged: bool,
 }
 
@@ -58,8 +62,14 @@ const PLAIN: Make = Make {
     scale: 1.0,
     dx: 0.0,
     dy: 0.0,
+    jitter: 0.0,
     tagged: false,
 };
+
+/// A fixed step of -1 to 1 for the jitter of line `k` of paragraph `j`, axis `axis`.
+fn wobble(j: usize, k: usize, axis: usize) -> f32 {
+    ((j * 7 + k * 3 + axis * 5) % 5) as f32 / 2.0 - 1.0
+}
 
 /// The CMap of the text fonts: the printable ASCII codes as themselves, code 0xAD as the soft
 /// hyphen.
@@ -149,8 +159,10 @@ fn file_with(pages: &[Vec<Para<'_>>], m: Make, drawn: &[String], cols: usize) ->
             }
             let mut kids_of_para: Vec<String> = Vec::new();
             for (k, line) in para.lines.iter().enumerate() {
-                let x = para.x * m.scale + m.dx;
-                let y = (para.y - 1.25 * m.size * k as f32) * m.scale + m.dy;
+                let x = (para.x + m.jitter * m.size * wobble(j, k, 0)) * m.scale + m.dx;
+                let y = (para.y - 1.25 * m.size * k as f32 + m.jitter * m.size * wobble(j, k, 1))
+                    * m.scale
+                    + m.dy;
                 c += &format!("BT /F1 {size} Tf {x} {y} Td\n");
                 for seg in line {
                     let (show, actual) = match *seg {
@@ -160,6 +172,10 @@ fn file_with(pages: &[Vec<Para<'_>>], m: Make, drawn: &[String], cols: usize) ->
                         Seg::Gap(em) => (format!("[{}] TJ", -1000.0 * em), None),
                         Seg::Drawn => ("<AD> Tj".to_string(), None),
                         Seg::Zero => (format!("/F3 {size} Tf <AD> Tj /F1 {size} Tf"), None),
+                        Seg::ZeroActual => (
+                            format!("/F3 {size} Tf <AD> Tj /F1 {size} Tf"),
+                            Some("<FEFF00AD>".to_string()),
+                        ),
                         Seg::Actual => ("(-) Tj".to_string(), Some("<FEFF00AD>".to_string())),
                         Seg::Says(shown, says) => {
                             let hex: String =
@@ -329,9 +345,12 @@ const WORDS: [(&str, &str, &str); 2] = [
 ];
 
 /// Every soft hyphen of a read, in its Markdown and its model: none is written.
+/// The soft hyphens written in the Markdown and the JSON of `out`, with the reader's own mark
+/// of an unsure one (U+FDE8), which must never leave the reader either.
 fn soft_hyphens_in(out: &ReadOutcome) -> usize {
     let json = serde_json::to_string(&out.document).expect("json");
-    markdown(out).matches('\u{AD}').count() + json.matches('\u{AD}').count()
+    let marks = ['\u{AD}', '\u{FDE8}'];
+    markdown(out).matches(marks).count() + json.matches(marks).count()
 }
 
 /// Reads `bytes` and checks that no soft hyphen is written; the text of the body.
@@ -349,7 +368,7 @@ fn has(bytes: &[u8], want: &str) {
 }
 
 /// The scales and shifts of the whole page every case is read at: the read stays the same.
-fn makes(tagged: bool) -> [Make; 4] {
+fn makes(tagged: bool) -> [Make; 5] {
     let m = Make { tagged, ..PLAIN };
     [
         m,
@@ -360,6 +379,9 @@ fn makes(tagged: bool) -> [Make; 4] {
             dy: -55.0,
             ..m
         },
+        // A twentieth of a size: lines a little off their place, as a producer that rounds
+        // positions puts them.
+        Make { jitter: 0.05, ..m },
     ]
 }
 
@@ -424,6 +446,18 @@ fn a_soft_hyphen_and_space_inside_a_line_join_the_word() {
             vec![T("of brass in blue ink")],
         );
         has(&file(&[zero], m), "a quilling pen");
+    }
+    // A span whose ActualText is a soft hyphen over a glyph with no advance: the page draws
+    // no hyphen, so none is written.
+    for tagged in [false, true] {
+        for m in makes(tagged) {
+            let zero = prose(
+                vec![T("clerk who wrote with a quil"), ZeroActual, T(" ling pen")],
+                vec![T("of brass in blue ink")],
+            );
+            let t = text_of(&file(&[zero], m));
+            assert!(t.contains("a quilling pen"), "{tagged} {}: {t}", m.scale);
+        }
     }
 }
 
@@ -704,6 +738,13 @@ fn no_soft_hyphen_is_ever_written() {
     let front = md.split("\n---\n").next().unwrap_or_default();
     assert!(!front.contains('\u{AD}'), "{front}");
     // Inside one value a soft hyphen goes; before white space and a small letter it joins.
+    // The two fields keep two anchors, and the sum reads both.
+    let fields = &out.document.facets.fields;
+    assert_eq!(fields.len(), 3, "{json}");
+    assert_ne!(fields[0].anchor, fields[1].anchor, "{json}");
+    let sum = &out.document.facets.formulas;
+    assert_eq!(sum.len(), 1, "{json}");
+    assert_eq!(sum[0].references.len(), 2, "{json}");
     for want in [
         "Quillbrandwerk der Stadt",
         "Bran Tally",
@@ -747,6 +788,16 @@ fn stored() -> Vec<u8> {
         utf16("Tally\u{AD} anteil"),
         utf16("Brand\u{AD}zahl"),
     ));
+    // A field named as the first without its soft hyphen, and a field that adds the first up.
+    let twin = b.add(format!(
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Quillfeld) /V (7) /Rect [72 570 300 590] \
+         /P {page} 0 R >>"
+    ));
+    let sum = b.add(format!(
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Summe) /Rect [72 540 300 560] \
+         /P {page} 0 R /AA << /C << /S /JavaScript /JS {} >> >> >>",
+        utf16("AFSimple_Calculate(\"SUM\", new Array(\"Quill\u{AD}feld\", \"Quillfeld\"));")
+    ));
     let note = b.add(format!(
         "<< /Type /Annot /Subtype /Text /Rect [72 650 90 668] /Contents {} /T {} >>",
         utf16("Tal\u{AD} buch der Stadt"),
@@ -757,7 +808,7 @@ fn stored() -> Vec<u8> {
         format!(
             "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
              /Resources << /Font << /F1 {font} 0 R >> >> /Contents {cs} 0 R \
-             /Annots [{field} 0 R {note} 0 R] >>"
+             /Annots [{field} 0 R {twin} 0 R {sum} 0 R {note} 0 R] >>"
         ),
     );
     let item = b.add(format!(
@@ -776,7 +827,7 @@ fn stored() -> Vec<u8> {
         catalog,
         format!(
             "<< /Type /Catalog /Pages {tree} 0 R /Outlines {outlines} 0 R \
-             /AcroForm << /Fields [{field} 0 R] >> >>"
+             /AcroForm << /Fields [{field} 0 R {twin} 0 R {sum} 0 R] /CO [{sum} 0 R] >> >>"
         ),
     );
     let info = b.add(format!(
@@ -905,12 +956,14 @@ fn an_actual_text_word_ending_in_a_soft_hyphen_over_a_drawn_hyphen_keeps_it_insi
     }
 }
 
-/// A hyphen at a line end that the font maps to a soft hyphen, with nothing on its page that
-/// shows the font calls hard hyphens soft, is the same file as a real soft hyphen: it joins as
-/// the file says. A hyphen on the page that the font calls soft inside a line is that
-/// evidence, and then it stays (see `a_soft_hyphen_drawn_inside_a_line_is_a_hyphen`).
+/// A hyphen glyph at a line end whose ToUnicode maps to a soft hyphen joins its word: ISO 32000
+/// (Tagged PDF, hyphenation) writes a hyphen a line break put into a word as U+00AD, so the
+/// producer's own mapping is the evidence that the word was broken there. If a font maps hard
+/// hyphens to U+00AD, those words join: that is the file's own wrong mapping. A hyphen glyph
+/// mapped to U+00AD inside a line on the same page shows such a font, and then the line end
+/// keeps its hyphen (see `a_soft_hyphen_drawn_inside_a_line_is_a_hyphen`).
 #[test]
-fn a_hard_hyphen_a_font_calls_soft_at_a_line_end_reads_as_the_file_says() {
+fn a_glyph_mapped_to_a_soft_hyphen_at_a_line_end_joins_its_word() {
     use Seg::*;
     for tagged in [false, true] {
         for m in makes(tagged) {
@@ -924,6 +977,81 @@ fn a_hard_hyphen_a_font_calls_soft_at_a_line_end_reads_as_the_file_says() {
                 vec![T("und Ink"), Drawn, T(" und Bran am Tisch")],
             );
             has(&file(&[shown], m), "mit Quill-und Ink- und Bran");
+        }
+    }
+}
+
+/// A soft hyphen on the last line of a column or of a table cell never joins the first word of
+/// the next column or cell: the word part is kept, the soft hyphen goes. (The last line of a
+/// page: `a_soft_hyphen_at_the_end_of_a_block_joins_nothing`.)
+#[test]
+fn a_soft_hyphen_at_the_end_of_a_column_or_a_cell_joins_nothing_beyond_it() {
+    use Seg::*;
+    let mut rules = String::new();
+    for y in [720.0, 695.0, 670.0, 645.0] {
+        rules += &common::hrule(70.0, 400.0, y);
+    }
+    for x in [70.0, 230.0, 400.0] {
+        rules += &format!("0.5 w {x} 645 m {x} 720 l S\n");
+    }
+    for tagged in [false, true] {
+        for kind in [Drawn, Zero, Actual] {
+            for m in makes(tagged) {
+                let left = Para {
+                    x: 72.0,
+                    y: 700.0,
+                    lines: vec![
+                        vec![T("The tally of the day was kept")],
+                        vec![T("in the big book by a clerk")],
+                        vec![T("who wrote it all in blue ink")],
+                        vec![T("at his desk by the old quil"), kind],
+                    ],
+                };
+                let right = Para {
+                    x: 320.0,
+                    y: 700.0,
+                    lines: vec![
+                        vec![T("ling lamps stood on the desk")],
+                        vec![T("brass doors kept the hall shut")],
+                        vec![T("and the bran was kept in a")],
+                        vec![T("tally box under the stairs.")],
+                    ],
+                };
+                let t = text_of(&file(&[vec![left, right]], m));
+                assert!(!t.contains("quilling"), "{kind:?} {tagged}: {t}");
+                assert!(
+                    t.contains("the old quil") && t.contains("ling lamps"),
+                    "{kind:?} {tagged}: {t}"
+                );
+            }
+            let cell = |x: f32, y: f32, seg: Vec<Seg<'static>>| Para {
+                x,
+                y,
+                lines: vec![seg],
+            };
+            let paras = vec![
+                cell(74.0, 705.0, vec![T("Item")]),
+                cell(234.0, 705.0, vec![T("Count")]),
+                cell(74.0, 680.0, vec![T("Quillbrand"), kind]),
+                cell(234.0, 680.0, vec![T("halter")]),
+                cell(74.0, 655.0, vec![T("werkstatt")]),
+                cell(234.0, 655.0, vec![T("seven")]),
+            ];
+            let m = Make { tagged, ..PLAIN };
+            let t = text_of(&file_with(
+                std::slice::from_ref(&paras),
+                m,
+                std::slice::from_ref(&rules),
+                2,
+            ));
+            assert!(
+                !t.contains("Quillbrandhalter") && !t.contains("Quillbrandwerk"),
+                "{kind:?} {tagged}: {t}"
+            );
+            assert!(
+                t.contains("Quillbrand") && t.contains("halter") && t.contains("werkstatt"),
+                "{kind:?} {tagged}: {t}"
+            );
         }
     }
 }

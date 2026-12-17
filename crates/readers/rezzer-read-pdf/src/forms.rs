@@ -103,11 +103,14 @@ fn facts(
     }
 }
 
-/// The anchor of the field `name`: with the name as it is written, so no soft hyphen.
+/// The anchor of the field `name`. A soft hyphen is never written: in an anchor it stands as
+/// `%C2%AD`, its bytes as a link writes them, so that two fields whose names differ only by a
+/// soft hyphen keep two anchors. A name without one keeps its anchor as it is.
 fn anchor(name: &str) -> Anchor {
-    let mut name = name.to_string();
-    crate::soft::settle_string(&mut name);
-    Anchor(format!("field:{name}"))
+    Anchor(format!(
+        "field:{}",
+        name.replace(crate::soft::SOFT_HYPHEN, "%C2%AD")
+    ))
 }
 
 /// Where the signed bytes end: the end of the last range of `/ByteRange`, `None` when the

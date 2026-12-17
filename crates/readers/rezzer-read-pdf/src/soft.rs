@@ -19,6 +19,11 @@
 //!   words); one inside a word is dropped; one at the end of a block is dropped and the word
 //!   part kept. A block holds the text of one region, so no word joins text of another region,
 //!   column or page.
+//! - In the texts the file stores of its own ([`settle_document`]: properties, outline titles,
+//!   form fields, formulas, annotations): one value has no lines and no ink to judge by, so the
+//!   text rule of a soft hyphen inside a line is all there is. A soft hyphen before white space
+//!   and a small letter joins (`Tally<U+00AD> anteil` in a field label gives `Tallyanteil`);
+//!   any other goes.
 
 use rezzer_model::{Annotation, Asset, Block, Document, Inline, Value};
 
@@ -37,7 +42,8 @@ pub(crate) fn only_soft(text: &str) -> bool {
 }
 
 /// An ActualText `says` that ends in a soft hyphen over drawn text `shown` that ends in a
-/// hyphen glyph: the soft hyphen at its end is that drawn glyph, as [`only_soft`] is for one
+/// hyphen glyph (a glyph read as a soft hyphen was judged by its own room already): the soft
+/// hyphen at its end is that drawn glyph, as [`only_soft`] is for one
 /// that says nothing else. With `shown` unknown (an ActualText of the content, whose glyphs
 /// give no text of their own) it is taken as drawn: the evidence is weak, and a hyphen kept
 /// before more words of its line is better than two words joined into one. Gives the text with
@@ -47,10 +53,7 @@ pub(crate) fn only_soft(text: &str) -> bool {
 pub(crate) fn drawn_at_end(says: &str, shown: Option<&str>) -> Option<String> {
     let body = says.trim_end();
     let head = body.strip_suffix(SOFT_HYPHEN)?;
-    let hyphen = shown.is_none_or(|s| {
-        s.trim_end()
-            .ends_with(['-', '\u{2010}', '\u{2011}', SOFT_HYPHEN])
-    });
+    let hyphen = shown.is_none_or(|s| s.trim_end().ends_with(['-', '\u{2010}', '\u{2011}']));
     if !hyphen || head.trim().is_empty() || head.ends_with(SOFT_HYPHEN) {
         return None;
     }
@@ -65,8 +68,19 @@ pub(crate) fn drawn_at_end(says: &str, shown: Option<&str>) -> Option<String> {
 /// the same line (a wide space of a justified line), a cut word when it goes on with the next
 /// line (the next cell of a row stands after it). Only the place that joins a block's lines
 /// knows which: it is written as two soft hyphens until then (see [`same_line_after`]); left
-/// alone it reads as one soft hyphen.
-pub(crate) const UNSURE: &str = "\u{AD}\u{AD}";
+/// alone it reads as one soft hyphen. One of Rezzer's own placeholders (U+FDD0 to U+FDEF, dropped
+/// from the text of a file), so no text of the file is taken for it.
+pub(crate) const UNSURE: char = '\u{FDE8}';
+
+/// Whether `c` is a soft hyphen or one left [`UNSURE`].
+fn is_soft(c: char) -> bool {
+    c == SOFT_HYPHEN || c == UNSURE
+}
+
+/// Whether `text` holds a soft hyphen or one left [`UNSURE`].
+fn has_soft(text: &str) -> bool {
+    text.contains([SOFT_HYPHEN, UNSURE])
+}
 
 /// Writes the soft hyphens of `runs` that the page shows as hyphens as `-` (see the module
 /// notes): `drawn[k]` says that run `k` holds a soft hyphen drawn with an advance. The runs of
@@ -121,7 +135,7 @@ pub(crate) fn drawn_hyphens(
                     shown = true;
                     text.push('-');
                 } else if far.is_none() {
-                    text.push_str(UNSURE);
+                    text.push(UNSURE);
                 } else {
                     ends.push((k, text.len()));
                     text.push(c);
@@ -146,7 +160,7 @@ pub(crate) fn drawn_hyphens(
 pub(crate) fn same_line_after(text: &mut String) {
     let kept = text.trim_end().len();
     if text[..kept].ends_with(UNSURE) {
-        text.replace_range(kept - UNSURE.len()..kept, "-");
+        text.replace_range(kept - UNSURE.len_utf8()..kept, "-");
     }
 }
 
@@ -179,7 +193,7 @@ pub(crate) fn settle(blocks: &mut [Block]) {
                     }
                 }
                 for p in lines.iter_mut().flat_map(|l| &mut l.pieces) {
-                    if !p.text.contains(SOFT_HYPHEN) {
+                    if !has_soft(&p.text) {
                         continue;
                     }
                     let (text, at) = settled(&p.text, false);
@@ -260,6 +274,7 @@ pub(crate) fn settle_document(doc: &mut Document) {
         settle_opt(&mut e.text);
     }
     for e in &mut f.timeline {
+        settle_opt(&mut e.time);
         settle_opt(&mut e.actor);
         settle_opt(&mut e.text);
     }
@@ -269,10 +284,24 @@ pub(crate) fn settle_document(doc: &mut Document) {
         if let Some(v) = x.value.as_mut() {
             settle_value(v);
         }
+        settle_opt(&mut x.unit);
+        settle_opt(&mut x.unit_source);
+        x.path.iter_mut().for_each(settle_string);
     }
     for r in &mut f.rules {
         settle_string(&mut r.detail);
         settle_opt(&mut r.message);
+        r.formulas.iter_mut().for_each(settle_string);
+    }
+    for x in &mut f.formulas {
+        settle_string(&mut x.expression);
+        settle_opt(&mut x.pattern);
+        settle_opt(&mut x.latex);
+        settle_opt(&mut x.note);
+        settle_opt(&mut x.original);
+        if let Some(v) = x.cached.as_mut() {
+            settle_value(v);
+        }
     }
     for g in &mut f.graphs {
         for n in &mut g.nodes {
@@ -282,6 +311,16 @@ pub(crate) fn settle_document(doc: &mut Document) {
     for l in &mut doc.losses {
         settle_string(&mut l.location);
         settle_string(&mut l.what);
+    }
+    for o in doc.overview.iter_mut() {
+        for (k, v) in &mut o.facts {
+            settle_string(k);
+            settle_string(v);
+        }
+        for p in &mut o.parts {
+            settle_string(&mut p.name);
+            p.reads.iter_mut().for_each(settle_string);
+        }
     }
 }
 
@@ -313,12 +352,15 @@ pub(crate) fn settle_assets(assets: &mut [Asset]) {
     for a in assets {
         settle_opt(&mut a.alt);
         settle_opt(&mut a.caption);
+        for c in &mut a.codes {
+            settle_opt(&mut c.text);
+        }
     }
 }
 
 /// [`settle`] for a text of its own: a title, a caption, a found title.
 pub(crate) fn settle_string(text: &mut String) {
-    if text.contains(SOFT_HYPHEN) {
+    if has_soft(text) {
         *text = settled(text, false).0;
     }
 }
@@ -348,7 +390,7 @@ fn settle_inlines(inlines: &mut Vec<Inline>) {
         let Inline::Text { text, .. } = &inlines[k] else {
             continue;
         };
-        if !text.contains(SOFT_HYPHEN) {
+        if !has_soft(text) {
             continue;
         }
         // The text that follows this inline's end: past one line break, the next text.
@@ -389,7 +431,7 @@ fn settle_inlines(inlines: &mut Vec<Inline>) {
 
 /// Whether `text` ends in a soft hyphen, white space after it aside.
 fn ends_soft(text: &str) -> bool {
-    text.trim_end().ends_with(SOFT_HYPHEN)
+    text.trim_end().ends_with(is_soft)
 }
 
 /// `text` with its soft hyphens settled, and for each byte of `text` (and its end) where it
@@ -405,7 +447,7 @@ fn settled(text: &str, goes_on: bool) -> (String, Vec<usize>) {
         if i < skip_to {
             continue;
         }
-        if c != SOFT_HYPHEN {
+        if !is_soft(c) {
             out.push(c);
             continue;
         }
@@ -534,6 +576,10 @@ mod tests {
         let mut t = format!("Quill{UNSURE} ");
         same_line_after(&mut t);
         assert_eq!(t, "Quill- ");
+        // Two soft hyphens of the file are no unsure mark: they settle as soft hyphens.
+        let mut t = "Quill\u{AD}\u{AD} ".to_string();
+        same_line_after(&mut t);
+        assert_eq!(t, "Quill\u{AD}\u{AD} ");
         // The block goes on with its next line, or ends: one soft hyphen.
         assert_eq!(s(&format!("Quill{UNSURE} anteil")), "Quillanteil");
         assert_eq!(s(&format!("Quill{UNSURE} Tally")), "Quill Tally");
