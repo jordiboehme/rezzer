@@ -76,14 +76,6 @@ source: crates/rezzer/tests/corpus.rs
       "shows": "p3:b34"
     },
     {
-      "alt": "text kept as laid out at p3:b47, box 40, 29 to 576, 48",
-      "id": "page-3-region-4",
-      "mime": "image/png",
-      "needs_vision": true,
-      "sha256": "",
-      "shows": "p3:b47"
-    },
-    {
       "alt": "text kept as laid out at p4:b7, box 56, 496 to 282, 514",
       "id": "page-4-region-1",
       "mime": "image/png",
@@ -99,7 +91,14 @@ source: crates/rezzer/tests/corpus.rs
       "sha256": "",
       "shows": "p4:b8"
     },
-    "<1 more items>"
+    {
+      "alt": "text kept as laid out at p4:b12, box 367, 521 to 412, 534",
+      "id": "page-4-region-3",
+      "mime": "image/png",
+      "needs_vision": true,
+      "sha256": "",
+      "shows": "p4:b12"
+    }
   ],
   "body": [
     {
@@ -179,7 +178,7 @@ source: crates/rezzer/tests/corpus.rs
         {
           "anchor": "p1:b6",
           "grid": {
-            "col": 36
+            "col": 37
           },
           "lines": [
             {
@@ -335,7 +334,7 @@ source: crates/rezzer/tests/corpus.rs
         {
           "anchor": "p2:b6",
           "grid": {
-            "col": 36
+            "col": 37
           },
           "lines": [
             {
@@ -491,7 +490,7 @@ source: crates/rezzer/tests/corpus.rs
         {
           "anchor": "p3:b6",
           "grid": {
-            "col": 36
+            "col": 37
           },
           "lines": [
             {
@@ -565,7 +564,7 @@ source: crates/rezzer/tests/corpus.rs
           "role": "page-header",
           "type": "paragraph"
         },
-        "<40 more items>"
+        "<39 more items>"
       ],
       "kind": "page",
       "type": "section"
@@ -915,6 +914,7 @@ source: crates/rezzer/tests/corpus.rs
           2,
           3
         ],
+        "printed_label": "SIGNATURE",
         "role": "input"
       },
       {
@@ -930,6 +930,7 @@ source: crates/rezzer/tests/corpus.rs
           2,
           3
         ],
+        "printed_label": "SIGNATURE",
         "role": "input"
       },
       {
@@ -945,6 +946,7 @@ source: crates/rezzer/tests/corpus.rs
           2,
           3
         ],
+        "printed_label": "SIGNATURE",
         "role": "input"
       },
       {
@@ -960,6 +962,7 @@ source: crates/rezzer/tests/corpus.rs
           2,
           3
         ],
+        "printed_label": "SIGNATURE",
         "role": "input"
       },
       {
@@ -975,6 +978,7 @@ source: crates/rezzer/tests/corpus.rs
           2,
           3
         ],
+        "printed_label": "SIGNATURE OF REPRESENTATIVE",
         "role": "input"
       },
       {
@@ -1020,6 +1024,7 @@ source: crates/rezzer/tests/corpus.rs
           2,
           3
         ],
+        "printed_label": "CITY",
         "role": "input"
       },
       {
@@ -1062,6 +1067,7 @@ source: crates/rezzer/tests/corpus.rs
           2,
           3
         ],
+        "printed_label": "NAME OF PERSON(S) ENTITLED TO PAYMENT",
         "role": "input"
       },
       "<23 more items>"
@@ -1464,7 +1470,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/pdf/pdfbox-sf1199a-direct-deposit.pdf",
     "reader": {
       "id": "pdf",
-      "version": "0.1.0"
+      "version": "0.2.0"
     },
     "sha256": "61d5dd9542b40b7dcff2e23f217e12d7c930ca2fb7a62cfdd4177711f5b47567",
     "size": 79004

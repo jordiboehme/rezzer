@@ -12,6 +12,7 @@ use pulldown_cmark::{
     TagEnd,
 };
 use rezzer_limits::{Budget, DepthGuard};
+use rezzer_model::text::SlugState;
 use rezzer_model::{
     Align, Anchor, Block, Cell, Document, Edge, Embedded, Inline, Loss, LossReason, Node,
     SectionKind, Severity, TaskState,
@@ -21,6 +22,8 @@ use crate::frontmatter;
 
 mod blocks;
 mod graph;
+#[cfg(feature = "html")]
+mod html;
 mod inlines;
 
 use blocks::strip_one_newline;
@@ -58,6 +61,8 @@ enum Frame<'b> {
     },
     List {
         ordered: bool,
+        /// The number of the first item when it is not 1 (see `Block::List`).
+        start: Option<u32>,
         items: Vec<Vec<Block>>,
         _guard: DepthGuard<'b>,
     },
@@ -146,7 +151,7 @@ pub(super) struct Builder<'b> {
     /// The line where the parser input was cut to bound the parser's own tree.
     input_cut: Option<usize>,
     footnotes: Vec<(String, Vec<Block>)>,
-    heading_slugs: HashMap<String, u32>,
+    heading_slugs: SlugState,
     pub(super) first_h1: Option<String>,
     properties: rezzer_model::Properties,
     losses: Vec<Loss>,
@@ -156,10 +161,20 @@ pub(super) struct Builder<'b> {
     edge_keys: HashSet<(String, &'static str)>,
     embedded: Vec<Embedded>,
     body: Vec<Block>,
+    /// Balanced HTML blocks are read through the HTML reader; `None` reads them as code.
+    #[cfg(feature = "html")]
+    html: Option<html::Html>,
+    /// The line where the HTML block being ended starts.
+    #[cfg(feature = "html")]
+    html_line: usize,
 }
 
 impl<'b> Builder<'b> {
-    pub(super) fn new(budget: &'b Budget) -> Self {
+    /// `html` turns on the reading of HTML blocks (with the `html` feature; without it HTML
+    /// is always read as code); `extract_assets` is the read option, for their pictures.
+    pub(super) fn new(budget: &'b Budget, html: bool, extract_assets: bool) -> Self {
+        #[cfg(not(feature = "html"))]
+        let _ = (html, extract_assets);
         Builder {
             budget,
             stack: vec![Frame::Root { blocks: Vec::new() }],
@@ -184,7 +199,7 @@ impl<'b> Builder<'b> {
             elements_stopped: false,
             input_cut: None,
             footnotes: Vec::new(),
-            heading_slugs: HashMap::new(),
+            heading_slugs: SlugState::default(),
             first_h1: None,
             properties: rezzer_model::Properties::default(),
             losses: Vec::new(),
@@ -194,7 +209,20 @@ impl<'b> Builder<'b> {
             edge_keys: HashSet::new(),
             embedded: Vec::new(),
             body: Vec::new(),
+            #[cfg(feature = "html")]
+            html: html.then(|| html::Html::new(extract_assets)),
+            #[cfg(feature = "html")]
+            html_line: 1,
         }
+    }
+
+    /// The pictures the HTML blocks extracted, for the outcome.
+    pub(super) fn take_blobs(&mut self) -> Vec<rezzer_model::Blob> {
+        #[cfg(feature = "html")]
+        if let Some(h) = self.html.as_mut() {
+            return std::mem::take(&mut h.blobs);
+        }
+        Vec::new()
     }
 
     pub(super) fn run(&mut self, text: &str) {
@@ -223,6 +251,10 @@ impl<'b> Builder<'b> {
             }
             None => &body,
         };
+        #[cfg(feature = "html")]
+        if let Some(h) = self.html.as_mut() {
+            h.take_markdown_labels(parsed);
+        }
         let parser = Parser::new_ext(parsed, options());
         for (n, (event, range)) in parser.into_offset_iter().enumerate() {
             if n % CHECK_EVERY == CHECK_EVERY - 1 && self.budget.check_time().is_err() {
@@ -230,6 +262,12 @@ impl<'b> Builder<'b> {
                 break;
             }
             self.offset = body_start + range.start;
+            #[cfg(feature = "html")]
+            if matches!(event, Event::End(TagEnd::HtmlBlock))
+                && let Some(h) = self.html.as_mut()
+            {
+                self.html_line = h.line_of(text, self.offset);
+            }
             self.event(event);
             if self.elements_stopped {
                 break;
@@ -307,7 +345,13 @@ impl<'b> Builder<'b> {
                 Leaf::Html(text) => text.push_str(&s),
                 _ => self.on_text(&s),
             },
-            Event::InlineHtml(s) => self.on_text(&s),
+            Event::InlineHtml(s) => {
+                #[cfg(feature = "html")]
+                if self.inline_html(&s) {
+                    return;
+                }
+                self.on_text(&s);
+            }
             Event::FootnoteReference(label) => {
                 self.ensure_inline_leaf();
                 self.push_inline(Inline::FootnoteRef {
@@ -389,6 +433,10 @@ impl<'b> Builder<'b> {
                 if let Some(_guard) = self.enter() {
                     self.stack.push(Frame::List {
                         ordered: start.is_some(),
+                        // CommonMark reads at most nine digits, so any start fits.
+                        start: start
+                            .filter(|&n| n != 1)
+                            .and_then(|n| u32::try_from(n).ok()),
                         items: Vec::new(),
                         _guard,
                     });
@@ -511,6 +559,10 @@ impl<'b> Builder<'b> {
             }
             TagEnd::HtmlBlock => {
                 if let Leaf::Html(text) = std::mem::replace(&mut self.leaf, Leaf::None) {
+                    #[cfg(feature = "html")]
+                    if self.html_block(&text) {
+                        return;
+                    }
                     self.push_block(Block::Code {
                         lang: Some("html".into()),
                         text: strip_one_newline(text),
@@ -592,6 +644,10 @@ impl<'b> Builder<'b> {
         doc.losses.append(&mut self.losses);
         doc.body = std::mem::take(&mut self.body);
         doc.facets.embedded = std::mem::take(&mut self.embedded);
+        #[cfg(feature = "html")]
+        if let Some(h) = self.html.as_mut() {
+            h.finish_into(doc);
+        }
         if !self.footnotes.is_empty() {
             let blocks = std::mem::take(&mut self.footnotes)
                 .into_iter()

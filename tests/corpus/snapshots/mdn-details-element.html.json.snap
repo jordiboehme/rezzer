@@ -1,0 +1,1371 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "assets": [
+    {
+      "alt": "MDN",
+      "id": "pic1",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "1294b3416364a56be77d17094f79bdfbb07fbbf90c4173ac7958ac42ffbd748b"
+    },
+    {
+      "id": "pic2",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "eb63163a5b058303babd665ae107c0247a8c4ac39c243afd0a57ecd4c87c0950"
+    },
+    {
+      "id": "pic3",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "62a301456444ce07c222f81abacf87415ffbe2c8f3675ec55cc94b521a56d946"
+    },
+    {
+      "id": "pic4",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "62835c402da4ced7dd099d3cce1538eb635f434e03962d6fdbeb83f407b2855c"
+    },
+    {
+      "id": "pic5",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "32e48439b22daa3fe57416cc9d109044fc3d53cbe6a4073f007a7b1f6abda4e7"
+    },
+    {
+      "id": "pic6",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "ff889de98ee6a40161f8dd0cad30df280e51dfca0b44cc1a9164db12f8a80229"
+    },
+    {
+      "id": "pic7",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "15d78ec029917334b0ab2f0187ad13eceebdceb1232d0f9e0dc93c69e2347942"
+    },
+    {
+      "id": "pic8",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "54597c22fb24200bdcaa87950216965ff2296d7082e1faa604216c17f5f38179"
+    },
+    {
+      "alt": "MDN",
+      "id": "pic9",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "dc80b2daae920dad3de3364777475af06e71d5c2f265e3682a1f2f7272d2fc45"
+    },
+    {
+      "alt": "Mozilla",
+      "id": "pic10",
+      "mime": "image/svg+xml",
+      "needs_vision": true,
+      "sha256": "ce9c8cd6c1673773daca46f28b41a9b7abf19d9788100d6d401939e858707ef8"
+    }
+  ],
+  "body": [
+    {
+      "inlines": [
+        {
+          "anchor": "id:content",
+          "type": "anchor_mark"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:html-details-disclosure-element",
+      "inlines": [
+        {
+          "text": "<details>",
+          "type": "code"
+        },
+        {
+          "text": " HTML details disclosure element",
+          "type": "text"
+        }
+      ],
+      "level": 1,
+      "type": "heading"
+    },
+    {
+      "blocks": [
+        {
+          "inlines": [
+            {
+              "text": "This feature is well established and works across many devices and browser versions. It’s been available across browsers since January 2020.",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "inlines": [
+            {
+              "text": "* Some parts of this feature may have varying levels of support.",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "items": [
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "See full compatibility",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#browser-compatibility",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Learn more",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": false,
+                    "target": "/en-US/docs/Glossary/Baseline/Compatibility",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ]
+          ],
+          "ordered": false,
+          "type": "list"
+        }
+      ],
+      "folded": true,
+      "kind": "details",
+      "title": "Baseline Widely available *",
+      "type": "callout"
+    },
+    {
+      "inlines": [
+        {
+          "text": "The ",
+          "type": "text"
+        },
+        {
+          "text": "<details>",
+          "type": "code"
+        },
+        {
+          "text": " ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "HTML",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "/en-US/docs/Web/HTML",
+          "type": "link"
+        },
+        {
+          "text": " element creates a disclosure widget in which information is visible only when the widget is toggled into an open state. A summary or label must be provided using the ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "<summary>",
+              "type": "code"
+            }
+          ],
+          "internal": false,
+          "target": "/en-US/docs/Web/HTML/Reference/Elements/summary",
+          "type": "link"
+        },
+        {
+          "text": " element.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "A disclosure widget is typically presented onscreen using a small triangle that rotates (or twists) to indicate open/closed state, with a label next to the triangle. The contents of the ",
+          "type": "text"
+        },
+        {
+          "text": "<summary>",
+          "type": "code"
+        },
+        {
+          "text": " element are used as the label for the disclosure widget. The contents of the ",
+          "type": "text"
+        },
+        {
+          "text": "<details>",
+          "type": "code"
+        },
+        {
+          "text": " provide the ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "accessible description",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "/en-US/docs/Glossary/Accessible_description",
+          "type": "link"
+        },
+        {
+          "text": " for the ",
+          "type": "text"
+        },
+        {
+          "text": "<summary>",
+          "type": "code"
+        },
+        {
+          "text": ".",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "blocks": [
+        {
+          "anchor": "h:in-this-article",
+          "inlines": [
+            {
+              "text": "In this article",
+              "type": "text"
+            }
+          ],
+          "level": 2,
+          "type": "heading"
+        },
+        {
+          "items": [
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Try it",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#try-it",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Attributes",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#attributes",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Usage notes",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#usage-notes",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Examples",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#examples",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Technical summary",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#technical-summary",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Specifications",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#specifications",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Browser compatibility",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#browser-compatibility",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "See also",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#see-also",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ]
+          ],
+          "ordered": false,
+          "type": "list"
+        }
+      ],
+      "kind": "note",
+      "title": "Sidebar",
+      "type": "callout"
+    },
+    {
+      "anchor": "h:try-it",
+      "inlines": [
+        {
+          "anchor": "id:try_it",
+          "type": "anchor_mark"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Try it",
+              "type": "text"
+            }
+          ],
+          "internal": true,
+          "target": "#try-it",
+          "type": "link"
+        }
+      ],
+      "level": 2,
+      "type": "heading"
+    },
+    {
+      "text": "<details>\n  <summary>Details</summary>\n  Something small enough to escape casual notice.\n</details>\n",
+      "type": "code"
+    },
+    {
+      "text": "details {\n  border: 1px solid #aaaaaa;\n  border-radius: 4px;\n  padding: 0.5em 0.5em 0;\n}\n\nsummary {\n  font-weight: bold;\n  margin: -0.5em -0.5em 0;\n  padding: 0.5em;\n}\n\ndetails[open] {\n  padding: 0.5em;\n}\n\ndetails[open] summary {\n  border-bottom: 1px solid #aaaaaa;\n  margin-bottom: 0.5em;\n}\n",
+      "type": "code"
+    },
+    {
+      "anchor": "h:attributes",
+      "inlines": [
+        {
+          "anchor": "id:attributes",
+          "type": "anchor_mark"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Attributes",
+              "type": "text"
+            }
+          ],
+          "internal": true,
+          "target": "#attributes",
+          "type": "link"
+        }
+      ],
+      "level": 2,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "text": "This element includes the ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "global attributes",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "/en-US/docs/Web/HTML/Reference/Global_attributes",
+          "type": "link"
+        },
+        {
+          "text": ".",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "anchor": "id:open",
+                "type": "anchor_mark"
+              },
+              {
+                "inlines": [
+                  {
+                    "text": "open",
+                    "type": "code"
+                  }
+                ],
+                "internal": true,
+                "target": "#attributes",
+                "type": "link"
+              },
+              {
+                "text": ": This Boolean attribute indicates whether the details — that is, the contents of the ",
+                "type": "text"
+              },
+              {
+                "text": "<details>",
+                "type": "code"
+              },
+              {
+                "text": " element — are currently visible. The details are shown when this attribute exists, or hidden when this attribute is absent. By default this attribute is absent which means the details are not visible.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "inlines": [
+              {
+                "strong": true,
+                "text": "Note:",
+                "type": "text"
+              },
+              {
+                "text": " You have to remove this attribute entirely to make the details hidden. ",
+                "type": "text"
+              },
+              {
+                "text": "open=\"false\"",
+                "type": "code"
+              },
+              {
+                "text": " makes the details visible because this attribute is Boolean.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "anchor": "id:name",
+                "type": "anchor_mark"
+              },
+              {
+                "inlines": [
+                  {
+                    "text": "name",
+                    "type": "code"
+                  }
+                ],
+                "internal": true,
+                "target": "#attributes",
+                "type": "link"
+              },
+              {
+                "text": ": This attribute enables multiple ",
+                "type": "text"
+              },
+              {
+                "text": "<details>",
+                "type": "code"
+              },
+              {
+                "text": " elements to be connected, with only one open at a time. This allows developers to easily create UI features such as accordions without scripting.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "inlines": [
+              {
+                "text": "The ",
+                "type": "text"
+              },
+              {
+                "text": "name",
+                "type": "code"
+              },
+              {
+                "text": " attribute specifies a group name — give multiple ",
+                "type": "text"
+              },
+              {
+                "text": "<details>",
+                "type": "code"
+              },
+              {
+                "text": " elements the same ",
+                "type": "text"
+              },
+              {
+                "text": "name",
+                "type": "code"
+              },
+              {
+                "text": " value to group them. Only one of the grouped ",
+                "type": "text"
+              },
+              {
+                "text": "<details>",
+                "type": "code"
+              },
+              {
+                "text": " elements can be open at a time — opening one will cause another to close. If multiple grouped ",
+                "type": "text"
+              },
+              {
+                "text": "<details>",
+                "type": "code"
+              },
+              {
+                "text": " elements are given the ",
+                "type": "text"
+              },
+              {
+                "text": "open",
+                "type": "code"
+              },
+              "<1 more items>"
+            ],
+            "type": "paragraph"
+          },
+          {
+            "inlines": [
+              {
+                "strong": true,
+                "text": "Note:",
+                "type": "text"
+              },
+              {
+                "text": " ",
+                "type": "text"
+              },
+              {
+                "text": "<details>",
+                "type": "code"
+              },
+              {
+                "text": " elements don't have to be adjacent to one another in the source to be part of the same group.",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ]
+      ],
+      "ordered": false,
+      "type": "list"
+    },
+    "<60 more items>"
+  ],
+  "facets": {
+    "embedded": [
+      {
+        "detail": "/static/client/styles-global.11c9a1a9ee9d6692.css",
+        "kind": "local-resource",
+        "name": "local style sheet 1",
+        "target": "/static/client/styles-global.11c9a1a9ee9d6692.css"
+      },
+      {
+        "detail": "/static/client/270.c4deb27edf934078.css",
+        "kind": "local-resource",
+        "name": "local style sheet 2",
+        "target": "/static/client/270.c4deb27edf934078.css"
+      },
+      {
+        "detail": "/static/client/styles-reference-layout.632d2f3884f10ca3.css",
+        "kind": "local-resource",
+        "name": "local style sheet 3",
+        "target": "/static/client/styles-reference-layout.632d2f3884f10ca3.css"
+      },
+      {
+        "detail": "/static/client/9228.c46ef79d5582674d.css",
+        "kind": "local-resource",
+        "name": "local style sheet 4",
+        "target": "/static/client/9228.c46ef79d5582674d.css"
+      },
+      {
+        "detail": "/static/client/styles-content-section.352d0526fef383a2.css",
+        "kind": "local-resource",
+        "name": "local style sheet 5",
+        "target": "/static/client/styles-content-section.352d0526fef383a2.css"
+      },
+      {
+        "detail": "/static/client/styles-heading-anchor.0eec5185ab9425b7.css",
+        "kind": "local-resource",
+        "name": "local style sheet 6",
+        "target": "/static/client/styles-heading-anchor.0eec5185ab9425b7.css"
+      },
+      {
+        "detail": "/static/client/styles-baseline-indicator.dcd17e42ea043f53.css",
+        "kind": "local-resource",
+        "name": "local style sheet 7",
+        "target": "/static/client/styles-baseline-indicator.dcd17e42ea043f53.css"
+      },
+      {
+        "detail": "/static/client/styles-reference-toc.9b9bd019efd16b86.css",
+        "kind": "local-resource",
+        "name": "local style sheet 8",
+        "target": "/static/client/styles-reference-toc.9b9bd019efd16b86.css"
+      },
+      {
+        "detail": "/static/client/styles-article-footer.81ae18c89fc527dc.css",
+        "kind": "local-resource",
+        "name": "local style sheet 9",
+        "target": "/static/client/styles-article-footer.81ae18c89fc527dc.css"
+      },
+      {
+        "detail": "/static/client/styles-left-sidebar.46e37af4d0b5c883.css",
+        "kind": "local-resource",
+        "name": "local style sheet 10",
+        "target": "/static/client/styles-left-sidebar.46e37af4d0b5c883.css"
+      },
+      {
+        "detail": "/static/client/styles-page-layout.5a4354f33e894319.css",
+        "kind": "local-resource",
+        "name": "local style sheet 11",
+        "target": "/static/client/styles-page-layout.5a4354f33e894319.css"
+      },
+      {
+        "detail": "/static/client/styles-a11y-menu.5796ee87cb69f93f.css",
+        "kind": "local-resource",
+        "name": "local style sheet 12",
+        "target": "/static/client/styles-a11y-menu.5796ee87cb69f93f.css"
+      },
+      "<17 more items>"
+    ],
+    "fields": [
+      {
+        "anchor": "field:field1",
+        "kind": "button",
+        "label": "Search the site",
+        "name": "field1"
+      },
+      {
+        "anchor": "field:field2",
+        "kind": "button",
+        "label": "Toggle navigation",
+        "name": "field2"
+      },
+      {
+        "anchor": "field:field3",
+        "kind": "button",
+        "name": "field3",
+        "value": {
+          "type": "text",
+          "value": "HTML"
+        }
+      },
+      {
+        "anchor": "field:field4",
+        "kind": "button",
+        "name": "field4",
+        "value": {
+          "type": "text",
+          "value": "CSS"
+        }
+      },
+      {
+        "anchor": "field:field5",
+        "kind": "button",
+        "name": "field5",
+        "value": {
+          "type": "text",
+          "value": "JavaScriptJS"
+        }
+      },
+      {
+        "anchor": "field:field6",
+        "kind": "button",
+        "name": "field6",
+        "value": {
+          "type": "text",
+          "value": "Web APIs"
+        }
+      },
+      {
+        "anchor": "field:field7",
+        "kind": "button",
+        "name": "field7",
+        "value": {
+          "type": "text",
+          "value": "All"
+        }
+      },
+      {
+        "anchor": "field:field8",
+        "kind": "button",
+        "name": "field8",
+        "value": {
+          "type": "text",
+          "value": "Learn"
+        }
+      },
+      {
+        "anchor": "field:field9",
+        "kind": "button",
+        "name": "field9",
+        "value": {
+          "type": "text",
+          "value": "Tools"
+        }
+      },
+      {
+        "anchor": "field:field10",
+        "kind": "button",
+        "name": "field10",
+        "value": {
+          "type": "text",
+          "value": "About"
+        }
+      },
+      {
+        "anchor": "field:field11",
+        "kind": "button",
+        "label": "Search the site",
+        "name": "field11"
+      },
+      {
+        "anchor": "field:field12",
+        "kind": "button",
+        "label": "Toggle sidebar",
+        "name": "field12",
+        "value": {
+          "type": "text",
+          "value": "Toggle sidebar"
+        }
+      },
+      "<10 more items>"
+    ],
+    "page": {
+      "canonical": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details",
+      "counts": {
+        "browser_links": 5,
+        "code_language_unread": 8,
+        "comments": 306,
+        "custom_elements": [
+          [
+            "interactive-example",
+            1
+          ],
+          [
+            "mdn-collection-save-button",
+            1
+          ],
+          [
+            "mdn-placement-bottom",
+            1
+          ],
+          [
+            "mdn-placement-sidebar",
+            1
+          ],
+          [
+            "mdn-placement-top",
+            1
+          ],
+          [
+            "mdn-search-modal",
+            1
+          ],
+          [
+            "mdn-survey",
+            1
+          ],
+          [
+            "mdn-user-menu",
+            1
+          ]
+        ],
+        "figures": 1,
+        "frames": 4,
+        "scripts": 7
+      },
+      "declared_encoding": "UTF-8",
+      "doctype": "html",
+      "encoding_from": "meta",
+      "landmarks": [
+        {
+          "anchor": "chrome:outside",
+          "characters": 4952,
+          "kind": "outside",
+          "moved": true,
+          "section": "h:outside-the-main-content"
+        },
+        {
+          "anchor": "chrome:1",
+          "characters": 34,
+          "kind": "other",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:other-content-outside-the-main-region"
+        },
+        {
+          "anchor": "chrome:2",
+          "characters": 1800,
+          "kind": "header",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:banner"
+        },
+        {
+          "characters": 8125,
+          "kind": "main"
+        },
+        {
+          "anchor": "chrome:3",
+          "characters": 2553,
+          "kind": "aside",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:sidebar"
+        },
+        {
+          "anchor": "chrome:4",
+          "characters": 565,
+          "kind": "footer",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:footer"
+        }
+      ],
+      "link_list": [
+        {
+          "anchor": "h:html-details-disclosure-element",
+          "href": "#content",
+          "target": "#content",
+          "text": "Skip to main content"
+        },
+        {
+          "anchor": "h:banner",
+          "href": "#mdn-search",
+          "target": "#mdn-search",
+          "text": "Skip to search"
+        },
+        {
+          "href": "/en-US/",
+          "target": "/en-US/",
+          "text": "MDN"
+        },
+        {
+          "href": "/en-US/docs/Web/HTML",
+          "target": "/en-US/docs/Web/HTML",
+          "text": "HTML: Markup language"
+        },
+        {
+          "href": "/en-US/docs/Web/HTML/Reference/Elements",
+          "target": "/en-US/docs/Web/HTML/Reference/Elements",
+          "text": "Elements"
+        },
+        {
+          "href": "/en-US/docs/Web/HTML/Reference/Global_attributes",
+          "target": "/en-US/docs/Web/HTML/Reference/Global_attributes",
+          "text": "Global attributes"
+        },
+        {
+          "href": "/en-US/docs/Web/HTML/Reference/Attributes",
+          "target": "/en-US/docs/Web/HTML/Reference/Attributes",
+          "text": "Attributes"
+        },
+        {
+          "href": "/en-US/docs/Web/HTML/Reference",
+          "target": "/en-US/docs/Web/HTML/Reference",
+          "text": "See all…"
+        },
+        {
+          "href": "/en-US/docs/Web/HTML/Guides/Responsive_images",
+          "target": "/en-US/docs/Web/HTML/Guides/Responsive_images",
+          "text": "Responsive images"
+        },
+        {
+          "href": "/en-US/docs/Web/HTML/Guides/Cheatsheet",
+          "target": "/en-US/docs/Web/HTML/Guides/Cheatsheet",
+          "text": "HTML cheatsheet"
+        },
+        {
+          "href": "/en-US/docs/Web/HTML/Guides/Date_and_time_formats",
+          "target": "/en-US/docs/Web/HTML/Guides/Date_and_time_formats",
+          "text": "Date & time formats"
+        },
+        {
+          "href": "/en-US/docs/Web/HTML/Guides",
+          "target": "/en-US/docs/Web/HTML/Guides",
+          "text": "See all…"
+        },
+        "<441 more items>"
+      ],
+      "link_stats": {
+        "by_scheme": [
+          [
+            "https",
+            19
+          ]
+        ],
+        "external": 19,
+        "internal": 434,
+        "top_hosts": [
+          [
+            "github.com",
+            6
+          ],
+          [
+            "www.mozilla.org",
+            6
+          ],
+          [
+            "bsky.app",
+            1
+          ],
+          [
+            "hacks.mozilla.org",
+            1
+          ],
+          [
+            "html.spec.whatwg.org",
+            1
+          ],
+          [
+            "mastodon.social",
+            1
+          ],
+          [
+            "scrimba.com",
+            1
+          ],
+          [
+            "support.mozilla.org",
+            1
+          ],
+          [
+            "x.com",
+            1
+          ]
+        ]
+      },
+      "links": [
+        {
+          "href": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details",
+          "rel": "canonical"
+        },
+        {
+          "href": "/manifest.json",
+          "rel": "manifest"
+        },
+        {
+          "href": "/opensearch.xml?locale=en-US",
+          "rel": "search",
+          "title": "MDN",
+          "type": "application/opensearchdescription+xml"
+        },
+        {
+          "href": "https://developer.mozilla.org/en-US/blog/rss.xml",
+          "rel": "alternate",
+          "title": "MDN Blog RSS Feed",
+          "type": "application/rss+xml"
+        }
+      ],
+      "meta": [
+        [
+          "viewport",
+          "width=device-width, initial-scale=1.0"
+        ],
+        [
+          "description",
+          "The <details> HTML element creates a disclosure widget in which information is visible only when the widget is toggled into an open state. A summary or label must be provided using the <summary> element."
+        ]
+      ],
+      "open_graph": [
+        [
+          "og:url",
+          "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details"
+        ],
+        [
+          "og:title",
+          "<details> HTML details disclosure element - HTML | MDN"
+        ],
+        [
+          "og:locale",
+          "en_US"
+        ],
+        [
+          "og:description",
+          "The <details> HTML element creates a disclosure widget in which information is visible only when the widget is toggled into an open state. A summary or label must be provided using the <summary> element."
+        ],
+        [
+          "og:image",
+          "https://developer.mozilla.org/mdn-social-image.46ac2375.png"
+        ],
+        [
+          "og:image:type",
+          "image/png"
+        ],
+        [
+          "og:image:height",
+          "1024"
+        ],
+        [
+          "og:image:width",
+          "1024"
+        ],
+        [
+          "og:image:alt",
+          "The MDN logo"
+        ],
+        [
+          "og:site_name",
+          "MDN Web Docs"
+        ]
+      ],
+      "parser": "html",
+      "pictures": [
+        {
+          "alt": "MDN",
+          "height": "24",
+          "kind": "svg",
+          "target": "",
+          "width": "83"
+        },
+        {
+          "height": "24",
+          "kind": "svg",
+          "target": "",
+          "width": "24"
+        },
+        {
+          "height": "24",
+          "kind": "svg",
+          "target": "",
+          "width": "24"
+        },
+        {
+          "height": "24",
+          "kind": "svg",
+          "target": "",
+          "width": "24"
+        },
+        {
+          "height": "24",
+          "kind": "svg",
+          "target": "",
+          "width": "24"
+        },
+        {
+          "height": "162",
+          "kind": "svg",
+          "target": "",
+          "width": "162"
+        },
+        {
+          "height": "24",
+          "kind": "svg",
+          "target": "",
+          "width": "24"
+        },
+        {
+          "height": "24",
+          "kind": "svg",
+          "target": "",
+          "width": "24"
+        },
+        {
+          "height": "24",
+          "kind": "svg",
+          "target": "",
+          "width": "24"
+        },
+        {
+          "alt": "MDN",
+          "height": "24",
+          "kind": "svg",
+          "target": "",
+          "width": "83"
+        },
+        {
+          "alt": "Mozilla",
+          "height": "30",
+          "kind": "svg",
+          "target": "",
+          "width": "128"
+        }
+      ],
+      "tables": [
+        {
+          "anchor": "table:1",
+          "header_column": true
+        }
+      ],
+      "title": "<details> HTML details disclosure element - HTML | MDN",
+      "twitter": [
+        [
+          "twitter:card",
+          "summary"
+        ],
+        [
+          "twitter:creator",
+          "MozDevNet"
+        ]
+      ]
+    }
+  },
+  "losses": [
+    {
+      "location": "markup",
+      "severity": "info",
+      "what": "the page is marked up with RDFa (vocab or prefix on 1 element); RDFa is not read, only the Open Graph meta tags",
+      "why": "not_implemented"
+    },
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "13 hiding rules of the page's style sheets were not applied (selectors or conditions Rezzer does not read, or rules that would hide the whole page); content they may hide is kept",
+      "why": "uncertain"
+    },
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "3 rules of the page's style sheets position elements (absolute or fixed); they are read in document order",
+      "why": "uncertain"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "6 hidden parts of the page were left out; the first with text: \"Toggle sidebar\"",
+      "why": "unsupported"
+    },
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "18 style sheets at addresses from the root of the site or disk the page came from (starting with \"/\") were not read; their hiding rules are not applied; their addresses are listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "the page has 7 scripts; content they build when the page is shown is not here",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "4 frames are not loaded; their addresses are listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "8 custom elements hold no content in the file (interactive-example, mdn-collection-save-button, mdn-placement-bottom, mdn-placement-sidebar, mdn-placement-top, mdn-search-modal, mdn-survey, mdn-user-menu); scripts would build it",
+      "why": "not_implemented"
+    },
+    {
+      "location": "picture 1",
+      "severity": "info",
+      "what": "pictures of a kind not scanned for codes: 10 SVG pictures (pictures 1, 2, 4, 5, 6, 7, 8, 9, 10, 11); only PNG and JPEG pictures are read for barcodes and QR codes",
+      "why": "unsupported"
+    },
+    {
+      "location": "pictures",
+      "severity": "info",
+      "what": "6 parts of the SVG pictures that Rezzer does not write into a picture file (style sheets, style and class attributes, url() values naming other files, unknown elements and attributes) were left out; the drawing may look different",
+      "why": "not_implemented"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Main content",
+        "the main region (8,125 characters, 51 paragraphs)"
+      ],
+      [
+        "Moved after it",
+        "1 run of other content, 1 header, 1 aside, 1 footer (4,952 characters)"
+      ],
+      [
+        "Headings",
+        "23 (h1 1, h2 10, h3 6, h4 6)"
+      ],
+      [
+        "Tables",
+        "2 data tables"
+      ],
+      [
+        "Lists",
+        "4 unordered"
+      ],
+      [
+        "Figures",
+        "1 in the whole page"
+      ],
+      [
+        "Code blocks",
+        "8 (language not read 8)"
+      ],
+      [
+        "Encoding",
+        "UTF-8 (meta)"
+      ],
+      [
+        "Parser",
+        "html, doctype html"
+      ],
+      [
+        "Site name",
+        "MDN Web Docs"
+      ],
+      [
+        "Canonical address",
+        "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details"
+      ],
+      [
+        "Links",
+        "434 internal, 19 external"
+      ],
+      "<10 more items>"
+    ],
+    "parts": [
+      {
+        "id": "h:outside-the-main-content",
+        "kind": "other",
+        "name": "Outside the main content",
+        "size": "430 paragraphs"
+      }
+    ]
+  },
+  "properties": {
+    "description": "The <details> HTML element creates a disclosure widget in which information is visible only when the widget is toggled into an open state. A summary or label must be provided using the <summary> element.",
+    "language": "en-US",
+    "title": "<details> HTML details disclosure element - HTML | MDN"
+  },
+  "source": {
+    "detection": {
+      "confidence": "certain",
+      "evidence": "html doctype"
+    },
+    "encoding": "UTF-8",
+    "format": "html",
+    "modified": "<modified>",
+    "name": "mdn-details-element.html",
+    "path": "<corpus>/html/mdn-details-element.html",
+    "reader": {
+      "id": "html",
+      "version": "0.2.0"
+    },
+    "sha256": "e988e9856eb8e0c8e2fc47e13126bf532b4ddc79d75c3167a63b9c7b38052e9f",
+    "size": 197645
+  }
+}

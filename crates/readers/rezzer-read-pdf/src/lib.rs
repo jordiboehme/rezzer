@@ -33,9 +33,13 @@ mod quote;
 mod regions;
 mod render;
 mod scan;
+mod soft;
 mod symbol;
 mod tables;
+mod targets;
 mod text;
+mod ticks;
+mod values;
 mod work;
 
 #[cfg(test)]
@@ -137,6 +141,7 @@ pub fn block_word(block: &Block) -> &'static str {
         Block::List { .. } => "list",
         Block::Table { .. } => "table",
         Block::Spatial { .. } => "spatial",
+        Block::Code { .. } => "code",
         Block::Section { .. } => "section",
         Block::Media { .. } => "media",
         Block::Paragraph { role, .. } => match role.as_deref() {
@@ -285,6 +290,18 @@ pub fn engine_facts_by_order(
     layout::engine_facts_by_order(pages, tagged)
 }
 
+/// How the region engine alone judges the use of the monospaced face of each page of `pages`
+/// (see [`layoutregions::segment::mono::judged`]), on the path of [`engine_decisions`]: the
+/// same as the read when each page is handed in unjudged. For the tests; not a stable
+/// interface.
+#[doc(hidden)]
+pub fn engine_faces(
+    pages: &[layoutregions::PageIn],
+    tagged: bool,
+) -> Vec<Option<layoutregions::segment::mono::Face>> {
+    layout::engine_faces(pages, tagged)
+}
+
 /// [`engine_decisions`] with the reasons of each decision in words (its certainty, score and
 /// signals, and the candidates of its segment). For the path trace of a metamorphic pin; not a
 /// stable interface.
@@ -373,6 +390,10 @@ fn read_pdf_in(
     });
     let mut out = Out::new(Document::new(info));
     out.blob_room = blob_room;
+    out.targets = opts
+        .vision
+        .clone()
+        .map(|sel| Box::new(targets::Targets::new(sel)));
     // Filled page by page as the pages are laid out (see `geometry::page_geometry`).
     out.doc.geometry = opts.geometry.then(Box::default);
     let (pdf, mut out) = match open::open(src.bytes(), opts.password.as_deref(), budget, out) {
@@ -407,6 +428,7 @@ fn read_pdf_in(
     );
     let scans = render::render_pages(&pdf, &needs, opts, budget, &mut out);
     render::apply_codes(Some(scans), places, &mut out);
+    targets::build(&needs, &mut out);
     drop(needs);
     annots::read(&annots, placed, budget, &room, &mut out);
     drop(annots);
@@ -458,7 +480,10 @@ fn extract(
         .map(|p| p.number)
         .filter(|n| !refused.contains(n))
         .collect();
-    let widgets = widget_boxes(pdf);
+    let widgets = text::Widgets {
+        boxes: widget_boxes(pdf),
+        fields: page_widgets(pdf),
+    };
     let mut extracted = text::pages(pdf, &wanted, links, marked, &widgets, caps, stop);
     drop(widgets);
     let fonts: HashSet<u32> = pages
@@ -620,6 +645,92 @@ fn keeps_layout(lines: &[rezzer_model::SpatialLine]) -> bool {
     with_text > 1 && apart
 }
 
+/// Whether the lines of a block kept as laid out hold text that was not read: a glyph without
+/// a Unicode mapping (U+FFFD) or a number whose drawn separator was not read (its
+/// placeholder). A look at the region may read what the text cannot say.
+fn unread_text(lines: &[rezzer_model::SpatialLine]) -> bool {
+    lines
+        .iter()
+        .flat_map(|l| &l.pieces)
+        .flat_map(|p| p.text.chars())
+        .any(|c| c == char::REPLACEMENT_CHARACTER || c == marks::SEP_TURNED || c == marks::SEP_LONG)
+}
+
+/// Whether page `items` draws something by `area` that its text may not say (`area` in the
+/// frame of its runs, `page` the same box in the frame of its pictures): a picture, a code, a
+/// path of curves or slanted lines, a rectangle or a filled bar within `reach` of the area (the
+/// bars of a chart over its labels, a picture over its caption, a sketch), or a straight line
+/// through it or pointing at it from within `reach` (the line of a graph across its labels,
+/// the side of a bar). Such a drawing may carry what the text does not, so the region keeps
+/// its picture. A straight line that runs along a side of the area is no part of it: a rule
+/// under a heading, a line that parts two blocks, the side of a frame. A rectangle or a filled bar
+/// around the whole area (a frame, a shade behind the text) carries nothing of its own; a path
+/// of curves around it may be a chart the text is part of, so it counts, and so does a path
+/// with curves and straight pieces both (a stamp with its frame, a signature with a flat
+/// flourish). An annotation that draws its own appearance over the area (`annots`, boxes in
+/// the frame of the pictures: an ink signature, a stamp) counts. A page that draws more paths
+/// or lines than were kept may draw one there: it counts as drawn. When unsure the region
+/// keeps its picture: a needless look costs time, a lost signature is a silent gap.
+fn drawn_in(
+    items: &PageItems,
+    annots: &[[f32; 4]],
+    area: layoutregions::Bounds,
+    page: [f32; 4],
+    reach: f32,
+) -> bool {
+    let a = [area.x0, area.y0, area.x1, area.y1];
+    let grown = |a: &[f32; 4]| [a[0] - reach, a[1] - reach, a[2] + reach, a[3] + reach];
+    let (near, near_page) = (grown(&a), grown(&page));
+    // Whether box `b` (its corners in any order) overlaps box `a`, not only at an edge.
+    let overlaps = |b: &[f32; 4], a: &[f32; 4]| {
+        b[0].min(b[2]) < a[2]
+            && b[0].max(b[2]) > a[0]
+            && b[1].min(b[3]) < a[3]
+            && b[1].max(b[3]) > a[1]
+    };
+    let around = |b: &[f32; 4]| b[0] <= a[0] && b[1] <= a[1] && b[2] >= a[2] && b[3] >= a[3];
+    items.shapes_cut
+        || items.drawings_cut
+        || items.rules_cut
+        || items.shapes.iter().any(|b| overlaps(b, &near))
+        || items.drawings.iter().any(|b| overlaps(b, &near))
+        || annots.iter().any(|b| overlaps(b, &near_page))
+        || items.marks.iter().any(|b| !around(b) && overlaps(b, &near))
+        || items.rules.iter().any(|r| {
+            let b = [
+                r.x0.min(r.x1),
+                r.y0.min(r.y1),
+                r.x0.max(r.x1),
+                r.y0.max(r.y1),
+            ];
+            match r.kind {
+                // A line that points at the area from within reach (the side of a bar over
+                // a label, a tick by it) is part of it; one that runs along a side of it (a
+                // rule over or under it, the side of a frame) parts it from what is beyond.
+                tables::RuleKind::Line | tables::RuleKind::MarkSide => {
+                    let along = if b[3] - b[1] <= b[2] - b[0] {
+                        b[1] >= a[3] || b[3] <= a[1]
+                    } else {
+                        b[0] >= a[2] || b[2] <= a[0]
+                    };
+                    overlaps(&b, &near) && !along
+                }
+                tables::RuleKind::Rect | tables::RuleKind::MarkBox => {
+                    !around(&b) && overlaps(&b, &near)
+                }
+            }
+        })
+        || items.images.iter().any(|b| overlaps(b, &near_page))
+        || items.codes.iter().any(|c| overlaps(&c.b, &near_page))
+}
+
+/// A box in the frame of a page's text in its visible page box (see [`page_box`]).
+type ToPage<'a> = dyn Fn(layoutregions::Bounds) -> [f32; 4] + 'a;
+
+/// Whether something is drawn by a box in the frame of a page's text within a reach in points
+/// (see [`drawn_in`]).
+type DrawnBy<'a> = dyn Fn(layoutregions::Bounds, f32) -> bool + 'a;
+
 /// The pictures of the regions of text kept as laid out, over the whole file: a region no
 /// type had clear evidence for is listed as a picture that needs vision, cut from the render
 /// of its page, so the calling agent can look at what the lines cannot say.
@@ -646,15 +757,14 @@ impl RegionPictures {
     /// the frame of the page's text; `to_page` gives a box in the visible page box). A block
     /// without such a region, or with an empty box, gets none. Past the cap of the file the
     /// regions that would have got a picture are counted for one loss: a block without a
-    /// region is not among them. The boxes are one map for the page, built once.
+    /// region is not among them. The boxes are one map for the page, built once. A region
+    /// read whole gets none: no glyph of its lines is unread ([`unread_text`]) and `drawn`
+    /// finds nothing drawn by its area within one line pitch of it (see [`drawn_in`]).
     fn list(
         &mut self,
         n: u32,
         (blocks, base): (&[Block], usize),
-        (regions, to_page): (
-            &[layoutregions::Region],
-            &dyn Fn(layoutregions::Bounds) -> [f32; 4],
-        ),
+        (regions, to_page, drawn): (&[layoutregions::Region], &ToPage<'_>, &DrawnBy<'_>),
         budget: &Budget,
         media: &mut AtPlace<Block>,
         out: &mut Out,
@@ -728,6 +838,32 @@ impl RegionPictures {
             let Some(area) = area.filter(|a| a.x1 > a.x0 && a.y1 > a.y0) else {
                 continue;
             };
+            // A region whose text is read whole, with nothing drawn in it, has nothing more
+            // for a look: its lines say all it holds. It gets no picture and takes no place
+            // under the cap, so a region that needs a look keeps its picture.
+            let unread = shown.iter().any(|&b| match &blocks[b] {
+                Block::Spatial { lines, .. } => unread_text(lines),
+                _ => false,
+            });
+            // What is drawn near counts within one line pitch of the region (its height over
+            // its lines with text): the bars of a chart stand that close over its labels, a
+            // block further off stands apart by more than its own lines do. A share of the
+            // region's own lines, not a fixed size, so it scales with the text.
+            let lines = shown
+                .iter()
+                .map(|&b| match &blocks[b] {
+                    Block::Spatial { lines, .. } => lines
+                        .iter()
+                        .filter(|l| l.pieces.iter().any(|p| !p.text.trim().is_empty()))
+                        .count(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+                .max(1);
+            let pitch = (area.y1 - area.y0) / lines as f32;
+            if !unread && !drawn(area, pitch) {
+                continue;
+            }
             // Past the cap a region that would have got a picture is only counted: the
             // look-up in the page's map is all that is worked out for it.
             if self.made >= render::MAX_REGION_PICTURES {
@@ -819,13 +955,11 @@ impl RegionPictures {
 fn separators(pages: &mut [PageItems], out: &mut Out) -> HashMap<u32, String> {
     // Only visible glyphs get placeholders: they are in the runs and the quotes.
     let placed = |p: &PageItems| {
-        p.runs
-            .iter()
-            .any(|r| r.text.contains(marks::is_placeholder))
+        p.runs.iter().any(|r| r.text.contains(marks::is_sep))
             || p.quotes
                 .iter()
                 .flat_map(|q| &q.text)
-                .any(|t| t.contains(marks::is_placeholder))
+                .any(|t| t.contains(marks::is_sep))
     };
     if !pages.iter().any(placed) {
         return HashMap::new();
@@ -899,6 +1033,46 @@ fn page_box(b: layoutregions::Bounds, items: &PageItems, w: f32, h: f32) -> [f32
         x1.clamp(0.0, w),
         y1.clamp(0.0, h),
     ]
+}
+
+/// The tables and figure regions of a page as vision targets (`targets::BoxSeed`), with
+/// their notes `notes` (one for each of `regions`): each in the visible page box, at the
+/// block it became. A figure region that holds a picture listed as a target of its own is
+/// none: on a page that needs vision as a whole (`whole`) every picture is in one, on
+/// another page a picture of at least 1 cm2 is its own asset.
+fn vision_boxes(
+    regions: &[layoutregions::Region],
+    notes: &[rezzer_model::RegionNote],
+    items: &PageItems,
+    size: (f32, f32),
+    whole: bool,
+) -> Vec<targets::BoxSeed> {
+    regions
+        .iter()
+        .zip(notes)
+        .filter_map(|(r, note)| {
+            let kind = match r.kind {
+                layoutregions::Kind::Table => rezzer_model::TargetKind::Table,
+                layoutregions::Kind::Figure => rezzer_model::TargetKind::Diagram,
+                _ => return None,
+            };
+            let pictured = r.prims.iter().any(|p| match *p {
+                layoutregions::PrimId::Picture(k) => items
+                    .images
+                    .get(k as usize)
+                    .is_some_and(|b| whole || render::listed_size(b, size)),
+                _ => false,
+            });
+            if kind == rezzer_model::TargetKind::Diagram && pictured {
+                return None;
+            }
+            Some(targets::BoxSeed {
+                kind,
+                b: page_box(r.bounds, items, size.0, size.1),
+                anchor: Some(note.anchor.clone()),
+            })
+        })
+        .collect()
 }
 
 /// The height of the page in the frame of its runs.
@@ -982,13 +1156,22 @@ fn lay_out(
     // time of the text). Facts learned from a part of the file only are not used: the time
     // is over then. Either way every page is written as plain lines.
     let late = layout::time_over(budget).is_err();
-    let (style, unlearned) = if late {
+    let (mut style, unlearned) = if late {
         (Style::learn(&[], tree.is_some(), &|| false).0, true)
     } else {
         Style::learn(&texts, tree.is_some(), &|| {
             layout::time_over(budget).is_err()
         })
     };
+    // On a tagged page the layout reads the runs its tags keep (an ActualText drops the runs
+    // it stands for): the listings that go on over a page break are found on those runs, the
+    // runs the face of each page is judged on.
+    if let (false, Some(tree)) = (unlearned, tree) {
+        style.listing_edges_kept(&texts, &|p| {
+            let roles = |mcid: u32| pdf.and_then(|pdf| pdf.role_of(p.page, mcid));
+            layout::flow_runs(p.runs, tree, &roles)
+        });
+    }
     drop(texts);
     // Set once the time the layout may take is over: the pages from there on are written as
     // plain lines (`plain_lines`), the first and the last of them kept for their one loss.
@@ -1111,7 +1294,14 @@ fn lay_out(
                         links.available() / (PICTURE_WORK + PLACE_COST + PLACE_WORDS),
                     )
                     .unwrap_or(usize::MAX);
-                    let seen = render::vision(info, &items, &furniture, &everywhere, cap);
+                    let seen = render::vision(
+                        info,
+                        &items,
+                        &furniture,
+                        &everywhere,
+                        cap,
+                        out.targets.is_some(),
+                    );
                     let mut work = 0;
                     if let Some(render::Seen::Small(list, more, unread)) = &seen {
                         if *unread > 0 {
@@ -1290,6 +1480,9 @@ fn lay_out(
                     }
                     for (at, what, why, severity) in std::mem::take(&mut laid.located) {
                         out.loss(at, what, why, severity);
+                    }
+                    for (field, label) in std::mem::take(&mut laid.field_labels) {
+                        out.field_labels.entry(field).or_insert(label);
                     }
                     if let Some(note) = laid.found_by {
                         // The footnotes the layout found, said at the top of the page too.
@@ -1569,6 +1762,9 @@ fn lay_out(
                                             .collect(),
                                     });
                                     out.doc.assets.push(render::asset(n, v.alt, caption));
+                                    if let Some(t) = out.targets.as_deref_mut() {
+                                        t.whole(n, v.scan, std::mem::take(&mut v.pictures));
+                                    }
                                 }
                                 Err(hit) => out.loss(
                                     format!("p{n}"),
@@ -1661,12 +1857,36 @@ fn lay_out(
                     // Each region of text kept as laid out gets a picture of its area, right after it.
                     // On a page listed whole that page is its picture.
                     if page_media.is_none() {
+                        // The annotations that draw over the page, in the frame of its
+                        // pictures: their rectangles are in user space.
+                        let (ox, oy) = items.origin;
+                        let drawn_annots: Vec<[f32; 4]> = on_page
+                            .get(&n)
+                            .map_or(&[][..], Vec::as_slice)
+                            .iter()
+                            .map(|&i| &annots[i])
+                            .filter(|a| a.appearance)
+                            .map(|a| {
+                                let [x0, y0, x1, y1] = a.rect;
+                                [
+                                    x0.min(x1) - ox,
+                                    y0.min(y1) - oy,
+                                    x0.max(x1) - ox,
+                                    y0.max(y1) - oy,
+                                ]
+                            })
+                            .collect();
                         let crops = region_pictures.list(
                             n,
                             (&blocks[base..base + laid_blocks], base),
-                            (&page_regions.regions, &|b| {
-                                page_box(b, &items, info.width, info.height)
-                            }),
+                            (
+                                &page_regions.regions,
+                                &|b| page_box(b, &items, info.width, info.height),
+                                &|b, reach| {
+                                    let framed = page_box(b, &items, info.width, info.height);
+                                    drawn_in(&items, &drawn_annots, b, framed, reach)
+                                },
+                            ),
                             budget,
                             &mut media,
                             out,
@@ -1740,11 +1960,22 @@ fn lay_out(
                         region.host =
                             figure_host(media, inked.get(k).copied().unwrap_or(false), region.host);
                     }
-                    out.doc.regions.extend(rezzer_layout::pdf::pdf_regions(
+                    let notes = rezzer_layout::pdf::pdf_regions(
                         std::slice::from_ref(&page_regions),
                         &|_, host| anchors.get(host as usize).cloned().flatten(),
                         &|_, b| page_box(b, &items, info.width, info.height),
-                    ));
+                    );
+                    if let Some(t) = out.targets.as_deref_mut() {
+                        let boxes = vision_boxes(
+                            &page_regions.regions,
+                            &notes,
+                            &items,
+                            (info.width, info.height),
+                            page_media.is_some(),
+                        );
+                        t.page(n, &items, boxes);
+                    }
+                    out.doc.regions.extend(notes);
                     if let (Some(all), Some(mut report)) = (regions.as_deref_mut(), report) {
                         // The hosts past the page's blocks: the rows of a table begun on an earlier
                         // page (a table), then the media blocks.
@@ -2528,6 +2759,7 @@ fn notes(page: u32, items: &PageItems, out: &mut Out) {
             Note::Limit(what) => (what, LossReason::Limit, Severity::Warning),
             Note::Damaged(what) => (what, LossReason::Damaged, Severity::Warning),
             Note::Unsupported(what) => (what, LossReason::Unsupported, Severity::Info),
+            Note::Uncertain(what) => (what, LossReason::Uncertain, Severity::Info),
         };
         out.loss(format!("p{page}"), what.clone(), why, severity);
     }
@@ -2536,7 +2768,7 @@ fn notes(page: u32, items: &PageItems, out: &mut Out) {
         let glyphs = if n == 1 { "glyph" } else { "glyphs" };
         out.loss(
             format!("p{page}"),
-            format!("{n} {glyphs} without a Unicode mapping on page {page}"),
+            format!("{n} {glyphs}{}{page}", rezzer_model::UNMAPPED_GLYPHS),
             LossReason::Unsupported,
             Severity::Info,
         );
@@ -2808,6 +3040,87 @@ fn invisible(
     }))
 }
 
+/// The widgets of the form's fields on each page that a viewer shows, with what each shows:
+/// the value of a text or choice field, a line of text for each of its lines, or the state of
+/// a check box or option button (on unless its appearance state is `Off`). Push buttons and
+/// signatures show no value of the field.
+fn page_widgets(pdf: &Pdf) -> HashMap<u32, Vec<text::PageWidget>> {
+    use pdfparts::FieldKind;
+    let mut out: HashMap<u32, Vec<text::PageWidget>> = HashMap::new();
+    let Some(form) = pdf.form() else {
+        return out;
+    };
+    for (k, f) in form.fields.iter().enumerate() {
+        let Ok(field) = u32::try_from(k) else {
+            break;
+        };
+        // A password field (`/Ff` bit 14) shows no value.
+        let secret = f.kind == FieldKind::Text && f.flags & (1 << 13) != 0;
+        for w in f.widgets.iter().filter(|w| !w.hidden) {
+            let shows = match f.kind {
+                FieldKind::Text | FieldKind::Combo | FieldKind::List => {
+                    // A choice shows the text of the option chosen, not its export value.
+                    let v = if secret {
+                        f.value.as_ref().map(|_| "(hidden)")
+                    } else {
+                        f.display.as_deref().or(f.value.as_deref())
+                    };
+                    text::Shows::Text(
+                        v.unwrap_or_default()
+                            .split(['\r', '\n'])
+                            .filter(|l| !l.trim().is_empty())
+                            .map(str::to_string)
+                            .collect(),
+                    )
+                }
+                FieldKind::Checkbox | FieldKind::Radio => {
+                    // Option buttons, or check boxes of one field (each its own on state),
+                    // are a group: the value names the one that is on.
+                    let group = f.kind == FieldKind::Radio || f.widgets.len() > 1;
+                    text::Shows::Mark(mark_state(group, f.value.as_deref(), w.state.as_deref()))
+                }
+                _ => continue,
+            };
+            out.entry(w.page).or_default().push(text::PageWidget {
+                rect: w.rect,
+                field,
+                name: f.full_name.clone(),
+                shows,
+                size: w.size,
+                secret,
+                group: f.widgets.len() > 1,
+            });
+        }
+    }
+    out
+}
+
+/// The state of a check box or an option button widget from its field's value `/V` and its
+/// appearance state `/AS`: on, off, or `None` when they disagree. A lone check box is on when
+/// its value and its state are not `Off` (without a state, its value decides). A widget of a
+/// `group` (option buttons, or a field of several check boxes) is on when its state is not
+/// `Off`, unsure when the value names another one; without a state it is off only when the
+/// group's value is off.
+fn mark_state(group: bool, value: Option<&str>, state: Option<&str>) -> Option<bool> {
+    let off = |s: &str| s == "Off";
+    let value = value.filter(|v| !v.is_empty());
+    match group {
+        true => match (state, value) {
+            (Some(s), Some(v)) if !off(s) && s != v && !off(v) => None,
+            (Some(s), _) => Some(!off(s)),
+            (None, None) => Some(false),
+            (None, Some(v)) if off(v) => Some(false),
+            (None, Some(_)) => None,
+        },
+        false => match (state.map(|s| !off(s)), value.map(|v| !off(v))) {
+            (Some(a), Some(v)) if a != v => None,
+            (Some(a), _) => Some(a),
+            (None, Some(v)) => Some(v),
+            (None, None) => Some(false),
+        },
+    }
+}
+
 /// The boxes of the form fields of each page, in user space.
 fn widget_boxes(pdf: &Pdf) -> HashMap<u32, Vec<[f32; 4]>> {
     let mut out: HashMap<u32, Vec<[f32; 4]>> = HashMap::new();
@@ -2827,6 +3140,11 @@ pub(crate) struct Out {
     /// The title the head of page 1 gives; it is the document's title when the Info
     /// dictionary and XMP give none.
     pub found_title: Option<String>,
+    /// The label the page prints for each form field, by the field's index in the form: the
+    /// first one found.
+    pub field_labels: HashMap<u32, String>,
+    /// The vision targets, when the read asks for them.
+    pub targets: Option<Box<targets::Targets>>,
 }
 
 impl Out {
@@ -2837,6 +3155,8 @@ impl Out {
             blobs: Vec::new(),
             blob_room: 0,
             found_title: None,
+            field_labels: HashMap::new(),
+            targets: None,
         }
     }
 
@@ -2889,8 +3209,11 @@ impl Out {
             p.title = Some(title);
             p.title_from = Some(layout::TITLE_FROM.to_string());
         }
+        // No soft hyphen is written anywhere: each one joins its word or goes.
+        soft::settle_document(&mut self.doc);
         ReadOutcome {
             blobs: self.blobs,
+            targets: self.targets.map(|t| t.found).unwrap_or_default(),
             document: self.doc,
             completeness: if self.partial {
                 Completeness::Partial
@@ -2903,6 +3226,7 @@ impl Out {
     pub fn failed(self) -> ReadOutcome {
         ReadOutcome {
             blobs: Vec::new(),
+            targets: Vec::new(),
             document: self.doc,
             completeness: Completeness::Failed,
         }
@@ -3101,7 +3425,7 @@ mod tests {
             let crops = pictures.list(
                 1,
                 (&blocks, 0),
-                (&regions, &|b| [b.x0, b.y0, b.x1, b.y1]),
+                (&regions, &|b| [b.x0, b.y0, b.x1, b.y1], &|_, _| true),
                 &Budget::new(Limits::default()),
                 &mut media,
                 &mut out,
@@ -3408,6 +3732,149 @@ mod tests {
         assert_eq!(runs, 1);
         assert_eq!(out.document.assets.len(), 1);
         assert_eq!(out.document.assets[0].codes.len(), 1);
+    }
+
+    /// A one-page A4 file with a line of text above a gray picture of 451 by 421 points:
+    /// the page needs vision for its picture.
+    fn figure_file() -> Vec<u8> {
+        let mut b = fixtures::Builder::default();
+        let catalog = b.reserve();
+        let tree = b.reserve();
+        let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        let pixels: Vec<u8> = (0..40 * 40).map(|i| (i * 7 % 256) as u8).collect();
+        let image = b.stream(
+            "/Type /XObject /Subtype /Image /Width 40 /Height 40 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8",
+            &pixels,
+        );
+        let c = b.stream(
+            "",
+            b"BT /F1 12 Tf 72 780 Td (Above the picture.) Tj ET\nq 451 0 0 421 72 300 cm /Im1 Do Q\n",
+        );
+        let kid = b.add(format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+             /Resources << /Font << /F1 {font} 0 R >> /XObject << /Im1 {image} 0 R >> >> \
+             /Contents {c} 0 R >>"
+        ));
+        b.set(
+            tree,
+            format!("<< /Type /Pages /Kids [{kid} 0 R] /Count 1 >>"),
+        );
+        b.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+        b.finish(catalog)
+    }
+
+    #[test]
+    fn with_files_a_page_render_is_a_blob_and_a_target_and_takes_the_room_twice() {
+        let bytes = figure_file();
+        let src = fixtures::source(&bytes);
+        let opts = ReadOptions {
+            extract_assets: true,
+            vision: Some(rezzer_model::VisionSelection::Needs),
+            ..ReadOptions::default()
+        };
+        let read = |room: u64| {
+            let budget = Budget::new(Limits::default());
+            read_pdf_in(&PdfReader, &src, &opts, &budget, &|| false, room, None)
+        };
+        // With room for both, the page's file and the target's render are the same PNG.
+        let out = read(u64::MAX / 2);
+        assert_eq!(out.blobs.len(), 1, "{:#?}", out.document.losses);
+        assert_eq!(out.blobs[0].asset, "page-1");
+        assert_eq!(out.targets.len(), 1, "{:#?}", out.targets);
+        let png = &out.blobs[0].bytes;
+        assert_eq!(&out.targets[0].render.0[..], &png[..]);
+        assert_eq!(out.targets[0].part, "page-1/picture-1");
+        // The file and the render each take from the room: the file first. With room for
+        // one and a half, the file is written and the render is not kept, with one loss.
+        let size = png.len() as u64;
+        let out = read(size + size / 2);
+        assert_eq!(out.blobs.len(), 1);
+        assert!(out.targets.is_empty(), "{:#?}", out.targets);
+        let lost: Vec<&Loss> = out
+            .document
+            .losses
+            .iter()
+            .filter(|l| l.what.contains("for vision"))
+            .collect();
+        assert_eq!(lost.len(), 1, "{:#?}", out.document.losses);
+        assert_eq!(lost[0].location, "p1");
+        assert!(
+            lost[0]
+                .what
+                .starts_with("the renders for vision are not kept from page 1 on: "),
+            "{}",
+            lost[0].what
+        );
+        assert_eq!(lost[0].why, LossReason::Limit);
+        // A file of the page is not lost for vision: the read stays complete.
+        assert_eq!(out.completeness, Completeness::Complete);
+        // With room for two the render is kept too.
+        let out = read(2 * size);
+        assert_eq!((out.blobs.len(), out.targets.len()), (1, 1));
+    }
+
+    #[test]
+    fn the_render_cap_for_targets_names_every_page_left() {
+        // Three pages with a region kept as laid out each: without files only a vision run
+        // renders them. A short slanted stroke between the columns is drawn in each region,
+        // so it still needs a look: a region read whole is no target.
+        let rows = |p: usize| {
+            let mut c = String::from("150 594 m 200 602 l S\n");
+            for (k, (a, b)) in [("Linde Nord", "Ahorn West"), ("Birke Ost", "Erle Mitte")]
+                .iter()
+                .enumerate()
+            {
+                let y = 600.0 - 10.0 * k as f32;
+                c += &show("F1", 8.0, 40.0, y, &format!("{a} {p}"));
+                c += &show("F1", 8.0, 300.0, y, b);
+            }
+            Page::text(c)
+        };
+        let bytes = pdf(&[rows(1), rows(2), rows(3)], "");
+        let src = fixtures::source(&bytes);
+        let opts = ReadOptions {
+            vision: Some(rezzer_model::VisionSelection::Needs),
+            ..ReadOptions::default()
+        };
+        let read = |cap: usize| {
+            let before = render::TARGET_RENDER_CAP.with(|c| c.replace(Some(cap)));
+            let budget = Budget::new(Limits::default());
+            let out = read_pdf(&PdfReader, &src, &opts, &budget, &|| false, None);
+            render::TARGET_RENDER_CAP.with(|c| c.set(before));
+            out
+        };
+        let all = read(3);
+        let pages: Vec<u32> = all.targets.iter().map(|t| t.page).collect();
+        assert_eq!(pages, [1, 2, 3], "{:#?}", all.targets);
+        let out = read(1);
+        let pages: Vec<u32> = out.targets.iter().map(|t| t.page).collect();
+        assert_eq!(pages, [1]);
+        let lost: Vec<&Loss> = out
+            .document
+            .losses
+            .iter()
+            .filter(|l| l.what.contains("for vision"))
+            .collect();
+        assert_eq!(lost.len(), 1, "{:#?}", out.document.losses);
+        assert_eq!(lost[0].location, "p2");
+        assert_eq!(
+            lost[0].what,
+            "2 pages are not rendered for vision, from page 2 on: a file renders at most 1 pages"
+        );
+        // One page left is named alone.
+        let out = read(2);
+        let lost: Vec<&str> = out
+            .document
+            .losses
+            .iter()
+            .filter(|l| l.what.contains("for vision"))
+            .map(|l| l.what.as_str())
+            .collect();
+        assert_eq!(
+            lost,
+            ["page 3 is not rendered for vision: a file renders at most 2 pages"]
+        );
     }
 
     #[test]

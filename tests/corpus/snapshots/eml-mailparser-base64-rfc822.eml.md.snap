@@ -1,0 +1,63 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "eml-mailparser-base64-rfc822.eml"
+description: "Text, 4 paragraphs."
+resource: "<corpus>/mail/eml-mailparser-base64-rfc822.eml"
+tags: ["rezzer", "text"]
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+source_date: <modified>
+temporal_confidence: inferred
+status: stable
+source_sha256: "af961f1635d25015388258d7a83f4a5bdab0980b4c0745e2bff1f3b0e65751d6"
+source_size: 1648
+file_modified: <modified>
+format: text
+detected_by: "text (UTF-8)"
+encoding: "UTF-8"
+reader: "text/0.2.0"
+completeness: complete
+losses: 0
+language: "en"
+---
+
+# eml-mailparser-base64-rfc822.eml
+
+## Overview
+
+| Part | Kind | Size | Role | Reads from |
+| --- | --- | --- | --- | --- |
+| Part 1 | other | 4 paragraphs |  |  |
+
+Content-Type: multipart/mixed;\
+ boundary=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+--bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\
+Content-Type: text/plain; charset=utf-8\
+Content-Transfer-Encoding: 7bit
+
+This is a message with a base64 encoded attached email\
+--bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\
+Content-Disposition: attachment; filename="attached_email.eml"\
+Content-Type: message/rfc822\
+Content-Transfer-Encoding: base64
+
+VG86ICJlbWFpbEBleGFtcGxlLmNvbSIgPGVtYWlsQGV4YW1wbGUuY29tPg0KRnJvbTogTmFtZSA8\
+ZW1haWxAZXhhbXBsZS5jb20+DQpTdWJqZWN0OiBIVE1MIHRlc3QNCk1lc3NhZ2UtSUQ6IDxyYW5k\
+b20tbWVzc2FnZS1pZEBleGFtcGxlLmNvbT4NCkRhdGU6IFR1ZSwgMTQgRGVjIDIwMjEgMTE6NDg6\
+MjUgKzAxMDANCk1JTUUtVmVyc2lvbjogMS4wDQpDb250ZW50LVR5cGU6IG11bHRpcGFydC9hbHRl\
+cm5hdGl2ZTsNCiBib3VuZGFyeT0iYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh\
+YWFhYSINCkNvbnRlbnQtTGFuZ3VhZ2U6IGVuLVVTDQoNClRoaXMgaXMgYSBtdWx0aS1wYXJ0IG1l\
+c3NhZ2UgaW4gTUlNRSBmb3JtYXQuDQotLWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh\
+YWFhYWFhYWENCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD11dGYtODsgZm9ybWF0\
+PWZsb3dlZA0KQ29udGVudC1UcmFuc2Zlci1FbmNvZGluZzogN2JpdA0KDQpUaGlzIGlzIGFuICpI\
+VE1MKiB0ZXN0IG1lc3NhZ2UNCi0tYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh\
+YWFhYQ0KQ29udGVudC1UeXBlOiB0ZXh0L2h0bWw7IGNoYXJzZXQ9dXRmLTgNCkNvbnRlbnQtVHJh\
+bnNmZXItRW5jb2Rpbmc6IDdiaXQNCg0KPGh0bWw+DQogIDxoZWFkPg0KICAgIDxtZXRhIGh0dHAt\
+ZXF1aXY9ImNvbnRlbnQtdHlwZSIgY29udGVudD0idGV4dC9odG1sOyBjaGFyc2V0PVVURi04Ij4N\
+CiAgPC9oZWFkPg0KICA8Ym9keT4NCiAgICBUaGlzIGlzIGFuIDxiPkhUTUw8L2I+IHRlc3QgbWVz\
+c2FnZQ0KICA8L2JvZHk+DQo8L2h0bWw+DQoNCi0tYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh\
+YWFhYWFhYWFhYWFhYS0tDQo=\
+--bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb--

@@ -1,0 +1,387 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "assets": [
+    {
+      "caption": "xx.gif",
+      "id": "mail-2",
+      "mime": "image/gif",
+      "needs_vision": true,
+      "sha256": "77e630bbf3cced6952c2beb1523cc3d7c9a3384bbacf6906d58e079be2af1a04"
+    }
+  ],
+  "body": [
+    {
+      "header_rows": 1,
+      "role": "headers",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Field",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Value",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "From",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "xx@xx.dk",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "To",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "XX",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Subject",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "XX",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Some removed text.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "asset": "mail-2",
+      "type": "media"
+    },
+    {
+      "header_rows": 1,
+      "role": "parts",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Part",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Type",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Name",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Size",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Role",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "1.1",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "text/plain",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "19",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "text version",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "2",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "image/gif",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "xx.gif",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "21",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "attachment",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    }
+  ],
+  "facets": {
+    "mail": {
+      "attachments": [
+        {
+          "mime": "image/gif",
+          "name": "xx.gif",
+          "part": "2",
+          "sha256": "77e630bbf3cced6952c2beb1523cc3d7c9a3384bbacf6906d58e079be2af1a04",
+          "size": 21
+        }
+      ],
+      "from": [
+        {
+          "address": "xx@xx.dk"
+        }
+      ],
+      "id": "xxxx",
+      "key": "ecbb51619fa81b73c3bc3879",
+      "resource": "mid:xxxx",
+      "source_format": "eml",
+      "subject": "XX",
+      "thread": "ecbb51619fa81b73c3bc3879",
+      "to": [
+        {
+          "name": "XX"
+        }
+      ]
+    },
+    "page": {
+      "declared_encoding": "ISO-8859-1",
+      "encoding_from": "transport",
+      "parser": "html",
+      "title": "Some removed HTML"
+    }
+  },
+  "losses": [
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "the note before the first part (for mail programs without MIME) was not read",
+      "why": "unsupported"
+    },
+    {
+      "location": "part/2",
+      "severity": "info",
+      "what": "part 2 has an unknown or damaged transfer encoding: an unknown one is not read, a damaged one is read by the lenient rules of RFC 2045",
+      "why": "damaged"
+    },
+    {
+      "location": "header/To",
+      "severity": "info",
+      "what": "To: 1 items are not read as addresses, kept as written",
+      "why": "damaged"
+    },
+    {
+      "location": "part/2",
+      "severity": "info",
+      "what": "part 2 is declared image/gif, but Rezzer cannot confirm the type from its bytes: it is listed for vision as declared",
+      "why": "uncertain"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Main content",
+        "the whole body, nothing moved (1 paragraph)"
+      ],
+      [
+        "Parser",
+        "html, no doctype (quirks mode)"
+      ],
+      [
+        "Pictures",
+        "1 carried, 1 needs vision"
+      ],
+      [
+        "Not read",
+        "3"
+      ]
+    ]
+  },
+  "properties": {
+    "description": "Mail from xx@xx.dk to 1 recipient",
+    "title": "XX"
+  },
+  "source": {
+    "detection": {
+      "confidence": "likely",
+      "evidence": "mail header block with From, Subject"
+    },
+    "format": "eml",
+    "name": "ecbb51619fa81b73c3bc3879",
+    "reader": {
+      "id": "mail",
+      "version": "0.2.0"
+    },
+    "sha256": "8f1c4f13d767b8a4d55fe9a377c3ff20cfd7e77b9b9da12e1df9772c1f685f27",
+    "size": 1306
+  }
+}

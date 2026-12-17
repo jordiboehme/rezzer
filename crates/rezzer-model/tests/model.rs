@@ -14,7 +14,14 @@ use rezzer_model::{
     ReaderInfo, Role, RowKind, RowNote, Rule, SectionKind, Severity, Signature, Source, SourceInfo,
     StatusColor, TableLayout, TaskState, Value,
 };
+use rezzer_model::{
+    AttachmentFacts, DocLink, MailAddress, MailAttachment, MailCopies, MailFacts, MailRef,
+};
 use rezzer_model::{BoxKind, Geometry, MAX_BOXES_PER_PAGE, PlacedBox};
+use rezzer_model::{
+    Entity, EntityProperty, HeadLink, Landmark, LinkStats, MhtmlFacts, Page, PageCounts, PageDate,
+    PageLink, PictureNote, Refresh, SavedBy, SourceUrl, TableNote,
+};
 
 fn src() -> SourceInfo {
     SourceInfo {
@@ -45,6 +52,8 @@ fn text(s: &str) -> Inline {
         emphasis: false,
         strong: true,
         strike: false,
+        mark: None,
+        no_label: false,
     }
 }
 
@@ -126,6 +135,7 @@ fn full_document() -> Document {
         },
         Block::List {
             ordered: true,
+            start: None,
             items: vec![vec![Block::Paragraph {
                 inlines: vec![text("one")],
                 role: None,
@@ -236,6 +246,8 @@ fn full_document() -> Document {
                 role: None,
                 anchor: None,
             }],
+            cite: None,
+            kind: None,
             anchor: None,
         },
         Block::Math {
@@ -352,6 +364,8 @@ fn full_document() -> Document {
         anchor: Anchor("field:total".into()),
         name: "total".into(),
         label: Some("Total".into()),
+        printed_label: None,
+        display: None,
         kind: "text".into(),
         value: Some(Value::Text { value: "10".into() }),
         role: Some(Role::Result),
@@ -365,6 +379,7 @@ fn full_document() -> Document {
         flags: vec!["read-only".into()],
         options: vec!["x".into()],
         pages: vec![1, 2],
+        group: None,
     });
     doc.facets.signatures.push(Signature {
         anchor: Some(Anchor("field:sig".into())),
@@ -399,6 +414,7 @@ fn full_document() -> Document {
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     });
     doc.losses.push(Loss {
         location: "Costs!D1".into(),
@@ -598,6 +614,7 @@ fn source_exposes_bytes() {
     let src = Source {
         path: None,
         name: "a.txt".into(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(b"hello".to_vec())),
         sha256: String::new(),
         size: 5,
@@ -661,6 +678,8 @@ fn empty_fields_are_left_out_of_json() {
         emphasis: false,
         strong: false,
         strike: false,
+        mark: None,
+        no_label: false,
     })
     .unwrap();
     assert_eq!(t, serde_json::json!({"type": "text", "text": "a"}));
@@ -727,12 +746,14 @@ fn read_options_debug_hides_password() {
         password: Some("secret".into()),
         extract_assets: true,
         geometry: true,
+        vision: Some(rezzer_model::VisionSelection::All),
     };
     let debug = format!("{opts:?}");
     assert!(!debug.contains("secret"));
     assert!(debug.contains("redacted"));
     assert!(debug.contains("extract_assets: true"));
     assert!(debug.contains("geometry: true"));
+    assert!(debug.contains("vision: Some(All)"));
 }
 
 #[test]
@@ -784,6 +805,7 @@ fn source_info_copies_the_source_fields() {
     let src = Source {
         path: Some(std::path::PathBuf::from("/data/a.txt")),
         name: "a.txt".into(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(b"hello".to_vec())),
         sha256: "abc".into(),
         size: 5,
@@ -862,6 +884,8 @@ fn shared_helpers() {
             emphasis: false,
             strong: false,
             strike: false,
+            mark: None,
+            no_label: false,
         }
     );
     assert_eq!(
@@ -1076,6 +1100,7 @@ fn source_info_roundtrip_with_file_facts() {
     let src = Source {
         path: Some(std::path::PathBuf::from("/data/a.pdf")),
         name: "a.pdf".into(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(b"%PDF-1.4\n".to_vec())),
         sha256: "abc".into(),
         size: 9,
@@ -1415,6 +1440,7 @@ fn region_kinds_are_snake_case() {
         (RegionKind::HeaderBand, "header_band"),
         (RegionKind::FootnoteLegend, "footnote_legend"),
         (RegionKind::LabelValue, "label_value"),
+        (RegionKind::Preformatted, "preformatted"),
         (RegionKind::Spatial, "spatial"),
     ] {
         assert_eq!(serde_json::to_value(kind).unwrap(), name);
@@ -1494,4 +1520,890 @@ fn spatial_runs_are_blocks_in_a_row_that_join_at_one_column_of_the_page_grid() {
     ];
     assert_eq!(spatial_runs(&blocks), vec![vec![0, 2, 3], vec![13, 14]]);
     assert!(spatial_runs(&[]).is_empty());
+}
+
+fn ordered_list(start: Option<u32>) -> Block {
+    Block::List {
+        ordered: true,
+        start,
+        items: vec![
+            vec![Block::Paragraph {
+                inlines: vec![text("Alpha")],
+                role: None,
+                anchor: None,
+            }],
+            vec![Block::Paragraph {
+                inlines: vec![text("Beta")],
+                role: None,
+                anchor: None,
+            }],
+        ],
+        anchor: None,
+    }
+}
+
+#[test]
+fn a_list_start_is_left_out_of_the_json_when_it_is_one() {
+    let json = serde_json::to_string(&ordered_list(None)).unwrap();
+    assert!(!json.contains("start"), "{json}");
+    let json = serde_json::to_string(&ordered_list(Some(16))).unwrap();
+    assert!(json.contains(r#""start":16"#), "{json}");
+}
+
+#[test]
+fn a_list_starting_at_one_serializes_as_in_0_1_0() {
+    // An ordered list object as v0.1.0 wrote it: lines 45 to 142 of
+    // `v0.1.0:tests/corpus/snapshots/md-wikilinks-foam-docs.md.json.snap`. The text is from the
+    // Foam docs (MIT), listed in `tests/corpus/MANIFEST.md`.
+    let fixture = include_str!("fixtures/list-0.1.0.json");
+    let block: Block = serde_json::from_str(fixture).expect("a 0.1.0 list reads");
+    let Block::List { ordered, start, .. } = &block else {
+        panic!("{block:?}");
+    };
+    assert!(*ordered);
+    assert_eq!(*start, None);
+    let written = serde_json::to_value(&block).unwrap();
+    let expected: serde_json::Value = serde_json::from_str(fixture).unwrap();
+    assert_eq!(written, expected);
+}
+
+/// Walks a JSON schema and calls `f` on every object in it.
+fn each_object(
+    value: &serde_json::Value,
+    f: &mut dyn FnMut(&serde_json::Map<String, serde_json::Value>),
+) {
+    match value {
+        serde_json::Value::Object(map) => {
+            f(map);
+            for v in map.values() {
+                each_object(v, f);
+            }
+        }
+        serde_json::Value::Array(list) => {
+            for v in list {
+                each_object(v, f);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn no_model_type_forbids_unknown_fields() {
+    // A 0.1.0 consumer reads past a field it does not know, such as a list's start, only when
+    // no model type forbids unknown fields.
+    let schema = serde_json::to_value(schemars::schema_for!(Document)).unwrap();
+    let mut forbids = 0;
+    let mut lists = 0;
+    each_object(&schema, &mut |map| {
+        if map.get("additionalProperties") == Some(&serde_json::Value::Bool(false)) {
+            forbids += 1;
+        }
+        let Some(props) = map.get("properties").and_then(|p| p.as_object()) else {
+            return;
+        };
+        if props.contains_key("ordered") && props.contains_key("start") {
+            lists += 1;
+            let required = map.get("required").and_then(|r| r.as_array());
+            assert!(
+                !required.is_some_and(|r| r.iter().any(|k| k == "start")),
+                "a list's start is required: {map:?}"
+            );
+        }
+    });
+    assert_eq!(forbids, 0, "{schema}");
+    assert_eq!(lists, 1, "{schema}");
+}
+
+#[test]
+fn a_list_start_round_trips() {
+    for start in [None, Some(0), Some(16), Some(999_999_999), Some(u32::MAX)] {
+        let list = ordered_list(start);
+        let json = serde_json::to_string(&list).unwrap();
+        let back: Block = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, list, "{json}");
+    }
+}
+
+#[test]
+fn old_json_without_page_cite_or_group_still_reads() {
+    // A model written before the page facet: no `page`, no `cite`, no `group`.
+    let json = include_str!("fixtures/plan1-document.json");
+    let doc: Document = serde_json::from_str(json).expect("old document reads");
+    assert_eq!(doc.facets.page, None);
+    let back = serde_json::to_string(&doc).unwrap();
+    for key in ["\"page\"", "cite", "group"] {
+        assert!(!back.contains(key), "{key} leaked into {back}");
+    }
+    let quote: Block = serde_json::from_str(r#"{"kind":"quote","blocks":[]}"#)
+        .or_else(|_| serde_json::from_str(r#"{"type":"quote","blocks":[]}"#))
+        .expect("a quote without cite reads");
+    assert!(matches!(quote, Block::Quote { cite: None, .. }));
+    let field: FormField =
+        serde_json::from_str(r#"{"anchor":"field:a","name":"a","kind":"text"}"#).unwrap();
+    assert_eq!(field.group, None);
+    // A quote and a field without the new keys serialise without them.
+    let q = Block::Quote {
+        blocks: vec![],
+        cite: None,
+        kind: None,
+        anchor: None,
+    };
+    assert!(!serde_json::to_string(&q).unwrap().contains("cite"));
+    assert!(!serde_json::to_string(&field).unwrap().contains("group"));
+}
+
+#[test]
+fn quote_cite_and_field_group_round_trip() {
+    let q = Block::Quote {
+        blocks: vec![],
+        cite: Some("https://example.com/source".into()),
+        kind: None,
+        anchor: None,
+    };
+    let json = serde_json::to_string(&q).unwrap();
+    assert!(
+        json.contains(r#""cite":"https://example.com/source""#),
+        "{json}"
+    );
+    assert_eq!(serde_json::from_str::<Block>(&json).unwrap(), q);
+    let mut f: FormField =
+        serde_json::from_str(r#"{"anchor":"field:a","name":"a","kind":"text"}"#).unwrap();
+    f.group = Some("Shipping".into());
+    let json = serde_json::to_string(&f).unwrap();
+    assert!(json.contains(r#""group":"Shipping""#), "{json}");
+    assert_eq!(serde_json::from_str::<FormField>(&json).unwrap(), f);
+}
+
+fn full_page() -> Page {
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    Page {
+        parser: "xml-then-html".into(),
+        doctype: Some("html".into()),
+        encoding_from: "meta".into(),
+        declared_encoding: Some("windows-1252".into()),
+        title: Some("A page".into()),
+        base: Some("https://example.com/dir/".into()),
+        base_target: Some("_blank".into()),
+        canonical: Some("https://example.com/a".into()),
+        source_url: Some(SourceUrl {
+            url: "https://example.com/a".into(),
+            from: "saved-from comment".into(),
+        }),
+        saved: Some(SavedBy {
+            tool: Some("SingleFile".into()),
+            date: Some("2026-11-23T10:00:00+01:00".into()),
+            date_written: Some("Mon Nov 23 2026 10:00:00 GMT+0100".into()),
+        }),
+        meta: vec![pair("csrf-token", "value withheld"), pair("author", "Jo")],
+        open_graph: vec![pair("og:title", "A page")],
+        twitter: vec![pair("twitter:card", "summary")],
+        refresh: Some(Refresh {
+            seconds: 5,
+            target: Some("/next".into()),
+        }),
+        links: vec![HeadLink {
+            rel: "alternate".into(),
+            href: "/feed.xml".into(),
+            resolved: Some("https://example.com/feed.xml".into()),
+            media_type: Some("application/rss+xml".into()),
+            hreflang: Some("en".into()),
+            title: Some("Feed".into()),
+        }],
+        dates: vec![PageDate {
+            key: "published".into(),
+            value: "2026-11-01".into(),
+            source: "json-ld".into(),
+        }],
+        entities: vec![
+            Entity {
+                types: vec!["Article".into()],
+                type_addresses: Vec::new(),
+                id: Some("#a".into()),
+                name: Some("A page".into()),
+                source: "json-ld".into(),
+                name_cut: true,
+                properties: vec![
+                    EntityProperty {
+                        key: "author".into(),
+                        value: String::new(),
+                        entity: Some(1),
+                        cut: false,
+                    },
+                    EntityProperty {
+                        key: "description".into(),
+                        value: "The start".into(),
+                        entity: None,
+                        cut: true,
+                    },
+                ],
+                more_properties: 3,
+                foreign_context: true,
+            },
+            Entity {
+                types: vec!["Person".into()],
+                type_addresses: vec!["https://schema.org/Person".into()],
+                name: Some("Jo".into()),
+                source: "microdata".into(),
+                ..Entity::default()
+            },
+        ],
+        main_entity: Some(0),
+        json_ld_raw: vec!["{broken".into()],
+        landmarks: vec![Landmark {
+            kind: "navigation".into(),
+            label: Some("Main".into()),
+            anchor: Some(Anchor("chrome:1".into())),
+            section: Some(Anchor("h:navigation-main".into())),
+            moved: true,
+            place: Some("before the article".into()),
+            characters: 120,
+        }],
+        link_list: vec![PageLink {
+            href: "/x".into(),
+            target: "https://example.com/x".into(),
+            text: "x".into(),
+            rel: vec!["nofollow".into()],
+            anchor: Some(Anchor("id:x".into())),
+        }],
+        more_links: 7,
+        link_stats: LinkStats {
+            internal: 2,
+            external: 1,
+            broken: 1,
+            broken_first: vec!["#gone".into()],
+            by_scheme: vec![("https".into(), 3)],
+            top_hosts: vec![("example.com".into(), 2)],
+        },
+        tables: vec![TableNote {
+            anchor: Some(Anchor("t:1".into())),
+            header_column: true,
+            sort_keys: vec![("Name".into(), 1)],
+            layout: Some("one-column".into()),
+            description: Some("Prices".into()),
+        }],
+        pictures: vec![PictureNote {
+            target: "data:image/png;3 bytes".into(),
+            alt: Some("logo".into()),
+            width: Some("10".into()),
+            height: Some("10".into()),
+            kind: "data".into(),
+            sources: vec!["a.png 1x".into()],
+            source_list: Some(0),
+            decorative: vec!["alt".into()],
+            dropped: Some("data:image/png".into()),
+        }],
+        picture_sources: vec![vec!["b.png".into()]],
+        mhtml: Some(MhtmlFacts {
+            parts: 4,
+            unused_parts: 1,
+            root_location: Some("https://example.com/a".into()),
+        }),
+        counts: PageCounts {
+            scripts: 3,
+            data_blocks: 1,
+            largest_data_block: Some(("__NEXT_DATA__".into(), 120_000)),
+            handlers: 2,
+            comments: 4,
+            browser_links: 3,
+            templates: 1,
+            layout_tables: 2,
+            figures: 3,
+            code_language_unread: 4,
+            frames: 1,
+            tracking_pixels: 1,
+            spacers: 2,
+            withheld: 1,
+            custom_elements: vec![("x-widget".into(), 2)],
+        },
+    }
+}
+
+#[test]
+fn page_facet_round_trips_and_empty_fields_are_left_out() {
+    let mut doc = Document::new(src());
+    doc.facets.page = Some(full_page());
+    let json = serde_json::to_string(&doc).unwrap();
+    let back: Document = serde_json::from_str(&json).unwrap();
+    assert_eq!(doc, back);
+    assert!(json.contains(r#""type":"application/rss+xml""#), "{json}");
+    assert!(!json.contains("media_type"), "{json}");
+
+    // An empty page is `{}`: nothing of it is written.
+    doc.facets.page = Some(Page::default());
+    let json = serde_json::to_string(&doc).unwrap();
+    assert!(json.contains(r#""page":{}"#), "{json}");
+    let back: Document = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.facets.page, Some(Page::default()));
+    // Without a page the key is absent.
+    doc.facets.page = None;
+    assert!(!serde_json::to_string(&doc).unwrap().contains("\"page\""));
+    // Every nested type reads from `{}` and writes `{}` again.
+    let v = serde_json::to_value(full_page()).unwrap();
+    for key in [
+        "source_url",
+        "saved",
+        "refresh",
+        "mhtml",
+        "counts",
+        "link_stats",
+    ] {
+        assert!(v[key].is_object(), "{key}");
+    }
+    let empty = serde_json::to_value(Page {
+        counts: PageCounts::default(),
+        ..Page::default()
+    })
+    .unwrap();
+    assert_eq!(empty, serde_json::json!({}));
+}
+
+#[test]
+fn json_schema_names_page_and_cite() {
+    let schema = schemars::schema_for!(Document);
+    let text = serde_json::to_string(&schema).unwrap();
+    for name in [
+        "Page",
+        "SourceUrl",
+        "SavedBy",
+        "Refresh",
+        "HeadLink",
+        "PageDate",
+        "Entity",
+        "EntityProperty",
+        "Landmark",
+        "PageLink",
+        "LinkStats",
+        "TableNote",
+        "PictureNote",
+        "MhtmlFacts",
+        "PageCounts",
+    ] {
+        assert!(text.contains(&format!("\"{name}\"")), "{name} missing");
+    }
+    for field in ["\"cite\"", "\"group\"", "\"json_ld_raw\"", "\"more_links\""] {
+        assert!(text.contains(field), "{field} missing");
+    }
+}
+
+#[test]
+fn old_json_without_mail_facets_still_reads() {
+    // Models written before the mail facets: no `mail`, no `links`, no `attachment`.
+    let doc: Document = serde_json::from_str(include_str!("fixtures/plan1-document.json"))
+        .expect("old model reads");
+    let facets: rezzer_model::Facets = serde_json::from_str("{}").unwrap();
+    for facets in [&doc.facets, &facets] {
+        assert_eq!(facets.mail, None);
+        assert!(facets.links.is_empty());
+        assert_eq!(facets.attachment, None);
+        let v = serde_json::to_value(facets).unwrap();
+        for key in ["mail", "links", "attachment"] {
+            assert!(v.get(key).is_none(), "{key} leaked into {v}");
+        }
+    }
+}
+
+fn addr(name: Option<&str>, address: Option<&str>, group: Option<&str>) -> MailAddress {
+    MailAddress {
+        name: name.map(Into::into),
+        address: address.map(Into::into),
+        group: group.map(Into::into),
+    }
+}
+
+fn mref(id: &str, key: &str) -> MailRef {
+    MailRef {
+        id: id.into(),
+        key: key.into(),
+    }
+}
+
+fn full_mail() -> MailFacts {
+    MailFacts {
+        id: Some("a@example.com".into()),
+        key: "2026-12-05-a-example-com-1a2b".into(),
+        id_from: Some("content".into()),
+        thread: "2026-12-01-root-example-com-3c4d".into(),
+        date: Some("2026-12-05T10:00:00+01:00".into()),
+        date_written: Some("Sat, 5 Dec 2026 10:00:00 +0100".into()),
+        subject: Some("Re: plan".into()),
+        from: vec![addr(Some("Ann"), Some("ann@example.com"), None)],
+        to: vec![
+            addr(None, Some("bob@example.com"), Some("Team")),
+            addr(Some("undisclosed-recipients"), None, None),
+        ],
+        cc: vec![addr(Some("Cy"), Some("cy@example.com"), None)],
+        bcc: vec![addr(None, Some("dee@example.com"), None)],
+        reply_to: vec![addr(None, Some("list@example.com"), None)],
+        folders: vec!["INBOX".into(), "Archive/2026".into()],
+        account: Some("0A1B2C3D-0000-4000-8000-00000000000A".into()),
+        direction: Some("received".into()),
+        labels: vec!["important".into(), "work".into()],
+        source_format: "emlx".into(),
+        resource: Some("Mail/V10/INBOX.mbox/1.emlx".into()),
+        in_reply_to: vec![mref("root@example.com", "2026-12-01-root-example-com-3c4d")],
+        references: vec![mref("root@example.com", "2026-12-01-root-example-com-3c4d")],
+        attachments: vec![MailAttachment {
+            name: Some("report.pdf".into()),
+            mime: "application/pdf".into(),
+            size: 1234,
+            sha256: "ab".repeat(32),
+            key: "abababab".into(),
+            part: "2".into(),
+            inline: true,
+        }],
+        forwards: vec![mref("fwd@example.com", "2026-11-30-fwd-example-com-5e6f")],
+        copies: Some(MailCopies {
+            count: 2,
+            differ: true,
+        }),
+    }
+}
+
+#[test]
+fn mail_facets_round_trip_and_empty_fields_are_left_out() {
+    let mut doc = Document::new(src());
+    doc.facets.mail = Some(full_mail());
+    doc.facets.links = vec![DocLink {
+        kind: "attachment-of".into(),
+        target: "mail/2026-12-05-a-example-com-1a2b".into(),
+    }];
+    doc.facets.attachment = Some(AttachmentFacts {
+        sha256: "cd".repeat(32),
+        names: vec!["a.pdf".into(), "b.pdf".into()],
+    });
+    let json = serde_json::to_string(&doc).unwrap();
+    let back: Document = serde_json::from_str(&json).unwrap();
+    assert_eq!(doc, back);
+    // The new facets follow `page`, in this order.
+    let at = |key: &str| json.find(&format!("\"{key}\":")).unwrap();
+    assert!(
+        at("mail") < at("links") && at("links") < at("attachment"),
+        "{json}"
+    );
+    let v = serde_json::to_value(&doc).unwrap();
+    assert_eq!(
+        v["facets"]["mail"]["to"][1],
+        serde_json::json!({"name": "undisclosed-recipients"})
+    );
+    assert_eq!(v["facets"]["mail"]["to"][0]["group"], "Team");
+    assert_eq!(v["facets"]["mail"]["attachments"][0]["inline"], true);
+    assert_eq!(
+        v["facets"]["mail"]["copies"],
+        serde_json::json!({"count": 2, "differ": true})
+    );
+
+    // Every type reads from `{}` and writes `{}` again.
+    let empty = serde_json::json!({});
+    assert_eq!(serde_json::to_value(MailFacts::default()).unwrap(), empty);
+    assert_eq!(serde_json::to_value(MailAddress::default()).unwrap(), empty);
+    assert_eq!(serde_json::to_value(MailRef::default()).unwrap(), empty);
+    assert_eq!(
+        serde_json::to_value(MailAttachment::default()).unwrap(),
+        empty
+    );
+    assert_eq!(serde_json::to_value(MailCopies::default()).unwrap(), empty);
+    assert_eq!(serde_json::to_value(DocLink::default()).unwrap(), empty);
+    assert_eq!(
+        serde_json::to_value(AttachmentFacts::default()).unwrap(),
+        empty
+    );
+    assert_eq!(
+        serde_json::from_str::<MailFacts>("{}").unwrap(),
+        MailFacts::default()
+    );
+    assert_eq!(
+        serde_json::from_str::<MailAttachment>("{}").unwrap(),
+        MailAttachment::default()
+    );
+    assert_eq!(
+        serde_json::from_str::<MailCopies>("{}").unwrap(),
+        MailCopies::default()
+    );
+
+    // An empty mail facet is `{}`; without the facets the keys are absent.
+    doc.facets.mail = Some(MailFacts::default());
+    doc.facets.links.clear();
+    doc.facets.attachment = None;
+    let json = serde_json::to_string(&doc).unwrap();
+    assert!(json.contains(r#""mail":{}"#), "{json}");
+    doc.facets.mail = None;
+    let v = serde_json::to_value(&doc).unwrap();
+    assert!(
+        v.get("facets")
+            .is_none_or(|f| f.as_object().is_some_and(|m| m.is_empty())),
+        "{v}"
+    );
+}
+
+#[test]
+fn json_schema_names_mail_links_and_attachment() {
+    let schema = schemars::schema_for!(Document);
+    let text = serde_json::to_string(&schema).unwrap();
+    for name in [
+        "MailFacts",
+        "MailAddress",
+        "MailRef",
+        "MailAttachment",
+        "MailCopies",
+        "DocLink",
+        "AttachmentFacts",
+    ] {
+        assert!(text.contains(&format!("\"{name}\"")), "{name} missing");
+    }
+    let value = serde_json::to_value(&schema).unwrap();
+    let facets = &value["$defs"]["Facets"]["properties"];
+    for field in ["mail", "links", "attachment"] {
+        assert!(facets[field].is_object(), "{field} missing in {facets}");
+    }
+    let formats = serde_json::to_string(&value["$defs"]["FormatId"]).unwrap();
+    assert!(formats.contains("\"emlx\""), "{formats}");
+    assert_eq!(MODEL_VERSION, 1);
+}
+
+#[test]
+fn emlx_format_name() {
+    assert_eq!(serde_json::to_string(&FormatId::Emlx).unwrap(), "\"emlx\"");
+    assert_eq!(
+        serde_json::from_str::<FormatId>("\"emlx\"").unwrap(),
+        FormatId::Emlx
+    );
+}
+
+// The main content rule the description and the Overview share.
+
+#[test]
+fn field_form_reads_only_form_anchors() {
+    use rezzer_model::field_form;
+    assert_eq!(field_form("field:form2/s"), Some("field:form2/"));
+    assert_eq!(field_form("field:p-form12/a/b"), Some("field:p-form12/"));
+    assert_eq!(field_form("field:a/b"), None);
+    assert_eq!(field_form("field:form/x"), None);
+    assert_eq!(field_form("field:q"), None);
+}
+
+#[test]
+fn main_content_counts_apart_from_the_moved_chrome() {
+    use rezzer_model::{
+        Anchor, Block, Inline, Landmark, Page, main_content, main_content_fields, only_field_marks,
+    };
+    let mark = |a: &str| Block::Paragraph {
+        inlines: vec![Inline::AnchorMark {
+            anchor: Anchor(a.into()),
+        }],
+        role: None,
+        anchor: None,
+    };
+    let text = |t: &str| Inline::Text {
+        text: t.into(),
+        emphasis: false,
+        strong: false,
+        strike: false,
+        mark: None,
+        no_label: false,
+    };
+    assert!(!only_field_marks(&[text(" ")]));
+    assert!(!only_field_marks(&[
+        Inline::AnchorMark {
+            anchor: Anchor("field:a".into())
+        },
+        text("x")
+    ]));
+    let mut doc = Document::new(src());
+    doc.body = vec![
+        Block::Heading {
+            level: 2,
+            inlines: vec![text("H")],
+            anchor: None,
+        },
+        Block::Paragraph {
+            inlines: vec![text("Body.")],
+            role: None,
+            anchor: None,
+        },
+        mark("field:form1/q"),
+        Block::Section {
+            kind: rezzer_model::SectionKind::Other,
+            title: None,
+            anchor: Some(Anchor("h:outside".into())),
+            blocks: vec![
+                Block::Heading {
+                    level: 9,
+                    inlines: vec![text("Menu")],
+                    anchor: None,
+                },
+                mark("field:form2/s"),
+            ],
+        },
+    ];
+    let field = |a: &str| rezzer_model::FormField {
+        anchor: Anchor(a.into()),
+        name: a.into(),
+        label: None,
+        printed_label: None,
+        display: None,
+        kind: "text".into(),
+        value: None,
+        role: None,
+        format: None,
+        calc_order: None,
+        actions: Vec::new(),
+        flags: Vec::new(),
+        options: Vec::new(),
+        pages: Vec::new(),
+        group: None,
+    };
+    doc.facets.fields = vec![
+        field("field:form1/q"),
+        field("field:form1/token"),
+        field("field:form2/s"),
+        field("field:form2/token"),
+        field("field:lone"),
+    ];
+    // Without moved chrome every field counts and the section is main content too.
+    assert_eq!(main_content_fields(&doc), 5);
+    assert_eq!(main_content(&doc).heading_count(), 2);
+    doc.facets.page = Some(Page {
+        landmarks: vec![Landmark {
+            kind: "outside".into(),
+            moved: true,
+            section: Some(Anchor("h:outside".into())),
+            ..Landmark::default()
+        }],
+        ..Page::default()
+    });
+    let mc = main_content(&doc);
+    assert_eq!(mc.headings, [0, 1, 0, 0, 0, 0]);
+    assert_eq!(mc.paragraphs, 1);
+    // q and its form's hidden token, and the field outside any form; not the chrome's two.
+    assert_eq!(main_content_fields(&doc), 3);
+}
+
+/// The structure of the main content: data tables, lists by kind and code blocks by language,
+/// none of the moved chrome's; a table with a role or a sheet region is no data table.
+#[test]
+fn main_content_counts_tables_lists_and_code_apart_from_the_moved_chrome() {
+    use rezzer_model::{Anchor, Block, Inline, Landmark, Page, main_content};
+    let text = |t: &str| Inline::Text {
+        text: t.into(),
+        emphasis: false,
+        strong: false,
+        strike: false,
+        mark: None,
+        no_label: false,
+    };
+    let table = |role: Option<&str>| Block::Table {
+        caption: None,
+        header_rows: 0,
+        role: role.map(str::to_string),
+        rows: vec![vec![Cell::new(vec![text("x")])]],
+        alignments: Vec::new(),
+        anchor: None,
+        layout: None,
+    };
+    let list = |ordered: bool, items: Vec<Vec<Block>>| Block::List {
+        ordered,
+        start: None,
+        items,
+        anchor: None,
+    };
+    let code = |lang: Option<&str>| Block::Code {
+        lang: lang.map(str::to_string),
+        text: "x".into(),
+        anchor: None,
+    };
+    let mut doc = Document::new(src());
+    doc.body = vec![
+        table(None),
+        table(Some("summary")),
+        // A nested list is a list of its own.
+        list(
+            false,
+            vec![vec![list(true, vec![vec![code(Some("rust"))]])]],
+        ),
+        code(Some("rust")),
+        code(None),
+        code(Some("python")),
+        Block::Section {
+            kind: rezzer_model::SectionKind::Other,
+            title: None,
+            anchor: Some(Anchor("h:outside".into())),
+            blocks: vec![table(None), list(false, Vec::new()), code(Some("sh"))],
+        },
+    ];
+    // Without moved chrome the section is main content too.
+    let mc = main_content(&doc);
+    assert_eq!(mc.tables, 2);
+    assert_eq!(mc.lists, [2, 1]);
+    // By count, then by name; blocks without a language last.
+    assert_eq!(
+        mc.code,
+        [("rust", 2), ("python", 1), ("sh", 1), ("", 1)].to_vec()
+    );
+    doc.facets.page = Some(Page {
+        landmarks: vec![Landmark {
+            kind: "outside".into(),
+            moved: true,
+            section: Some(Anchor("h:outside".into())),
+            ..Landmark::default()
+        }],
+        ..Page::default()
+    });
+    let mc = main_content(&doc);
+    assert_eq!(mc.tables, 1);
+    assert_eq!(mc.lists, [1, 1]);
+    assert_eq!(mc.code, [("rust", 2), ("python", 1), ("", 1)].to_vec());
+}
+
+/// A web address is an absolute http(s) address with a host; anything else is not one.
+#[test]
+fn web_address_is_only_an_absolute_http_address() {
+    use rezzer_model::is_web_address;
+    for yes in [
+        "https://ex.org/a",
+        "http://ex.org",
+        "HTTPS://EX.ORG/a?x=1",
+        "https://ex.org:8080/#f",
+    ] {
+        assert!(is_web_address(yes), "{yes}");
+    }
+    for no in [
+        "",
+        "/a",
+        "a?x=1",
+        "//cdn.example/p",
+        "https:evil.example/x",
+        "https:///x",
+        "file:///Users/alice/fr.html",
+        "javascript:alert(1)",
+        "data:text/html,hi",
+        "ftp://ex.org/a",
+        "httpx://ex.org/a",
+        " https://ex.org/a",
+    ] {
+        assert!(!is_web_address(no), "{no}");
+    }
+}
+
+/// The fields of the main content as a list, the same ones [`main_content_fields`] counts.
+#[test]
+fn main_content_field_list_matches_the_count() {
+    use rezzer_model::{
+        Anchor, Inline, Landmark, Page, main_content_field_list, main_content_fields,
+    };
+    let mark = |a: &str| Block::Paragraph {
+        inlines: vec![Inline::AnchorMark {
+            anchor: Anchor(a.into()),
+        }],
+        role: None,
+        anchor: None,
+    };
+    let field = |a: &str| FormField {
+        anchor: Anchor(a.into()),
+        name: a.into(),
+        label: None,
+        printed_label: None,
+        display: None,
+        kind: "text".into(),
+        value: None,
+        role: None,
+        format: None,
+        calc_order: None,
+        actions: Vec::new(),
+        flags: Vec::new(),
+        options: Vec::new(),
+        pages: Vec::new(),
+        group: None,
+    };
+    let mut doc = Document::new(src());
+    doc.body = vec![
+        mark("field:form1/q"),
+        Block::Section {
+            kind: rezzer_model::SectionKind::Other,
+            title: None,
+            anchor: Some(Anchor("h:outside".into())),
+            blocks: vec![mark("field:form2/s")],
+        },
+    ];
+    doc.facets.fields = vec![field("field:form1/q"), field("field:form2/s")];
+    assert_eq!(main_content_field_list(&doc).len(), 2);
+    doc.facets.page = Some(Page {
+        landmarks: vec![Landmark {
+            kind: "outside".into(),
+            moved: true,
+            section: Some(Anchor("h:outside".into())),
+            ..Landmark::default()
+        }],
+        ..Page::default()
+    });
+    let list = main_content_field_list(&doc);
+    assert_eq!(list.len(), main_content_fields(&doc));
+    assert_eq!(list[0].anchor.0, "field:form1/q");
+    assert_eq!(list.len(), 1);
+}
+
+#[test]
+fn a_quote_kind_is_optional_in_json() {
+    let plain: Block = serde_json::from_str(r#"{"type":"quote","blocks":[]}"#).unwrap();
+    assert!(matches!(plain, Block::Quote { kind: None, .. }));
+    let q = Block::Quote {
+        blocks: Vec::new(),
+        cite: Some("mail/abc".into()),
+        kind: Some(rezzer_model::QuoteKind::Cite),
+        anchor: None,
+    };
+    let json = serde_json::to_string(&q).unwrap();
+    assert!(json.contains(r#""kind":"cite""#), "{json}");
+    assert_eq!(serde_json::from_str::<Block>(&json).unwrap(), q);
+    // Without a kind nothing is written: earlier JSON stays the same.
+    let none = Block::Quote {
+        blocks: Vec::new(),
+        cite: None,
+        kind: None,
+        anchor: None,
+    };
+    assert!(!serde_json::to_string(&none).unwrap().contains("kind"));
+}
+
+/// A part section (a forwarded mail or an attachment read inline) is no main content of the
+/// page: its headings, paragraphs, lists, tables and code are not counted. A section of any
+/// other kind still is.
+#[test]
+fn main_content_skips_part_sections() {
+    use rezzer_model::main_content;
+    let para = |t: &str| Block::Paragraph {
+        inlines: vec![text(t)],
+        role: None,
+        anchor: None,
+    };
+    let section = |kind| Block::Section {
+        kind,
+        title: Some("Forwarded mail".into()),
+        anchor: None,
+        blocks: vec![
+            Block::Heading {
+                level: 2,
+                inlines: vec![text("H")],
+                anchor: None,
+            },
+            para("Inside."),
+            Block::Code {
+                lang: Some("rust".into()),
+                text: "fn f() {}".into(),
+                anchor: None,
+            },
+        ],
+    };
+    let mut doc = Document::new(src());
+    doc.body = vec![para("Hello"), section(rezzer_model::SectionKind::Part)];
+    let mc = main_content(&doc);
+    assert_eq!(mc.paragraphs, 1);
+    assert_eq!(mc.heading_count(), 0);
+    assert!(mc.code.is_empty(), "{:?}", mc.code);
+    // The same blocks in a section of another kind are main content.
+    doc.body = vec![para("Hello"), section(rezzer_model::SectionKind::Other)];
+    let mc = main_content(&doc);
+    assert_eq!(mc.paragraphs, 2);
+    assert_eq!(mc.heading_count(), 1);
+    assert_eq!(mc.code, vec![("rust", 1)]);
 }

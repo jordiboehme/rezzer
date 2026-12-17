@@ -4926,7 +4926,10 @@ fn a_picture_under_a_title_at_the_top_of_the_right_column_stays_there() {
 }
 
 /// A page of `rows` lines of two short texts side by side at `top`: no rule, no colon and no
-/// value shape, so no region type has clear evidence and the block is kept as laid out.
+/// value shape, so no region type has clear evidence and the block is kept as laid out. A
+/// short slanted stroke between its columns is drawn in it (a mark of a sketch the text does
+/// not say), so it still needs a look: a region read whole gets no picture (see
+/// `a_laid_out_text_region_needs_no_vision`).
 fn unsure_rows(top: f32, rows: &[[&str; 2]]) -> String {
     let mut c = String::new();
     for (n, row) in rows.iter().enumerate() {
@@ -4934,7 +4937,13 @@ fn unsure_rows(top: f32, rows: &[[&str; 2]]) -> String {
         c += &common::show("F1", 8.0, 40.0, y, row[0]);
         c += &common::show("F1", 8.0, 300.0, y, row[1]);
     }
-    c
+    c + &stroke_between(top)
+}
+
+/// A short slanted stroke between the columns of [`unsure_rows`] at `top`: a drawing in the
+/// region that is no rule, no box and no text.
+fn stroke_between(top: f32) -> String {
+    format!("150 {} m 200 {} l S\n", top - 6.0, top + 2.0)
 }
 
 const UNSURE: [[&str; 2]; 2] = [["Linde Nord", "Ahorn West"], ["Birke Ost", "Erle Mitte"]];
@@ -5011,8 +5020,10 @@ fn lines_kept_as_laid_out_in_the_same_columns_are_one_aligned_block_with_one_pic
     // A line of small labels over the line of their values, where the first
     // value reaches under two labels, is cut into two regions of one line each. Which value
     // stands under which label is meaning: the run is written as one block aligned in
-    // columns and gets one picture of the box around both lines, after its last block.
-    let content = common::show("F1", 7.5, 40.0, 640.0, "Bank")
+    // columns and gets one picture of the box around both lines, after its last block,
+    // as a slanted stroke is drawn between the lines (a region read whole gets none).
+    let content = "120 631 m 180 639 l S\n".to_string()
+        + &common::show("F1", 7.5, 40.0, 640.0, "Bank")
         + &common::show("F1", 7.5, 68.0, 640.0, "Account")
         + &common::show("F1", 7.5, 205.0, 640.0, "Paid")
         + &common::show("F1", 9.0, 42.7, 629.2, "Oakfield Bank")
@@ -5492,4 +5503,744 @@ fn a_page_listed_whole_is_the_picture_of_its_regions() {
     );
     assert_eq!(needing(&out), ["page-1"]);
     assert!(common::region_pictures(&out).is_empty());
+}
+
+/// The rows of [`UNSURE`] at `top` as [`unsure_rows`] sets them, with nothing drawn: a region
+/// kept as laid out whose text is all read.
+fn plain_rows(top: f32) -> String {
+    let mut c = String::new();
+    for (n, row) in UNSURE.iter().enumerate() {
+        let y = top - 10.0 * n as f32;
+        c += &common::show("F1", 8.0, 40.0, y, row[0]);
+        c += &common::show("F1", 8.0, 300.0, y, row[1]);
+    }
+    c
+}
+
+/// Whether page 1 of `out` holds a block kept as laid out with `word`.
+fn laid_out_with(out: &ReadOutcome, word: &str) -> bool {
+    page(out, 1).iter().any(|b| match b {
+        Block::Spatial { lines, .. } => lines
+            .iter()
+            .flat_map(|l| &l.pieces)
+            .any(|p| p.text.contains(word)),
+        _ => false,
+    })
+}
+
+/// A region kept as laid out whose text is all read (every glyph mapped, no picture, nothing
+/// drawn in it) has nothing more for a look: its lines say all it holds. It is kept as laid
+/// out and its note says so, but it gets no picture and is in no list of pictures that need
+/// vision. A frame or a shade around the whole region carries nothing of its own either, nor
+/// does a rule along its side; a line drawn across it does (see `a_region_with_a_picture_still_needs_vision`).
+#[test]
+fn a_laid_out_text_region_needs_no_vision() {
+    let frame = "35 580 320 35 re S\n";
+    let shade = "q 0.9 g 35 580 320 35 re f Q\n";
+    // A rule just under the rows runs along the region: it parts it from what is below.
+    let ruled = "35 586 m 355 586 l S\n";
+    for (name, drawn) in [
+        ("bare", ""),
+        ("framed", frame),
+        ("shaded", shade),
+        ("ruled", ruled),
+    ] {
+        let file = common::pdf(
+            &[common::Page::text(format!("{drawn}{}", plain_rows(600.0)))],
+            "",
+        );
+        let out = read_opts(&file, false, Limits::default());
+        assert!(
+            laid_out_with(&out, "Linde Nord"),
+            "{name}: {:#?}",
+            page(&out, 1)
+        );
+        let notes: Vec<&str> = out
+            .document
+            .losses
+            .iter()
+            .map(|l| l.what.as_str())
+            .filter(|w| w.contains("kept as laid out"))
+            .collect();
+        assert_eq!(notes.len(), 1, "{name}: {notes:?}");
+        assert!(common::region_pictures(&out).is_empty(), "{name}");
+        assert!(
+            out.document.assets.iter().all(|a| !a.needs_vision),
+            "{name}: {:#?}",
+            out.document.assets
+        );
+        let md = markdown(&out);
+        assert!(!md.contains("Needs vision"), "{name}: {md}");
+        assert!(!md.contains("region-"), "{name}: {md}");
+        assert_eq!(out.completeness, Completeness::Complete, "{name}");
+    }
+}
+
+/// A region kept as laid out that holds something its text does not say keeps its picture
+/// and needs vision: a picture drawn in it, a line drawn across it (the frame of
+/// `a_laid_out_text_region_needs_no_vision` cut to one side), a slanted stroke, or glyphs
+/// without a Unicode mapping.
+#[test]
+fn a_region_with_a_picture_still_needs_vision() {
+    // A small picture between the columns.
+    let pictured = format!("{}q 8 0 0 8 150 590 cm /Im1 Do Q\n", plain_rows(600.0));
+    let out = read(&image_page(595, 842, &pictured, 21, 21, &[90u8; 441]));
+    assert_eq!(
+        common::region_pictures(&out),
+        ["page-1-region-1"],
+        "picture"
+    );
+    // A line across the region, and a slanted stroke in it.
+    for (name, drawn) in [
+        ("line", "35 596 m 355 596 l S\n"),
+        ("stroke", "150 594 m 200 602 l S\n"),
+    ] {
+        let file = common::pdf(
+            &[common::Page::text(format!("{}{drawn}", plain_rows(600.0)))],
+            "",
+        );
+        let out = read(&file);
+        assert!(
+            laid_out_with(&out, "Linde Nord"),
+            "{name}: {:#?}",
+            page(&out, 1)
+        );
+        assert_eq!(common::region_pictures(&out), ["page-1-region-1"], "{name}");
+        assert!(markdown(&out).contains("Needs vision"), "{name}");
+    }
+}
+
+/// A page of `content` with one annotation of `subtype` in `rect` that draws `ap` as its
+/// normal appearance, with `extra` entries and the flags `flags`.
+fn annotated_page(content: &str, subtype: &str, rect: [f32; 4], ap: &str, flags: u32) -> Vec<u8> {
+    let mut b = Builder::default();
+    let catalog = b.reserve();
+    let tree = b.reserve();
+    let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let [x0, y0, x1, y1] = rect;
+    let look = b.stream(
+        &format!("/Type /XObject /Subtype /Form /BBox [{x0} {y0} {x1} {y1}]"),
+        ap.as_bytes(),
+    );
+    let annot = b.add(format!(
+        "<< /Type /Annot /Subtype /{subtype} /Rect [{x0} {y0} {x1} {y1}] \
+         /AP << /N {look} 0 R >> /F {flags} >>"
+    ));
+    let cs = b.stream("", content.as_bytes());
+    let kid = b.add(format!(
+        "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+         /Resources << /Font << /F1 {font} 0 R >> >> /Contents {cs} 0 R /Annots [{annot} 0 R] >>"
+    ));
+    b.set(
+        tree,
+        format!("<< /Type /Pages /Kids [{kid} 0 R] /Count 1 >>"),
+    );
+    b.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    b.finish(catalog)
+}
+
+/// A signature or a stamp over a region kept as laid out may carry what its text does not:
+/// the region keeps its picture. An annotation that draws its own appearance over the rows
+/// (an ink signature, a stamp) counts; the same annotation hidden, or one away from the rows,
+/// does not. A path with curves counts even when it also has straight pieces, which are rules:
+/// a stamp drawn as one path with its frame around the rows and its letters as curves inside,
+/// filled or stroked, and a signature with a flat flourish under the rows; so does a path of
+/// straight pieces with slanted ones among them (zigzag or polygon letters in a frame, a
+/// polyline signature).
+#[test]
+fn a_signature_or_stamp_over_a_laid_out_region_keeps_its_picture() {
+    let rows = plain_rows(600.0);
+    let ink = "0 0 1 RG 1 w 150 590 m 170 608 190 586 220 604 c S";
+    let stamp = "1 0 0 RG 2 w 142 587 86 21 re S 150 592 m 160 606 l 170 592 l S";
+    let over = [140.0, 585.0, 230.0, 610.0];
+    let away = [140.0, 300.0, 230.0, 325.0];
+    // Flag 4 is Print, 2 is Hidden.
+    for (name, subtype, rect, ap, flags, kept) in [
+        ("ink over", "Ink", over, ink, 4, true),
+        ("stamp over", "Stamp", over, stamp, 4, true),
+        ("ink hidden", "Ink", over, ink, 6, false),
+        ("ink away", "Ink", away, ink, 4, false),
+    ] {
+        let out = read(&annotated_page(&rows, subtype, rect, ap, flags));
+        assert!(
+            laid_out_with(&out, "Linde Nord"),
+            "{name}: {:#?}",
+            page(&out, 1)
+        );
+        let want: &[&str] = if kept { &["page-1-region-1"] } else { &[] };
+        assert_eq!(common::region_pictures(&out), want, "{name}");
+    }
+    let stamp_filled = "0.8 0 0 rg 30 575 m 360 575 l 360 615 l 30 615 l h \
+        32 577 m 358 577 l 358 613 l 32 613 l h \
+        150 590 m 160 610 170 580 180 600 c 190 610 200 585 210 595 c h f*\n";
+    let stamp_stroked = "0.8 0 0 RG 30 575 m 360 575 l 360 615 l 30 615 l h \
+        150 590 m 160 610 170 580 180 600 c 190 610 200 585 210 595 c S\n";
+    let signature = "150 584 m 220 584 l 230 600 200 610 190 596 c 180 584 170 606 160 598 c S\n";
+    // The same shapes of straight pieces only, slanted ones among them: a stroked frame with
+    // letters of zigzag strokes, a filled frame with a letter of a slanted polygon, a
+    // signature of a polyline with a flat flourish.
+    let zigzag_stamp = "0.8 0 0 RG 30 575 m 360 575 l 360 615 l 30 615 l h \
+        150 590 m 160 606 l 170 590 l 180 606 l S\n";
+    let polygon_stamp = "0.8 0 0 rg 30 575 m 360 575 l 360 615 l 30 615 l h \
+        32 577 m 358 577 l 358 613 l 32 613 l h 150 590 m 165 606 l 180 590 l h f*\n";
+    let polyline_signature = "150 584 m 220 584 l 200 606 l 185 592 l 170 604 l S\n";
+    // The same frame and flourish without the curves carry nothing of their own.
+    let frame_only = "0.8 0 0 RG 30 575 m 360 575 l 360 615 l 30 615 l h S\n";
+    let flourish_only = "150 584 m 220 584 l S\n";
+    for (name, drawn, kept) in [
+        ("stamp filled", stamp_filled, true),
+        ("stamp stroked", stamp_stroked, true),
+        ("signature", signature, true),
+        ("stamp of zigzag strokes", zigzag_stamp, true),
+        ("stamp with a polygon letter", polygon_stamp, true),
+        ("signature of a polyline", polyline_signature, true),
+        ("frame only", frame_only, false),
+        ("flourish only", flourish_only, false),
+    ] {
+        let file = common::pdf(&[common::Page::text(format!("{drawn}{rows}"))], "");
+        let out = read(&file);
+        assert!(
+            laid_out_with(&out, "Linde Nord"),
+            "{name}: {:#?}",
+            page(&out, 1)
+        );
+        let want: &[&str] = if kept { &["page-1-region-1"] } else { &[] };
+        assert_eq!(common::region_pictures(&out), want, "{name}");
+    }
+}
+
+/// Glyphs without a Unicode mapping in a region kept as laid out are not read: a look may read
+/// them, so the region keeps its picture. The same rows all mapped get none.
+#[test]
+fn a_laid_out_region_with_unmapped_glyphs_still_needs_vision() {
+    let page_with = |content: &str| {
+        let mut b = Builder::default();
+        let catalog = b.reserve();
+        let tree = b.reserve();
+        let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        let desc = b.add(
+            "<< /Type /FontDescriptor /FontName /NoSuchFont /Flags 4 \
+             /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 \
+             /CapHeight 700 /StemV 80 >>",
+        );
+        let cid = b.add(format!(
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /NoSuchFont \
+             /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
+             /FontDescriptor {desc} 0 R /DW 500 >>"
+        ));
+        let unmapped = b.add(format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /NoSuchFont /Encoding /Identity-H \
+             /DescendantFonts [{cid} 0 R] >>"
+        ));
+        let c = b.stream("", content.as_bytes());
+        let kid = b.add(format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+             /Resources << /Font << /F1 {font} 0 R /F2 {unmapped} 0 R >> >> \
+             /Contents {c} 0 R >>"
+        ));
+        b.set(
+            tree,
+            format!("<< /Type /Pages /Kids [{kid} 0 R] /Count 1 >>"),
+        );
+        b.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+        b.finish(catalog)
+    };
+    // The second piece of the last row in the unmapped font.
+    let mut c = common::show("F1", 8.0, 40.0, 600.0, UNSURE[0][0]);
+    c += &common::show("F1", 8.0, 300.0, 600.0, UNSURE[0][1]);
+    c += &common::show("F1", 8.0, 40.0, 590.0, UNSURE[1][0]);
+    let out = read(&page_with(&format!(
+        "{c}BT /F2 8 Tf 300 590 Td <000100020003> Tj ET\n"
+    )));
+    assert!(common::all_text(&out).contains('\u{FFFD}'));
+    assert!(laid_out_with(&out, "Linde Nord"), "{:#?}", page(&out, 1));
+    assert_eq!(common::region_pictures(&out), ["page-1-region-1"]);
+    let all = read(&page_with(&plain_rows(600.0)));
+    assert!(laid_out_with(&all, "Linde Nord"));
+    assert!(common::region_pictures(&all).is_empty());
+}
+
+/// A chart drawn with straight lines (an axis line, stroked bars) over two lines of labels
+/// under its bars, that no region type reads, is a drawing its text does not say: the labels
+/// are kept as laid out and keep their picture, as the bars stand within one line pitch of
+/// them. The same bars far above the labels (three pitches and more) are no part of them: the
+/// labels alone are read whole and get none.
+#[test]
+fn a_chart_of_lines_and_labels_still_needs_vision() {
+    let chart = |gap: f32| {
+        let base = 568.0 + gap;
+        let mut c = format!("60 {base} m 300 {base} l S\n");
+        let names = ["Quill", "Ink", "Bran", "Tally"];
+        let kinds = ["north", "south", "east", "west"];
+        for (k, h) in [60, 90, 40, 75].into_iter().enumerate() {
+            let x = 80.0 + 55.0 * k as f32;
+            c += &format!("{x} {base} 30 {h} re S\n");
+            c += &common::show("F1", 8.0, x + 2.0, 558.0, names[k]);
+            c += &common::show("F1", 8.0, x + 2.0, 548.0, kinds[k]);
+        }
+        read(&common::pdf(&[common::Page::text(c)], ""))
+    };
+    for gap in [0.0, 4.0] {
+        let out = chart(gap);
+        assert!(laid_out_with(&out, "Quill"), "{gap}: {:#?}", page(&out, 1));
+        assert_eq!(common::region_pictures(&out), ["page-1-region-1"], "{gap}");
+    }
+    for gap in [30.0, 60.0] {
+        let out = chart(gap);
+        assert!(laid_out_with(&out, "Quill"), "{gap}: {:#?}", page(&out, 1));
+        assert!(common::region_pictures(&out).is_empty(), "{gap}");
+    }
+}
+
+// Vision targets: the parts of a file a vision model can read, reported beside the document
+// when a read asks for them.
+
+use rezzer_model::{TargetKind, VisionSelection, VisionTarget};
+
+/// Reads `bytes` without files, asking for the vision targets `sel` reaches.
+fn read_vision(bytes: &[u8], sel: Option<VisionSelection>, limits: Limits) -> ReadOutcome {
+    let opts = ReadOptions {
+        vision: sel,
+        ..ReadOptions::default()
+    };
+    common::read_in(bytes, &opts, &Budget::new(limits))
+}
+
+/// The targets of `out` as `(kind, id, part)`.
+fn target_parts(out: &ReadOutcome) -> Vec<(TargetKind, String, String)> {
+    out.targets
+        .iter()
+        .map(|t| (t.kind, t.id.clone(), t.part.clone()))
+        .collect()
+}
+
+fn target<'a>(out: &'a ReadOutcome, part: &str) -> &'a VisionTarget {
+    out.targets
+        .iter()
+        .find(|t| t.part == part)
+        .unwrap_or_else(|| panic!("no target {part} in {:#?}", out.targets))
+}
+
+/// An A4 page that is one gray picture and no text: a scan.
+fn scan_page() -> Vec<u8> {
+    image_page(
+        595,
+        842,
+        "q 595 0 0 842 0 0 cm /Im1 Do Q\n",
+        40,
+        40,
+        &[128u8; 1600],
+    )
+}
+
+/// An A4 page with a ruled table of three columns and three rows between two paragraphs, and
+/// no picture: it needs no vision.
+fn ruled_table_page() -> Vec<u8> {
+    let rows = [
+        ["Fruit", "Count", "Price"],
+        ["Apples", "3", "1.20"],
+        ["Pears", "12", "0.80"],
+    ];
+    let (left, top) = (72.0f32, 700.0f32);
+    let mut c = common::show("F1", 10.0, 72.0, 760.0, "A paragraph before the table.");
+    c += "0.5 w ";
+    let height = 30.0 * rows.len() as f32;
+    for k in 0..=rows.len() {
+        let y = top - 30.0 * k as f32;
+        c += &format!("{left} {y} m {} {y} l S ", left + 360.0);
+    }
+    for k in 0..=3 {
+        let x = left + 120.0 * k as f32;
+        c += &format!("{x} {top} m {x} {} l S ", top - height);
+    }
+    for (r, row) in rows.iter().enumerate() {
+        for (k, text) in row.iter().enumerate() {
+            let x = left + 6.0 + 120.0 * k as f32;
+            let y = top - 30.0 * r as f32 - 20.0;
+            c += &common::show("F1", 10.0, x, y, text);
+        }
+    }
+    c += &common::show("F1", 10.0, 72.0, 520.0, "A paragraph after the table.");
+    common::pdf(&[common::Page::text(c)], "")
+}
+
+#[test]
+fn without_vision_no_targets() {
+    let out = read_vision(&scan_page(), None, Limits::default());
+    assert!(asset(&out, "page-1").needs_vision);
+    assert!(out.targets.is_empty(), "{:#?}", out.targets);
+}
+
+#[test]
+fn a_scanned_page_is_one_scan_target() {
+    let out = read_vision(
+        &scan_page(),
+        Some(VisionSelection::Needs),
+        Limits::default(),
+    );
+    assert_eq!(
+        target_parts(&out),
+        [(TargetKind::ScanPage, "page-1".into(), "page-1".into())]
+    );
+    let t = &out.targets[0];
+    assert_eq!(t.page, 1);
+    assert_eq!(t.bbox_px, None);
+    assert!(t.needs_vision);
+    assert_eq!(t.skip, None);
+    assert_eq!(t.after, Some(Anchor("p1:m1".into())));
+    assert!(t.render.0.starts_with(PNG_SIGNATURE));
+    // At 144 dpi.
+    assert_eq!(png_size(&t.render.0), (1190, 1684));
+    // The render is no blob: without files nothing is written.
+    assert!(out.blobs.is_empty());
+    assert!(asset(&out, "page-1").sha256.is_empty());
+}
+
+#[test]
+fn a_text_page_with_a_large_picture_gives_a_crop_target() {
+    let out = read_vision(
+        &figure_page(),
+        Some(VisionSelection::Needs),
+        Limits::default(),
+    );
+    assert_eq!(
+        target_parts(&out),
+        [(
+            TargetKind::Picture,
+            "page-1".into(),
+            "page-1/picture-1".into()
+        )]
+    );
+    let t = target(&out, "page-1/picture-1");
+    assert!(t.needs_vision);
+    assert_eq!(t.after, Some(Anchor("p1:m1".into())));
+    // The picture's box, 72, 300 to 523, 721 in points, at 144 dpi from the top left corner
+    // of the page render.
+    let b = t.bbox_px.expect("a box");
+    let want = [144u32, (842 - 721) * 2, 523 * 2, (842 - 300) * 2];
+    for (got, want) in b.iter().zip(want) {
+        assert!(got.abs_diff(want) <= 2, "{b:?} against {want:?}");
+    }
+    assert_eq!(png_size(&t.render.0), (1190, 1684));
+}
+
+#[test]
+fn a_page_id_on_a_text_page_reaches_its_tables() {
+    let file = ruled_table_page();
+    // The page needs no vision: asking for what needs it reaches nothing.
+    let needs = read_vision(&file, Some(VisionSelection::Needs), Limits::default());
+    assert!(needs.targets.is_empty(), "{:#?}", needs.targets);
+    let out = read_vision(
+        &file,
+        Some(VisionSelection::Ids(vec!["page-1".into()])),
+        Limits::default(),
+    );
+    assert_eq!(
+        target_parts(&out),
+        [(TargetKind::Table, "page-1".into(), "page-1/table-1".into())]
+    );
+    let t = target(&out, "page-1/table-1");
+    assert!(!t.needs_vision);
+    assert_eq!(t.skip, None);
+    let table = page(&out, 1)
+        .iter()
+        .find_map(|b| match b {
+            Block::Table { anchor, .. } => anchor.clone(),
+            _ => None,
+        })
+        .expect("a table");
+    assert_eq!(t.after, Some(table));
+    // The page is rendered although it needs no vision, and the box lies around the grid:
+    // 72, 610 to 432, 700 in points.
+    assert!(t.render.0.starts_with(PNG_SIGNATURE));
+    let b = t.bbox_px.expect("a box");
+    assert!(b[0] <= 146 && b[2] >= 862, "{b:?}");
+    assert!(
+        b[1] <= (842 - 700) * 2 + 2 && b[3] + 2 >= (842 - 610) * 2,
+        "{b:?}"
+    );
+    // Another page's ID reaches nothing here.
+    let other = read_vision(
+        &file,
+        Some(VisionSelection::Ids(vec!["page-2".into()])),
+        Limits::default(),
+    );
+    assert!(other.targets.is_empty(), "{:#?}", other.targets);
+}
+
+/// The part ID that `vision_failed` prints for a table reaches its page: the page is rendered
+/// and the table is offered, so the ID can be asked for again.
+#[test]
+fn a_part_id_reaches_its_page() {
+    let file = ruled_table_page();
+    let out = read_vision(
+        &file,
+        Some(VisionSelection::Ids(vec!["page-1/table-1".into()])),
+        Limits::default(),
+    );
+    assert_eq!(
+        target_parts(&out),
+        [(TargetKind::Table, "page-1".into(), "page-1/table-1".into())]
+    );
+    // A part of another page reaches nothing here, and neither does a look-alike ID.
+    for id in ["page-2/table-1", "page-1x/table-1", "page-12/table-1"] {
+        let other = read_vision(
+            &file,
+            Some(VisionSelection::Ids(vec![id.into()])),
+            Limits::default(),
+        );
+        assert!(other.targets.is_empty(), "{id}: {:#?}", other.targets);
+    }
+}
+
+#[test]
+fn a_logo_gets_a_note_and_a_skip() {
+    // A small picture in the bottom right corner, on one page only: a logo, no page
+    // furniture.
+    let file = picture_pages(&[vec![(500.0, 130.0, 60.0, 35.0, 0)]], &[gray(10)]);
+    let out = read_vision(&file, Some(VisionSelection::All), Limits::default());
+    let a = asset(&out, "page-1-pic-1");
+    assert!(!a.needs_vision, "{a:#?}");
+    assert_eq!(a.vision_note.as_deref(), Some("logo"));
+    let t = target(&out, "page-1-pic-1");
+    assert_eq!(t.kind, TargetKind::Picture);
+    assert_eq!(t.id, "page-1-pic-1");
+    assert!(!t.needs_vision);
+    assert_eq!(t.skip.as_deref(), Some("logo"));
+    // Its own crop: the box at 144 dpi plus 8 pixels on each side.
+    assert_eq!(t.bbox_px, None);
+    assert_eq!(png_size(&t.render.0), (136, 86));
+    // A logo on every page is page furniture: repeated.
+    let out = read_vision(
+        &logo_pages([(10, 10); 3]),
+        Some(VisionSelection::All),
+        Limits::default(),
+    );
+    assert_eq!(
+        asset(&out, "page-1-pic-1").vision_note.as_deref(),
+        Some("repeated on 3 pages")
+    );
+    // A picture that needs vision has no note.
+    let out = read(&figure_page());
+    assert_eq!(asset(&out, "page-1").vision_note, None);
+}
+
+#[test]
+fn a_read_code_gets_a_note() {
+    let m = modules(Symbology::QrCode, TICKET_URL);
+    let content = format!("{INVOICE}q 90 0 0 90 480 40 cm /P0 Do Q\n");
+    let file = code_page(&content, &[code_picture(&m, 4, 4)]);
+    let out = read_vision(&file, Some(VisionSelection::All), Limits::default());
+    let a = asset(&out, "page-1-pic-1");
+    assert!(!a.needs_vision, "{a:#?}");
+    assert_eq!(a.vision_note.as_deref(), Some("code read"));
+    let t = target(&out, "page-1-pic-1");
+    assert!(!t.needs_vision);
+    assert_eq!(t.skip.as_deref(), Some("code read"));
+}
+
+#[test]
+fn a_region_kept_as_laid_out_is_a_region_target() {
+    let file = common::pdf(&[common::Page::text(unsure_rows(600.0, &UNSURE))], "");
+    let out = read_vision(&file, Some(VisionSelection::Needs), Limits::default());
+    assert_eq!(
+        target_parts(&out),
+        [(
+            TargetKind::Region,
+            "page-1-region-1".into(),
+            "page-1-region-1".into()
+        )]
+    );
+    let t = &out.targets[0];
+    assert!(t.needs_vision);
+    // Its result goes after the region's media block, on the page render at the region's
+    // box: the lines from 40 points from the left, 600 points from the bottom.
+    assert_eq!(t.after, Some(Anchor("p1:m1".into())));
+    assert_eq!(png_size(&t.render.0), (1190, 1684));
+    let b = t.bbox_px.expect("a box");
+    assert!(b[0].abs_diff(80) <= 2 && b[0] < b[2], "{b:?}");
+    assert!(b[1] < b[3] && b[3] <= (842 - 580) * 2, "{b:?}");
+    assert!(out.blobs.is_empty());
+}
+
+#[test]
+fn target_renders_count_against_the_blob_room() {
+    // Noise does not pack: twelve scanned pages of it take more than the eighth of the memory
+    // limit that kept renders may take.
+    let mut state = 12345u32;
+    let noise: Vec<u8> = (0..1000 * 1000)
+        .map(|_| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (state >> 16) as u8
+        })
+        .collect();
+    let mut b = Builder::default();
+    let catalog = b.reserve();
+    let tree = b.reserve();
+    let image = b.stream(
+        "/Type /XObject /Subtype /Image /Width 1000 /Height 1000 /ColorSpace /DeviceGray \
+         /BitsPerComponent 8 /Filter /FlateDecode",
+        &deflate(&noise),
+    );
+    let c = b.stream("", b"q 595 0 0 842 0 0 cm /Im1 Do Q\n");
+    let mut kids = String::new();
+    for _ in 0..12 {
+        let kid = b.add(format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+             /Resources << /XObject << /Im1 {image} 0 R >> >> /Contents {c} 0 R >>"
+        ));
+        kids.push_str(&format!("{kid} 0 R "));
+    }
+    b.set(tree, format!("<< /Type /Pages /Kids [{kids}] /Count 12 >>"));
+    b.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    let limits = Limits {
+        max_memory_bytes: 128 << 20,
+        ..Limits::default()
+    };
+    let out = read_vision(&b.finish(catalog), Some(VisionSelection::Needs), limits);
+    assert!(out.blobs.is_empty());
+    let n = out.targets.len();
+    assert!(n > 0 && n < 12, "{n}");
+    // The pages kept come first, with no gap.
+    let pages: Vec<u32> = out.targets.iter().map(|t| t.page).collect();
+    assert_eq!(pages, (1..=n as u32).collect::<Vec<_>>());
+    let held: usize = out.targets.iter().map(|t| t.render.0.len()).sum();
+    assert!(held as u64 <= (128u64 << 20) / 8, "{held}");
+    let loss = out
+        .document
+        .losses
+        .iter()
+        .find(|l| l.why == LossReason::Limit && l.what.contains("vision"))
+        .unwrap_or_else(|| panic!("{:#?}", out.document.losses));
+    assert_eq!(loss.location, format!("p{}", n + 1));
+    assert!(loss.what.contains("bytes left"), "{loss:?}");
+}
+
+#[test]
+fn asking_for_targets_leaves_the_document_as_it_is() {
+    // Pages rendered only for targets are not read for codes, and nothing is written.
+    let m = modules(Symbology::QrCode, TICKET_URL);
+    let content = format!("{INVOICE}q 90 0 0 90 480 40 cm /P0 Do Q\n");
+    let files = [
+        figure_page(),
+        scan_page(),
+        ruled_table_page(),
+        logo_pages([(10, 10); 3]),
+        code_page(&content, &[code_picture(&m, 4, 4)]),
+        common::pdf(&[common::Page::text(unsure_rows(600.0, &UNSURE))], ""),
+    ];
+    for file in files {
+        let plain = read_vision(&file, None, Limits::default());
+        for sel in [
+            VisionSelection::Needs,
+            VisionSelection::All,
+            VisionSelection::Ids(vec!["page-1".into()]),
+        ] {
+            let out = read_vision(&file, Some(sel.clone()), Limits::default());
+            assert_eq!(out.document, plain.document, "{sel:?}");
+            assert_eq!(out.completeness, plain.completeness, "{sel:?}");
+            assert!(out.blobs.is_empty());
+        }
+    }
+}
+
+#[test]
+fn pictures_that_touch_are_one_target_and_apart_two() {
+    // Two pictures of 200 by 150 points: side by side they are one figure, apart two.
+    let pictures = [gray(10), gray(90)];
+    let touching = vec![vec![
+        (100.0, 400.0, 200.0, 150.0, 0),
+        (300.0, 400.0, 200.0, 150.0, 1),
+    ]];
+    let out = read_vision(
+        &picture_pages(&touching, &pictures),
+        Some(VisionSelection::Needs),
+        Limits::default(),
+    );
+    assert_eq!(
+        target_parts(&out),
+        [(
+            TargetKind::Picture,
+            "page-1".into(),
+            "page-1/picture-1".into()
+        )]
+    );
+    // One box around both: 100, 400 to 500, 550 in points.
+    let b = out.targets[0].bbox_px.expect("a box");
+    let want = [200u32, (842 - 550) * 2, 1000, (842 - 400) * 2];
+    for (got, want) in b.iter().zip(want) {
+        assert!(got.abs_diff(want) <= 2, "{b:?} against {want:?}");
+    }
+    // 100 points apart, far past the gap of a figure (1 % of the page).
+    let apart = vec![vec![
+        (100.0, 400.0, 200.0, 150.0, 0),
+        (100.0, 100.0, 200.0, 150.0, 1),
+    ]];
+    let out = read_vision(
+        &picture_pages(&apart, &pictures),
+        Some(VisionSelection::Needs),
+        Limits::default(),
+    );
+    let parts: Vec<String> = out.targets.iter().map(|t| t.part.clone()).collect();
+    assert_eq!(parts, ["page-1/picture-1", "page-1/picture-2"]);
+    assert!(
+        out.targets
+            .iter()
+            .all(|t| t.needs_vision && t.skip.is_none())
+    );
+}
+
+#[test]
+fn a_page_of_glyphs_without_a_mapping_is_a_scan_target() {
+    // Rezzer cannot read the text of a page whose glyphs have no Unicode mapping: a model
+    // reads it whole.
+    let out = read_vision(
+        &corpus("pdfjs-simpletype3font.pdf"),
+        Some(VisionSelection::Needs),
+        Limits::default(),
+    );
+    let a = asset(&out, "page-1");
+    assert!(
+        a.alt
+            .as_deref()
+            .is_some_and(|t| t.contains("glyphs without a Unicode mapping")),
+        "{a:?}"
+    );
+    assert_eq!(
+        target_parts(&out),
+        [(TargetKind::ScanPage, "page-1".into(), "page-1".into())]
+    );
+}
+
+#[test]
+fn a_lone_picture_under_the_size_floor_is_a_small_icon() {
+    // A large picture makes the page need vision; a second picture far from it is a small
+    // icon below 1 cm2 (803.6 square points) and needs vision from it on: 28 by 28 points
+    // (784) is under, 29 by 29 (841) over.
+    let pictures = [gray(10), gray(90)];
+    let targets_with = |side: f32| {
+        let draws = vec![vec![
+            (100.0, 400.0, 200.0, 150.0, 0),
+            (400.0, 300.0, side, side, 1),
+        ]];
+        read_vision(
+            &picture_pages(&draws, &pictures),
+            Some(VisionSelection::All),
+            Limits::default(),
+        )
+        .targets
+    };
+    let under = targets_with(28.0);
+    let parts: Vec<&str> = under.iter().map(|t| t.part.as_str()).collect();
+    assert_eq!(parts, ["page-1/picture-1", "page-1/picture-2"]);
+    assert!(under[0].needs_vision && under[0].skip.is_none());
+    assert!(!under[1].needs_vision, "{:?}", under[1]);
+    assert_eq!(under[1].skip.as_deref(), Some("small icon"));
+    let over = targets_with(29.0);
+    assert_eq!(over.len(), 2, "{over:#?}");
+    assert!(
+        over[1].needs_vision && over[1].skip.is_none(),
+        "{:?}",
+        over[1]
+    );
 }

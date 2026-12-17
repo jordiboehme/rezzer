@@ -101,6 +101,7 @@ fn data_uri_with_type_name_and_base64() {
     )
     .unwrap();
     assert_eq!(data.name, "a b.csv");
+    assert!(data.named);
     assert_eq!(data.mime.as_deref(), Some("text/csv"));
     assert_eq!(data.bytes, b"a,b\n");
 }
@@ -109,19 +110,20 @@ fn data_uri_with_type_name_and_base64() {
 fn data_uri_without_type_or_name() {
     let data = parse_file_uri("data:,hello%20world".to_string(), 100).unwrap();
     assert_eq!(data.name, DEFAULT_NAME);
+    assert!(!data.named);
     assert_eq!(data.mime, None);
     assert_eq!(data.bytes, b"hello world");
 }
 
 #[test]
-fn data_uri_ignores_other_parameters_and_unpadded_base64() {
+fn data_uri_keeps_other_parameters_and_reads_unpadded_base64() {
     let data = parse_file_uri(
         "DATA:text/plain;charset=utf-8;name=x.txt;BASE64,aGk".into(),
         100,
     )
     .unwrap();
     assert_eq!(data.name, "x.txt");
-    assert_eq!(data.mime.as_deref(), Some("text/plain"));
+    assert_eq!(data.mime.as_deref(), Some("text/plain;charset=utf-8"));
     assert_eq!(data.bytes, b"hi");
 }
 

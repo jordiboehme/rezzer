@@ -2,17 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Hostile input through the whole pipeline (text, Markdown, CSV, spreadsheet and PDF readers,
-//! no cache): the run ends cleanly, inside its limits, and says what it could not do. The files
-//! are made in memory or in a temp dir, or come from `tests/corpus/office/malformed/`;
-//! nothing is executed.
+//! Hostile input through the whole pipeline (text, Markdown, CSV, spreadsheet, PDF and HTML
+//! readers, no cache): the run ends cleanly, inside its limits, and says what it could not do.
+//! The files are made in memory or in a temp dir, or come from
+//! `tests/corpus/office/malformed/`; nothing is executed.
 #![cfg(all(
     feature = "fmt-text",
     feature = "fmt-markdown",
     feature = "fmt-csv",
     feature = "fmt-xlsx",
     feature = "fmt-ods",
-    feature = "fmt-pdf"
+    feature = "fmt-pdf",
+    feature = "fmt-html"
 ))]
 
 use std::alloc::{GlobalAlloc, Layout};
@@ -2122,3 +2123,1252 @@ fn huge_script_is_bounded() {
     assert!(took < SAFETY, "took {took:?}");
     assert_rss_bounded("huge_script_is_bounded");
 }
+
+/// Hostile mail: each shape is read the way `rezzer convert` reads it (a mail file through
+/// `rezzer_mail::convert_file`, an mbox in a folder through `rezzer_collection::convert`),
+/// ends inside a work bound that grows with the input's length, and names what it did not
+/// read. The work is counted, not timed (`mimeparts::work_steps`, `mbox_bytes_split`); both
+/// count only in builds with debug assertions (the test profile), elsewhere the bounds are
+/// not checked.
+#[cfg(feature = "fmt-mail")]
+mod mail {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use rezzer_model::{Completeness, Registry};
+    use rezzer_pipeline::{Config, OutputKind, Pipeline, Request};
+    use rezzer_read_mail::MAIL_MIME_DEPTH;
+
+    const GENERATED_AT: &str = "2026-01-01T00:00:00Z";
+
+    /// MIME work steps per input byte of one read without deep nesting: the parse, the id
+    /// and address scans and the decode, each a pass or two (as in the reader's own tests of
+    /// long header lists).
+    const STEPS_PER_BYTE: u64 = 8;
+
+    fn pipeline() -> Pipeline {
+        let mut registry = Registry::new();
+        registry.register(Box::new(rezzer_read_text::TextReader));
+        registry.register(Box::new(rezzer_read_mail::MailReader));
+        let config = Config {
+            cache: false,
+            ..Config::default()
+        };
+        Pipeline::new(config, registry)
+    }
+
+    /// What one mail file gave: the report, the `mail/` and `attachment/` documents, every
+    /// Markdown file written (their pages and lists too) as one text, and the MIME work steps
+    /// of the run (`None` without debug assertions).
+    struct Converted {
+        report: rezzer_mail::FileReport,
+        mails: Vec<String>,
+        attachments: Vec<String>,
+        all: String,
+        steps: Option<u64>,
+        len: u64,
+    }
+
+    impl Converted {
+        /// Fails unless the steps stay within `per_byte` times the input's length.
+        fn assert_steps(&self, per_byte: u64) {
+            if let Some(steps) = self.steps {
+                assert!(
+                    steps <= per_byte * self.len,
+                    "{steps} steps for {} bytes",
+                    self.len
+                );
+            }
+        }
+
+        fn assert_loss(&self, what: &str) {
+            assert!(self.all.contains(what), "no loss {what:?}: {}", self.all);
+        }
+    }
+
+    /// The `.md` files right in `out/<dir>`, sorted.
+    fn docs(out: &Path, dir: &str) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(out.join(dir)) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<_> = entries
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "md"))
+            .collect();
+        paths.sort();
+        paths
+            .iter()
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect()
+    }
+
+    /// The paths and sizes of every file below `dir`, sorted.
+    fn files_below(dir: &Path) -> Vec<(std::path::PathBuf, u64)> {
+        let mut files = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for entry in std::fs::read_dir(&d).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    let len = std::fs::metadata(&path).unwrap().len();
+                    files.push((path, len));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    fn convert(bytes: &[u8]) -> Converted {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("hostile.eml");
+        std::fs::write(&file, bytes).unwrap();
+        let out = dir.path().join("out");
+        let req = Request {
+            output: OutputKind::Markdown,
+            output_dir: Some(out.clone()),
+            generated_at: Some(GENERATED_AT.to_string()),
+            ..Request::default()
+        };
+        let before = mimeparts::work_steps();
+        let report = rezzer_mail::convert_file(&pipeline(), &file, &req, &out)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let steps = mimeparts::work_steps().zip(before).map(|(a, b)| a - b);
+        let all = files_below(&out)
+            .iter()
+            .filter(|(p, _)| p.extension().is_some_and(|e| e == "md"))
+            .map(|(p, _)| std::fs::read_to_string(p).unwrap())
+            .collect();
+        Converted {
+            report,
+            mails: docs(&out, "mail"),
+            attachments: docs(&out, "attachment"),
+            all,
+            steps,
+            len: bytes.len() as u64,
+        }
+    }
+
+    /// A mail header block with `extra` after its usual fields (`extra` ends the block and
+    /// holds the body when it has a blank line).
+    fn head(extra: &str) -> String {
+        format!(
+            "From: Anne <anne@example.org>\r\n\
+             To: Bert <bert@example.net>\r\n\
+             Subject: Hostile\r\n\
+             Date: Tue, 1 Dec 2026 10:00:00 +0000\r\n\
+             Message-ID: <hostile@example.org>\r\n\
+             {extra}"
+        )
+    }
+
+    fn lines_starting(doc: &str, prefix: &str) -> usize {
+        doc.lines().filter(|l| l.starts_with(prefix)).count()
+    }
+
+    #[test]
+    fn ten_thousand_references_are_cut_with_a_loss() {
+        let ids: Vec<String> = (0..10_000).map(|i| format!("<{i}@example.org>")).collect();
+        let c = convert(
+            head(&format!(
+                "References: {}\r\n\r\nBody.\r\n",
+                ids.join("\r\n ")
+            ))
+            .as_bytes(),
+        );
+        assert_eq!(c.mails.len(), 1);
+        c.assert_loss("References cut at 1000 ids, 9000 more not written");
+        assert_eq!(lines_starting(&c.mails[0], "- references [[mail/"), 1_000);
+        c.assert_steps(STEPS_PER_BYTE);
+    }
+
+    /// 100,000 To addresses make a header block of about 2 MiB, over the header cap: the
+    /// fields past it (Subject, Date and Message-ID after To) are named as not read, the body
+    /// is read. Detection sees a mail in a header block still going at its byte bound.
+    #[test]
+    fn a_hundred_thousand_to_addresses_pass_the_header_cap_with_a_loss() {
+        let to: Vec<String> = (0..100_000).map(|i| format!("p{i}@example.net")).collect();
+        let mail = format!(
+            "From: anne@example.org\r\n\
+             To: {}\r\n\
+             Subject: Many\r\n\
+             Date: Tue, 1 Dec 2026 10:00:00 +0000\r\n\
+             Message-ID: <many@example.org>\r\n\r\nBody.\r\n",
+            to.join(",\r\n ")
+        );
+        let c = convert(mail.as_bytes());
+        assert_eq!(c.mails.len(), 1);
+        assert_eq!(c.report.completeness, Completeness::Partial);
+        c.assert_loss(&format!(
+            "the header block of {} bytes is over the limit of 262144 bytes: the fields past \
+             the limit are not read",
+            mail.len() - "Body.\r\n".len()
+        ));
+        // No Content field lies past the cap: the body is read.
+        assert!(c.mails[0].contains("Body."), "{}", c.mails[0]);
+        assert!(!c.all.contains("no readable body"));
+        c.assert_steps(STEPS_PER_BYTE);
+    }
+
+    /// An HTML body of a million nested `div`s: the HTML reader's parser work cap stops it
+    /// under the mail's budget, with the HTML reader's loss at the part, and the mail is
+    /// partial. The text version is listed, not shown.
+    #[test]
+    fn an_html_body_of_a_million_nested_divs_is_cut_with_a_loss() {
+        let c = convert(million_divs(None).as_bytes());
+        assert_eq!(c.mails.len(), 1);
+        assert_eq!(c.report.completeness, Completeness::Partial);
+        assert!(
+            c.mails[0].contains("Before the hostile part."),
+            "{:.2000}",
+            c.mails[0]
+        );
+        assert!(!c.mails[0].contains("After the hostile part."));
+        c.assert_loss("the parser's work reached its cap");
+        assert!(c.mails[0].contains("| body/1"), "{:.4000}", c.mails[0]);
+        assert!(!c.mails[0].contains("is shown instead"));
+        c.assert_steps(STEPS_PER_BYTE);
+    }
+
+    /// The same HTML as the version of an alternative with a complete text version: the text
+    /// version is shown and the cut HTML version is named (ruling M-7).
+    #[test]
+    fn a_cut_html_version_leaves_its_text_version_shown() {
+        let c = convert(million_divs(Some("The text version.")).as_bytes());
+        assert_eq!(c.mails.len(), 1);
+        assert_eq!(c.report.completeness, Completeness::Partial);
+        assert!(
+            c.mails[0].contains("The text version."),
+            "{:.2000}",
+            c.mails[0]
+        );
+        assert!(!c.mails[0].contains("Before the hostile part."));
+        assert!(!c.mails[0].contains("After the hostile part."));
+        c.assert_loss(
+            "the HTML version in part 2 was cut by a limit (the HTML reader: the parser's work \
+             reached its cap",
+        );
+        c.assert_loss("the complete text version in part 1 is shown instead");
+        assert!(c.mails[0].contains("html version"), "{:.4000}", c.mails[0]);
+        c.assert_steps(STEPS_PER_BYTE);
+    }
+
+    /// A mail whose HTML nests a million `div`s: the only body, or the HTML version of an
+    /// alternative with a text version.
+    fn million_divs(text: Option<&str>) -> String {
+        let html = format!(
+            "<p>Before the hostile part.</p>{}<p>After the hostile part.</p>",
+            "<div>".repeat(1_000_000)
+        );
+        head(&match text {
+            None => format!("MIME-Version: 1.0\r\nContent-Type: text/html\r\n\r\n{html}\r\n"),
+            Some(text) => format!(
+                "MIME-Version: 1.0\r\n\
+                 Content-Type: multipart/alternative; boundary=\"A\"\r\n\r\n\
+                 --A\r\nContent-Type: text/plain\r\n\r\n{text}\r\n\
+                 --A\r\nContent-Type: text/html\r\n\r\n{html}\r\n--A--\r\n"
+            ),
+        })
+    }
+
+    fn forwarding(n: usize, inner: Option<&str>) -> String {
+        let head = format!(
+            "From: anne@example.org\r\n\
+             Subject: Level {n}\r\n\
+             Message-ID: <level{n}@example.org>\r\n\
+             MIME-Version: 1.0\r\n"
+        );
+        match inner {
+            None => format!("{head}Content-Type: text/plain\r\n\r\nThe last level.\r\n"),
+            Some(inner) => format!(
+                "{head}Content-Type: multipart/mixed; boundary=\"f{n}\"\r\n\
+                 \r\n\
+                 --f{n}\r\n\
+                 Content-Type: text/plain\r\n\
+                 \r\n\
+                 Forwarding level {n}.\r\n\
+                 --f{n}\r\n\
+                 Content-Type: message/rfc822\r\n\
+                 \r\n\
+                 {inner}\r\n\
+                 --f{n}--\r\n"
+            ),
+        }
+    }
+
+    /// Forwards nested 50 deep: the mails down to the forward depth limit (3) are written, the
+    /// next forward is a Warning. Each mail written is one read whose boundary search is
+    /// bounded by `MAIL_MIME_DEPTH + 1` times the input (plus the scans of a plain read, and
+    /// one pass over the multipart the depth cap leaves closed, for the Content-ID and
+    /// Content-Location names inside it).
+    #[test]
+    fn forwards_nested_fifty_deep_stop_at_the_depth_limit() {
+        let mut message = forwarding(49, None);
+        for n in (0..49).rev() {
+            message = forwarding(n, Some(&message));
+        }
+        let c = convert(message.as_bytes());
+        assert_eq!(c.mails.len(), 4);
+        assert_eq!(c.report.completeness, Completeness::Partial);
+        c.assert_loss("part 2 is a mail forwarded 4 levels deep, past the limit of 3: not read");
+        for n in 0..4 {
+            c.assert_loss(&format!("Forwarding level {n}."));
+        }
+        assert!(!c.all.contains("Forwarding level 4."));
+        c.assert_steps(c.mails.len() as u64 * (u64::from(MAIL_MIME_DEPTH) + 1 + 5));
+    }
+
+    /// 1,000 attachments with the same bytes: one attachment document, every part listed.
+    #[test]
+    fn a_thousand_equal_attachments_give_one_document() {
+        let mut mail = head(
+            "MIME-Version: 1.0\r\n\
+             Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+             --b\r\nContent-Type: text/plain\r\n\r\nSee the notes.\r\n",
+        );
+        for i in 0..1_000 {
+            mail.push_str(&format!(
+                "--b\r\nContent-Type: text/plain\r\n\
+                 Content-Disposition: attachment; filename=\"n{i}.txt\"\r\n\r\n\
+                 The same notes.\r\n"
+            ));
+        }
+        mail.push_str("--b--\r\n");
+        let c = convert(mail.as_bytes());
+        assert_eq!(c.mails.len(), 1);
+        assert_eq!(c.attachments.len(), 1);
+        assert!(
+            c.attachments[0].contains("The same notes."),
+            "{}",
+            c.attachments[0]
+        );
+        assert_eq!(c.report.completeness, Completeness::Complete);
+        for i in [0, 499, 999] {
+            assert!(
+                c.all.contains(&format!("| n{i}.txt |")),
+                "n{i}.txt not listed"
+            );
+        }
+        assert_eq!(
+            lines_starting(&c.mails[0], "- has_attachment [[attachment/"),
+            1
+        );
+        c.assert_steps(STEPS_PER_BYTE);
+    }
+
+    #[test]
+    fn a_header_block_of_300_kib_is_cut_with_a_loss() {
+        let filler: String = (0..3_000)
+            .map(|i| format!("X-Filler-{i}: {}\r\n", "f".repeat(90)))
+            .collect();
+        let mail = head(&format!("{filler}\r\nBody after a big header.\r\n"));
+        assert!(mail.len() > 300 << 10);
+        let c = convert(mail.as_bytes());
+        assert_eq!(c.mails.len(), 1);
+        assert_eq!(c.report.completeness, Completeness::Partial);
+        c.assert_loss("is over the limit of 262144 bytes: the fields past the limit are not read");
+        assert!(
+            c.mails[0].contains("Body after a big header."),
+            "{}",
+            c.mails[0]
+        );
+        assert!(!c.all.contains("no readable body"));
+        assert!(c.mails[0].contains("title: \"Hostile\""), "{}", c.mails[0]);
+        c.assert_steps(STEPS_PER_BYTE);
+    }
+
+    /// An mbox of 64 MiB with no separator after its first line: one message, split in one
+    /// pass over the file, its whole body written (in pages), nothing left out.
+    #[test]
+    fn a_64_mib_mbox_without_separators_is_one_mail_read_whole() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        let path = src.join("big.mbox");
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        f.write_all(b"From anne@example.org Tue Dec  1 10:00:00 2026\n")
+            .unwrap();
+        f.write_all(head("\r\n").replace("\r\n", "\n").as_bytes())
+            .unwrap();
+        let line = format!("{}\n", "word ".repeat(15));
+        let mut body = 0u64;
+        while body < 64 << 20 {
+            f.write_all(line.as_bytes()).unwrap();
+            body += line.len() as u64;
+        }
+        f.write_all(b"The last line.\n").unwrap();
+        f.flush().unwrap();
+        drop(f);
+        let len = std::fs::metadata(&path).unwrap().len();
+        let out = dir.path().join("out");
+        let options = rezzer_collection::ConvertOptions {
+            source: rezzer_collection::ConvertSource::Path(src.clone()),
+            output: out.clone(),
+            request: Request {
+                generated_at: Some(GENERATED_AT.to_string()),
+                ..Request::default()
+            },
+            workers: 1,
+            include_hidden: false,
+            progress: Arc::new(rezzer_collection::ProgressCell::new()),
+            hooks: rezzer_collection::TestHooks::default(),
+        };
+        let split = rezzer_collection::mbox_bytes_split();
+        let report = rezzer_collection::convert(&pipeline(), &options).unwrap();
+        if let (Some(after), Some(before)) = (rezzer_collection::mbox_bytes_split(), split) {
+            assert_eq!(after - before, len, "one pass over the file");
+        }
+        assert_eq!(report.summary.mails, 1, "{:?}", report.summary);
+        assert_eq!(report.summary.failed + report.summary.partial, 0);
+        let mails = docs(&out, "mail");
+        assert_eq!(mails.len(), 1);
+        assert!(mails[0].contains("completeness: complete"), "{}", mails[0]);
+        assert!(mails[0].contains("losses: 0"), "{}", mails[0]);
+        let pages: Vec<_> = files_below(&out.join("mail"))
+            .into_iter()
+            .filter(|(p, _)| p.extension().is_some_and(|e| e == "md"))
+            .collect();
+        let written: u64 = pages.iter().map(|(_, n)| n).sum();
+        assert!(
+            written >= body,
+            "{written} bytes written for a body of {body}"
+        );
+        assert!(
+            pages.iter().any(|(p, _)| std::fs::read_to_string(p)
+                .unwrap()
+                .contains("The last line.")),
+            "the last line is written"
+        );
+    }
+}
+
+// Hostile HTML pages (spec section 21), each built here. Every page has a sentinel paragraph
+// before and after its hostile part. The read must end inside its caps, and it is Partial
+// exactly where a cap cut content the page shows: the text after the hostile part, or the
+// structure of the page (spec section 18 counts the tree depth cap as a cut even though the
+// deeper content is kept, flat). The shapes of later tasks are added there: a `select` with
+// 100,001 options (C2a), 101 JSON-LD blocks and one nested 100,000 deep (C3a), `itemref`
+// cycles (C3b) and the MHTML shapes (C5).
+
+/// The HTML reader alone under the default limits, measured by a [`still_clock`]: the
+/// result, the readings of the clock, the wall time and the peak heap of the read.
+fn read_html(name: &str, bytes: Vec<u8>, mime: Option<&str>) -> (RunResult, u64, Duration, usize) {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_html::HtmlReader));
+    let config = Config {
+        cache: false,
+        ..Config::default()
+    };
+    let clock = still_clock();
+    let p = Pipeline::new(config, registry).with_clock(clock.clone());
+    let start = Instant::now();
+    let (result, peak) = peak_heap(|| p.run_bytes(name, bytes, mime, &request()));
+    (result, clock.reads(), start.elapsed(), peak)
+}
+
+/// The text of the body of a read, blocks joined with new lines.
+fn html_text(result: &RunResult) -> String {
+    use rezzer_model::Block;
+    let doc = result.document.as_ref().expect("a document");
+    let mut out = String::new();
+    let mut stack: Vec<&Block> = doc.body.iter().rev().collect();
+    while let Some(block) = stack.pop() {
+        match block {
+            Block::Heading { inlines, .. } | Block::Paragraph { inlines, .. } => {
+                out.push_str(&rezzer_model::plain_text(inlines));
+                out.push('\n');
+            }
+            Block::Section { blocks, .. }
+            | Block::Quote { blocks, .. }
+            | Block::Callout { blocks, .. } => stack.extend(blocks.iter().rev()),
+            Block::List { items, .. } => {
+                for item in items.iter().rev() {
+                    stack.extend(item.iter().rev());
+                }
+            }
+            Block::Code { text, .. } => {
+                out.push_str(text);
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+const BEFORE: &str = "<p>Before the hostile part.</p>";
+const AFTER: &str = "<p>After the hostile part.</p>";
+
+/// A page with `body` between the two sentinel paragraphs.
+fn page(head: &str, body: &str) -> Vec<u8> {
+    format!("<!DOCTYPE html><html><head>{head}</head><body>{BEFORE}{body}{AFTER}</body></html>")
+        .into_bytes()
+}
+
+/// What a hostile read gave: the result, its body text and its losses.
+struct HostileRead {
+    result: RunResult,
+    text: String,
+    losses: Vec<String>,
+    json: String,
+}
+
+impl HostileRead {
+    fn completeness(&self) -> Completeness {
+        self.result.completeness
+    }
+    fn has_loss(&self, part: &str) -> bool {
+        self.losses.iter().any(|l| l.contains(part))
+    }
+    fn page(&self) -> &rezzer_model::Page {
+        let doc = self.result.document.as_ref().expect("a document");
+        doc.facets.page.as_ref().expect("the page facet")
+    }
+}
+
+/// Reads one hostile page, checks that it ends in time and within [`RSS_BOUND`] of heap with
+/// its sentinel before the hostile part, and that it is Partial when the sentinel after it is
+/// missing. The heap is measured per page: the pages run one after another in one process,
+/// and the allocator keeps pages it freed, so the process RSS would add them up.
+fn hostile_read(
+    name: &str,
+    file: &str,
+    bytes: Vec<u8>,
+    mime: Option<&str>,
+    reads: u64,
+) -> HostileRead {
+    let (result, seen, took, peak) = read_html(file, bytes, mime);
+    let losses = losses(&result);
+    eprintln!(
+        "{name}: {:?}, {seen} clock readings, peak heap {} MiB in {took:?}: {:?}",
+        result.completeness,
+        peak >> 20,
+        losses
+    );
+    assert!(took < SAFETY, "{name}: took {took:?}");
+    assert!(
+        (peak as u64) < RSS_BOUND,
+        "{name}: peak heap {} MiB",
+        peak >> 20
+    );
+    let doc = result.document.as_ref().expect("a document");
+    let json = serde_json::to_string(doc).unwrap();
+    let text = html_text(&result);
+    assert!(
+        text.contains("Before the hostile part."),
+        "{name}: {text:.200}"
+    );
+    if !text.contains("After the hostile part.") {
+        assert_eq!(result.completeness, Completeness::Partial, "{name}");
+    }
+    // The readings were measured once (2026-12-14, macOS, debug) with `--no-capture`. They
+    // come from the HTML reader: measure them again when it changes.
+    assert_readings(seen, reads);
+    HostileRead {
+        result,
+        text,
+        losses,
+        json,
+    }
+}
+
+#[test]
+fn hostile_html_pages_end_within_their_caps() {
+    // A million nested `div`s: html5ever's scope checks walk the open elements for each new
+    // one, so the work cap stops the parser early and the rest of the page is not read.
+    let bytes = page("", &"<div>".repeat(1_000_000));
+    let r = hostile_read("nested_divs", "divs.html", bytes, None, 5_061);
+    assert_eq!(r.completeness(), Completeness::Partial);
+    assert!(!r.text.contains("After the hostile part."));
+    assert!(
+        r.has_loss("the parser's work reached its cap"),
+        "{:?}",
+        r.losses
+    );
+
+    // 100,000 nested tables: the open-element and formatting caps drop the start tags past
+    // them, so the text after them is kept, flat; the depth cap flattens the rest, and makes
+    // the read Partial.
+    let r = hostile_read(
+        "nested_tables",
+        "tables.html",
+        page("", &"<table><tr><td>".repeat(100_000)),
+        None,
+        301_577,
+    );
+    assert_eq!(r.completeness(), Completeness::Partial);
+    assert!(r.text.contains("After the hostile part."));
+    assert!(
+        r.has_loss("cap open_elements was reached"),
+        "{:?}",
+        r.losses
+    );
+    assert!(r.has_loss("deeper than the cap of 256"), "{:?}", r.losses);
+
+    // 100,000 misnested `a` and `b` pairs: the adoption agency work hits the work cap.
+    let r = hostile_read(
+        "misnested_a_b",
+        "misnested.html",
+        page("", &"<a href=\"#x\"><b>w ".repeat(100_000)),
+        None,
+        10_789,
+    );
+    assert_eq!(r.completeness(), Completeness::Partial);
+    assert!(!r.text.contains("After the hostile part."));
+    assert!(
+        r.has_loss("the parser's work reached its cap"),
+        "{:?}",
+        r.losses
+    );
+
+    // An id of 1 MiB and a link to it: the link's address is over the formatting attribute
+    // cap and dropped, its text stays; neither long value reaches the output.
+    let id = "i".repeat(MB);
+    let r = hostile_read(
+        "huge_id",
+        "id.html",
+        page(
+            "",
+            &format!("<p id=\"{id}\">Target.</p><a href=\"#{id}\">to it</a>"),
+        ),
+        None,
+        57,
+    );
+    drop(id);
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("Target.") && r.text.contains("to it"));
+    assert!(
+        r.has_loss("past 4096 bytes in total on one element"),
+        "{:?}",
+        r.losses
+    );
+    assert!(r.json.len() < 64 * 1024, "{}", r.json.len());
+
+    // 1,000,001 in-page links make two million nodes: the node cap stops the tree first.
+    let bytes = page(
+        "",
+        &format!(
+            "<p id=\"t\">T</p>{}",
+            "<a href=\"#t\">x</a>".repeat(1_000_001)
+        ),
+    );
+    let r = hostile_read("many_in_page_links", "links.html", bytes, None, 2_008_088);
+    assert_eq!(r.completeness(), Completeness::Partial);
+    assert!(!r.text.contains("After the hostile part."));
+    assert!(r.has_loss("more than the cap of 1000000"), "{:?}", r.losses);
+    assert!(r.page().link_list.len() <= 100_000);
+
+    // A `data:` picture of 100 MiB: over the cap, never decoded, the element is kept. The page
+    // is written into one buffer, so the test holds no second copy while the reader runs.
+    let mut bytes = Vec::with_capacity(100 * MB + 256);
+    bytes.extend_from_slice(b"<!DOCTYPE html><html><head></head><body>");
+    bytes.extend_from_slice(BEFORE.as_bytes());
+    bytes.extend_from_slice(b"<img alt=\"big\" src=\"data:image/png;base64,");
+    bytes.resize(bytes.len() + 100 * MB, b'A');
+    bytes.extend_from_slice(b"\">");
+    bytes.extend_from_slice(AFTER.as_bytes());
+    bytes.extend_from_slice(b"</body></html>");
+    let r = hostile_read("huge_data_picture", "picture.html", bytes, None, 1_620);
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("After the hostile part."));
+    assert!(
+        r.has_loss("is over the cap of 67108864 bytes"),
+        "{:?}",
+        r.losses
+    );
+    assert!(r.json.len() < 64 * 1024, "{}", r.json.len());
+
+    // A style element of 9 MiB: the hiding check stops at its byte cap, the page is read.
+    let r = hostile_read(
+        "huge_style",
+        "style.html",
+        page(
+            &format!(
+                "<style>{}</style>",
+                ".a{color:red}\n".repeat(9 * MB / 14 + 1)
+            ),
+            "",
+        ),
+        None,
+        165,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("After the hostile part."));
+    assert!(r.has_loss("cap css_bytes"), "{:?}", r.losses);
+
+    // A billion-laughs subset in an XHTML and in an HTML page: the subset is dropped, the
+    // reference stays literal text.
+    let mut laughs = String::from("<!ENTITY lol \"lol\">");
+    for i in 2..=9 {
+        let prev = if i == 2 {
+            "lol".to_string()
+        } else {
+            format!("lol{}", i - 1)
+        };
+        laughs.push_str(&format!(
+            "<!ENTITY lol{i} \"{}\">",
+            format!("&{prev};").repeat(10)
+        ));
+    }
+    let r = hostile_read(
+        "xhtml_laughs",
+        "laughs.xhtml",
+        format!(
+            "<?xml version=\"1.0\"?>\n<!DOCTYPE html [{laughs}]>\n<html \
+             xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>L</title></head><body>\
+             {BEFORE}<p>&lol9;</p>{AFTER}</body></html>"
+        )
+        .into_bytes(),
+        None,
+        25,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert_eq!(r.page().parser, "xml-then-html");
+    assert!(r.text.contains("&lol9;") && !r.text.contains("lollol"));
+    assert!(
+        r.has_loss("internal subset of the doctype was ignored"),
+        "{:?}",
+        r.losses
+    );
+    let r = hostile_read(
+        "html_laughs",
+        "laughs.html",
+        format!(
+            "<!DOCTYPE html [{laughs}]>\n<html><head><title>L</title></head><body>{BEFORE}\
+             <p>&lol9;</p>{AFTER}</body></html>"
+        )
+        .into_bytes(),
+        None,
+        25,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert_eq!(r.page().parser, "html");
+    assert!(r.text.contains("&lol9;") && !r.text.contains("lollol"));
+    assert!(
+        r.has_loss("internal subset of the doctype was ignored"),
+        "{:?}",
+        r.losses
+    );
+
+    // A `meta charset` after the first 1,024 bytes is ignored, as the standard says: the
+    // UTF-8 bytes read as UTF-8, not as windows-1252.
+    let mut late = format!("<!DOCTYPE html><html><head><!-- {} -->", "x".repeat(1_100));
+    late.push_str("<meta charset=\"windows-1252\"></head><body>");
+    late.push_str(&format!("{BEFORE}<p>caf\u{e9}</p>{AFTER}</body></html>"));
+    let r = hostile_read(
+        "late_meta_charset",
+        "late.html",
+        late.into_bytes(),
+        None,
+        24,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert_ne!(r.page().encoding_from, "meta");
+    assert!(r.text.contains("caf\u{e9}"), "{}", r.text);
+
+    // An encoding label of 10,000 bytes. In a `meta` it runs past the first 1,024 bytes, so
+    // the prescan finds no declaration; as a transport parameter it makes the declared type
+    // longer than `MAX_MIME_BYTES`, so detection drops the type. Neither long label reaches
+    // the output.
+    let label = "x".repeat(10_000);
+    let long_run = "x".repeat(65);
+    let r = hostile_read(
+        "long_meta_label",
+        "label.html",
+        page(&format!("<meta charset=\"{label}\">"), "<p>caf\u{e9}</p>"),
+        None,
+        24,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("caf\u{e9}"), "{}", r.text);
+    assert!(!r.json.contains(&long_run));
+    // The standard reads no declaration there, so there is nothing to name.
+    assert!(!r.has_loss("declared type"), "{:?}", r.losses);
+    assert!(!r.has_loss("encoding label"), "{:?}", r.losses);
+    let mime = format!("text/html; charset={label}");
+    let r = hostile_read(
+        "long_transport_label",
+        "label.html",
+        page("", "<p>caf\u{e9}</p>"),
+        Some(&mime),
+        22,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("caf\u{e9}"), "{}", r.text);
+    assert!(!r.json.contains(&long_run));
+    // The dropped type is named, never shown.
+    assert!(
+        r.has_loss("the declared type was not used: it is longer than 256 bytes"),
+        "{:?}",
+        r.losses
+    );
+    // A label of 900 bytes inside the first 1,024: the note keeps its first 64 bytes.
+    let r = hostile_read(
+        "cut_meta_label",
+        "label.html",
+        page(
+            &format!("<meta charset=\"{}\">", "y".repeat(900)),
+            "<p>caf\u{e9}</p>",
+        ),
+        None,
+        24,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    let cut = format!(
+        "the encoding label \"{}\" names no encoding",
+        "y".repeat(64)
+    );
+    assert!(r.has_loss(&cut), "{:?}", r.losses);
+    assert!(!r.json.contains(&"y".repeat(65)));
+
+    // A `select` with 100,001 options: the options cap keeps the first 10,000, the page is
+    // read to its end, and a loss names the cut. The form reader reads the clock once per
+    // option it counts (100,001), once for the form and twice for the control (found, built):
+    // 100,004 of the readings, so the time limit can stop it.
+    let options = "<option>o</option>".repeat(100_001);
+    let r = hostile_read(
+        "many_options",
+        "options.html",
+        page(
+            "",
+            &format!("<form><select name=s>{options}</select></form>"),
+        ),
+        None,
+        200_055,
+    );
+    assert!(r.text.contains("After the hostile part."), "{}", r.text);
+    // Options not read are content lost: the read is partial and the loss names the cap.
+    assert_eq!(r.completeness(), Completeness::Partial);
+    assert!(
+        r.has_loss("the form controls have 100001 options, more than the cap of 10000"),
+        "{:?}",
+        r.losses
+    );
+    assert!(r.json.len() < 64 * 1024, "{}", r.json.len());
+
+    // 101 JSON-LD blocks: the first 100 are read, one entity each, and an Info loss names the
+    // cap; the page is read to its end and is complete (JSON-LD is not shown content). The
+    // JSON-LD reader asks the clock once per block and once per entity (200 of the readings).
+    let block =
+        "<script type=\"application/ld+json\">{\"@type\":\"Thing\",\"name\":\"t\"}</script>";
+    let r = hostile_read(
+        "many_json_ld_blocks",
+        "blocks.html",
+        page(&block.repeat(101), ""),
+        None,
+        521,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("After the hostile part."), "{}", r.text);
+    assert_eq!(r.page().entities.len(), 100);
+    assert!(
+        r.has_loss("the page has 101 JSON-LD blocks, more than the cap of 100"),
+        "{:?}",
+        r.losses
+    );
+
+    // One JSON-LD block nested 100,000 deep: the bracket count stops at the depth cap before
+    // serde_json sees it; the block is not read and not kept.
+    let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    let r = hostile_read(
+        "deep_json_ld",
+        "deep.html",
+        page(
+            &format!("<script type=\"application/ld+json\">{deep}</script>"),
+            "",
+        ),
+        None,
+        25,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.page().entities.is_empty() && r.page().json_ld_raw.is_empty());
+    assert!(
+        r.has_loss("nested deeper than the cap of 64"),
+        "{:?}",
+        r.losses
+    );
+    assert!(r.json.len() < 64 * 1024, "{}", r.json.len());
+
+    // One JSON-LD block of 5 MiB (spec 21): over the byte cap, not parsed and not kept.
+    let big = format!("[{}0]", "0,".repeat((5 * MB - 3) / 2));
+    let r = hostile_read(
+        "big_json_ld",
+        "big.html",
+        page(
+            &format!("<script type=\"application/ld+json\">{big}</script>"),
+            "",
+        ),
+        None,
+        102,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.page().entities.is_empty() && r.page().json_ld_raw.is_empty());
+    assert!(
+        r.has_loss("JSON-LD blocks larger than the cap of 4194304 bytes were not read"),
+        "{:?}",
+        r.losses
+    );
+    assert!(r.json.len() < 64 * 1024, "{}", r.json.len());
+
+    // One block of about 4 MiB of short distinct contexts on one entity: the contexts are
+    // checked against a set, the clock is asked every 4,096 of them, the entity keeps 200
+    // properties and counts the rest.
+    let list: Vec<String> = (0..380_000).map(|i| format!("\"c:{i}\"")).collect();
+    let block = format!("{{\"@context\":[{}],\"@type\":\"T\"}}", list.join(","));
+    assert!(block.len() < 4 * MB, "{}", block.len());
+    let r = hostile_read(
+        "many_json_ld_contexts",
+        "contexts.html",
+        page(
+            &format!("<script type=\"application/ld+json\">{block}</script>"),
+            "",
+        ),
+        None,
+        177,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert_eq!(r.page().entities.len(), 1);
+    assert_eq!(r.page().entities[0].properties.len(), 200);
+    assert!(
+        r.has_loss("JSON-LD entities with more than 200 properties"),
+        "{:?}",
+        r.losses
+    );
+
+    // Six blocks under the byte cap of 10,200 entities, each with 200 values under one key of
+    // 2,000 characters: every value holds its own copy of the key, so without the page total
+    // of entity bytes some 24 MB of blocks would make 4 GB. The total stops the copies at
+    // 16 MiB, the rest is counted, and an Info loss names the cap.
+    let key = "k".repeat(2_000);
+    let values = vec!["1"; 200].join(",");
+    let entity = format!("{{\"@type\":\"T\",\"{key}\":[{values}]}}");
+    let per_block = (4 * MB - 2) / (entity.len() + 1);
+    let block = format!("[{}]", vec![entity.as_str(); per_block].join(","));
+    let script = format!("<script type=\"application/ld+json\">{block}</script>");
+    let blocks = 10_200usize.div_ceil(per_block);
+    let r = hostile_read(
+        "json_ld_key_copies",
+        "copies.html",
+        page(&script.repeat(blocks), ""),
+        None,
+        10_937,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(
+        r.has_loss("the entities' keys and values reached the cap of 16777216 bytes"),
+        "{:?}",
+        r.losses
+    );
+    assert!(r.json.len() < 40 * MB, "{}", r.json.len());
+
+    // One block of 4 MiB of numbers: no entity, and the parsed tree holds no string per number.
+    // The reader asks the clock every 4,096 values (512 of the readings).
+    let numbers = format!("[{}0]", "0,".repeat((4 * MB - 3) / 2));
+    let r = hostile_read(
+        "json_ld_numbers",
+        "numbers.html",
+        page(
+            &format!("<script type=\"application/ld+json\">{numbers}</script>"),
+            "",
+        ),
+        None,
+        598,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.page().entities.is_empty() && r.page().json_ld_raw.is_empty());
+
+    // 20,000 microdata items inside one element, each naming it in `itemref`: every item
+    // reaches itself again (the loop is cut, one Info loss), reads at most 1,000 elements
+    // through the reference, and the item cap stops at 10,000.
+    let items = "<div itemscope itemref=\"all\"><b itemprop=\"n\">v</b></div>".repeat(20_000);
+    let r = hostile_read(
+        "itemref_to_ancestor",
+        "ancestor.html",
+        page("", &format!("<div id=\"all\">{items}</div>")),
+        None,
+        MICRODATA_ANCESTOR_READS,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert_eq!(r.page().entities.len(), 10_000);
+    for loss in [
+        "a microdata item reached one of its own elements again",
+        "the page has more than 10000 microdata items, the cap",
+        "microdata items that reach more than 1000 elements through itemref",
+    ] {
+        assert!(r.has_loss(loss), "{loss}: {:?}", r.losses);
+    }
+
+    // A ring of 20,000 items, each the property of the one before through `itemref`, the last
+    // naming the first: each item is built once, the ring is edges, and the item cap stops it.
+    let ring: String = (0..20_000)
+        .map(|i| {
+            format!(
+                "<div id=\"i{i}\" itemscope itemprop=\"next\" itemref=\"i{}\"></div>",
+                (i + 1) % 20_000
+            )
+        })
+        .collect();
+    let r = hostile_read(
+        "itemref_cycle",
+        "ring.html",
+        page(
+            "",
+            &format!("<div itemscope itemref=\"i0\"></div><div hidden>{ring}</div>"),
+        ),
+        None,
+        MICRODATA_RING_READS,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert_eq!(r.page().entities.len(), 10_000);
+    assert!(
+        r.has_loss("the page has more than 10000 microdata items, the cap"),
+        "{:?}",
+        r.losses
+    );
+}
+
+/// The clock readings of the two microdata pages, measured once (see [`hostile_read`]).
+const MICRODATA_ANCESTOR_READS: u64 = 152_508;
+const MICRODATA_RING_READS: u64 = 50_071;
+
+// Hostile MHTML archives (spec 21), each built here: the archive caps of `mimeparts` (parts,
+// nesting, decoded bytes per part) and the shapes around them. Every root page has the two
+// sentinel paragraphs.
+
+const MHTML_BOUNDARY: &str = "----MultipartBoundary--hostile----";
+
+/// The top of an MHTML archive in Chrome's form, up to the first part's delimiter.
+fn mhtml_top() -> String {
+    format!(
+        "From: <Saved by Blink>\r\nSnapshot-Content-Location: https://example.org/\r\n\
+         Subject: hostile\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related;\r\n\
+         \ttype=\"text/html\";\r\n\tboundary=\"{MHTML_BOUNDARY}\"\r\n\r\n"
+    )
+}
+
+/// One part: its delimiter, its header lines and its body.
+fn mhtml_part(out: &mut Vec<u8>, headers: &str, body: &[u8]) {
+    out.extend_from_slice(format!("--{MHTML_BOUNDARY}\r\n{headers}\r\n").as_bytes());
+    out.extend_from_slice(body);
+    out.extend_from_slice(b"\r\n");
+}
+
+/// The root page part of an archive: `body` between the sentinels, sent as 8bit.
+fn mhtml_root(out: &mut Vec<u8>, body: &str) {
+    mhtml_part(
+        out,
+        "Content-Type: text/html\r\nContent-Location: https://example.org/\r\n",
+        &page("", body),
+    );
+}
+
+fn mhtml_close(out: &mut Vec<u8>) {
+    out.extend_from_slice(format!("--{MHTML_BOUNDARY}--\r\n").as_bytes());
+}
+
+/// A PNG of 40 by 30 with an empty IDAT, in base64 (RFC 4648): an archive with binary bytes
+/// is not detected as MHTML, as saving tools never write them.
+fn hostile_png() -> Vec<u8> {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let raw = raw_png();
+    let mut out = Vec::new();
+    for c in raw.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            out.push(if i <= c.len() {
+                A[(n >> (18 - 6 * i) & 63) as usize]
+            } else {
+                b'='
+            });
+        }
+    }
+    out
+}
+
+fn raw_png() -> Vec<u8> {
+    let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
+    v.extend(13u32.to_be_bytes());
+    v.extend(b"IHDR");
+    v.extend(40u32.to_be_bytes());
+    v.extend(30u32.to_be_bytes());
+    v.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    v.extend(0u32.to_be_bytes());
+    v.extend(b"IEND");
+    v.extend([0xae, 0x42, 0x60, 0x82]);
+    v
+}
+
+#[test]
+fn hostile_mhtml_archives_end_within_their_caps() {
+    // 10,001 parts: the part cap of 10,000 stops the archive reader; the page and the parts
+    // before the cap are read, the rest are counted in one Info loss.
+    let mut bytes = mhtml_top().into_bytes();
+    mhtml_root(&mut bytes, "<p>Many parts.</p>");
+    for i in 0..10_000 {
+        mhtml_part(
+            &mut bytes,
+            &format!("Content-Type: text/plain\r\nContent-Location: https://example.org/{i}\r\n"),
+            b"x",
+        );
+    }
+    mhtml_close(&mut bytes);
+    let r = hostile_read(
+        "mhtml_many_parts",
+        "parts.mhtml",
+        bytes,
+        None,
+        MHTML_PARTS_READS,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("After the hostile part."));
+    assert!(
+        r.has_loss("the archive has more than 10000 parts"),
+        "{:?}",
+        r.losses
+    );
+    let facts = r.page().mhtml.clone().expect("the archive facts");
+    assert_eq!(facts.unused_parts + 1, facts.parts);
+
+    // Multiparts nested 5 deep below the root page: the one past 4 levels is not read.
+    let mut bytes = mhtml_top().into_bytes();
+    mhtml_root(&mut bytes, "<img src=\"cid:deep@x\" alt=\"Deep picture\">");
+    let mut nested = Vec::new();
+    for level in 0..5 {
+        nested.push(format!("{MHTML_BOUNDARY}-{level}"));
+    }
+    bytes.extend_from_slice(format!("--{MHTML_BOUNDARY}\r\n").as_bytes());
+    for (i, b) in nested.iter().enumerate() {
+        bytes.extend_from_slice(
+            format!("Content-Type: multipart/related; boundary=\"{b}\"\r\n\r\n--{b}\r\n")
+                .as_bytes(),
+        );
+        if i + 1 == nested.len() {
+            bytes.extend_from_slice(
+                b"Content-Type: image/png\r\nContent-ID: <deep@x>\r\n\
+                  Content-Transfer-Encoding: base64\r\n\r\n",
+            );
+            bytes.extend_from_slice(&hostile_png());
+            bytes.extend_from_slice(b"\r\n");
+        }
+    }
+    for b in nested.iter().rev() {
+        bytes.extend_from_slice(format!("--{b}--\r\n").as_bytes());
+    }
+    mhtml_close(&mut bytes);
+    let r = hostile_read(
+        "mhtml_nested_5",
+        "nested.mhtml",
+        bytes,
+        None,
+        MHTML_NESTED_READS,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("After the hostile part."));
+    assert!(r.has_loss("nested deeper than 4 levels"), "{:?}", r.losses);
+
+    // A boundary that never comes again: the last part, which has no header block, runs to
+    // the end of the file (8 MiB), and the missing close is said.
+    let mut bytes = mhtml_top().into_bytes();
+    mhtml_root(&mut bytes, "<p>Unterminated.</p>");
+    bytes.extend_from_slice(format!("--{MHTML_BOUNDARY}\r\n\r\n").as_bytes());
+    bytes.resize(bytes.len() + 8 * MB, b'y');
+    let r = hostile_read(
+        "mhtml_unterminated",
+        "open.mhtml",
+        bytes,
+        None,
+        MHTML_UNTERMINATED_READS,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("After the hostile part."));
+    assert!(r.has_loss("no closing delimiter"), "{:?}", r.losses);
+
+    // 200,000 pictures that name one part: the part is looked up and read once, every place
+    // shares its asset. (A million pictures pass the heap bound of this test in any page, with
+    // or without parts: their model is the cost, not the archive.)
+    let mut bytes = mhtml_top().into_bytes();
+    mhtml_root(&mut bytes, &"<img src=\"cid:x@y\">".repeat(200_000));
+    mhtml_part(
+        &mut bytes,
+        "Content-Type: image/png\r\nContent-ID: <x@y>\r\nContent-Transfer-Encoding: base64\r\n",
+        &hostile_png(),
+    );
+    mhtml_close(&mut bytes);
+    let r = hostile_read(
+        "mhtml_one_part_200k_times",
+        "one.mhtml",
+        bytes,
+        None,
+        MHTML_ONE_PART_READS,
+    );
+    let doc = r.result.document.as_ref().expect("a document");
+    assert_eq!(doc.assets.len(), 1);
+    assert_eq!(r.page().mhtml.as_ref().map(|m| m.unused_parts), Some(0));
+
+    // A quoted-printable root of 72 MiB that decodes to 24 MiB: the part cap is on the decoded
+    // size, so the page is read.
+    let mut bytes = mhtml_top().into_bytes();
+    bytes.extend_from_slice(
+        format!(
+            "--{MHTML_BOUNDARY}\r\nContent-Type: text/html\r\n\
+             Content-Transfer-Encoding: quoted-printable\r\n\r\n<p>Before the hostile part.</p><p>"
+        )
+        .as_bytes(),
+    );
+    for _ in 0..(24 * MB / 64) {
+        bytes.extend_from_slice("=41".repeat(64).as_bytes());
+        bytes.extend_from_slice(b"=\r\n");
+    }
+    bytes.extend_from_slice(b"</p><p>After the hostile part.</p>\r\n");
+    mhtml_close(&mut bytes);
+    let r = hostile_read(
+        "mhtml_huge_qp_root",
+        "qp.mhtml",
+        bytes,
+        None,
+        MHTML_QP_READS,
+    );
+    assert!(r.text.contains("After the hostile part."));
+
+    // A root page of 65 MiB: over the part cap of 64 MiB, it is not decoded, and the read
+    // fails with one Error loss.
+    let mut bytes = mhtml_top().into_bytes();
+    bytes.extend_from_slice(
+        format!("--{MHTML_BOUNDARY}\r\nContent-Type: text/html\r\n\r\n").as_bytes(),
+    );
+    bytes.resize(bytes.len() + 65 * MB, b'z');
+    bytes.extend_from_slice(b"\r\n");
+    mhtml_close(&mut bytes);
+    let (result, seen, took, peak) = read_html("big.mhtml", bytes, None);
+    eprintln!(
+        "mhtml_root_over_cap: {seen} clock readings, peak heap {} MiB in {took:?}",
+        peak >> 20
+    );
+    assert!(took < SAFETY);
+    assert!((peak as u64) < RSS_BOUND);
+    assert_eq!(result.completeness, Completeness::Failed);
+    let doc = result.document.as_ref().expect("a document");
+    let errors: Vec<_> = doc
+        .losses
+        .iter()
+        .filter(|l| l.severity == rezzer_model::Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 1, "{:?}", doc.losses);
+    assert!(
+        errors[0].what.contains("over the part limit"),
+        "{:?}",
+        errors[0]
+    );
+}
+
+/// The clock readings of the MHTML archives, measured once (see [`hostile_read`]).
+const MHTML_PARTS_READS: u64 = 22;
+const MHTML_NESTED_READS: u64 = 21;
+const MHTML_UNTERMINATED_READS: u64 = 22;
+const MHTML_ONE_PART_READS: u64 = 400_077;
+const MHTML_QP_READS: u64 = 405;

@@ -399,7 +399,9 @@ impl<'a> Lexer<'a> {
         let text = if text == "." { "0" } else { text };
         let v: f64 = text.parse().unwrap_or(0.0);
         let v = v.min(REAL_MAX);
-        Ok(Object::Real(if negative { -v } else { v } as f32))
+        // lopdf holds a real as f64 since 0.48. The value is kept as parsed; readers narrow it
+        // to f32 where they did before, so their numbers and texts stay as they were.
+        Ok(Object::Real(if negative { -v } else { v }))
     }
 
     /// Reads ` G R` after the digits of an object number, or moves nowhere.

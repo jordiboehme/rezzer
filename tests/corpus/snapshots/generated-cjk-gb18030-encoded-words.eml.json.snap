@@ -1,0 +1,176 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "header_rows": 1,
+      "role": "headers",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Field",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Value",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "From",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "王 小明 <sender2@example.org>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "To",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Mary Smith <mary@example.net>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Date",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "2025-12-02T09:00:00+00:00",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Subject",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "季度报告",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    },
+    {
+      "inlines": [
+        {
+          "text": "这是季度报告。",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    }
+  ],
+  "facets": {
+    "mail": {
+      "date": "2025-12-02T09:00:00+00:00",
+      "from": [
+        {
+          "address": "sender2@example.org",
+          "name": "王 小明"
+        }
+      ],
+      "id": "cjk-gb18030@example.org",
+      "key": "a20f1bedfbb587301cc8c2b3",
+      "resource": "mid:cjk-gb18030@example.org",
+      "source_format": "eml",
+      "subject": "季度报告",
+      "thread": "a20f1bedfbb587301cc8c2b3",
+      "to": [
+        {
+          "address": "mary@example.net",
+          "name": "Mary Smith"
+        }
+      ]
+    }
+  },
+  "model_version": 1,
+  "overview": {},
+  "properties": {
+    "description": "Mail from sender2@example.org to 1 recipient, 2025-12-02T09:00:00+00:00",
+    "title": "季度报告"
+  },
+  "source": {
+    "detection": {
+      "confidence": "likely",
+      "evidence": "mail header block with From, Date, Subject"
+    },
+    "format": "eml",
+    "name": "a20f1bedfbb587301cc8c2b3",
+    "reader": {
+      "id": "mail",
+      "version": "0.2.0"
+    },
+    "sha256": "0611f9d46017253a795aa39250418a0a7b9278b9e96d33d0843ddb39b8332141",
+    "size": 317
+  }
+}

@@ -31,12 +31,14 @@ use crate::segment::{SegId, Segment, Segments};
 pub mod code;
 pub mod figure;
 pub mod pairs;
+pub mod preformatted;
 pub mod table;
 pub mod text;
 
 pub use code::type_code;
 pub use figure::type_figure;
 pub use pairs::type_label_value;
+pub use preformatted::type_preformatted;
 pub use table::{TOTALS_LINE_PAIR, type_spatial, type_table, type_totals};
 pub use text::{
     type_footer_band, type_footnote_legend, type_header_band, type_heading, type_list,
@@ -276,6 +278,7 @@ pub const TYPERS: &[(Kind, Typer)] = &[
     (Kind::Totals, type_totals),
     (Kind::Figure, type_figure),
     (Kind::Code, type_code),
+    (Kind::Preformatted, type_preformatted),
     (Kind::FootnoteLegend, type_footnote_legend),
     (Kind::Spatial, type_spatial),
 ];
@@ -290,8 +293,29 @@ pub fn type_segments(view: &PageView<'_>) -> BTreeMap<SegId, Vec<Typed>> {
         .iter()
         .map(|seg| {
             crate::work::add(1);
+            // A preformatted block is typed as one alone: no pair, table or list is read in
+            // its lines, and no other kind of text (a heading, a paragraph) takes them.
+            if let Some(t) = type_preformatted(view, seg) {
+                return (seg.id, vec![t]);
+            }
+            // Lines all in the monospaced face on a page where its use is unsure: no kind is
+            // clear, they are kept as laid out.
+            if seg.source == crate::segment::Source::Mono {
+                return (seg.id, Vec::new());
+            }
+            // Code in running text (a key and its value, a call) on a page whose monospaced face
+            // is code or unsure is no label, value or cell: no pair or table rule reads a
+            // segment that holds it (see `mono::code_text`: a value a cell gap from its label
+            // and the text of a drawn grid are no such code).
+            let code = seg.prims.iter().any(|p| match *p {
+                PrimId::Text(i) => view.code_text().get(i as usize).copied().unwrap_or(false),
+                _ => false,
+            });
             let typed = TYPERS
                 .iter()
+                .filter(|(kind, _)| {
+                    !(code && matches!(kind, Kind::LabelValue | Kind::Table | Kind::Totals))
+                })
                 .filter_map(|(_, typer)| typer(view, seg))
                 .collect();
             (seg.id, typed)
@@ -316,6 +340,17 @@ pub(crate) fn walk_cut(view: &PageView<'_>, max_regions: usize) -> Option<Segmen
     for (k, seg) in view.segs.all.iter().enumerate() {
         crate::work::add(1 + seg.prims.len() as u64);
         if !seg.children.is_empty() || !seg.alternatives.is_empty() || !text_alone(view, seg) {
+            continue;
+        }
+        // A preformatted block is one region: the walk does not part its lines into the
+        // kinds of text they would read as.
+        if seg.prims.iter().any(|p| match *p {
+            PrimId::Text(i) => view
+                .block_of()
+                .get(i as usize)
+                .is_some_and(|b| *b != u32::MAX),
+            _ => false,
+        }) {
             continue;
         }
         let Some(spans) = view.with_text(seg, |t| {
@@ -631,20 +666,39 @@ pub fn type_page_with(
             None => {
                 let typed = type_segments(&view);
                 let unparted = view.strips_unparted();
+                let stopped = view.gutters_stopped.get();
                 drop(view);
                 let mut segs = segs;
                 say_unparted(&mut segs, unparted);
+                say_gutters_stopped(&mut segs, stopped);
                 return (segs, typed);
             }
         }
     };
     let mut segs = cut;
-    let (typed, unparted) = {
+    let (typed, unparted, stopped) = {
         let view = PageView::with(page, drawn, &segs, facts, ends_in_amount);
-        (type_segments(&view), view.strips_unparted())
+        let typed = type_segments(&view);
+        (typed, view.strips_unparted(), view.gutters_stopped.get())
     };
     say_unparted(&mut segs, unparted);
+    say_gutters_stopped(&mut segs, stopped);
     (segs, typed)
+}
+
+/// Says in the issues of `segs` that the look for column bounds inside the lines of a segment
+/// stopped at its work bound (see [`crate::extract::table::GUTTERS_STOPPED`]), when it did: the
+/// segment is no table of those lines, and its text is read as laid out.
+fn say_gutters_stopped(segs: &mut Segments, stopped: bool) {
+    if stopped {
+        segs.issues.push(crate::region::Issue {
+            what: format!(
+                "a table without rules is not read: {}",
+                crate::extract::table::GUTTERS_STOPPED
+            ),
+            kind: crate::region::IssueKind::Limit,
+        });
+    }
 }
 
 /// Says in the issues of `segs` that the page's strips were read without their dividers
@@ -696,6 +750,13 @@ impl FileIndex {
             running: RunningIndex::new(&file.running),
             two_page: file.two_page.iter().cloned().collect(),
         }
+    }
+
+    /// The line numbers of the running headers and footers of the page of `runs`, a page of
+    /// `height` (see [`RunningIndex::running_lines`]): the lines a page the engine judges
+    /// itself is judged without (see [`crate::segment::mono::page_face`]).
+    pub fn running_lines<R: LineRun>(&self, runs: &[R], height: f32) -> Vec<u32> {
+        self.running.running_lines(runs, height)
     }
 }
 
@@ -758,6 +819,27 @@ pub struct PageView<'a> {
     figures: Vec<OnceCell<Option<Typed>>>,
     /// The code candidate of each segment, worked out once.
     codes: Vec<OnceCell<Option<Typed>>>,
+    /// The preformatted candidate of each segment, worked out once.
+    preformatted: Vec<OnceCell<Option<Typed>>>,
+    /// The preformatted block of each run of the page (see
+    /// [`crate::segment::mono::block_of_runs`]), worked out once from the page's one
+    /// judgement of its face ([`crate::segment::Segments::face`]).
+    block_of: OnceCell<Vec<u32>>,
+    /// The lines of the page that segments read as pairs without the support of the page
+    /// (see [`pairs::page_pair_lines`]), sorted, worked out once.
+    pair_lines: OnceCell<Vec<u32>>,
+    /// The lines of each segment the table typer reads as a table of two lines or more (see
+    /// [`pairs::page_table_lines`]), each sorted, worked out once.
+    table_lines: OnceCell<Vec<Vec<u32>>>,
+    /// For each run, whether it is code no pair or table rule reads (see
+    /// [`crate::segment::mono::code_text`]), worked out once.
+    code_text: OnceCell<Vec<bool>>,
+    /// For each run of the page, whether the face marks it as code, in a grid or not (see
+    /// [`PageView::face_code`]), worked out once.
+    face_code: OnceCell<Vec<bool>>,
+    /// Whether the look for gutters inside the pieces of a segment stopped at its work bound
+    /// (see [`crate::extract::table::GUTTERS_STOPPED`]): the page's issues say so.
+    gutters_stopped: std::cell::Cell<bool>,
     /// Whether each segment's lines read as sentences across a ruled table, worked out once.
     across: Vec<OnceCell<bool>>,
     /// The segments read as tables, by the bottom of their tables, lowest first.
@@ -830,7 +912,9 @@ impl<'a> PageView<'a> {
         } = facts;
         let height = page.size[1];
         crate::work::add(page.texts.len() as u64);
-        let lines = text_lines(&page.texts);
+        // A line with a run the engine cannot read (see `TextRun::usable`) is no running line.
+        let mut lines = text_lines(&page.texts);
+        lines.retain(|l| l.runs.iter().all(TextRun::usable));
         let found = index.running.bands(&lines, height, &[]);
         let mut bands = HashMap::new();
         let mut two_page = HashSet::new();
@@ -862,7 +946,8 @@ impl<'a> PageView<'a> {
                 .iter()
                 .enumerate()
                 .filter(|(i, r)| {
-                    !legend.contains(&(*i as u32))
+                    r.usable()
+                        && !legend.contains(&(*i as u32))
                         && (!bands.contains_key(&r.line) || two_page.contains(&r.line))
                 })
                 .map(|(_, r)| r),
@@ -876,7 +961,7 @@ impl<'a> PageView<'a> {
                 .iter()
                 .enumerate()
                 .filter(body)
-                .filter(|(i, _)| !values.contains(&(*i as u32)))
+                .filter(|(i, r)| r.usable() && !values.contains(&(*i as u32)))
                 .map(|(_, r)| r)
                 .collect();
             let lines = text_lines(&runs);
@@ -947,6 +1032,13 @@ impl<'a> PageView<'a> {
             pairs: (0..n).map(|_| OnceCell::new()).collect(),
             figures: (0..n).map(|_| OnceCell::new()).collect(),
             codes: (0..n).map(|_| OnceCell::new()).collect(),
+            preformatted: (0..n).map(|_| OnceCell::new()).collect(),
+            block_of: OnceCell::new(),
+            pair_lines: OnceCell::new(),
+            table_lines: OnceCell::new(),
+            code_text: OnceCell::new(),
+            face_code: OnceCell::new(),
+            gutters_stopped: std::cell::Cell::new(false),
             across: (0..n).map(|_| OnceCell::new()).collect(),
             tables: OnceCell::new(),
             touching: OnceCell::new(),
@@ -1125,6 +1217,19 @@ impl<'a> PageView<'a> {
         )
     }
 
+    /// The lines of the page that segments read as pairs on their own evidence (see
+    /// [`pairs::page_pair_lines`]).
+    pub(crate) fn pair_lines(&self) -> &[u32] {
+        self.pair_lines.get_or_init(|| pairs::page_pair_lines(self))
+    }
+
+    /// The lines of each table of the page read on its own evidence (see
+    /// [`pairs::page_table_lines`]).
+    pub(crate) fn table_lines(&self) -> &[Vec<u32>] {
+        self.table_lines
+            .get_or_init(|| pairs::page_table_lines(self))
+    }
+
     /// The figure candidate of `seg` (see [`figure::type_figure`]).
     pub(crate) fn figure_of(&self, seg: &Segment) -> Option<Typed> {
         self.cached(
@@ -1138,6 +1243,59 @@ impl<'a> PageView<'a> {
     /// The code candidate of `seg` (see [`code::type_code`]).
     pub(crate) fn code_of(&self, seg: &Segment) -> Option<Typed> {
         self.cached(&self.codes, seg, || code::code(self, seg), Clone::clone)
+    }
+
+    /// The preformatted block of each run of the page, by its id (see
+    /// [`crate::segment::mono::block_of_runs`]), by the face the segmentation judged once.
+    pub(crate) fn block_of(&self) -> &[u32] {
+        self.block_of.get_or_init(|| {
+            crate::work::add(self.page.texts.len() as u64);
+            crate::segment::mono::block_of_runs(self.segs.face.as_ref(), self.page.texts.len())
+        })
+    }
+
+    /// For each run of the page, by its id, whether it is code no pair or table rule reads
+    /// (see [`crate::segment::mono::code_text`]), by the face the segmentation judged
+    /// once, with the frames of the grid segments of the
+    /// view's tree as the page's grids.
+    pub(crate) fn code_text(&self) -> &[bool] {
+        self.code_text.get_or_init(|| {
+            crate::work::add(self.page.texts.len() as u64 + self.segs.all.len() as u64);
+            let grids: Vec<crate::Bounds> = self
+                .segs
+                .all
+                .iter()
+                .filter(|s| matches!(s.source, crate::segment::Source::Grid { .. }))
+                .map(|s| s.bounds)
+                .collect();
+            crate::segment::mono::code_text(self.segs.face.as_ref(), &self.page.texts, &grids)
+        })
+    }
+
+    /// For each run of the page, by its id, whether the face the segmentation judged marks it
+    /// as code (see [`crate::segment::mono::code_text`]), also in a grid of drawn lines: the
+    /// reading of a grid keeps such text for its cells, but no look for column bounds inside
+    /// pieces cuts it at the gaps between its tokens.
+    pub(crate) fn face_code(&self) -> &[bool] {
+        self.face_code.get_or_init(|| {
+            crate::work::add(self.page.texts.len() as u64);
+            crate::segment::mono::code_text(self.segs.face.as_ref(), &self.page.texts, &[])
+        })
+    }
+
+    /// Notes that the look for gutters inside the pieces of a segment stopped at its bound.
+    pub(crate) fn gutters_stopped(&self) {
+        self.gutters_stopped.set(true);
+    }
+
+    /// The preformatted candidate of `seg` (see [`preformatted::type_preformatted`]).
+    pub(crate) fn preformatted_of(&self, seg: &Segment) -> Option<Typed> {
+        self.cached(
+            &self.preformatted,
+            seg,
+            || preformatted::preformatted(self, seg),
+            Clone::clone,
+        )
     }
 
     /// Whether the lines of `seg` read as sentences across a ruled table (see

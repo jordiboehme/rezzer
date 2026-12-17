@@ -1,0 +1,82 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [10 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /FontDescriptor /FontName /QWERTY+CodeFace /Flags 33 /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /QWERTY+CodeFace /FirstChar 32 /LastChar 126 /Widths [600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600] /FontDescriptor 5 0 R /Encoding /WinAnsiEncoding >>
+endobj
+7 0 obj
+<< /Type /FontDescriptor /FontName /QWERTY+CodeFaceHeavy /Flags 262177 /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 140 /FontWeight 700 >>
+endobj
+8 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /QWERTY+CodeFaceHeavy /FirstChar 32 /LastChar 126 /Widths [600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600] /FontDescriptor 7 0 R /Encoding /WinAnsiEncoding >>
+endobj
+9 0 obj
+<<  /Length 1914 >>
+stream
+BT /F1 10 Tf 72 760 Td (The pipeline below reads the new rows of the event table every five minutes and) Tj ET
+BT /F1 10 Tf 72 746 Td (writes them to the final table. Each part of the file has a short note that says) Tj ET
+BT /F1 10 Tf 72 732 Td (what it does, so a reader can change one part without reading the rest of it.) Tj ET
+BT /F3 9 Tf 72 708 Td (pipeline:) Tj ET
+BT /F3 9 Tf 82.8 696 Td (name: signup_events_daily) Tj ET
+BT /F3 9 Tf 82.8 684 Td (schedule: "5 MINUTE") Tj ET
+BT /F3 9 Tf 82.8 672 Td (target:) Tj ET
+BT /F3 9 Tf 93.6 660 Td (table: signups_final) Tj ET
+BT /F3 9 Tf 93.6 648 Td (append_only: true # Since we only add new event rows \(no) Tj ET
+BT /F3 9 Tf 72 636 Td (updates\)) Tj ET
+BT /F3 9 Tf 82.8 624 Td (columns:) Tj ET
+BT /F3 9 Tf 93.6 612 Td (- name: user_id) Tj ET
+BT /F3 9 Tf 104.4 600 Td (type: VARCHAR) Tj ET
+BT /F3 9 Tf 93.6 588 Td (- name: created_at) Tj ET
+BT /F3 9 Tf 104.4 576 Td (type: TIMESTAMP # stored in UTC) Tj ET
+BT /F3 9 Tf 82.8 564 Td (sql: |) Tj ET
+BT /F3 9 Tf 93.6 552 Td (MERGE INTO signups_final AS t) Tj ET
+BT /F3 9 Tf 93.6 540 Td (USING \(SELECT user_id, created_at FROM raw_events\) AS s) Tj ET
+BT /F3 9 Tf 93.6 528 Td (ON t.user_id = s.user_id) Tj ET
+BT /F3 9 Tf 93.6 516 Td (WHEN NOT MATCHED THEN) Tj ET
+BT /F3 9 Tf 104.4 504 Td (INSERT \(user_id, created_at\) VALUES \(s.user_id, s.created_at\);) Tj ET
+BT /F1 10 Tf 72 480 Td (To load the old files once before the first run, call ) Tj ET
+BT /F3 9 Tf 290.44 480 Td (CREATE PIPE load_events AS) Tj ET
+BT /F3 9 Tf 72 466 Td (COPY INTO raw_events) Tj ET
+BT /F1 10 Tf 180 466 Td ( and wait for the first batch. The key ) Tj ET
+BT /F3 9 Tf 341.19 466 Td (append_only) Tj ET
+BT /F1 10 Tf 400.59 466 Td ( says) Tj ET
+BT /F1 10 Tf 72 452 Td (that rows are only added, never changed or taken out of the table.) Tj ET
+BT /F1 10 Tf 72 428 Td (The table keeps every row it was given, in the order of their time.) Tj ET
+
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 6 0 R /F4 8 0 R >> >> /Contents 9 0 R >>
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000122 00000 n 
+0000000192 00000 n 
+0000000267 00000 n 
+0000000440 00000 n 
+0000000983 00000 n 
+0000001182 00000 n 
+0000001730 00000 n 
+0000003697 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R  >>
+startxref
+3854
+%%EOF

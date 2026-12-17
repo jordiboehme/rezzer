@@ -15,6 +15,7 @@ fn source(bytes: &[u8]) -> Source {
     Source {
         path: None,
         name: "note.md".into(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(bytes.to_vec())),
         sha256: "00".repeat(32),
         size: bytes.len() as u64,
@@ -421,6 +422,8 @@ fn liquid_tags_and_html_stay_text() {
         &out.document.body[0],
         Block::Paragraph { inlines, .. } if plain(inlines) == "{% if x %}Hello {{ name }}{% endif %}"
     ));
+    // With the `html` feature the balanced block is read as HTML (see `html_blocks`).
+    #[cfg(not(feature = "html"))]
     assert!(matches!(
         &out.document.body[1],
         Block::Code { lang: Some(l), text, .. } if l == "html" && text == "<div>raw</div>"
@@ -1246,6 +1249,56 @@ fn empty_block_scalar_reads_as_empty_text() {
 }
 
 #[test]
+fn block_scalars_with_content_read_their_values() {
+    // The span of a block scalar changed in saphyr-parser 0.4.0 (it starts at the indicator);
+    // Rezzer ignores spans, so every value must stay the same across the bump.
+    let out = read(concat!(
+        "---\n",
+        "lit: |\n  one\n  two\n\n",
+        "fold: >\n  one\n  two\n\n  three\n",
+        "lit_strip: |-\n  one\n  two\n\n",
+        "lit_keep: |+\n  one\n\n",
+        "fold_keep: >+\n  one\n  two\n\n",
+        "fold_strip: >-\n  one\n  two\n",
+        "---\n\nBody\n"
+    ));
+    let p = &out.document.properties;
+    assert_eq!(p.custom["lit"], text("one\ntwo\n"));
+    assert_eq!(p.custom["fold"], text("one two\nthree\n"));
+    assert_eq!(p.custom["lit_strip"], text("one\ntwo"));
+    assert_eq!(p.custom["lit_keep"], text("one\n\n"));
+    assert_eq!(p.custom["fold_keep"], text("one two\n\n"));
+    assert_eq!(p.custom["fold_strip"], text("one two"));
+    assert_eq!(out.completeness, Completeness::Complete);
+}
+
+#[test]
+fn block_scalar_in_a_nested_map_and_a_list_reads_its_value() {
+    let out = read(concat!(
+        "---\n",
+        "outer:\n",
+        "  inner: |\n    first\n    second\n",
+        "  note: >-\n    a\n    b\n",
+        "  after: x\n",
+        "items:\n",
+        "  - |\n    li\n    ne\n",
+        "  - plain\n",
+        "---\n\nBody\n"
+    ));
+    let p = &out.document.properties;
+    assert_eq!(p.custom["outer.inner"], text("first\nsecond\n"));
+    assert_eq!(p.custom["outer.note"], text("a b"));
+    assert_eq!(p.custom["outer.after"], text("x"));
+    assert_eq!(
+        p.custom["items"],
+        Value::List {
+            value: vec![text("li\nne\n"), text("plain")]
+        }
+    );
+    assert_eq!(out.completeness, Completeness::Complete);
+}
+
+#[test]
 fn byte_order_mark_inside_frontmatter_is_a_loss() {
     // A byte order mark at the start of a file is not text, but inside a YAML document it
     // is an error. The frontmatter is then not read and the loss says why.
@@ -1297,4 +1350,554 @@ fn flow_mapping_in_a_pair_keeps_its_keys() {
         }
     );
     assert_eq!(out.completeness, Completeness::Complete);
+}
+
+#[test]
+fn an_ordered_list_keeps_its_start() {
+    let start_of = |text: &str| {
+        let out = read(text);
+        let Block::List { ordered, start, .. } = &out.document.body[0] else {
+            panic!("{:?}", out.document.body);
+        };
+        assert!(*ordered);
+        *start
+    };
+    assert_eq!(start_of("16. Alpha\n17. Beta\n"), Some(16));
+    assert_eq!(start_of("1. Alpha\n"), None);
+    assert_eq!(start_of("0. Alpha\n"), Some(0));
+    assert_eq!(start_of("999999999) Alpha\n"), Some(999_999_999));
+    // A bullet list has no start.
+    let out = read("- Alpha\n");
+    assert!(matches!(
+        &out.document.body[0],
+        Block::List {
+            ordered: false,
+            start: None,
+            ..
+        }
+    ));
+}
+
+/// Every block of the body, containers before what they hold.
+fn all_blocks(blocks: &[Block]) -> Vec<&Block> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&Block> = blocks.iter().rev().collect();
+    while let Some(b) = stack.pop() {
+        out.push(b);
+        match b {
+            Block::Section { blocks, .. }
+            | Block::Quote { blocks, .. }
+            | Block::Callout { blocks, .. } => stack.extend(blocks.iter().rev()),
+            Block::List { items, .. } => {
+                for item in items.iter().rev() {
+                    stack.extend(item.iter().rev());
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The inline lists of the body's text, in order.
+fn all_lines(blocks: &[Block]) -> Vec<&Vec<Inline>> {
+    let mut out = Vec::new();
+    for b in all_blocks(blocks) {
+        match b {
+            Block::Paragraph { inlines, .. }
+            | Block::Heading { inlines, .. }
+            | Block::Task { inlines, .. } => out.push(inlines),
+            Block::Table { rows, .. } => out.extend(rows.iter().flatten().map(|c| &c.inlines)),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Every inline of the body, link texts included.
+fn all_inlines(blocks: &[Block]) -> Vec<&Inline> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&Inline> = Vec::new();
+    for line in all_lines(blocks) {
+        stack.extend(line.iter().rev());
+        while let Some(i) = stack.pop() {
+            out.push(i);
+            if let Inline::Link { inlines, .. } = i {
+                stack.extend(inlines.iter().rev());
+            }
+        }
+    }
+    out
+}
+
+fn html_codes(blocks: &[Block]) -> Vec<String> {
+    all_blocks(blocks)
+        .into_iter()
+        .filter_map(|b| match b {
+            Block::Code {
+                lang: Some(l),
+                text,
+                ..
+            } if l == "html" => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the Markdown reader made of HTML before it read HTML blocks: every HTML block a code
+/// block, inline HTML literal text, comment blocks code too.
+fn assert_html_as_before(out: &ReadOutcome) {
+    let body = &out.document.body;
+    assert_eq!(
+        html_codes(body),
+        [
+            "<p align=\"center\">\n<img src=\"logo.png\" alt=\"Logo\">\n</p>",
+            "<!-- note -->"
+        ]
+    );
+    let inlines = all_inlines(body);
+    assert!(!inlines.iter().any(|i| matches!(i, Inline::Image { .. })));
+    assert!(!inlines.iter().any(|i| matches!(i, Inline::LineBreak)));
+    assert!(
+        plain(match &body[2] {
+            Block::Paragraph { inlines, .. } => inlines,
+            other => panic!("{other:?}"),
+        })
+        .contains("a<br>b")
+    );
+    assert!(out.document.losses.is_empty(), "{:?}", out.document.losses);
+}
+
+const AS_BEFORE: &str = "<p align=\"center\">\n<img src=\"logo.png\" alt=\"Logo\">\n</p>\n\n\
+                         <!-- note -->\n\na<br>b\n";
+
+#[test]
+fn without_the_feature_output_is_unchanged() {
+    let src = source(AS_BEFORE.as_bytes());
+    let budget = Budget::new(Limits::default());
+    let out = rezzer_read_markdown::read_without_html(&src, &ReadOptions::default(), &budget);
+    assert_html_as_before(&out);
+    // Built without the feature, the reader itself reads that way.
+    #[cfg(not(feature = "html"))]
+    assert_html_as_before(&read(AS_BEFORE));
+}
+
+#[cfg(feature = "html")]
+mod html_blocks {
+    use super::*;
+
+    /// Every anchor of the body: on blocks and as marks in the text.
+    fn all_anchors(blocks: &[Block]) -> Vec<String> {
+        let mut out: Vec<String> = all_blocks(blocks)
+            .into_iter()
+            .filter_map(|b| match b {
+                Block::Section { anchor, .. }
+                | Block::Heading { anchor, .. }
+                | Block::Paragraph { anchor, .. }
+                | Block::List { anchor, .. }
+                | Block::Table { anchor, .. }
+                | Block::Code { anchor, .. }
+                | Block::Spatial { anchor, .. }
+                | Block::Quote { anchor, .. }
+                | Block::Math { anchor, .. }
+                | Block::Media { anchor, .. }
+                | Block::Callout { anchor, .. }
+                | Block::Rule { anchor, .. }
+                | Block::ModelRead { anchor, .. }
+                | Block::Task { anchor, .. } => anchor.as_ref().map(|a| a.0.clone()),
+            })
+            .collect();
+        out.extend(all_inlines(blocks).into_iter().filter_map(|i| match i {
+            Inline::AnchorMark { anchor } => Some(anchor.0.clone()),
+            _ => None,
+        }));
+        out
+    }
+
+    /// A PNG header of the given size: enough for the picture reader.
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
+        v.extend(13u32.to_be_bytes());
+        v.extend(b"IHDR");
+        v.extend(w.to_be_bytes());
+        v.extend(h.to_be_bytes());
+        v.extend([8, 6, 0, 0, 0]);
+        v.extend([0, 0, 0, 0]);
+        v.extend(0u32.to_be_bytes());
+        v.extend(b"IEND");
+        v.extend([0, 0, 0, 0]);
+        v
+    }
+
+    fn base64(bytes: &[u8]) -> String {
+        const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b = [
+                chunk[0],
+                *chunk.get(1).unwrap_or(&0),
+                *chunk.get(2).unwrap_or(&0),
+            ];
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            for k in 0..4 {
+                if k <= chunk.len() {
+                    out.push(ABC[((n >> (18 - 6 * k)) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    fn png_data_url(w: u32, h: u32) -> String {
+        format!("data:image/png;base64,{}", base64(&png(w, h)))
+    }
+
+    fn read_extracting(text: &str) -> ReadOutcome {
+        MarkdownReader.read(
+            &source(text.as_bytes()),
+            &ReadOptions {
+                extract_assets: true,
+                ..ReadOptions::default()
+            },
+            &Budget::new(Limits::default()),
+        )
+    }
+
+    #[test]
+    fn balanced_p_align_center_with_img_becomes_a_picture() {
+        let out =
+            read("<p align=\"center\">\n  <img src=\"logo.png\" alt=\"Logo\">\n</p>\n\n# Title\n");
+        let body = &out.document.body;
+        assert!(html_codes(body).is_empty(), "{body:?}");
+        assert!(
+            all_inlines(body).iter().any(|i| matches!(i,
+                Inline::Image { target, alt, .. } if target == "logo.png" && alt == "Logo")),
+            "{body:?}"
+        );
+        assert!(
+            matches!(body.last(), Some(Block::Heading { anchor: Some(a), .. }) if a.0 == "h:title")
+        );
+    }
+
+    #[test]
+    fn processing_instructions_declarations_and_cdata_stay_code() {
+        // HTML reads these as comments or drops them; their text would vanish.
+        for block in [
+            "<?php echo \"hi\"; ?>",
+            "<!DOCTYPE html>",
+            "<![CDATA[x < y]]>",
+            "<div><?php echo 1; ?></div>",
+        ] {
+            let out = read(&format!("{block}\n"));
+            assert_eq!(html_codes(&out.document.body), [block], "{block}");
+        }
+    }
+
+    #[test]
+    fn a_balanced_block_that_shows_nothing_stays_code() {
+        // HTML never shows these in a body; as code their text is still there to read.
+        for block in [
+            "<style>p { color: red }</style>",
+            "<title>Secret title</title>",
+            "<meta name=\"description\" content=\"About\">",
+        ] {
+            let out = read(&format!("{block}\n"));
+            assert_eq!(html_codes(&out.document.body), [block], "{block}");
+        }
+        // A block with content is still read.
+        let out = read("<style>p { color: red }</style><p>Shown</p>\n");
+        let body = &out.document.body;
+        assert!(html_codes(body).is_empty(), "{body:?}");
+        assert!(
+            matches!(&body[..], [Block::Paragraph { inlines, .. }] if plain(inlines) == "Shown")
+        );
+    }
+
+    #[test]
+    fn an_inline_img_is_listed_as_a_markdown_image_is() {
+        let html = read("See <img src=\"a.png\" alt=\"A\" title=\"T\"> here.\n");
+        let md = read("See ![A](a.png \"T\") here.\n");
+        assert_eq!(html.document.facets.embedded, md.document.facets.embedded);
+        assert_eq!(html.document.facets.graphs, md.document.facets.graphs);
+        assert!(
+            html.document
+                .facets
+                .embedded
+                .iter()
+                .any(|e| e.kind == "image" && e.target.as_deref() == Some("a.png"))
+        );
+    }
+
+    #[test]
+    fn a_link_to_an_element_before_the_blocks_first_heading_never_lands_on_a_slug_clash() {
+        let block = "<p><a href=\"#x\">to x</a></p><p id=\"x\">X</p>";
+        let link = |out: &ReadOutcome| {
+            all_inlines(&out.document.body)
+                .into_iter()
+                .find_map(|i| match i {
+                    Inline::Link { target, .. } => Some(target.clone()),
+                    _ => None,
+                })
+        };
+        // The element stands under the Markdown heading before the block.
+        let out = read(&format!("# Top\n\n{block}\n\n## X\n"));
+        assert_eq!(link(&out).as_deref(), Some("#top"));
+        // No heading before it: the link text stays text, as on a page without headings.
+        let out = read(&format!("{block}\n\n## X\n"));
+        assert_eq!(link(&out), None);
+        assert!(
+            plain(match &out.document.body[0] {
+                Block::Paragraph { inlines, .. } => inlines,
+                other => panic!("{other:?}"),
+            })
+            .contains("to x")
+        );
+    }
+
+    #[test]
+    fn a_generated_html_note_label_never_takes_a_later_markdown_label() {
+        // The note's id is no valid label, so the HTML reader names it `note-1`, which the
+        // Markdown footnote after the block takes.
+        let out = read(
+            "<p>Html<a href=\"#n:1\" role=\"doc-noteref\">1</a>.</p>\
+             <div id=\"n:1\" role=\"doc-footnote\"><p>Html note.</p></div>\n\n\
+             Markdown[^note-1].\n\n[^note-1]: Markdown note.\n",
+        );
+        let refs: Vec<String> = all_inlines(&out.document.body)
+            .into_iter()
+            .filter_map(|i| match i {
+                Inline::FootnoteRef { id } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(refs.len(), 2, "{:?}", out.document.body);
+        assert_eq!(refs[1], "note-1");
+        assert_ne!(refs[0], "note-1");
+        assert!(refs[0].starts_with("note-"), "{refs:?}");
+    }
+
+    #[test]
+    fn an_html_h1_names_the_file_as_a_markdown_one_does() {
+        let out = read("<h1 align=\"center\">Tool</h1>\n\n# Later\n");
+        assert_eq!(out.document.properties.title.as_deref(), Some("Tool"));
+    }
+
+    #[test]
+    fn details_written_in_one_block_is_a_folded_callout() {
+        let out = read("<details>\n<summary>More</summary>\n<p>Hidden text.</p>\n</details>\n");
+        let body = &out.document.body;
+        assert!(html_codes(body).is_empty(), "{body:?}");
+        match &body[..] {
+            [
+                Block::Callout {
+                    kind: CalloutKind::Details,
+                    title: Some(t),
+                    folded: Some(true),
+                    blocks,
+                    ..
+                },
+            ] => {
+                assert_eq!(t, "More");
+                assert!(matches!(&blocks[..],
+                    [Block::Paragraph { inlines, .. }] if plain(inlines) == "Hidden text."));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn unbalanced_details_stays_code() {
+        let out = read("<details>\n<summary>More</summary>\n\nBody text.\n\n</details>\n");
+        let body = &out.document.body;
+        assert_eq!(
+            html_codes(body),
+            ["<details>\n<summary>More</summary>", "</details>"]
+        );
+        assert!(
+            matches!(&body[1], Block::Paragraph { inlines, .. } if plain(inlines) == "Body text.")
+        );
+    }
+
+    #[test]
+    fn comment_blocks_are_left_out_and_counted() {
+        let out = read(
+            "<!-- an author note -->\n\n# T\n\n<!-- one\ntwo --> <!-- three -->\n\n\
+             <div>Kept<!-- not a block of its own --></div>\n",
+        );
+        let body = &out.document.body;
+        assert!(html_codes(body).is_empty(), "{body:?}");
+        assert_eq!(body.len(), 2, "{body:?}");
+        assert!(matches!(&body[1], Block::Paragraph { inlines, .. } if plain(inlines) == "Kept"));
+        let comments: Vec<_> = out
+            .document
+            .losses
+            .iter()
+            .filter(|l| l.what.contains("comment"))
+            .collect();
+        assert_eq!(comments.len(), 1, "{:?}", out.document.losses);
+        assert_eq!(comments[0].what, "2 HTML comment blocks are not shown");
+        assert_eq!(comments[0].severity, rezzer_model::Severity::Info);
+        // One block: the count says so in the singular.
+        let one = read("<!-- x -->\n");
+        assert!(one.document.body.is_empty());
+        assert_eq!(
+            one.document.losses[0].what,
+            "1 HTML comment block is not shown"
+        );
+    }
+
+    #[test]
+    fn two_html_blocks_number_pictures_on() {
+        let text = format!(
+            "<p><img src=\"{}\" alt=\"First\"></p>\n\nBetween.\n\n<p><img src=\"{}\" alt=\"Second\"></p>\n",
+            png_data_url(16, 16),
+            png_data_url(32, 32)
+        );
+        let out = read_extracting(&text);
+        let ids: Vec<&str> = out.document.assets.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["pic1", "pic2"]);
+        let blobs: Vec<&str> = out.blobs.iter().map(|b| b.asset.as_str()).collect();
+        assert_eq!(blobs, ["pic1", "pic2"]);
+        let media: Vec<&str> = all_blocks(&out.document.body)
+            .into_iter()
+            .filter_map(|b| match b {
+                Block::Media { asset, .. } => Some(asset.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(media, ["pic1", "pic2"]);
+    }
+
+    #[test]
+    fn br_and_single_img_inline() {
+        let out = read(
+            "One<br>two<br/>three <img src=\"a.png\" alt=\"A\" title=\"T\"> and <kbd>K</kbd>.\n",
+        );
+        let body = &out.document.body;
+        let Block::Paragraph { inlines, .. } = &body[0] else {
+            panic!("{body:?}");
+        };
+        assert_eq!(
+            inlines
+                .iter()
+                .filter(|i| matches!(i, Inline::LineBreak))
+                .count(),
+            2,
+            "{inlines:?}"
+        );
+        assert!(inlines.iter().any(|i| matches!(i,
+            Inline::Image { target, alt, title: Some(t) } if target == "a.png" && alt == "A" && t == "T")));
+        // Every other inline tag stays literal text.
+        assert!(plain(inlines).contains("<kbd>K</kbd>"), "{inlines:?}");
+        assert!(!plain(inlines).contains("<br"), "{inlines:?}");
+    }
+
+    #[test]
+    fn an_html_note_never_takes_a_markdown_footnote_label() {
+        // The Markdown footnote is defined after the HTML block that would take its label.
+        let out = read(
+            "<p>Html<a href=\"#n1\" role=\"doc-noteref\">1</a>.</p>\
+             <div id=\"n1\" role=\"doc-footnote\"><p>Html note.</p></div>\n\n\
+             Markdown[^N1].\n\n[^N1]: Markdown note.\n",
+        );
+        let body = &out.document.body;
+        let refs: Vec<&str> = all_inlines(body)
+            .into_iter()
+            .filter_map(|i| match i {
+                Inline::FootnoteRef { id } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(refs.len(), 2, "{body:?}");
+        assert_eq!(refs[1], "N1");
+        assert!(!refs[0].eq_ignore_ascii_case("n1"), "{refs:?}");
+        // One Footnotes section at the end holds both definitions.
+        let sections: Vec<&Block> = all_blocks(body)
+            .into_iter()
+            .filter(|b| matches!(b, Block::Section { title: Some(t), .. } if t == "Footnotes"))
+            .collect();
+        assert_eq!(sections.len(), 1, "{body:?}");
+        let Some(Block::Section {
+            title: Some(t),
+            blocks,
+            ..
+        }) = body.last()
+        else {
+            panic!("{body:?}");
+        };
+        assert_eq!(t, "Footnotes");
+        let labels: Vec<String> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Section {
+                    anchor: Some(a), ..
+                } => Some(a.0.to_ascii_lowercase()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels.len(), 2, "{labels:?}");
+        assert_ne!(labels[0], labels[1]);
+        assert!(labels.contains(&format!("fn:{}", refs[0].to_ascii_lowercase())));
+    }
+
+    #[test]
+    fn an_html_heading_never_takes_a_markdown_heading_slug() {
+        let out = read("# Intro\n\n<h2>Intro</h2>\n\n## Intro\n");
+        let anchors = all_anchors(&out.document.body);
+        assert_eq!(anchors, ["h:intro", "h:intro-1", "h:intro-2"]);
+    }
+
+    #[test]
+    fn two_html_blocks_never_share_an_anchor() {
+        let block = "<div><h2>Part</h2><p>See <a href=\"#t\">t</a> and the note\
+                     <a href=\"#n\" role=\"doc-noteref\">1</a>.</p>\
+                     <table id=\"t\"><caption>T</caption><tr><th>K</th><th>V</th></tr>\
+                     <tr><th>a</th><td>1</td></tr></table>\
+                     <table><tr><th>K</th><th>V</th></tr><tr><th>b</th><td>2</td></tr></table>\
+                     <form><input name=\"q\"></form>\
+                     <div id=\"n\" role=\"doc-footnote\"><p>Note.</p></div></div>";
+        let text = format!("## Part\n\n{block}\n\n{block}\n\nText[^n].\n\n[^n]: Md.\n");
+        let out = read(&text);
+        let body = &out.document.body;
+        assert!(html_codes(body).is_empty(), "{body:?}");
+        let anchors = all_anchors(body);
+        let mut seen = std::collections::BTreeSet::new();
+        for a in &anchors {
+            assert!(
+                seen.insert(a.to_ascii_lowercase()),
+                "{a} twice in {anchors:?}"
+            );
+        }
+        // The second block numbers its table on past the first block's `table:2`.
+        assert!(anchors.iter().any(|a| a == "table:3"), "{anchors:?}");
+        for prefix in ["h:", "fn:", "id:", "field:", "table:"] {
+            assert!(
+                anchors.iter().filter(|a| a.starts_with(prefix)).count() >= 2,
+                "{prefix} in {anchors:?}"
+            );
+        }
+        let fields: Vec<&str> = out
+            .document
+            .facets
+            .fields
+            .iter()
+            .map(|f| f.anchor.0.as_str())
+            .collect();
+        assert_eq!(fields.len(), 2, "{fields:?}");
+        assert_ne!(fields[0], fields[1]);
+    }
+
+    #[test]
+    fn an_in_page_link_to_a_markdown_heading_stays_a_link() {
+        let out = read("<p align=\"center\"><a href=\"#install\">Install</a></p>\n\n## Install\n");
+        let body = &out.document.body;
+        assert!(
+            all_inlines(body).iter().any(|i| matches!(i,
+                Inline::Link { target, .. } if target == "#install")),
+            "{body:?}"
+        );
+        assert!(out.document.losses.is_empty(), "{:?}", out.document.losses);
+    }
 }

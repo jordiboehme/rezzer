@@ -1,0 +1,38 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "eml-mailparser-missing-close-delimiter.eml"
+description: "Text, 3 paragraphs."
+resource: "<corpus>/mail/eml-mailparser-missing-close-delimiter.eml"
+tags: ["rezzer", "text"]
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+source_date: <modified>
+temporal_confidence: inferred
+status: stable
+source_sha256: "093bc7b83cf83c7ed4d83ca6f6bfb28bbabf86e8cd39b0ea3935074f27f49a04"
+source_size: 82
+file_modified: <modified>
+format: text
+detected_by: "text (UTF-8)"
+encoding: "UTF-8"
+reader: "text/0.2.0"
+completeness: complete
+losses: 0
+---
+
+# eml-mailparser-missing-close-delimiter.eml
+
+## Overview
+
+| Part | Kind | Size | Role | Reads from |
+| --- | --- | --- | --- | --- |
+| Part 1 | other | 3 paragraphs |  |  |
+
+Content-Type: multipart/mixed; boundary="b"
+
+--b\
+Content-Type: text/plain
+
+no end

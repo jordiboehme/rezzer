@@ -18,7 +18,7 @@ use crate::objects::{
 use crate::{Issue, IssueKind, Pdf};
 
 /// The interactive form of a document.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Form {
     /// The terminal fields in tree order.
     pub fields: Vec<Field>,
@@ -33,7 +33,7 @@ pub struct Form {
 /// One terminal field: a field without child fields. `/FT`, `/Ff`, `/V` and `/Opt` are
 /// taken from the nearest parent that has them. Texts that many fields name through one
 /// object are shared.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Field {
     /// The partial names (`/T`) from the root down, joined by dots.
     pub full_name: String,
@@ -43,6 +43,9 @@ pub struct Field {
     /// `/V` as text: a string, a name such as `Yes` or `Off`, or the items of a list joined
     /// by `, `. `None` when it is not set or holds a signature.
     pub value: Option<Arc<str>>,
+    /// The text a choice field shows for its value, when its `/Opt` gives the value as an
+    /// export value with another text to show (each item of a list); `None` otherwise.
+    pub display: Option<Arc<str>>,
     /// `/Ff` as written.
     pub flags: u32,
     /// The flags in words, for example `read-only`, `required`, `multiline`.
@@ -55,6 +58,36 @@ pub struct Field {
     pub actions: Vec<(String, Arc<str>)>,
     /// The pages its widgets lie on, each once, in order.
     pub pages: Vec<u32>,
+    /// Its widgets that lie on a page and have a box, in the order of the field's kids.
+    pub widgets: Vec<Widget>,
+}
+
+/// One widget of a field: where it stands and what it shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Widget {
+    /// The page (1-based).
+    pub page: u32,
+    /// `/Rect`, normalized: x0, y0, x1, y1 in default user space.
+    pub rect: [f32; 4],
+    /// `/AS`, the appearance state of a check box or an option button (`Off` for off).
+    pub state: Option<Arc<str>>,
+    /// `/F` sets the hidden or the no-view flag: a viewer does not show it.
+    pub hidden: bool,
+    /// The text size `/DA` sets (of the widget, else of the field): `None` for none, `0` for
+    /// automatic.
+    pub size: Option<f32>,
+}
+
+/// The text size a default appearance string sets: the number before its last `Tf`.
+fn da_size(da: &[u8]) -> Option<f32> {
+    let text = String::from_utf8_lossy(da);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let at = words.iter().rposition(|w| *w == "Tf")?;
+    words
+        .get(at.checked_sub(1)?)?
+        .parse::<f32>()
+        .ok()
+        .filter(|s| s.is_finite() && *s >= 0.0)
 }
 
 /// The type of a field.
@@ -519,6 +552,8 @@ impl<'a> Build<'a> {
         let value: Option<Arc<str>> = match (here.v, here.v.and_then(|v| resolve(doc, v))) {
             (Some(v), Some(Object::String(..) | Object::Name(_))) => self.text(v)?,
             (_, Some(Object::Integer(i))) => Some(i.to_string().into()),
+            // The shortest text that reads back as the same f64: every digit of the file, and
+            // no digits it does not have (`0.1` stays `0.1`).
             (_, Some(Object::Real(r))) => Some(r.to_string().into()),
             (_, Some(Object::Array(items))) => {
                 self.count(items.len())?;
@@ -541,6 +576,8 @@ impl<'a> Build<'a> {
             Err(_) => None,
         };
         let mut options = Vec::new();
+        // The export values whose shown text differs, with that text.
+        let mut shown_as: Vec<(Arc<str>, Arc<str>)> = Vec::new();
         if let Some(Object::Array(opt)) = here.opt.and_then(|o| resolve(doc, o)) {
             self.count(opt.len())?;
             for o in opt {
@@ -554,6 +591,7 @@ impl<'a> Build<'a> {
                                 (Some(e), Some(d)) => {
                                     let both = format!("{d} ({e})");
                                     self.charge(both.len())?;
+                                    shown_as.push((e.clone(), d.clone()));
                                     Some(both.into())
                                 }
                                 (_, d) => d,
@@ -569,9 +607,30 @@ impl<'a> Build<'a> {
                 }
             }
         }
+        // The shown text of the value: of the whole value, else of each item of a list.
+        let shown_of = |v: &str| shown_as.iter().find(|(e, _)| &**e == v).map(|(_, d)| d);
+        let display: Option<Arc<str>> = match value.as_deref() {
+            Some(v) if !shown_as.is_empty() => match shown_of(v) {
+                Some(d) => Some(d.clone()),
+                None => {
+                    let items: Vec<&str> = v.split(", ").collect();
+                    items.iter().any(|i| shown_of(i).is_some()).then(|| {
+                        items
+                            .iter()
+                            .map(|i| shown_of(i).map_or(*i, |d| &**d))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                            .into()
+                    })
+                }
+            },
+            _ => None,
+        };
+        self.charge(display.as_deref().map_or(0, str::len))?;
         let index = self.fields.len();
         let actions = self.actions(d, index, widgets)?;
         let mut on = Vec::new();
+        let mut shown = Vec::new();
         for (id, w) in widgets {
             if let Some(id) = id {
                 self.data.widgets.insert(*id);
@@ -586,6 +645,32 @@ impl<'a> Build<'a> {
                 && !on.contains(&p)
             {
                 on.push(p);
+            }
+            if let (Some(page), Some([a, b, c, e])) =
+                (page, crate::nav::rect(doc, w.get(b"Rect").ok()))
+            {
+                let state = match w.get(b"AS").ok().and_then(|s| resolve(doc, s)) {
+                    Some(Object::Name(n)) => Some(Arc::from(String::from_utf8_lossy(n).as_ref())),
+                    _ => None,
+                };
+                let flags = match w.get(b"F").ok().and_then(|f| resolve(doc, f)) {
+                    Some(Object::Integer(i)) => *i,
+                    _ => 0,
+                };
+                let da =
+                    |dict: &Dictionary| match dict.get(b"DA").ok().and_then(|o| resolve(doc, o)) {
+                        Some(Object::String(bytes, _)) => da_size(bytes),
+                        _ => None,
+                    };
+                self.charge(28 + state.as_deref().map_or(0, str::len))?;
+                shown.push(Widget {
+                    page,
+                    rect: [a.min(c), b.min(e), a.max(c), b.max(e)],
+                    state,
+                    // Bit 2 hidden, bit 6 no view (ISO 32000 12.5.3).
+                    hidden: flags & (2 | 32) != 0,
+                    size: da(w).or_else(|| da(d)),
+                });
             }
         }
         self.charge(on.len() * 4)?;
@@ -609,11 +694,13 @@ impl<'a> Build<'a> {
             alt_name,
             flag_words: flag_words(&kind, ff),
             kind,
+            display,
             value,
             flags: ff,
             options,
             actions,
             pages: on,
+            widgets: shown,
         });
         Ok(())
     }

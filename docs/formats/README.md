@@ -6,15 +6,15 @@ One page per format: what Rezzer gets out of it, which crates it builds on, how 
 
 | Label | Meaning |
 |---|---|
-| ✅ Available | Works in the development version and is part of 0.1.0, the first release. The page shows real output from the test files and how the format is tested |
+| ✅ Available | Part of the current release. The page shows real output from the test files and how the format is tested |
 | 🟡 Partial | Works, but Rezzer reads only part of what the format holds. The page says what is missing |
-| 🗓️ 0.2.0 | Planned for release 0.2.0. Nothing is implemented yet. The page describes what is planned |
+| 🗓️ In development | Work in progress for the next release. The page says what works already and what is still planned |
 | 📝 Planned | Planned, but the release is not set yet. Nothing is implemented yet. The page describes what is planned |
-| 🔭 Later | Planned for a release after 0.2.0. Nothing is implemented yet |
+| 🔭 Later | Planned for a later release. Nothing is implemented yet |
 
 📝 Planned and 🔭 Later both have no release yet. A 🔭 format comes after the 📝 formats.
 
-Release 0.2.0 brings HTML and mail (EML, Apple Mail, mbox and Maildir). It also reads whole folders and ZIP archives, and it reads PDF better. Release 0.3.0 improves the PDF reading further. After that come PowerPoint, Word and EPUB, and dates and titles in more languages.
+Release 0.2.0 adds HTML and mail (EML, Apple Mail, mbox and Maildir). It also reads whole folders and ZIP archives, and it reads PDF better. Release 0.3.0 improves the PDF reading further. After that come PowerPoint, Word and EPUB, and dates and titles in more languages.
 
 ## All formats
 
@@ -27,7 +27,7 @@ Release 0.2.0 brings HTML and mail (EML, Apple Mail, mbox and Maildir). It also 
 | [CSV](csv.md) | CSV, TSV | ✅ Available |
 | [Plain text](text.md) | Plain text in any encoding | ✅ Available |
 | [Markdown](markdown.md) | Markdown | ✅ Available |
-| [HTML](html.md) | HTML | 🗓️ 0.2.0 |
+| [HTML](html.md) | HTML, XHTML, MHTML | ✅ Available |
 | [DOCX](docx.md) | DOCX | 📝 Planned |
 | [PPTX](pptx.md) | PPTX | 📝 Planned |
 | [ODT](odt.md) | ODT | 📝 Planned |
@@ -40,13 +40,13 @@ Release 0.2.0 brings HTML and mail (EML, Apple Mail, mbox and Maildir). It also 
 | [ADF](adf.md) | Atlassian Document Format (Jira and Confluence) | 📝 Planned |
 | [CAD](cad.md) | FreeCAD, STEP, IGES, IFC, DXF, 3MF, STL, OBJ, glTF, G-code, KiCad, Gerber, OpenSCAD; DWG and closed native formats after that | 🔭 Later |
 | [PostScript](postscript.md) | PostScript, EPS | 🔭 Later |
-| [Mail](mail.md) | EML, Apple Mail (EMLX and mailboxes), MBOX, Maildir | 🗓️ 0.2.0 |
+| [Mail](mail.md) | EML, Apple Mail (EMLX and mailboxes), MBOX, Maildir | ✅ Available |
 | [Mail](mail.md) | Outlook MSG, PST and OST | 🔭 Later |
 | [Mathcad](mathcad.md) | Mathcad Prime, Mathcad 12-15, SMath | 🔭 Later |
 | Lotus Notes | NSF mail databases | 🔭 Later |
 | Calendars and contacts | iCalendar (ICS), vCard (VCF) | 🔭 Later |
 | Photos and scans | JPEG, PNG, TIFF, HEIC | 🔭 Later |
-| Archives | ZIP | 🗓️ 0.2.0 |
+| Archives | ZIP | ✅ Available |
 | Archives | 7z, TAR | 🔭 Later |
 | Diagrams | draw.io, Visio, Lucidchart, Excalidraw | 🔭 Later |
 | Design | Figma | 🔭 Later |

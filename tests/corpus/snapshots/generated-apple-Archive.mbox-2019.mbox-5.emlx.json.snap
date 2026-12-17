@@ -1,0 +1,194 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "header_rows": 1,
+      "role": "headers",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Field",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Value",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "From",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Pete <pete@silly.example>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "To",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "A Group: Ed Jones <c@a.test>, joe@where.test, John <jdoe@one.test>;",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Cc",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Undisclosed recipients: ;",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Date",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "1969-02-13T23:32:54-03:30",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Testing.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    }
+  ],
+  "facets": {
+    "mail": {
+      "cc": [
+        {
+          "group": "Undisclosed recipients"
+        }
+      ],
+      "date": "1969-02-13T23:32:54-03:30",
+      "direction": "received",
+      "folders": [
+        "Archive/2019"
+      ],
+      "from": [
+        {
+          "address": "pete@silly.example",
+          "name": "Pete"
+        }
+      ],
+      "id": "testabcd.1234@silly.example",
+      "key": "2774bf309974f1da841bf184",
+      "resource": "Archive/2019#mid:testabcd.1234@silly.example",
+      "source_format": "emlx",
+      "thread": "2774bf309974f1da841bf184",
+      "to": [
+        {
+          "address": "c@a.test",
+          "group": "A Group",
+          "name": "Ed Jones"
+        },
+        {
+          "address": "joe@where.test",
+          "group": "A Group"
+        },
+        {
+          "address": "jdoe@one.test",
+          "group": "A Group",
+          "name": "John"
+        }
+      ]
+    }
+  },
+  "model_version": 1,
+  "overview": {},
+  "properties": {
+    "description": "Mail from pete@silly.example to 3 recipients, 1969-02-13T23:32:54-03:30",
+    "title": "Testing."
+  },
+  "source": {
+    "detection": {
+      "confidence": "likely",
+      "evidence": "byte count line followed by a mail header block"
+    },
+    "format": "emlx",
+    "name": "2774bf309974f1da841bf184",
+    "reader": {
+      "id": "mail",
+      "version": "0.2.0"
+    },
+    "sha256": "3f0047c121ff3e0c34b364900f7a9656f4095b12d3bc5374c75ac79c363cb274",
+    "size": 220
+  }
+}

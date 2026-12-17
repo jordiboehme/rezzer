@@ -47,7 +47,7 @@ pub(crate) const SEP_TURNED: char = '\u{FDD1}';
 pub(crate) const SEP_LONG: char = '\u{FDD2}';
 
 /// Whether `c` is a placeholder [`insert`] puts between two digits.
-fn is_sep(c: char) -> bool {
+pub(crate) fn is_sep(c: char) -> bool {
     c == SEP || c == SEP_TURNED || c == SEP_LONG
 }
 
@@ -299,13 +299,13 @@ pub(crate) fn resolve(pages: &mut [PageItems], style: &SeparatorStyle) -> Vec<(u
             let at = runs[start].line;
             let end = start + runs[start..].partition_point(|r| r.line == at);
             let held = &mut runs[start..end];
-            if held.iter().any(|r| r.text.contains(is_placeholder)) {
+            if held.iter().any(|r| r.text.contains(is_sep)) {
                 any = true;
                 line.clear();
                 held.iter().for_each(|r| line.push_str(&r.text));
                 let mut decided = decide(&line, style, &mut seen).into_iter();
                 for r in held {
-                    if r.text.contains(is_placeholder) {
+                    if r.text.contains(is_sep) {
                         r.text = apply(&r.text, &mut decided);
                     }
                 }
@@ -497,7 +497,12 @@ fn apply(text: &str, decided: &mut dyn Iterator<Item = Option<char>>) -> String 
     for c in text.chars() {
         if is_sep(c) {
             out.extend(decided.next().flatten());
-        } else if !is_placeholder(c) {
+        } else if !is_placeholder(c)
+            || crate::ticks::mark_of(c).is_some()
+            || c == crate::soft::UNSURE
+        {
+            // A check box's placeholder stays: it becomes the box where the runs become text.
+            // An unsure soft hyphen's mark stays too: the block that joins its lines settles it.
             out.push(c);
         }
     }
@@ -869,7 +874,7 @@ pub(crate) fn cut_at_dividers(glyphs: &mut Vec<Gl>, text: &mut String, rules: &[
 /// The spaces [`cut_at_dividers`] puts in on a page read upright: after which glyph each goes,
 /// and at which x (the divider's).
 fn divider_spaces(glyphs: &[Gl], text: &str, rules: &[Rule]) -> Vec<(usize, f32)> {
-    let upright = |r: &Rule| r.kind == RuleKind::Line && (r.x1 - r.x0).abs() < (r.y1 - r.y0).abs();
+    let upright = |r: &Rule| r.kind.line() && (r.x1 - r.x0).abs() < (r.y1 - r.y0).abs();
     if !rules.iter().any(upright) {
         return Vec::new();
     }
@@ -1121,6 +1126,14 @@ pub(crate) fn dashed_rules(marks: &mut Vec<[f32; 4]>) -> Vec<Rule> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unsure_soft_hyphen_keeps_its_mark_beside_a_separator() {
+        let unsure = crate::soft::UNSURE;
+        let text = format!("1{SEP}234 Quill{unsure} und");
+        let out = apply(&text, &mut [Some('.')].into_iter());
+        assert_eq!(out, format!("1.234 Quill{unsure} und"));
+    }
 
     fn vote_of(won: u32, of: u32) -> Vote {
         Vote { won, of }

@@ -1,0 +1,79 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "whatever"
+description: "Mail from Whomever to 1 recipient, Whenever"
+resource: "content:ab0c7eb8f6960e49a089266c"
+tags: ["rezzer", "mail", "eml"]
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "4fe82ffcdc87f10d262a93ebef7ba1f17e844c23dcaff24060c62c051a60c6b3"
+source_size: 626
+format: eml
+detected_by: "mail header block with From, Date, Subject"
+reader: "mail/0.2.0"
+completeness: complete
+losses: 10
+mail_key: "ab0c7eb8f6960e49a089266c"
+mail_thread: "ab0c7eb8f6960e49a089266c"
+mail_id_from: "content"
+mail_date_written: "Whenever"
+mail_from: ["Whomever"]
+mail_to: ["Someone"]
+---
+
+# whatever
+
+## Overview
+
+| Part | Kind | Size | Role | Reads from |
+| --- | --- | --- | --- | --- |
+| Forwarded mail: hello request | part | 1 paragraph |  |  |
+
+- Main content: the whole body, nothing moved (1 paragraph)
+- Parser: html, no doctype (quirks mode)
+- Not read: 10
+
+| Field | Value |
+| --- | --- |
+| From | Whomever |
+| To | Someone |
+| Date | Whenever |
+| Subject | whatever |
+
+Hello
+
+| Part | Type | Name | Size | Role |
+| --- | --- | --- | --- | --- |
+| 1.1 | text/plain |  | 6 | text version |
+| 2 | message/rfc822 |  | 60 | forward |
+
+## Forwarded mail: hello request
+
+| Field | Value |
+| --- | --- |
+| From | Someone Else |
+| Subject | hello request |
+
+Please say Hello
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| body | the note before the first part (for mail programs without MIME) was not read | unsupported | info |
+| part/1 | the note before the first part (for mail programs without MIME) was not read | unsupported | info |
+| part/1 | text outside the parts was not read | damaged | info |
+| body | text outside the parts was not read | damaged | info |
+| header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |
+| header/Date | the Date field is not read as a date (a zone or form whose instant is not known): it is kept as written | unsupported | info |
+| header/From | From: 1 items are not read as addresses, kept as written | damaged | info |
+| header/To | To: 1 items are not read as addresses, kept as written | damaged | info |
+| forwarded mail hello request: header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |
+| forwarded mail hello request: header/From | From: 1 items are not read as addresses, kept as written | damaged | info |
+
+## Relations
+
+- has_attachment [[mail/a03bc9e98d8291125eae29b7]]

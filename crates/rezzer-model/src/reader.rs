@@ -10,6 +10,7 @@ use rezzer_limits::Budget;
 
 use crate::document::{Detection, Document, SourceInfo};
 use crate::format::{Completeness, FormatId};
+use crate::vision::{VisionSelection, VisionTarget};
 
 /// Reads one family of formats into a [`Document`].
 ///
@@ -21,6 +22,12 @@ pub trait Reader: Send + Sync {
     fn version(&self) -> &'static str;
     fn formats(&self) -> &'static [FormatId];
     fn read(&self, src: &Source, opts: &ReadOptions, budget: &Budget) -> ReadOutcome;
+    /// Formats this reader's crate reads, but not as one file through the registry, each with
+    /// the reason in words (where it is read instead). A file of such a format is named with
+    /// that reason, never as a format Rezzer can't read. Empty by default.
+    fn read_elsewhere(&self) -> &'static [(FormatId, &'static str)] {
+        &[]
+    }
 }
 
 /// The result of one read. Debug and Clone only: it is not serialized, the [`Document`] is.
@@ -30,6 +37,9 @@ pub struct ReadOutcome {
     pub completeness: Completeness,
     /// Raw bytes of extracted assets, by [`crate::Asset`] id. Never serialized, never cached.
     pub blobs: Vec<Blob>,
+    /// The parts a vision model can read, when [`ReadOptions::vision`] asks for them. Never
+    /// serialized, never cached.
+    pub targets: Vec<VisionTarget>,
 }
 
 /// The bytes of one extracted asset. Deliberately no serde: it must never reach the
@@ -49,6 +59,8 @@ pub struct ReadOptions {
     pub extract_assets: bool,
     /// Fill `Document.geometry` where the reader knows the page geometry.
     pub geometry: bool,
+    /// Report the vision targets this selection can reach in `ReadOutcome::targets`.
+    pub vision: Option<VisionSelection>,
 }
 
 impl fmt::Debug for ReadOptions {
@@ -58,6 +70,7 @@ impl fmt::Debug for ReadOptions {
             .field("password", &password)
             .field("extract_assets", &self.extract_assets)
             .field("geometry", &self.geometry)
+            .field("vision", &self.vision)
             .finish()
     }
 }
@@ -94,6 +107,9 @@ impl fmt::Debug for Bytes {
 pub struct Source {
     pub path: Option<PathBuf>,
     pub name: String,
+    /// The declared MIME type as sent, with its parameters (`text/html;charset=Shift_JIS`):
+    /// trimmed, type and subtype lowercased. None for a file read by path.
+    pub mime: Option<String>,
     pub bytes: Bytes,
     /// Lowercase hex.
     pub sha256: String,

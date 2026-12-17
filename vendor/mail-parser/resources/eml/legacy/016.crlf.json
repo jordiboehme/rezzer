@@ -1,0 +1,316 @@
+{
+  "messages": [
+    {
+      "id": 0,
+      "root": 0,
+      "container": null,
+      "source": "raw",
+      "text_body": [
+        1
+      ],
+      "html_body": [
+        1
+      ],
+      "attachments": [
+        2,
+        3
+      ],
+      "has_attachments": true
+    }
+  ],
+  "parts": [
+    {
+      "id": 0,
+      "message": 0,
+      "parent": null,
+      "kind": "multipart",
+      "children": [
+        1,
+        2,
+        3
+      ],
+      "encoding": "none",
+      "flags": [],
+      "roles": [],
+      "role": "container",
+      "offset_header": 0,
+      "offset_body": 491,
+      "offset_end": 4873,
+      "headers": [
+        {
+          "name": "Message-Id",
+          "value": {
+            "text_list": [
+              "4.2.0.58.20000519005150.00a85230@pop.example.com"
+            ]
+          },
+          "offset_field": 0,
+          "offset_start": 11,
+          "offset_end": 64
+        },
+        {
+          "name": "X-Sender",
+          "value": {
+            "text": "dwsauder@pop.example.com (Unverified)"
+          },
+          "offset_field": 64,
+          "offset_start": 73,
+          "offset_end": 113
+        },
+        {
+          "name": "X-Mailer",
+          "value": {
+            "text": "QUALCOMM Windows Eudora Pro Version 4.2.0.58"
+          },
+          "offset_field": 113,
+          "offset_start": 122,
+          "offset_end": 170
+        },
+        {
+          "name": "Date",
+          "value": {
+            "date_time": {
+              "year": 2000,
+              "month": 5,
+              "day": 19,
+              "hour": 0,
+              "minute": 53,
+              "second": 25,
+              "tz_before_gmt": true,
+              "tz_hour": 4,
+              "tz_minute": 0
+            }
+          },
+          "offset_field": 170,
+          "offset_start": 175,
+          "offset_end": 209
+        },
+        {
+          "name": "To",
+          "value": {
+            "address": [
+              {
+                "mailbox": {
+                  "name": "Jürgen Schmürgen",
+                  "address": "jschmuergen@example.com"
+                }
+              }
+            ]
+          },
+          "offset_field": 209,
+          "offset_start": 212,
+          "offset_end": 295
+        },
+        {
+          "name": "From",
+          "value": {
+            "address": [
+              {
+                "mailbox": {
+                  "name": "Doug Sauder",
+                  "address": "dwsauder@example.com"
+                }
+              }
+            ]
+          },
+          "offset_field": 295,
+          "offset_start": 300,
+          "offset_end": 337
+        },
+        {
+          "name": "Subject",
+          "value": {
+            "text": "Die Hasen und die Frösche"
+          },
+          "offset_field": 337,
+          "offset_start": 345,
+          "offset_end": 390
+        },
+        {
+          "name": "Mime-Version",
+          "value": {
+            "text": "1.0"
+          },
+          "offset_field": 390,
+          "offset_start": 403,
+          "offset_end": 409
+        },
+        {
+          "name": "Content-Type",
+          "value": {
+            "content_type": {
+              "type": "multipart",
+              "subtype": "mixed",
+              "attributes": [
+                [
+                  "boundary",
+                  "=====================_716373961==_"
+                ]
+              ]
+            }
+          },
+          "offset_field": 409,
+          "offset_start": 422,
+          "offset_end": 489
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "message": 0,
+      "parent": 0,
+      "kind": "text",
+      "encoding": "quoted-printable",
+      "flags": [],
+      "roles": [
+        "text_body",
+        "html_body"
+      ],
+      "role": "text_body",
+      "offset_header": 529,
+      "offset_body": 624,
+      "offset_end": 1433,
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": {
+            "content_type": {
+              "type": "text",
+              "subtype": "plain",
+              "attributes": [
+                [
+                  "charset",
+                  "iso-8859-1"
+                ]
+              ]
+            }
+          },
+          "offset_field": 529,
+          "offset_start": 542,
+          "offset_end": 577
+        },
+        {
+          "name": "Content-Transfer-Encoding",
+          "value": {
+            "text": "quoted-printable"
+          },
+          "offset_field": 577,
+          "offset_start": 603,
+          "offset_end": 622
+        }
+      ],
+      "text": "Die Hasen und die Frösche\r\n\r\nDie Hasen klagten einst über ihre mißliche Lage; \"wir leben\", sprach ein Redner, \"in steter Furcht vor Menschen und Tieren, eine Beute der Hunde, der Adler, ja fast aller Raubtiere! Unsere stete Angst ist ärger als der Tod selbst. Auf, laßt uns ein für allemal sterben.\" \r\n\r\nIn einem nahen Teich wollten sie sich nun ersäufen; sie eilten ihm zu; allein das außerordentliche Getöse und ihre wunderbare Gestalt erschreckte eine Menge Frösche, die am Ufer saßen, so sehr, daß sie aufs schnellste untertauchten. \r\n\r\n\"Halt\", rief nun eben dieser Sprecher, \"wir wollen das Ersäufen noch ein wenig aufschieben, denn auch uns fürchten, wie ihr seht, einige Tiere, welche also wohl noch unglücklicher sein müssen als wir.\" \r\n\r\n",
+      "decode_problems": []
+    },
+    {
+      "id": 2,
+      "message": 0,
+      "parent": 0,
+      "kind": "binary",
+      "encoding": "none",
+      "flags": [],
+      "roles": [
+        "attachment"
+      ],
+      "role": "attachment",
+      "offset_header": 1473,
+      "offset_body": 1594,
+      "offset_end": 3523,
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": {
+            "content_type": {
+              "type": "application",
+              "subtype": "mac-binhex40",
+              "attributes": [
+                [
+                  "name",
+                  "blueball.png"
+                ]
+              ]
+            }
+          },
+          "offset_field": 1473,
+          "offset_start": 1486,
+          "offset_end": 1534
+        },
+        {
+          "name": "Content-Disposition",
+          "value": {
+            "content_type": {
+              "type": "attachment",
+              "subtype": null,
+              "attributes": [
+                [
+                  "filename",
+                  "blueball.png"
+                ]
+              ]
+            }
+          },
+          "offset_field": 1534,
+          "offset_start": 1554,
+          "offset_end": 1592
+        }
+      ],
+      "binary": "DQooVGhpcyBmaWxlIG11c3QgYmUgY29udmVydGVkIHdpdGggQmluSGV4IDQuMCkNCjokJypYR0A5TEJAYVgsUiJaQ2AiIzU4aiJFQDRbRmAhISEhISYsMyEhISEiJ2RTUDM2TkYwI0tTKyEhISEkOFANCik0JikhISEhRSEhISEnYEokISEhIVpKUyVDYCEhIWAiMzYmNCZycnJyISEhKSEhITMhISFCISEhISEhSlQhIiINCiMhIiIrISFKYSEiIjUjIyZjIyNQbCMjUSUjIyZWISJLRCEhSmojIyZNJSRRRiclK1AnJStZJyUrZSUkUVAlJCcNCjghIks1JSQnLSs5K2UxQDInMUAyMSs5VjEnJVYxJyUsMSclK3AzUVsnSGpjQFIsaEhNLEFIQmo2Ui1AW0gpOSwNCkgnJVZAJyUsJyUkJ1AhISFLY1pJW2pxcltSLUVbOFM2Wys5VlIlJFFZNVJbMVZGbEhURmxbQFNjWyUkJ0ZAUzYNCkBWR0VSY1pyW00saFs1UltbJyRRUCclVidNLGhSWUhJW1AsaFshISFUQFNjUkZrQVtEamNbIyNRLS1AMlsrOVYNClsjIyZsISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISENCiEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISENCiEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISENCiEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISENCiEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISENCiEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISENCiEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISENCiEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISENCiEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISENCiEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISENCiEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISENCiEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISFgNikwOTMhISEhJmQ4Tmo2ISUkUWYnQiEhISENCkBHJTlCRyYwW0NSNGhCQSpQISdHVENNKmBFUUZKLUxpYCxNJXBBVmpTISEhIkwlUCUzOTRpUihBNUU5SEUtIkoNCidpIioxSiNCMzhUMSdjIVAtVGA4TGZVVSxma2FbZmhjanJsbVNIcCpAbCwoKFFicUZGamRsKUgzQ01CQiUrJTMNClNGKzFHIiRMKyk5JyNgaXEtYWk1USUqK2ErJShFaygqMSpoWSMjTSY5KzVRNWQhaFVOTmIsLHJZSSRtVVVQUC0NCjBMIUUlNjFwcDFjY2tJUmBiRGVWQ2s1YGJFaFgnLUNoWChqbGZUZklSbWtDWCZpU2BbI1FrSydZYUZHUmhyR0ANCjJIOTI5YFArQEpoTi0pTSs0ZWNybHJZSVtRZVA2ZU4rIktAWCxCbFVtW0VrbFtocmBZOUJaaFhkcCZQVTgiaHINCnFyVlthWnBATGRpNVtjKWRGQ05xTFJGZklBYVQyRlFWNiwlaSc1akdlZUIiODMhWlYrQnJwR2hUbCwrTDlFOVANCkBZY0EzOFFSI3IyUEBDUStMVFJBRzNOUSskU00kTktYLEZqRFVUNDQ1LE1VVnAnWUA0J0RlKiZMIUxiYTlZWloNClhZNVZlSzBGZUlpSmAicDQrK0NlNWBTWFMnM0wrKktwYzNMUHAqQ2IySkdCVlZYYEtObUYmaWpgY1ooSGNEQGUNCnEwUSM1NGohISgjQiNFQzIoISJRJE0zUklqSGVackBaIWkiUiFFM2gmRVZEUms5MmpMLFtNWmAyciE0NDhjMEwNCkNEM2tyISEhISpBNCZAKDQkRWZlWUNAamQhJzBYREEhYkNmUFEpKEJaLSNpZiknKmopJlBmQ0EtSjgnUFJHQDkNCmQwUi1sWyEhISEhIio0OGolVk4qSkpZcWQhISEhOg0K",
+      "decode_problems": []
+    },
+    {
+      "id": 3,
+      "message": 0,
+      "parent": 0,
+      "kind": "binary",
+      "encoding": "none",
+      "flags": [],
+      "roles": [
+        "attachment"
+      ],
+      "role": "attachment",
+      "offset_header": 3563,
+      "offset_body": 3698,
+      "offset_end": 4829,
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": {
+            "content_type": {
+              "type": "application",
+              "subtype": "mac-binhex40",
+              "attributes": [
+                [
+                  "name",
+                  "HasenundFr�sche.txt"
+                ]
+              ]
+            }
+          },
+          "offset_field": 3563,
+          "offset_start": 3576,
+          "offset_end": 3631
+        },
+        {
+          "name": "Content-Disposition",
+          "value": {
+            "content_type": {
+              "type": "attachment",
+              "subtype": null,
+              "attributes": [
+                [
+                  "filename",
+                  "HasenundFr�sche.txt"
+                ]
+              ]
+            }
+          },
+          "offset_field": 3631,
+          "offset_start": 3651,
+          "offset_end": 3696
+        }
+      ],
+      "binary": "DQooVGhpcyBmaWxlIG11c3QgYmUgY29udmVydGVkIHdpdGggQmluSGV4IDQuMCkNCjolZEtLRmY5WkdAak40UixmRmYwU0M1amRIKDMhOSU5QjkoNGRIKDMhISEhISFaLSEhISEhNFBqJURAOEo1JyYNCmNDQGlKR0BqTiknNFRDNSInRltDY0JmS1AkM2UlREA4SjUnJmNDQGlKRGZhS0NoNFBFTCJQREBqY0cjJG1CUTkNCmIpJ1BTRlE4SkVAUklFJ1BNRCc4SjYnJlJDNlhKKVJHVEZMIlhDQCpQRUwpWCkoMGBGUSZNRCMiUERAaUo4UTkNCk5FUTliLCMhTERAaUpGaDRQRyc5YiklQ2VGUTBTRyMiZkVoKUo2QDlaRmYwU0NAaUpHQGpOKSY0VENBKlBFTGANCkpDQFBaQzUiI0NBOWRDNSJOQ0EpSjUoOVpDJzhYKSc0UEZMIiJDJ2FQRkxgSkRRJUpDUSZjRyMiS0UnYVBGTCINCjVCQTlMRydQUEZROEspJjlaRmY5YkM1ImNHJzlkQzUiIkVRR2NHIyJURmgzSmooKlJDQSlKQkBhYyknNFBGTCINCjhFZjNKRmY5WEJSMGQsTCIiR0BCWCknYUtoaDNKR0BqYyknOVRFTCJRcigpSkJAYVhDQGVLRSMiY0cnOWJCUTkNClosTClKJDNlKkVMIlBEQGpQRTUiWkJAS1BFTCI4Q0BQTUQjImhFZmFYRyc5WikoMFRDNSJjREAwUyknamVFTCINClBGUjJOR0BDUEVNWEpGZlBQKSc5VEUoNFBFTCJURCdkSkhSOGwpJyZYRSc5VEVMIk5CQS1KQkFBSUNBKltGUTQNClBFUjRYREAwU0M1IihDQTZmRmY4SkdAak4pJ1BTRlE4SkdoOVpDJzliQlEmYkM1IihDQTBkQkBhZCknOWJGZjANClNGUTlNRGg0UCknOVRFUThKNkA5WkNmOEo0UixmRmYwU0M1YEpDJ1BQKScmWSkmOVFDQSlKRmYoSUNAaVgpKDANClspKDBQRCgpWCknNEtoYiJjREA4SkJBOVFGYiJjQmZLWkNAYVhGaDRQKSg5WkcnOWJHJyZlQmZLZENAaVopIWQNCjApTktLRSgzTCwjImJEQDlRKSdqZUVMIlBCUTlaKSc0VENBMFBGTCI2RigqUEJmS1BGTGBKKVJHVEZMImhFZmENClhDQGlKQycmYyklOWJGcTRlQ1E5WiknaltCZkpKQ0BQWikoR1BFUVBSKScmZUNSME1EJ1BQQlE5WiwjIk5DQGoNClopJyZlQmZKSkdAamMpJ0VtRlEwU0cnOVosIyJoREA4SkRAS2IpKDBQRCgzWCknOVRFUVBSQzUiOERAOWJDNWANCkpHZjlYQmZLUCknJlhGZm1KR2ZwU0UjIlpFZjBTKSg5WkNmY21CZllYREAwU0NBKUpGZjlURUwiWXIoMGNDQGkNCkpCQGFjKShHVEZMaUwpIWQwOSc4ISEhOg0K",
+      "decode_problems": []
+    }
+  ]
+}

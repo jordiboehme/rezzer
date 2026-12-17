@@ -1,0 +1,1442 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "inlines": [
+        {
+          "anchor": "field:vector-page-titlebar-toc-checkbox",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "목차 토글",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:피타고라스-정리",
+      "inlines": [
+        {
+          "text": "피타고라스 정리",
+          "type": "text"
+        }
+      ],
+      "level": 1,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "anchor": "field:p-lang-btn-checkbox",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "140개 언어",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Afrikaans",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://af.wikipedia.org/wiki/Pythagoras_se_stelling",
+                "title": "Pythagoras se stelling – 아프리칸스어",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Alemannisch",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://als.wikipedia.org/wiki/Satz_des_Pythagoras",
+                "title": "Satz des Pythagoras – 알레만어",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "አማርኛ",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://am.wikipedia.org/wiki/%E1%8D%93%E1%8B%AD%E1%89%B3%E1%8C%8E%E1%88%A8%E1%88%B5_%E1%8A%A5%E1%88%AD%E1%8C%89%E1%8C%A5",
+                "title": "ፓይታጎረስ እርጉጥ – 암하라어",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Aragonés",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://an.wikipedia.org/wiki/Teorema_de_Pitagoras",
+                "title": "Teorema de Pitagoras – 아라곤어",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "العربية",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://ar.wikipedia.org/wiki/%D9%85%D8%A8%D8%B1%D9%87%D9%86%D8%A9_%D9%81%D9%8A%D8%AB%D8%A7%D8%BA%D9%88%D8%B1%D8%B3",
+                "title": "مبرهنة فيثاغورس – 아랍어",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "مصرى",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://arz.wikipedia.org/wiki/%D9%86%D8%B8%D8%B1%D9%8A%D8%A9_%D8%A8%D9%8A%D8%AB%D8%A7%D8%AC%D9%88%D8%B1%D8%A7%D8%B3",
+                "title": "نظرية بيثاجوراس – 이집트 아랍어",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "অসমীয়া",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://as.wikipedia.org/wiki/%E0%A6%AA%E0%A6%BE%E0%A6%87%E0%A6%A5%E0%A6%BE%E0%A6%97%E0%A7%8B%E0%A7%B0%E0%A6%BE%E0%A6%9B%E0%A7%B0_%E0%A6%89%E0%A6%AA%E0%A6%AA%E0%A6%BE%E0%A6%A6%E0%A7%8D%E0%A6%AF",
+                "title": "পাইথাগোৰাছৰ উপপাদ্য – 아삼어",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Asturianu",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://ast.wikipedia.org/wiki/Teorema_de_Pit%C3%A1gores",
+                "title": "Teorema de Pitágores – 아스투리아어",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "अवधी",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://awa.wikipedia.org/wiki/%E0%A4%AA%E0%A4%BE%E0%A4%87%E0%A4%A5%E0%A4%BE%E0%A4%97%E0%A5%8B%E0%A4%B0%E0%A4%B8_%E0%A4%AA%E0%A5%8D%E0%A4%B0%E0%A4%AE%E0%A5%87%E0%A4%AF",
+                "title": "पाइथागोरस प्रमेय – 아와히어",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Azərbaycanca",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://az.wikipedia.org/wiki/Pifaqor_teoremi",
+                "title": "Pifaqor teoremi – 아제르바이잔어",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "تۆرکجه",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://azb.wikipedia.org/wiki/%D9%81%DB%8C%D8%AB%D8%A7%D8%BA%D9%88%D8%B1%D8%B3_%D8%AA%D8%A6%D9%88%D8%B1%DB%8C%D8%B3%DB%8C",
+                "title": "فیثاغورس تئوریسی – 남아제르바이잔어",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "Башҡортса",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://ba.wikipedia.org/wiki/%D0%9F%D0%B8%D1%84%D0%B0%D0%B3%D0%BE%D1%80_%D1%82%D0%B5%D0%BE%D1%80%D0%B5%D0%BC%D0%B0%D2%BB%D1%8B",
+                "title": "Пифагор теоремаһы – 바슈키르어",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        "<128 more items>"
+      ],
+      "ordered": false,
+      "type": "list"
+    },
+    {
+      "inlines": [
+        {
+          "inlines": [
+            {
+              "text": "링크 편집",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "https://www.wikidata.org/wiki/Special:EntityPage/Q11518#sitelinks-wikipedia",
+          "title": "언어 간 링크 편집",
+          "type": "link"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "문서",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/wiki/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC",
+                "title": "본문 보기 [c]",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "토론",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/wiki/%ED%86%A0%EB%A1%A0:%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC",
+                "title": "문서의 내용에 대한 토론 문서 [t]",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ]
+      ],
+      "ordered": false,
+      "type": "list"
+    },
+    {
+      "inlines": [
+        {
+          "anchor": "field:vector-variants-dropdown-checkbox",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "한국어",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "읽기",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/wiki/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "편집",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC&action=edit&oldid=41768717",
+                "title": "이 문서의 원본 코드를 편집 [e]",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "역사 보기",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC&action=history",
+                "title": "이 문서의 과거 편집 내역입니다. [h]",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "저장",
+                    "type": "text"
+                  }
+                ],
+                "internal": true,
+                "target": "#피타고라스-정리",
+                "title": "이 문서를 저장된 항목에 추가",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ]
+      ],
+      "ordered": false,
+      "type": "list"
+    },
+    {
+      "inlines": [
+        {
+          "anchor": "field:vector-page-tools-dropdown-checkbox",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "도구",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "도구",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "anchor": "field:field19",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "사이드바로 이동 ",
+          "type": "text"
+        },
+        {
+          "anchor": "field:field20",
+          "type": "anchor_mark"
+        },
+        {
+          "text": "숨기기",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "작업",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    "<130 more items>"
+  ],
+  "facets": {
+    "embedded": [
+      {
+        "detail": "/static/images/icons/wikipedia.png",
+        "kind": "local-resource",
+        "name": "local picture 1",
+        "target": "/static/images/icons/wikipedia.png"
+      },
+      {
+        "detail": "/static/images/mobile/copyright/wikipedia-wordmark-ko.svg",
+        "kind": "local-resource",
+        "name": "local picture 2",
+        "target": "/static/images/mobile/copyright/wikipedia-wordmark-ko.svg"
+      },
+      {
+        "detail": "/static/images/mobile/copyright/wikipedia-tagline-ko.svg",
+        "kind": "local-resource",
+        "name": "local picture 3",
+        "target": "/static/images/mobile/copyright/wikipedia-tagline-ko.svg"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 1",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/d/d2/Pythagorean.svg/250px-Pythagorean.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 2",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/5/52/Icons8_flat_search.svg/20px-Icons8_flat_search.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 3",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/8/84/Pythagoras_proof.svg/250px-Pythagoras_proof.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 4",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/f/fb/Pythagoras_similar_triangles_simplified.svg/250px-Pythagoras_similar_triangles_simplified.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 5",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/4/41/Pythagoras_Euclid.svg/250px-Pythagoras_Euclid.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 6",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/e/e2/Garfield_Pythagoras.svg/250px-Garfield_Pythagoras.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 7",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/c/c2/Plimpton_322.jpg/250px-Plimpton_322.jpg?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 8",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/4/4a/Commons-logo.svg/40px-Commons-logo.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 9",
+        "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/8/8a/OOjs_UI_icon_edit-ltr-progressive.svg/20px-OOjs_UI_icon_edit-ltr-progressive.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+      },
+      "<12 more items>"
+    ],
+    "fields": [
+      {
+        "anchor": "field:vector-main-menu-dropdown-checkbox",
+        "kind": "checkbox",
+        "label": "주 메뉴",
+        "name": "vector-main-menu-dropdown-checkbox",
+        "options": [
+          "on"
+        ]
+      },
+      {
+        "anchor": "field:field2",
+        "kind": "button",
+        "label": "주 메뉴을(를) 사이드바로 이동",
+        "name": "field2",
+        "value": {
+          "type": "text",
+          "value": "사이드바로 이동"
+        }
+      },
+      {
+        "anchor": "field:field3",
+        "kind": "button",
+        "label": "주 메뉴을(를) 숨기기",
+        "name": "field3",
+        "value": {
+          "type": "text",
+          "value": "숨기기"
+        }
+      },
+      {
+        "anchor": "field:form1/search",
+        "format": "search, autocomplete off",
+        "kind": "text",
+        "label": "위키백과 검색",
+        "name": "search"
+      },
+      {
+        "anchor": "field:form1/title",
+        "format": "hidden field, value withheld",
+        "kind": "text",
+        "name": "title"
+      },
+      {
+        "anchor": "field:form1/field6",
+        "kind": "button",
+        "name": "field6",
+        "value": {
+          "type": "text",
+          "value": "검색"
+        }
+      },
+      {
+        "anchor": "field:vector-appearance-dropdown-checkbox",
+        "kind": "checkbox",
+        "label": "외관",
+        "name": "vector-appearance-dropdown-checkbox",
+        "options": [
+          "on"
+        ]
+      },
+      {
+        "anchor": "field:vector-user-links-dropdown-checkbox",
+        "kind": "checkbox",
+        "label": "개인 도구",
+        "name": "vector-user-links-dropdown-checkbox",
+        "options": [
+          "on"
+        ]
+      },
+      {
+        "anchor": "field:field9",
+        "kind": "button",
+        "label": "목차을(를) 사이드바로 이동",
+        "name": "field9",
+        "value": {
+          "type": "text",
+          "value": "사이드바로 이동"
+        }
+      },
+      {
+        "anchor": "field:field10",
+        "kind": "button",
+        "label": "목차을(를) 숨기기",
+        "name": "field10",
+        "value": {
+          "type": "text",
+          "value": "숨기기"
+        }
+      },
+      {
+        "anchor": "field:field11",
+        "kind": "button",
+        "name": "field11",
+        "value": {
+          "type": "text",
+          "value": "정리 하위 문단 토글하기"
+        }
+      },
+      {
+        "anchor": "field:field12",
+        "kind": "button",
+        "name": "field12",
+        "value": {
+          "type": "text",
+          "value": "증명 하위 문단 토글하기"
+        }
+      },
+      "<16 more items>"
+    ],
+    "graphs": [
+      {
+        "edges": [
+          {
+            "from": "e1",
+            "kind": "author",
+            "to": "e2"
+          },
+          {
+            "from": "e1",
+            "kind": "publisher",
+            "to": "e3"
+          },
+          {
+            "from": "e3",
+            "kind": "logo",
+            "to": "e4"
+          }
+        ],
+        "id": "entities",
+        "kind": "entity",
+        "nodes": [
+          {
+            "id": "e1",
+            "label": "Article: 피타고라스 정리"
+          },
+          {
+            "id": "e2",
+            "label": "Organization: 위키미디어 프로젝트 기여자"
+          },
+          {
+            "id": "e3",
+            "label": "Organization: 위키미디어 재단"
+          },
+          {
+            "id": "e4",
+            "label": "ImageObject"
+          }
+        ]
+      }
+    ],
+    "page": {
+      "canonical": "https://ko.wikipedia.org/wiki/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC",
+      "counts": {
+        "browser_links": 5,
+        "comments": 7,
+        "data_blocks": 1,
+        "figures": 6,
+        "largest_data_block": [
+          "data block 1",
+          1049
+        ],
+        "scripts": 4,
+        "tracking_pixels": 1,
+        "withheld": 2
+      },
+      "dates": [
+        {
+          "key": "published",
+          "source": "json-ld",
+          "value": "2005-11-23T13:17:32Z"
+        },
+        {
+          "key": "modified",
+          "source": "json-ld",
+          "value": "2026-05-10T20:33:02Z"
+        }
+      ],
+      "declared_encoding": "UTF-8",
+      "doctype": "html",
+      "encoding_from": "meta",
+      "entities": [
+        {
+          "name": "피타고라스 정리",
+          "properties": [
+            {
+              "key": "url",
+              "value": "https://ko.wikipedia.org/wiki/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC"
+            },
+            {
+              "key": "sameAs",
+              "value": "http://www.wikidata.org/entity/Q11518"
+            },
+            {
+              "key": "mainEntity",
+              "value": "http://www.wikidata.org/entity/Q11518"
+            },
+            {
+              "entity": 1,
+              "key": "author",
+              "value": ""
+            },
+            {
+              "entity": 2,
+              "key": "publisher",
+              "value": ""
+            },
+            {
+              "key": "datePublished",
+              "value": "2005-11-23T13:17:32Z"
+            },
+            {
+              "key": "dateModified",
+              "value": "2026-05-10T20:33:02Z"
+            },
+            {
+              "key": "image",
+              "value": "https://upload.wikimedia.org/wikipedia/commons/d/d2/Pythagorean.svg?utm_source=ko.wikipedia.org&utm_campaign=index&utm_content=original"
+            },
+            {
+              "key": "headline",
+              "value": "직각삼각형의 빗변의 제곱이 두 직각변의 제곱의 합과 같다는 정리"
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "Article"
+          ]
+        },
+        {
+          "name": "위키미디어 프로젝트 기여자",
+          "source": "json-ld",
+          "types": [
+            "Organization"
+          ]
+        },
+        {
+          "name": "위키미디어 재단",
+          "properties": [
+            {
+              "entity": 3,
+              "key": "logo",
+              "value": ""
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "Organization"
+          ]
+        },
+        {
+          "properties": [
+            {
+              "key": "url",
+              "value": "https://www.wikimedia.org/static/images/wmf-hor-googpub.png"
+            }
+          ],
+          "source": "json-ld",
+          "types": [
+            "ImageObject"
+          ]
+        }
+      ],
+      "landmarks": [
+        {
+          "anchor": "chrome:outside",
+          "characters": 731,
+          "kind": "outside",
+          "moved": true,
+          "section": "h:outside-the-main-content"
+        },
+        {
+          "anchor": "chrome:1",
+          "characters": 7,
+          "kind": "other",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:other-content-outside-the-main-region"
+        },
+        {
+          "anchor": "chrome:2",
+          "characters": 120,
+          "kind": "header",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:banner"
+        },
+        {
+          "anchor": "chrome:3",
+          "kind": "navigation",
+          "label": "사이트",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:navigation-사이트"
+        },
+        {
+          "anchor": "chrome:4",
+          "characters": 232,
+          "kind": "navigation",
+          "label": "목차",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:navigation-목차"
+        },
+        {
+          "characters": 13211,
+          "kind": "main"
+        },
+        {
+          "anchor": "chrome:5",
+          "characters": 330,
+          "kind": "footer",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:footer"
+        },
+        {
+          "anchor": "chrome:6",
+          "characters": 2,
+          "kind": "other",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:other-content-outside-the-main-region-1"
+        },
+        {
+          "anchor": "chrome:7",
+          "characters": 2,
+          "kind": "search",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:search"
+        },
+        {
+          "anchor": "chrome:8",
+          "characters": 5,
+          "kind": "navigation",
+          "label": "목차",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:navigation-목차-1"
+        },
+        {
+          "anchor": "chrome:9",
+          "characters": 33,
+          "kind": "other",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:other-content-outside-the-main-region-2"
+        }
+      ],
+      "link_list": [
+        {
+          "anchor": "h:피타고라스-정리",
+          "href": "#bodyContent",
+          "target": "#bodyContent",
+          "text": "본문으로 이동"
+        },
+        {
+          "href": "/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EB%8C%80%EB%AC%B8",
+          "target": "/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EB%8C%80%EB%AC%B8",
+          "text": "대문"
+        },
+        {
+          "href": "/wiki/%ED%8A%B9%EC%88%98:%EC%B5%9C%EA%B7%BC%EB%B0%94%EB%80%9C",
+          "target": "/wiki/%ED%8A%B9%EC%88%98:%EC%B5%9C%EA%B7%BC%EB%B0%94%EB%80%9C",
+          "text": "최근 바뀜"
+        },
+        {
+          "href": "/wiki/%ED%8F%AC%ED%84%B8:%EC%9A%94%EC%A6%98_%ED%99%94%EC%A0%9C",
+          "target": "/wiki/%ED%8F%AC%ED%84%B8:%EC%9A%94%EC%A6%98_%ED%99%94%EC%A0%9C",
+          "text": "요즘 화제"
+        },
+        {
+          "href": "/wiki/%ED%8A%B9%EC%88%98:%EC%9E%84%EC%9D%98%EB%AC%B8%EC%84%9C",
+          "target": "/wiki/%ED%8A%B9%EC%88%98:%EC%9E%84%EC%9D%98%EB%AC%B8%EC%84%9C",
+          "text": "임의 문서로"
+        },
+        {
+          "href": "/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%82%AC%EB%9E%91%EB%B0%A9",
+          "target": "/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%82%AC%EB%9E%91%EB%B0%A9",
+          "text": "사랑방"
+        },
+        {
+          "href": "/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%82%AC%EC%9A%A9%EC%9E%90_%EB%AA%A8%EC%9E%84",
+          "target": "/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%82%AC%EC%9A%A9%EC%9E%90_%EB%AA%A8%EC%9E%84",
+          "text": "사용자 모임"
+        },
+        {
+          "href": "/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%9A%94%EC%B2%AD",
+          "target": "/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%9A%94%EC%B2%AD",
+          "text": "관리 요청"
+        },
+        {
+          "href": "/wiki/%EB%8F%84%EC%9B%80%EB%A7%90:%EC%86%8C%EA%B0%9C",
+          "target": "/wiki/%EB%8F%84%EC%9B%80%EB%A7%90:%EC%86%8C%EA%B0%9C",
+          "text": "소개"
+        },
+        {
+          "href": "/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EB%8F%84%EC%9B%80%EB%A7%90",
+          "target": "/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EB%8F%84%EC%9B%80%EB%A7%90",
+          "text": "도움말"
+        },
+        {
+          "href": "/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%A0%95%EC%B1%85%EA%B3%BC_%EC%A7%80%EC%B9%A8",
+          "target": "/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%A0%95%EC%B1%85%EA%B3%BC_%EC%A7%80%EC%B9%A8",
+          "text": "정책과 지침"
+        },
+        {
+          "href": "/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%A7%88%EB%AC%B8%EB%B0%A9",
+          "target": "/wiki/%EC%9C%84%ED%82%A4%EB%B0%B1%EA%B3%BC:%EC%A7%88%EB%AC%B8%EB%B0%A9",
+          "text": "질문방"
+        },
+        "<431 more items>"
+      ],
+      "link_stats": {
+        "broken": 5,
+        "broken_first": [
+          "#CITEREFNeugebauer1969",
+          "#CITEREFRobson2008",
+          "#CITEREFRobson2001",
+          "#CITEREFBoyerMerzbach2011"
+        ],
+        "by_scheme": [
+          [
+            "http",
+            5
+          ],
+          [
+            "https",
+            295
+          ],
+          [
+            "javascript",
+            1
+          ]
+        ],
+        "external": 304,
+        "internal": 138,
+        "top_hosts": [
+          [
+            "ko.wikipedia.org",
+            116
+          ],
+          [
+            "foundation.wikimedia.org",
+            5
+          ],
+          [
+            "www.wikidata.org",
+            3
+          ],
+          [
+            "archive.org",
+            2
+          ],
+          [
+            "books.google.com",
+            2
+          ],
+          [
+            "commons.wikimedia.org",
+            2
+          ],
+          [
+            "donate.wikimedia.org",
+            2
+          ],
+          [
+            "dx.doi.org",
+            2
+          ],
+          [
+            "planetmath.org",
+            2
+          ],
+          [
+            "proofwiki.org",
+            2
+          ]
+        ]
+      },
+      "links": [
+        {
+          "href": "/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC&action=edit",
+          "rel": "alternate",
+          "title": "편집",
+          "type": "application/x-wiki"
+        },
+        {
+          "href": "/w/rest.php/v1/search",
+          "rel": "search",
+          "title": "위키백과 (ko)",
+          "type": "application/opensearchdescription+xml"
+        },
+        {
+          "href": "//ko.wikipedia.org/w/api.php?action=rsd",
+          "rel": "EditURI",
+          "type": "application/rsd+xml"
+        },
+        {
+          "href": "https://ko.wikipedia.org/wiki/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC",
+          "rel": "canonical"
+        },
+        {
+          "href": "https://creativecommons.org/licenses/by-sa/4.0/deed.ko",
+          "rel": "license"
+        },
+        {
+          "href": "/w/index.php?title=%ED%8A%B9%EC%88%98:%EC%B5%9C%EA%B7%BC%EB%B0%94%EB%80%9C&feed=atom",
+          "rel": "alternate",
+          "title": "위키백과 아톰 피드",
+          "type": "application/atom+xml"
+        },
+        {
+          "href": "./분류:문화어_표기를_포함한_문서#피타고라스%20정리",
+          "rel": "mw:PageProp/Category"
+        },
+        {
+          "href": "./분류:영어_표기를_포함한_문서#피타고라스%20정리",
+          "rel": "mw:PageProp/Category"
+        },
+        {
+          "href": "mw-data:TemplateStyles:r42341478",
+          "rel": "mw-deduplicated-inline-style"
+        },
+        {
+          "href": "./분류:영어_표기를_포함한_문서#피타고라스%20정리",
+          "rel": "mw:PageProp/Category"
+        },
+        {
+          "href": "./분류:인용_오류_-_지원되지_않는_변수_무시됨",
+          "rel": "mw:PageProp/Category"
+        },
+        {
+          "href": "./분류:Harv_및_Sfn에_대상이_없는_오류가_있는_문서",
+          "rel": "mw:PageProp/Category"
+        },
+        "<33 more items>"
+      ],
+      "main_entity": 0,
+      "meta": [
+        [
+          "generator",
+          "MediaWiki 1.48.0-wmf.8"
+        ],
+        [
+          "referrer",
+          "origin"
+        ],
+        [
+          "referrer",
+          "origin-when-cross-origin"
+        ],
+        [
+          "robots",
+          "noindex,nofollow,max-image-preview:standard"
+        ],
+        [
+          "format-detection",
+          "telephone=no"
+        ],
+        [
+          "viewport",
+          "width=1120"
+        ]
+      ],
+      "open_graph": [
+        [
+          "og:image",
+          "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d2/Pythagorean.svg/1280px-Pythagorean.svg.png?utm_source=ko.wikipedia.org&utm_campaign=index&utm_content=thumbnail"
+        ],
+        [
+          "og:image:width",
+          "1200"
+        ],
+        [
+          "og:image:height",
+          "1092"
+        ],
+        [
+          "og:title",
+          "피타고라스 정리 - 위키백과, 우리 모두의 백과사전"
+        ],
+        [
+          "og:type",
+          "website"
+        ]
+      ],
+      "parser": "html",
+      "picture_sources": [
+        [
+          "/static/images/footer/wikimedia-button.svg"
+        ],
+        [
+          "/w/resources/assets/poweredby_mediawiki.svg"
+        ]
+      ],
+      "pictures": [
+        {
+          "decorative": [
+            "alt",
+            "aria-hidden"
+          ],
+          "height": "50",
+          "kind": "local",
+          "target": "/static/images/icons/wikipedia.png",
+          "width": "50"
+        },
+        {
+          "alt": "위키백과",
+          "kind": "local",
+          "target": "/static/images/mobile/copyright/wikipedia-wordmark-ko.svg"
+        },
+        {
+          "decorative": [
+            "alt"
+          ],
+          "height": "13",
+          "kind": "local",
+          "target": "/static/images/mobile/copyright/wikipedia-tagline-ko.svg",
+          "width": "120"
+        },
+        {
+          "decorative": [
+            "alt"
+          ],
+          "height": "228",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/d/d2/Pythagorean.svg/500px-Pythagorean.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/d/d2/Pythagorean.svg/250px-Pythagorean.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "250"
+        },
+        {
+          "decorative": [
+            "alt"
+          ],
+          "height": "18",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/5/52/Icons8_flat_search.svg/40px-Icons8_flat_search.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/5/52/Icons8_flat_search.svg/20px-Icons8_flat_search.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "18"
+        },
+        {
+          "height": "250",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/8/84/Pythagoras_proof.svg/500px-Pythagoras_proof.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/8/84/Pythagoras_proof.svg/250px-Pythagoras_proof.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "250"
+        },
+        {
+          "height": "188",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/f/fb/Pythagoras_similar_triangles_simplified.svg/500px-Pythagoras_similar_triangles_simplified.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/f/fb/Pythagoras_similar_triangles_simplified.svg/250px-Pythagoras_similar_triangles_simplified.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "250"
+        },
+        {
+          "height": "264",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/4/41/Pythagoras_Euclid.svg/500px-Pythagoras_Euclid.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/4/41/Pythagoras_Euclid.svg/250px-Pythagoras_Euclid.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "250"
+        },
+        {
+          "height": "310",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/e/e2/Garfield_Pythagoras.svg/500px-Garfield_Pythagoras.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/e/e2/Garfield_Pythagoras.svg/250px-Garfield_Pythagoras.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "250"
+        },
+        {
+          "decorative": [
+            "alt"
+          ],
+          "height": "18",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/5/52/Icons8_flat_search.svg/40px-Icons8_flat_search.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/5/52/Icons8_flat_search.svg/20px-Icons8_flat_search.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "18"
+        },
+        {
+          "height": "173",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/c/c2/Plimpton_322.jpg/500px-Plimpton_322.jpg?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/c/c2/Plimpton_322.jpg/250px-Plimpton_322.jpg?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "250"
+        },
+        {
+          "decorative": [
+            "alt"
+          ],
+          "height": "40",
+          "kind": "remote",
+          "sources": [
+            "//thumb.wikimedia.org/wikipedia/commons/thumb/4/4a/Commons-logo.svg/60px-Commons-logo.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail"
+          ],
+          "target": "//thumb.wikimedia.org/wikipedia/commons/thumb/4/4a/Commons-logo.svg/40px-Commons-logo.svg.png?utm_source=ko.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+          "width": "30"
+        },
+        "<3 more items>"
+      ],
+      "tables": [
+        {
+          "anchor": "table:2",
+          "header_column": true
+        }
+      ],
+      "title": "피타고라스 정리 - 위키백과, 우리 모두의 백과사전"
+    }
+  },
+  "losses": [
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "5 hiding rules of the page's style sheets were not applied (selectors or conditions Rezzer does not read, or rules that would hide the whole page); content they may hide is kept",
+      "why": "uncertain"
+    },
+    {
+      "location": "page",
+      "severity": "info",
+      "what": "2 form values were withheld: password, hidden and other secret form fields are listed without their values",
+      "why": "unsupported"
+    },
+    {
+      "location": "links",
+      "severity": "info",
+      "what": "13 links have no text and no name (no aria-labelledby, aria-label or title), 6 of them only a picture with no alt text; their address is shown as their text",
+      "why": "damaged"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "24 hidden parts of the page were left out; the first with text: \"지원되지 않는 변수 무시됨: | = ( 도움말 )\"",
+      "why": "unsupported"
+    },
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "3 style sheets at addresses from the root of the site or disk the page came from (starting with \"/\") were not read; their hiding rules are not applied; their addresses are listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "the page has 4 scripts; content they build when the page is shown is not here; 1 link points at a script address (javascript:, vbscript:, livescript:); its text is kept, the script is not run",
+      "why": "not_implemented"
+    },
+    {
+      "location": "pictures",
+      "severity": "info",
+      "what": "1 tracking picture (remote, 1 by 1 pixel) was left out: it is counted, not extracted or listed; a non-empty alt text is kept",
+      "why": "unsupported"
+    },
+    {
+      "location": "picture 4",
+      "severity": "info",
+      "what": "10 pictures at remote addresses were not fetched; 9 addresses are listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "picture 1",
+      "severity": "info",
+      "what": "5 pictures at addresses from the root of the site or disk the page came from (starting with \"/\") are not read; 5 addresses are listed as written",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "121 formulas give no TeX and their MathML structure is not converted; their characters are kept as code",
+      "why": "not_implemented"
+    },
+    {
+      "location": "links",
+      "severity": "info",
+      "what": "5 in-page links point at anchors that do not exist, first: #CITEREFNeugebauer1969, #CITEREFRobson2008, #CITEREFRobson2001, #CITEREFBoyerMerzbach2011",
+      "why": "damaged"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Main content",
+        "the main region (13,211 characters, 331 paragraphs)"
+      ],
+      [
+        "Moved after it",
+        "3 runs of other content, 1 header, 3 navigation regions, 1 footer, 1 search region (731 characters)"
+      ],
+      [
+        "Headings",
+        "19 (h1 1, h2 8, h3 10)"
+      ],
+      [
+        "Tables",
+        "2 data tables"
+      ],
+      [
+        "Lists",
+        "29 (28 unordered, 1 numbered)"
+      ],
+      [
+        "Figures",
+        "6 in the whole page"
+      ],
+      [
+        "Encoding",
+        "UTF-8 (meta)"
+      ],
+      [
+        "Parser",
+        "html, doctype html"
+      ],
+      [
+        "Canonical address",
+        "https://ko.wikipedia.org/wiki/%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC"
+      ],
+      [
+        "Generator",
+        "MediaWiki 1.48.0-wmf.8"
+      ],
+      [
+        "Robots",
+        "noindex,nofollow,max-image-preview:standard"
+      ],
+      [
+        "Published",
+        "2005-11-23T13:17:32Z (json-ld)"
+      ],
+      "<14 more items>"
+    ],
+    "parts": [
+      {
+        "id": "h:outside-the-main-content",
+        "kind": "other",
+        "name": "Outside the main content",
+        "size": "82 paragraphs"
+      }
+    ]
+  },
+  "properties": {
+    "authors": [
+      "위키미디어 프로젝트 기여자"
+    ],
+    "created": {
+      "type": "date_time",
+      "value": "2005-11-23T13:17:32Z"
+    },
+    "language": "ko",
+    "modified": {
+      "type": "date_time",
+      "value": "2026-05-10T20:33:02Z"
+    },
+    "title": "피타고라스 정리 - 위키백과, 우리 모두의 백과사전"
+  },
+  "source": {
+    "detection": {
+      "confidence": "certain",
+      "evidence": "html doctype"
+    },
+    "encoding": "UTF-8",
+    "format": "html",
+    "modified": "<modified>",
+    "name": "ko-wikipedia-pythagoras.html",
+    "path": "<corpus>/html/ko-wikipedia-pythagoras.html",
+    "reader": {
+      "id": "html",
+      "version": "0.2.0"
+    },
+    "sha256": "48bc7f16e71ac9ad82175e22c16ee9e003582ae7d985a7e9e84e81af5f087fd8",
+    "size": 309793
+  }
+}

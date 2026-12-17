@@ -8,15 +8,17 @@
 
 use std::collections::HashMap;
 
-use super::banded::long_or_prose;
+use super::banded::{long_or_prose, run_on_rows};
 use super::{
-    CAPTIONED_CELL, CELL_GAP, CONTENTS, CellOut, ROWS_ALIKE, RUNS_OVER_COLUMNS, RunRange,
-    SHORT_CELL, TableOut, TitleCut,
+    CAPTIONED_CELL, CELL_GAP, CONTENTS, CellOut, DRAWN_LINES_UNSURE, GUTTERS_STOPPED,
+    GUTTERS_UNSURE, HEADS_STOPPED, ROWS_ALIKE, RUNS_ON, RUNS_OVER_COLUMNS, RunRange, SHORT_CELL,
+    TableOut, TitleCut,
 };
 use crate::extract::pairs::words;
 use crate::extract::text::signed_amount;
 use crate::file::CURRENCIES;
 use crate::line::LineRun;
+use crate::segment::drawn::{Line, SNAP};
 
 /// Share of the rows of a table without rules whose pieces stay inside the columns.
 const CLEAN_ROWS: f32 = 0.8;
@@ -546,6 +548,370 @@ pub fn grid_cells<R: LineRun>(
 pub struct Around<'a> {
     pub pictures: &'a [(u32, [f32; 4])],
     pub breaks: &'a [f32],
+    /// The heights of the drawn rules that run across the whole width of the lines, top to
+    /// bottom: the drawn rows the lines stand in (see [`by_drawn_row`]).
+    pub rules: &'a [f32],
+    /// The drawn boxes of the page (x0, y0, x1, y1, from the bottom of the page): a box under
+    /// the lines can be the box their stacked lines are the head of (see [`head_band`]).
+    pub boxes: &'a [[f32; 4]],
+    /// For each line, whether it holds code the page's face marks (see
+    /// [`crate::segment::mono::code_text`] without the exception for grids): such a line is
+    /// held out of the look for gutters inside pieces, as the gaps between the tokens of lines
+    /// of code line up from line to line. Empty when no line is.
+    pub code: &'a [bool],
+}
+
+/// A line's piece starts at a box's left edge when it lies within this share of the text size
+/// of it. The ink of a head's first letter stands a side bearing right of where the head is
+/// set (up to about a tenth of the size), and the form draws the box edge where the head is
+/// set; the next box stands a gap of about a text size away, and the boxes are wider still. So
+/// a quarter of the size tells this box's edge from any other. A share of the size, not points:
+/// a form drawn at half the size keeps its reading. Tests: a head 0.2 sizes right of its box's
+/// edge is its head, 0.3 sizes right is not.
+const HEAD_EDGE: f32 = 0.25;
+
+/// The boxes of a band of head stacks start at most this many text sizes under the band's last
+/// line: right under the heads, with at most a line of signs between (a currency sign over the
+/// box's values). Boxes further down belong to no head of these lines. The lines of the band
+/// stand at most as far apart: the lines of a head follow each other a line pitch apart (about
+/// 1.2 sizes), and a row set further above, with a line of space or more between, is no line
+/// of the heads. Tests: boxes 1.9 sizes under the last line are the heads' boxes, 2.1 sizes are
+/// not; a row 1.9 sizes over the heads goes on in them, 2.1 sizes over them stands apart.
+const HEAD_GAP: f32 = 2.0;
+
+/// The boxes a band of head stacks stands over are one row of boxes when their tops lie within
+/// this share of the text size of each other. A form draws the boxes of one row from one height
+/// (the tops differ by the width of a stroke and the rounding of the drawing, a few hundredths
+/// of the size); the boxes of the next row stand at least a line of text lower, more than a
+/// size. A quarter of the size keeps the jitter of one row and parts two rows. A share of the
+/// size, not points: a form drawn at half the size keeps its reading. Tests: tops 0.2 sizes
+/// apart are one row of boxes under the heads, 0.3 sizes apart are not.
+const HEAD_TOPS: f32 = 0.25;
+
+/// The most steps the look for a band of head stacks may take for each piece of the region:
+/// sixty-four. A piece's look is a binary search of the boxes by their left edge (one step)
+/// and a step for each box whose left edge lies within [`HEAD_EDGE`] sizes of the piece's start
+/// (a column of boxes drawn under each other is walked whole), and a step for each line of the
+/// band when it is trimmed from below. The look ends at the first line that is no line of the
+/// band; a line whose boxes leave the row of boxes under the lines before it (see
+/// [`HEAD_TOPS`]) starts the band again. So `p` pieces looked at over columns of `c` boxes take
+/// `p * (c + 1)` steps and at most `p` more, against `64` for each piece of the region: a form's
+/// band meets a few boxes at each edge (P60: two, a box filled and stroked), and a table of
+/// drawn boxes looks at its lines over columns as long as its rows. Pieces that meet
+/// more than sixty-three boxes each at their edge, with the region's other pieces too few to
+/// pay for them, stand over stacks of boxes no form draws for its heads: the look stops with a
+/// note of the limit ([`HEADS_STOPPED`]). Tests: heads whose pieces (seven, all of the region)
+/// meet forty-one boxes each (`7 * 42` steps against `7 * 64`) are read, a hundred and one each
+/// (`7 * 102`) stop; a bound of thirty-two, or of a hundred and twenty-eight, turns them.
+pub const HEAD_WORK: u64 = 64;
+
+/// The band of head stacks at the top of `pieces` (lines of a region, top to bottom), as the
+/// range of its lines: lines that are the heads of drawn boxes under them, stacked. Every piece
+/// of each of these lines starts at the left edge of a box of `boxes` (see [`HEAD_EDGE`]) whose
+/// top lies under the line, the boxes so met stand in one row (their tops within [`HEAD_TOPS`]
+/// sizes), at most [`HEAD_GAP`] sizes under the band's last line, two boxes or more are met,
+/// and one of them holds a stack of two lines or more. Going up from the boxes, the band ends at
+/// the first gap between its lines wider than [`HEAD_GAP`] sizes: a row set further above (a
+/// title row at the box edges) is no line of the heads, and its lines stay lines of their own
+/// before the band. So do the lines over a line whose boxes leave the row of the boxes under
+/// them: the band starts again at that line (after it, when its own boxes stand in two rows).
+/// The form states it: a stack of lines over its own box is one cell, the head
+/// of that box. An empty range when the lines show no such band. The steps are counted, and
+/// the look stops at [`HEAD_WORK`] steps a piece.
+fn head_band<R: LineRun>(
+    runs: &[R],
+    pieces: &[Vec<Piece>],
+    boxes: &[[f32; 4]],
+) -> Result<std::ops::Range<usize>, &'static str> {
+    if boxes.len() < 2 {
+        return Ok(0..0);
+    }
+    let all_pieces: usize = pieces.iter().map(Vec::len).sum();
+    let budget = HEAD_WORK.saturating_mul(all_pieces as u64);
+    let mut steps = 0u64;
+    // The boxes by their left edge.
+    let mut by_left: Vec<usize> = (0..boxes.len()).collect();
+    by_left.sort_by(|&a, &b| boxes[a][0].total_cmp(&boxes[b][0]));
+    crate::work::add(boxes.len() as u64);
+    let lefts: Vec<f32> = by_left.iter().map(|&b| boxes[b][0]).collect();
+    // For each line of the band: the box each of its pieces starts at, and its baseline and size.
+    let mut met: Vec<Vec<usize>> = Vec::new();
+    let mut at_line: Vec<(f32, f32)> = Vec::new();
+    // The lowest and highest top of the boxes met so far, and the line `met` starts at.
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    let mut first_line = 0usize;
+    for (k, line) in pieces.iter().enumerate() {
+        let texted: Vec<&Piece> = line
+            .iter()
+            .filter(|p| {
+                runs[p.start..p.end]
+                    .iter()
+                    .any(|r| !r.text().trim().is_empty())
+            })
+            .collect();
+        let Some(first) = texted.first() else {
+            break;
+        };
+        let (y, size) = (runs[first.start].y(), runs[first.start].size());
+        let tol = HEAD_EDGE * size;
+        let mut at: Vec<usize> = Vec::new();
+        let (mut l, mut h) = (lo, hi);
+        for p in &texted {
+            let x = runs[p.start..p.end]
+                .iter()
+                .find(|r| !r.text().trim().is_empty())
+                .map_or(p.x0, |r| r.x());
+            // The nearest box under the line whose left edge the piece starts at.
+            let from = lefts.partition_point(|e| *e < x - tol);
+            let mut under: Option<usize> = None;
+            steps += 1;
+            crate::work::add(1);
+            for &b in by_left[from..]
+                .iter()
+                .take_while(|&&b| boxes[b][0] <= x + tol)
+            {
+                steps += 1;
+                crate::work::add(1);
+                if steps > budget {
+                    return Err(HEADS_STOPPED);
+                }
+                if boxes[b][3] < y && under.is_none_or(|u| boxes[b][3] > boxes[u][3]) {
+                    under = Some(b);
+                }
+            }
+            let Some(b) = under else {
+                break;
+            };
+            at.push(b);
+            l = l.min(boxes[b][3]);
+            h = h.max(boxes[b][3]);
+        }
+        if at.len() < texted.len() {
+            break;
+        }
+        // A line whose boxes leave the row of boxes under the lines before it ends the band above
+        // it: the lines before stand over another row of boxes and are lines of their own. The
+        // band starts again at this line, or after it when its own boxes stand in two rows.
+        if h - l > HEAD_TOPS * size {
+            met.clear();
+            at_line.clear();
+            (l, h) = at.iter().fold((f32::MAX, f32::MIN), |(l, h), &b| {
+                (l.min(boxes[b][3]), h.max(boxes[b][3]))
+            });
+            if h - l > HEAD_TOPS * size {
+                (lo, hi) = (f32::MAX, f32::MIN);
+                first_line = k + 1;
+                continue;
+            }
+            first_line = k;
+        }
+        (lo, hi) = (l, h);
+        met.push(at);
+        at_line.push((y, size));
+    }
+    let Some(&(y, size)) = at_line.last() else {
+        return Ok(0..0);
+    };
+    if y - hi > HEAD_GAP * size {
+        return Ok(0..0);
+    }
+    // Going up from the boxes, the band ends at the first gap between its lines wider than
+    // `HEAD_GAP` sizes. A step for each line, counted against the look's bound.
+    let end = met.len();
+    let mut start = end - 1;
+    while start > 0 && at_line[start - 1].0 - at_line[start].0 <= HEAD_GAP * at_line[start].1 {
+        steps += 1;
+        crate::work::add(1);
+        if steps > budget {
+            return Err(HEADS_STOPPED);
+        }
+        start -= 1;
+    }
+    let mut all: Vec<usize> = met[start..].iter().flatten().copied().collect();
+    all.sort_unstable();
+    let stacked = all.windows(2).any(|w| w[0] == w[1]);
+    all.dedup();
+    let (lo, hi) = all.iter().fold((f32::MAX, f32::MIN), |(l, h), &b| {
+        (l.min(boxes[b][3]), h.max(boxes[b][3]))
+    });
+    if end - start >= 2 && all.len() >= 2 && stacked && hi - lo <= HEAD_TOPS * size {
+        Ok(first_line + start..first_line + end)
+    } else {
+        Ok(0..0)
+    }
+}
+
+/// The heights of the drawn rules of `hs` (lines across the page with their collinear pieces
+/// joined, as `segment::drawn::merged` gives them, any order) that run across `x0..x1` whole,
+/// top to bottom: the drawn rows lines between `x0` and `x1` stand in (see [`Around::rules`]).
+/// An end may fall short by the snap of drawn lines.
+pub fn rules_across(hs: &[Line], x0: f32, x1: f32) -> Vec<f32> {
+    let mut rules: Vec<f32> = hs
+        .iter()
+        .filter(|l| l.from.min(l.to) <= x0 + SNAP && l.from.max(l.to) >= x1 - SNAP)
+        .map(|l| l.at)
+        .collect();
+    rules.sort_by(|a, b| b.total_cmp(a));
+    rules
+}
+
+/// The rows of a grid that run on like prose (`texts`, the cells of `rows`) rebuilt by its
+/// drawn rows, when its lines are the lines of tall cells cut into rows: every row stands in
+/// one drawn row (between two of the `rules` that run across the lines, top to bottom, with no
+/// rule between its lines), most drawn rows hold two rows or more, and the rows of a drawn row
+/// have the same cells (count and spans). The drawn rules state the rows; a cell of a drawn
+/// row is the cells of its rows in one column, in order. The rows of `out` joined from two rows
+/// or more come with it: they are written by their line slots; and whether the runs of every
+/// joined row can be set on one line slot for sure (see `lines::slot_lines`): when they cannot,
+/// the drawn rows hold but no row can be written. None when the grid shows no such drawn rows,
+/// or when the drawn rows may hold records of their own:
+/// - a row joined to the row over it with a cell that does not go on: every cell of it that
+///   holds text must open with a small letter, after any marks (`(b)`, a dash). Its own key or a
+///   value that opens anew is a record, as `B2 | Not paid` under `A1 | Paid by the`; so is a
+///   value under an empty key, as `| Zarn` under `Plim | Wex main office` (grouped records,
+///   the group's label written once);
+/// - two rows of one drawn row with an amount in the same column: one cell holds one amount;
+/// - a joined cell with the end of a sentence inside it: prose in narrow columns, not the lines
+///   of one tall cell;
+/// - joined rows that are all alike, or that still run on from one drawn row into the next:
+///   prose runs on across a drawn rule. (A line that runs on into the line under a drawn rule
+///   makes its joined cell run on into the cell under the rule too, so the joined rows show it.)
+fn by_drawn_row<R: LineRun>(
+    runs: &[R],
+    rows: &[Vec<GridCell>],
+    texts: &[Vec<String>],
+    rules: &[f32],
+) -> Option<(Vec<Vec<GridCell>>, Vec<usize>, bool)> {
+    let band_of = |row: &[GridCell]| -> Option<usize> {
+        let ys = row
+            .iter()
+            .flat_map(|c| &c.ranges)
+            .flat_map(|&(s, e)| s..e)
+            .filter_map(|i| runs.get(i))
+            .filter(|r| !r.text().trim().is_empty())
+            .map(|r| r.y());
+        let (top, bottom) = ys.fold((f32::MIN, f32::MAX), |(t, b), y| (t.max(y), b.min(y)));
+        (top >= bottom)
+            .then(|| rules.windows(2).position(|w| w[0] > top && w[1] < bottom))
+            .flatten()
+    };
+    let bands: Vec<usize> = rows.iter().map(|r| band_of(r)).collect::<Option<_>>()?;
+    // Most drawn rows hold rows of tall cells: a share of them, not one by chance.
+    let mut sizes: Vec<usize> = Vec::new();
+    for (k, b) in bands.iter().enumerate() {
+        match sizes.last_mut() {
+            Some(n) if k > 0 && bands[k - 1] == *b => *n += 1,
+            _ => sizes.push(1),
+        }
+    }
+    if 2 * sizes.iter().filter(|&&n| n >= 2).count() <= sizes.len() {
+        return None;
+    }
+    // A cell that goes on from the cell over it: its first letter or digit, after any marks
+    // (the brackets of `(b)`, a dash), is a small letter. A capital or a digit opens anew, also
+    // as a key in brackets: `(2) Not paid` under `(1) Paid by the` is a record of its own.
+    let goes_on_cell = |t: &String| {
+        t.chars()
+            .find(|c| c.is_alphanumeric())
+            .is_none_or(char::is_lowercase)
+    };
+    let shape = |row: &[GridCell]| row.iter().map(|c| c.span).collect::<Vec<_>>();
+    let mut out: Vec<Vec<GridCell>> = Vec::new();
+    // The rows of `out` joined from two rows or more.
+    let mut joined: Vec<usize> = Vec::new();
+    // The columns that hold an amount in a row of the drawn row being built.
+    let mut amounts: Vec<bool> = Vec::new();
+    for (k, row) in rows.iter().enumerate() {
+        let has_amount: Vec<bool> = texts[k].iter().map(|t| amount(t)).collect();
+        if k > 0 && bands[k] == bands[k - 1] {
+            let goes_on = texts[k].iter().all(goes_on_cell);
+            if !goes_on || has_amount.iter().zip(&amounts).any(|(a, b)| *a && *b) {
+                return None;
+            }
+            amounts = amounts
+                .iter()
+                .zip(&has_amount)
+                .map(|(a, b)| *a || *b)
+                .collect();
+            let last = out.last_mut()?;
+            if shape(last) != shape(row) {
+                return None;
+            }
+            for (into, cell) in last.iter_mut().zip(row) {
+                into.ranges.extend(&cell.ranges);
+                into.pictures.extend(&cell.pictures);
+            }
+            if joined.last() != Some(&(out.len() - 1)) {
+                joined.push(out.len() - 1);
+            }
+        } else {
+            amounts = has_amount;
+            out.push(
+                row.iter()
+                    .map(|c| GridCell {
+                        ranges: c.ranges.clone(),
+                        span: c.span,
+                        pictures: c.pictures.clone(),
+                    })
+                    .collect(),
+            );
+        }
+    }
+    let merged: Vec<Vec<String>> = out
+        .iter()
+        .map(|r| r.iter().map(|c| cell_text(runs, c)).collect())
+        .collect();
+    let alike = merged.len() > 1 && merged.iter().all(|r| *r == merged[0]);
+    // A joined row is written by its line slots, so line k of each of its cells stands on one
+    // line and a record's pieces stay side by side (`(c) Fuel | weekly` after `(b) Food |`
+    // with no value); a joined row whose runs cannot all be set on one slot for sure is no
+    // rebuild (see `lines::slot_lines`).
+    let slots_sure = joined.iter().all(|&k| {
+        let of: Vec<Vec<&R>> = out[k]
+            .iter()
+            .map(|c| {
+                let mut ranges = c.ranges.clone();
+                ranges.sort_unstable();
+                ranges
+                    .iter()
+                    .flat_map(|&(s, e)| s..e)
+                    .filter_map(|i| runs.get(i))
+                    .collect()
+            })
+            .collect();
+        let of: Vec<&[&R]> = of.iter().map(Vec::as_slice).collect();
+        super::lines::slot_lines(&of).is_some()
+    });
+    (run_on_rows(&merged).is_empty()
+        && !alike
+        && !merged.iter().flatten().any(|t| sentence_inside(t)))
+    .then_some((out, joined, slots_sure))
+}
+
+/// Whether a sentence ends inside `t` with more text after it: a word with a small letter in it
+/// that ends with a full stop, an exclamation or a question mark, followed by a word that opens
+/// with a capital (the next sentence). A word in capitals with a stop (`NO.` in a column title),
+/// or a stop followed by a number or a small letter (`desig. 12` in a box label), is an
+/// abbreviation, no sentence end. The lines of one tall cell or of one column title hold no
+/// such end; prose cut into narrow columns does.
+pub(crate) fn sentence_inside(t: &str) -> bool {
+    let words: Vec<&str> = t.split_whitespace().collect();
+    words.windows(2).any(|w| {
+        w[0].ends_with(['.', '!', '?'])
+            && w[0].chars().any(char::is_lowercase)
+            && w[1].chars().next().is_some_and(char::is_uppercase)
+    })
+}
+
+/// The text of a cell of a grid: its ranges in the order of the runs, joined by spaces.
+fn cell_text<R: LineRun>(runs: &[R], c: &GridCell) -> String {
+    let mut ranges = c.ranges.clone();
+    ranges.sort_unstable();
+    ranges
+        .iter()
+        .map(|&(s, e)| text_of(runs, s, e))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The column of the pictures that a piece of the header line over no text column names: two
@@ -575,6 +941,480 @@ fn picture_column(
     })
 }
 
+/// A gap inside a piece (two runs closer than the piece gap) is a gutter between two cells when
+/// at least this share of the lines that speak of it bound the same white stretch: a run ends at
+/// its left side and the next run starts at its right side. Only the lines whose text is at the
+/// stretch speak of it: a line whose text runs across the stretch's middle speaks against it; a
+/// line with no text there says nothing, whether it starts right of the stretch, ends left of
+/// it, or has a gap there that does not match the stretch (its right end lies further off than
+/// the narrower width). Most lines, so that one line set otherwise (a section head beside the
+/// first label) does not hide a gutter the other lines show. Between [`GUTTER_UNSURE`] and this
+/// share the stretch is no sure gutter and no sure word gap (see [`Gutters::Unsure`]). Tests: 3
+/// of 4 and 5 of 6 lines cut, 4 of 6 is unsure, so the share lies above 0.67 and at most 0.75;
+/// a line with its gap elsewhere neither counts for nor against a stretch.
+const GUTTER_SHARE: f32 = 0.75;
+
+/// A white stretch inside the pieces that more than this share of the lines bound, but fewer
+/// than [`GUTTER_SHARE`], is unsure: the page shows a column bound that some lines deny. Half
+/// the lines or fewer is what chance gives in a table of short words (first words of the same
+/// width in two lines of four), so such a stretch is a word gap, as before the gutters were
+/// looked for. Tests: 3 of 6 lines and 2 of 4 stay glued, 4 of 7 is unsure.
+const GUTTER_UNSURE: f32 = 0.5;
+
+/// A gutter inside the pieces is at least this many times as wide as its line's word gap (the
+/// median of the line's gaps, where it has enough of them, see [`median_word_gap`]): a cell gap
+/// holds a space on each side of the white stretch at least. A word gap that lines up in many
+/// lines (prose set in the same words line after line, words drawn one by one) is one word gap
+/// wide and no gutter. A line of a few gaps (a row of a form) says no word gap, and its gap is
+/// judged by the lines alone. Tests: gaps of 12 and 14 cut at a word gap of 6, 11 and 10 do
+/// not, so the factor lies above 1.83 and at most 2.
+const GUTTER_WORDS: f32 = 2.0;
+
+/// A gap no wider than this share of its text size (the larger size of the two runs beside it,
+/// not the largest of the line: a larger label elsewhere in the line widens no word space) is a
+/// word space and never a gutter, whatever the lines that bound it say: a word space in
+/// Latin text faces is about a quarter to a third of the size, a little more in a loose line.
+/// Lines with too few gaps to tell their word gap (see [`GUTTER_WORDS`]) have this bound at
+/// least, and a gutter a stretch matches cuts no gap this narrow. Such gaps still speak for the
+/// ramp: a stretch they line up in that more than [`GUTTER_UNSURE`] and fewer than
+/// [`GUTTER_SHARE`] of the lines bound keeps the region unsure (see [`Gutters::Unsure`]), as a
+/// side note beside a column of numbered heads, whose numbers stand a word space before their
+/// labels, shows. A value set close before the
+/// next label of a form is further apart (5.5 points at size 8, 0.69 sizes). Test: at size 10
+/// a gap of 3.5 stays one cell, one of 4.5 is cut, so the share lies in [0.35, 0.45).
+const WORD_SPACE: f32 = 0.4;
+
+/// A gutter inside the pieces needs at least this many lines that bound it: two lines that
+/// line up are a coincidence of two short texts, three show a column the page keeps.
+pub(super) const GUTTER_LINES: usize = 3;
+
+/// The most steps the look for gutters inside pieces may take for each gap of the region:
+/// sixty-four. A look at a stretch takes a step for each group of stretches near it (see
+/// [`Groups`]): one or two where the gaps share an end, however many lines there are. Gaps
+/// that share neither end (a column jittered at both ends) are each a group, and every look
+/// meets them all: `n` lines take `n * n` steps against `2n` gaps, so such a column of more than
+/// twice the bound in lines (a hundred and twenty-eight) is built against the look and is kept
+/// as laid out, with a note that the look stopped ([`Gutters::Stopped`]). The marks a gutter
+/// sets are at most the steps of its look, so the whole look stays within twice the bound.
+/// Tests: a jittered column of a hundred lines is cut, one of a hundred and forty stops (a
+/// bound under fifty, or of seventy or more, turns them).
+pub const GUTTER_WORK: u64 = 64;
+
+/// What the look for gutters inside the pieces of a region found (see [`cut_at_gutters`]).
+#[derive(Debug, Clone)]
+pub enum Gutters {
+    /// The pieces cut at the gutters most lines show.
+    Cut(Vec<Vec<Piece>>),
+    /// A stretch that more than [`GUTTER_UNSURE`] and fewer than [`GUTTER_SHARE`] of the lines
+    /// bound: neither a sure gutter nor a sure word gap. Cut or glued, a value could stand in
+    /// the wrong cell; the region is no table, and its text is kept as laid out, aligned.
+    Unsure,
+    /// The look passed [`GUTTER_WORK`] steps a gap: the region is kept as laid out, aligned,
+    /// with a note of the limit.
+    Stopped,
+}
+
+/// The stretches of a look for gutters in groups that share one end, for the matches of a
+/// stretch to be counted without a walk of every other stretch (see [`cut_at_gutters`]). A
+/// stretch that shares its left end with another is in the group of that end (a column of
+/// values set flush left after labels, or the gaps after labels that end at one place); every
+/// other stretch is in the group of its right end (values set flush right before labels at one
+/// place). Inside a group every part of the match is a bound that holds from some place of the
+/// other end on, or up to some place, so the stretches of a group that match a stretch are one
+/// part of it, found by binary search; their lines are a difference of running sums. The work
+/// of a look is the groups near the stretch, not the stretches: one or two for a column whose
+/// gaps share an end, every group when no two gaps share either end (a column jittered at both
+/// ends, then bounded by [`GUTTER_WORK`]).
+struct Groups {
+    /// The groups of a shared left end, then those of a shared right end.
+    sides: [Side; 2],
+}
+
+/// The groups of one shared end (see [`Groups`]).
+struct Side {
+    /// The groups share their left end (else their right end).
+    left: bool,
+    /// The shared end of each group, rising.
+    keys: Vec<f32>,
+    /// The stretches of each group, by their other end, rising.
+    list: Vec<Vec<usize>>,
+    /// The other end of each stretch of each group.
+    other: Vec<Vec<f32>>,
+    /// The lines of the stretches of each group before each place (running sums).
+    held: Vec<Vec<usize>>,
+}
+
+impl Groups {
+    /// `stretches` (left end, right end, the gaps that hold it; in order of the left end, then
+    /// the right end) in groups of one end. Its steps are counted: one for each stretch, and two
+    /// more for each that shares its left end with none (put in order of its right end).
+    fn of(stretches: &[(f32, f32, Vec<usize>)]) -> Groups {
+        let empty = |left: bool| Side {
+            left,
+            keys: Vec::new(),
+            list: Vec::new(),
+            other: Vec::new(),
+            held: Vec::new(),
+        };
+        let (mut lefts, mut rights) = (empty(true), empty(false));
+        let mut alone: Vec<usize> = Vec::new();
+        let mut at = 0;
+        while at < stretches.len() {
+            let a = stretches[at].0;
+            let len = stretches[at..].iter().take_while(|s| s.0 == a).count();
+            if len == 1 {
+                alone.push(at);
+            } else {
+                lefts.push(
+                    a,
+                    (at..at + len).map(|s| (s, stretches[s].1, stretches[s].2.len())),
+                );
+            }
+            at += len;
+        }
+        alone.sort_by(|&x, &y| {
+            stretches[x]
+                .1
+                .total_cmp(&stretches[y].1)
+                .then(stretches[x].0.total_cmp(&stretches[y].0))
+        });
+        crate::work::add((stretches.len() + 2 * alone.len()) as u64);
+        let mut at = 0;
+        while at < alone.len() {
+            let b = stretches[alone[at]].1;
+            let len = alone[at..]
+                .iter()
+                .take_while(|&&s| stretches[s].1 == b)
+                .count();
+            rights.push(
+                b,
+                alone[at..at + len]
+                    .iter()
+                    .map(|&s| (s, stretches[s].0, stretches[s].2.len())),
+            );
+            at += len;
+        }
+        Groups {
+            sides: [lefts, rights],
+        }
+    }
+}
+
+impl Side {
+    /// A group of the shared end `key`: its stretches (the stretch, its other end, its lines)
+    /// in order of their other end.
+    fn push(&mut self, key: f32, group: impl Iterator<Item = (usize, f32, usize)>) {
+        let (mut list, mut other, mut held) = (Vec::new(), Vec::new(), vec![0]);
+        for (s, end, lines) in group {
+            list.push(s);
+            other.push(end);
+            held.push(held[held.len() - 1] + lines);
+        }
+        self.keys.push(key);
+        self.list.push(list);
+        self.other.push(other);
+        self.held.push(held);
+    }
+
+    /// The groups whose shared end may let a stretch of them match the stretch `a..b`: a
+    /// stretch it matches holds its middle and ends on its right within its width, and its
+    /// middle lies in it, so its left end lies within twice the width left of `a` and its right
+    /// end within the width right of `b`. The bounds are taken a little wide (a thousandth of
+    /// the places, for the rounding of the sums); each group is then judged exactly.
+    fn near(&self, a: f32, b: f32) -> std::ops::Range<usize> {
+        let (mid, wide) = ((a + b) / 2.0, b - a);
+        let slack = 1e-3 * (1.0 + a.abs() + b.abs());
+        let (lo, hi) = if self.left {
+            (a - 2.0 * wide - slack, mid)
+        } else {
+            (mid, b + wide + slack)
+        };
+        self.keys.partition_point(|k| *k < lo)..self.keys.partition_point(|k| *k <= hi)
+    }
+
+    /// The part of group `k` that the stretch `a..b` matches (see [`cut_at_gutters`]): each
+    /// holds the other's middle and their right ends lie within the narrower width. The same
+    /// comparisons as one stretch against another, each split into a bound that holds from some
+    /// place of the other end on (`from`) or up to some place (`to`).
+    fn matched(&self, k: usize, a: f32, b: f32) -> Option<(usize, usize)> {
+        let (mid, wide) = ((a + b) / 2.0, b - a);
+        let other = &self.other[k];
+        let key = self.keys[k];
+        let (from, to) = if self.left {
+            // The left end `u` is shared; `v` is the right end of a stretch of the group.
+            let u = key;
+            if u > mid {
+                return None;
+            }
+            let from = other.partition_point(|&v| {
+                !((u + v) / 2.0 >= a && v >= mid && b - v <= wide && b - v <= v - u)
+            });
+            let to =
+                other.partition_point(|&v| (u + v) / 2.0 <= b && v - b <= wide && v - b <= v - u);
+            (from, to)
+        } else {
+            // The right end `v` is shared; `u` is the left end of a stretch of the group.
+            let v = key;
+            if v < mid || (v - b).abs() > wide {
+                return None;
+            }
+            let from = other.partition_point(|&u| (u + v) / 2.0 < a);
+            let to = other
+                .partition_point(|&u| u <= mid && (u + v) / 2.0 <= b && (v - b).abs() <= v - u);
+            (from, to)
+        };
+        (from < to).then_some((from, to))
+    }
+}
+
+/// The pieces of `pieces` (lines of a region, each its pieces left to right) cut at the gutters
+/// their own lines show inside them (see [`GUTTER_SHARE`]): a value set close before the next
+/// label (a gap under the piece gap) is joined into one piece with it when the lines are read,
+/// but when most lines of the region end a run at the same place and start the next run right
+/// after it, the white stretch between is a column bound. Two gaps of two lines bound the same
+/// stretch when each holds the other's middle and their right ends lie within the narrower
+/// gap's width (right-aligned values end a little apart): the match is the same both ways.
+/// Every stretch with a gap inside a piece (wide enough against its line's word gap, see
+/// [`GUTTER_WORDS`]) is looked at, and one that most lines bound is a gutter: the gaps inside
+/// pieces of every stretch it matches are cut, and only those. So the order of the lines plays
+/// no part. None when no gutter is found (the pieces as they are), [`Gutters::Unsure`] or
+/// [`Gutters::Stopped`] when the region is no table. The steps are counted; gaps of the same
+/// ends are one stretch, looked at once.
+pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<Gutters> {
+    cut_at_gutters_besides(runs, pieces, &[])
+}
+
+/// [`cut_at_gutters`] with the lines `code` marks (see [`Around::code`]) held out: they bound
+/// no stretch, speak against none and are never cut.
+pub fn cut_at_gutters_besides<R: LineRun>(
+    runs: &[R],
+    pieces: &[Vec<Piece>],
+    code: &[bool],
+) -> Option<Gutters> {
+    // Every gap between two runs of a line that follow each other: its line, its piece and the
+    // run after it (or none between pieces), its left end and its right end.
+    struct Gap {
+        line: usize,
+        inner: Option<(usize, usize)>,
+        a: f32,
+        b: f32,
+        /// The text size of the gap: the larger size of the two runs beside it.
+        size: f32,
+    }
+    let mut gaps: Vec<Gap> = Vec::new();
+    // The left and right ends of every run with text.
+    let mut spans: Vec<(f32, f32)> = Vec::new();
+    let mut texted = 0usize;
+    for (k, line) in pieces.iter().enumerate() {
+        if code.get(k).copied().unwrap_or(false) {
+            continue;
+        }
+        // The right end of the line's text so far, and the size of the run that ends there.
+        let mut last: Option<(f32, f32)> = None;
+        let mut any = false;
+        for (p, piece) in line.iter().enumerate() {
+            for (i, r) in runs.iter().enumerate().take(piece.end).skip(piece.start) {
+                crate::work::add(1);
+                if r.text().trim().is_empty() {
+                    continue;
+                }
+                any = true;
+                spans.push((r.x(), r.x() + r.w()));
+                if let Some((e, before)) = last
+                    && r.x() > e
+                {
+                    gaps.push(Gap {
+                        line: k,
+                        inner: (i > piece.start).then_some((p, i)),
+                        a: e,
+                        b: r.x(),
+                        size: before.max(r.size()),
+                    });
+                }
+                let end = r.x() + r.w();
+                last = match last {
+                    Some((e, before)) if e >= end => Some((e, before)),
+                    _ => Some((end, r.size())),
+                };
+            }
+        }
+        texted += usize::from(any);
+    }
+    if texted < GUTTER_LINES || !gaps.iter().any(|g| g.inner.is_some()) {
+        return None;
+    }
+    // Each line's word gap, where its gaps tell it (see [`median_word_gap`]).
+    let word: Vec<Option<f32>> = pieces
+        .iter()
+        .map(|line| {
+            let start = line.iter().map(|p| p.start).min()?;
+            let end = line.iter().map(|p| p.end).max()?;
+            median_word_gap(runs, start, end)
+        })
+        .collect();
+    // The stretches: gaps of the same ends are one, with the number of lines that hold it (a
+    // line holds a stretch once: its gaps do not overlap). In order of their left end, then
+    // their right end.
+    let mut order: Vec<usize> = (0..gaps.len()).collect();
+    order.sort_by(|&x, &y| {
+        gaps[x]
+            .a
+            .total_cmp(&gaps[y].a)
+            .then(gaps[x].b.total_cmp(&gaps[y].b))
+    });
+    crate::work::add(gaps.len() as u64);
+    // Each stretch: its ends and the gaps that hold it.
+    let mut stretches: Vec<(f32, f32, Vec<usize>)> = Vec::new();
+    for &g in &order {
+        match stretches.last_mut() {
+            Some(s) if s.0 == gaps[g].a && s.1 == gaps[g].b => s.2.push(g),
+            _ => stretches.push((gaps[g].a, gaps[g].b, vec![g])),
+        }
+    }
+    // The lines whose text runs across a place: the runs that start at it or before, less those
+    // that end before it (the runs of a line do not overlap, so each such run is a line).
+    let mut starts: Vec<f32> = spans.iter().map(|s| s.0).collect();
+    let mut ends: Vec<f32> = spans.iter().map(|s| s.1).collect();
+    starts.sort_by(f32::total_cmp);
+    ends.sort_by(f32::total_cmp);
+    crate::work::add(spans.len() as u64);
+    let across = |x: f32| starts.partition_point(|s| *s <= x) - ends.partition_point(|e| *e < x);
+    let groups = Groups::of(&stretches);
+    // A gap no wider than a word space of the runs beside it (see [`WORD_SPACE`]).
+    let word_space_gap = |g: usize| gaps[g].b - gaps[g].a <= WORD_SPACE * gaps[g].size;
+    let budget = GUTTER_WORK.saturating_mul(gaps.len() as u64);
+    let mut steps = 0u64;
+    // Each stretch looked at (one with a gap inside a piece wide enough against its line's word
+    // gap): the share of the lines the stretches it matches hold. A stretch most lines bound is
+    // a gutter, and the stretches it matches are marked to be cut (`marks`: for each group, a
+    // count that goes up at the first stretch of a matched part and down after its last).
+    let mut marks: Vec<Vec<Vec<i32>>> = groups
+        .sides
+        .iter()
+        .map(|side| side.list.iter().map(|g| vec![0; g.len() + 1]).collect())
+        .collect();
+    let mut marked: Vec<Vec<bool>> = groups
+        .sides
+        .iter()
+        .map(|side| vec![false; side.list.len()])
+        .collect();
+    let mut looks: Vec<(usize, f32)> = Vec::new();
+    let mut parts: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for (s, (a, b, held)) in stretches.iter().enumerate() {
+        let (a, b) = (*a, *b);
+        let wide_enough = |g: usize| {
+            gaps[g].inner.is_some() && !word[gaps[g].line].is_some_and(|w| b - a < GUTTER_WORDS * w)
+        };
+        if !held.iter().any(|&g| wide_enough(g)) {
+            continue;
+        }
+        // A stretch only word spaces hold (see [`WORD_SPACE`]) is never a gutter, but it stays
+        // evidence for the ramp: lined up in a share of the lines between [`GUTTER_UNSURE`] and
+        // [`GUTTER_SHARE`], it keeps the region unsure.
+        let word_spaces = !held.iter().any(|&g| wide_enough(g) && !word_space_gap(g));
+        parts.clear();
+        let mut lines = 0usize;
+        for (d, side) in groups.sides.iter().enumerate() {
+            for k in side.near(a, b) {
+                steps += 1;
+                crate::work::add(1);
+                if steps > budget {
+                    return Some(Gutters::Stopped);
+                }
+                if let Some((from, to)) = side.matched(k, a, b) {
+                    lines += side.held[k][to] - side.held[k][from];
+                    parts.push((d, k, from, to));
+                }
+            }
+        }
+        // The lines that bound the stretch speak for it, those whose text runs across its middle
+        // against it; a line with no text there (a line that starts right of it) says nothing.
+        if lines < GUTTER_LINES {
+            continue;
+        }
+        let share = lines as f32 / (lines + across((a + b) / 2.0)) as f32;
+        looks.push((s, share));
+        if share >= GUTTER_SHARE && !word_spaces {
+            // At most one mark for each group looked at: the marks are bounded by the looks.
+            crate::work::add(parts.len() as u64);
+            for &(d, k, from, to) in &parts {
+                marked[d][k] = true;
+                marks[d][k][from] += 1;
+                marks[d][k][to] -= 1;
+            }
+        }
+    }
+    // A stretch most lines bound is a gutter: every gap inside a piece of the stretches it
+    // matches is cut (a line's gap that its own word gap would call a word gap too: the lines
+    // of the stretch show the column).
+    let mut cut_stretch = vec![false; stretches.len()];
+    for (d, side) in groups.sides.iter().enumerate() {
+        // A step for each group, and one for each stretch of a marked group.
+        crate::work::add(side.list.len() as u64);
+        for (k, list) in side.list.iter().enumerate() {
+            if !marked[d][k] {
+                continue;
+            }
+            crate::work::add(list.len() as u64);
+            let mut on = 0i32;
+            for (at, &s) in list.iter().enumerate() {
+                on += marks[d][k][at];
+                cut_stretch[s] = on > 0;
+            }
+        }
+    }
+    // A stretch more than half of the lines bound, that no gutter cuts, is unsure.
+    if looks
+        .iter()
+        .any(|(s, share)| *share > GUTTER_UNSURE && *share < GUTTER_SHARE && !cut_stretch[*s])
+    {
+        return Some(Gutters::Unsure);
+    }
+    // The runs a piece is cut before.
+    let mut cuts: Vec<(usize, usize, usize)> = stretches
+        .iter()
+        .zip(&cut_stretch)
+        .filter(|(_, cut)| **cut)
+        .flat_map(|((_, _, held), _)| held.iter())
+        .filter_map(|&g| {
+            if word_space_gap(g) {
+                return None;
+            }
+            let (p, i) = gaps[g].inner?;
+            Some((gaps[g].line, p, i))
+        })
+        .collect();
+    if cuts.is_empty() {
+        return None;
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out: Vec<Vec<Piece>> = pieces.to_vec();
+    // From the last cut back, so the places of the cuts before stay.
+    for &(k, p, i) in cuts.iter().rev() {
+        let piece = out[k][p].clone();
+        let end_left = runs[piece.start..i]
+            .iter()
+            .map(|r| r.x() + r.w())
+            .fold(f32::MIN, f32::max);
+        let left = Piece {
+            x0: piece.x0,
+            x1: end_left.min(piece.x1),
+            start: piece.start,
+            end: i,
+        };
+        let right = Piece {
+            x0: runs[i].x().max(piece.x0),
+            x1: piece.x1,
+            start: i,
+            end: piece.end,
+        };
+        out[k][p] = right;
+        out[k].insert(p, left);
+    }
+    Some(Gutters::Cut(out))
+}
+
 /// [`grid_cells`] with what stands `around` the lines. A picture stands in a cell
 /// (a picture in each row of an item table) only when it lies inside one
 /// column's bounds (the middle of the gutters on both sides, or a break of a rule across the
@@ -589,6 +1429,15 @@ pub fn grid_cells_with<R: LineRun>(
     rows_needed: usize,
     table_caption: bool,
 ) -> Result<TableOut, &'static str> {
+    let cut = match cut_at_gutters_besides(runs, pieces, around.code) {
+        Some(Gutters::Cut(cut)) => Some(cut),
+        Some(Gutters::Unsure) => return Err(GUTTERS_UNSURE),
+        Some(Gutters::Stopped) => return Err(GUTTERS_STOPPED),
+        None => None,
+    };
+    let pieces = cut.as_deref().unwrap_or(pieces);
+    // Stacks of lines at the top, each over its own drawn box: one row, each stack a cell.
+    let head = head_band(runs, pieces, around.boxes)?;
     let lines = pieces.len();
     let mut columns = with_sparse(columns_of(pieces), pieces);
     let header = pieces.first().and_then(|first| {
@@ -723,11 +1572,18 @@ pub fn grid_cells_with<R: LineRun>(
     let mut above: Vec<usize> = Vec::new();
     // The lines kept as lines of the row above them without clear evidence.
     let mut unsure_lines = 0usize;
+    // The rows written by their line slots (see [`TableOut::slotted`]).
+    let mut slotted: Vec<usize> = Vec::new();
     for (k, row) in placed.iter().enumerate() {
         let number = |&(_, span, (s, e)): &Placement| span == 1 && amount(&text_of(runs, s, e));
         let stacked = !anchors.is_empty()
             && !row.is_empty()
             && row.iter().all(|x| number(x) && above.contains(&x.0));
+        // A line of a band of head stacks goes on in the band's first row: the drawing states
+        // it.
+        if k > head.start && k < head.end {
+            continue;
+        }
         // A thin line that runs over the columns is no line of the cells (a note).
         let thin = if full[k] || stacked || k == 0 || row.iter().any(runs_over) {
             None
@@ -742,6 +1598,9 @@ pub fn grid_cells_with<R: LineRun>(
         above.extend(row.iter().filter(|x| number(x)).map(|x| x.0));
     }
     // The rows are the lines that fill the columns: a thin line is none and makes no table.
+    // Heads stacked over their own drawn boxes are stated by the drawing: the boxes are the
+    // table's body (empty on a blank form), so the band alone makes the table.
+    let rows_needed = if head.is_empty() { rows_needed } else { 1 };
     if anchors.len() < rows_needed.max(1) {
         return Err("too few rows");
     }
@@ -863,19 +1722,7 @@ pub fn grid_cells_with<R: LineRun>(
         .collect();
     let texts: Vec<Vec<String>> = rows
         .iter()
-        .map(|r| {
-            r.iter()
-                .map(|c| {
-                    let mut ranges = c.ranges.clone();
-                    ranges.sort_unstable();
-                    ranges
-                        .iter()
-                        .map(|&(s, e)| text_of(runs, s, e))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
-                .collect()
-        })
+        .map(|r| r.iter().map(|c| cell_text(runs, c)).collect())
         .collect();
     if texts.len() > 1 && texts.iter().all(|r| *r == texts[0]) {
         return Err(ROWS_ALIKE);
@@ -886,9 +1733,33 @@ pub fn grid_cells_with<R: LineRun>(
     } else {
         SHORT_CELL
     };
-    if let Some(why) = long_or_prose(&texts, short) {
-        return Err(why);
-    }
+    // Rows that run on like prose only inside the drawn rows they stand in are the lines of
+    // tall cells cut into rows: the drawn rows state the rows, so the grid is rebuilt by them,
+    // and as many rows are needed as for any grid. The drawn rows say which row each line is
+    // in, so no line's row is unsure.
+    let (rows, texts) = match long_or_prose(&texts, short) {
+        Some(RUNS_ON) if cuts.is_empty() => {
+            // A table caption lets fewer rows make a table, but not fewer drawn rows: the
+            // rebuild needs as many as a grid without a caption.
+            let Some((drawn, joined, sure)) = by_drawn_row(runs, &rows, &texts, around.rules)
+                .filter(|d| d.0.len() >= rows_needed.max(1) + usize::from(table_caption))
+            else {
+                return Err(RUNS_ON);
+            };
+            if !sure {
+                return Err(DRAWN_LINES_UNSURE);
+            }
+            slotted = joined;
+            let texts = drawn
+                .iter()
+                .map(|r| r.iter().map(|c| cell_text(runs, c)).collect())
+                .collect();
+            unsure_lines = 0;
+            (drawn, texts)
+        }
+        Some(why) => return Err(why),
+        None => (rows, texts),
+    };
     // Numbered entries with page numbers in the last column, going up, are a table of
     // contents.
     let pages: Vec<Option<u32>> = texts
@@ -946,6 +1817,9 @@ pub fn grid_cells_with<R: LineRun>(
             })
             .collect(),
         unsure_lines,
+        slotted,
+        parts: Vec::new(),
+        parts_a_cell: false,
     })
 }
 

@@ -39,7 +39,7 @@ pub fn fields(doc: &Document) -> Vec<Fact> {
             continue;
         }
         let fact = Fact::pair(Term::exact(label), Term::exact(&value));
-        if check(&view, &fact).pass {
+        if check(&view, &fact).pass() {
             out.push(fact);
         }
     }

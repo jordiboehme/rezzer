@@ -110,7 +110,7 @@ impl Item<'_> {
                 .iter()
                 .rev()
                 .find(|w| w.kind == SectionKind::Page)?;
-            let n = page.anchor?.strip_prefix('p')?.parse().ok()?;
+            let n = rezzer_model::page_number(page.anchor?)?;
             Some((n, n))
         })
     }

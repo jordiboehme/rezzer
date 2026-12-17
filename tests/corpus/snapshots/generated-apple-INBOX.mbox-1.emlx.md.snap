@@ -1,0 +1,45 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "Re: Saying Hello"
+description: "Mail from mary@example.net to 1 recipient, 1997-11-21T10:01:10-06:00"
+resource: "INBOX#mid:3456@example.net"
+tags: ["rezzer", "mail", "emlx", "received", "folder-inbox"]
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "d91d2a59c9f73ceea26dae52a3769536bcedd5066c37386160e76e74cb0ec824"
+source_size: 344
+format: emlx
+detected_by: "byte count line followed by a mail header block"
+reader: "mail/0.2.0"
+completeness: complete
+losses: 0
+mail_id: "3456@example.net"
+mail_key: "63c1c5cac3b6357c9d08e272"
+mail_thread: "c150ef54168c395f695b6b94"
+mail_date: "1997-11-21T10:01:10-06:00"
+mail_from: ["Mary Smith <mary@example.net>"]
+mail_to: ["John Doe <jdoe@machine.example>"]
+mail_reply_to: ["Mary Smith: Personal Account <smith@home.example>"]
+mail_folders: ["INBOX"]
+mail_in_reply_to: ["1234@local.machine.example"]
+mail_references: ["1234@local.machine.example"]
+---
+
+# Re: Saying Hello
+
+| Field | Value |
+| --- | --- |
+| From | Mary Smith &lt;mary@example.net> |
+| To | John Doe &lt;jdoe@machine.example> |
+| Date | 1997-11-21T10:01:10-06:00 |
+| Subject | Re: Saying Hello |
+
+This is a reply to your hello.
+
+## Relations
+
+- replies_to [[mail/c150ef54168c395f695b6b94]]
+- references [[mail/c150ef54168c395f695b6b94]]

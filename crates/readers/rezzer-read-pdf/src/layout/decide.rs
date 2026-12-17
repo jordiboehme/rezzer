@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use layoutregions::extract::text::Demotion;
 use layoutregions::file::FileFacts;
 use layoutregions::segment::drawn::{Grids, Unsearched};
+use layoutregions::segment::mono::Edges;
 use layoutregions::segment::{SegId, Segments, Source};
 use layoutregions::typers::{FileIndex, PageFacts, Typed};
 use layoutregions::{
@@ -50,11 +51,13 @@ pub(super) enum Class {
     Spatial,
     /// A table the tag tree states, read with its rows across pages.
     Tagged,
+    /// Lines kept as written, with the white space at their start: code.
+    Code,
 }
 
 impl Class {
     /// Every class, in the order of their index.
-    pub(super) const ALL: [Class; 7] = [
+    pub(super) const ALL: [Class; 8] = [
         Class::Text,
         Class::Header,
         Class::Footer,
@@ -62,6 +65,7 @@ impl Class {
         Class::Table,
         Class::Spatial,
         Class::Tagged,
+        Class::Code,
     ];
 
     pub(super) fn index(self) -> usize {
@@ -134,6 +138,11 @@ impl Decided {
     pub(super) fn class(&self, k: usize, tagged: bool) -> Class {
         let kind = self.decisions[k].kind;
         match self.pre.get(k).copied().flatten() {
+            // Text a reader refused is laid out by the walk, but for the runs it keeps as laid
+            // out, aligned (given as a spatial region).
+            Some((_, true)) if matches!(self.source(k), Source::Given(Kind::Spatial)) => {
+                return Class::Spatial;
+            }
             Some((_, true)) => return Class::Text,
             Some((_, false)) => return Class::Table,
             None => {}
@@ -148,6 +157,7 @@ impl Decided {
                 Kind::FootnoteLegend if !tagged => Class::Legend,
                 Kind::Table | Kind::LabelValue | Kind::Totals => Class::Table,
                 Kind::Spatial => Class::Spatial,
+                Kind::Preformatted => Class::Code,
                 _ => Class::Text,
             },
         }
@@ -216,15 +226,16 @@ pub(super) type Pre<'a> = (&'a HashMap<u32, usize>, &'a dyn Fn(usize) -> (Signal
 pub(super) fn decide(
     page: &PageIn,
     grids: &Result<Grids, Unsearched>,
-    file: (&FileFacts, &FileIndex),
+    file: (&FileFacts, &FileIndex, Edges),
     ends_in_amount: &dyn Fn(&str) -> bool,
     pre: Pre<'_>,
     limits: &Limits,
     stop: &dyn Fn() -> bool,
 ) -> Decided {
+    let edges = file.2;
     let Some(order) = layoutregions::RunOrder::of(page) else {
         let facts = PageFacts::of(file.0, file.1, page.page);
-        return decide_in_order(page, grids, facts, ends_in_amount, pre, limits, stop);
+        return decide_in_order(page, grids, edges, facts, ends_in_amount, pre, limits, stop);
     };
     let pre_of: HashMap<u32, usize> = pre
         .0
@@ -238,6 +249,7 @@ pub(super) fn decide(
     let mut d = decide_in_order(
         &order.page,
         grids,
+        edges,
         PageFacts {
             file: file.0,
             index: file.1,
@@ -264,9 +276,11 @@ pub(super) fn decide(
 
 /// [`decide`] on a page whose runs stand in the order of their places, with the facts of its
 /// file and the page's own legend named by the ids of `page`.
+#[allow(clippy::too_many_arguments)]
 fn decide_in_order(
     page: &PageIn,
     grids: &Result<Grids, Unsearched>,
+    edges: Edges,
     facts: PageFacts<'_>,
     ends_in_amount: &dyn Fn(&str) -> bool,
     pre: Pre<'_>,
@@ -274,7 +288,25 @@ fn decide_in_order(
     stop: &dyn Fn() -> bool,
 ) -> Decided {
     let margins = Margins::of(limits);
-    let (segs, drawn) = layoutregions::segment::segment_page_drawn(page, grids, limits, stop);
+    // A page the engine judges itself (the path of the engine alone) is judged once here,
+    // without its running headers and footers, and the runs that leave the face with the
+    // judgement are taken out of it before the segmentation, as the read does with its pages
+    // (see `mono::judge_page`); a page the read judged keeps its judgement.
+    let running = if matches!(page.face, layoutregions::FaceIn::Unjudged)
+        && page
+            .texts
+            .iter()
+            .any(|t| t.font_kind == layoutregions::FontKind::Monospace)
+    {
+        facts.index.running_lines(&page.texts, page.size[1])
+    } else {
+        Vec::new()
+    };
+    let judged = layoutregions::segment::mono::judge_page(page, edges, &running);
+    let page: &PageIn = &judged;
+    let (segs, drawn) = layoutregions::segment::segment_page_drawn_edges(
+        page, grids, edges, &running, limits, stop,
+    );
     let untyped = drawn.is_none();
     let (segs, typed) = match drawn {
         Some(drawn) => {
@@ -485,7 +517,12 @@ fn part_pictures(
     own: &mut Vec<Own>,
     (limit, apart): (&mut Vec<bool>, &mut Vec<bool>),
 ) {
-    if segs.issues.is_empty() {
+    // A `Damaged` issue cut nothing short: the segments are whole without the damaged pieces.
+    if segs
+        .issues
+        .iter()
+        .all(|i| i.kind == layoutregions::IssueKind::Damaged)
+    {
         return;
     }
     for k in 0..decisions.len() {
@@ -1440,6 +1477,8 @@ fn spans_of(text: &str, lead: usize, parts: &[Part<'_>]) -> Vec<rezzer_model::Sp
                 footnote: p.note.map(str::to_string),
                 emphasis: p.emphasis,
                 strong: p.strong,
+                mark: None,
+                no_label: false,
             })
         })
         .collect()
@@ -1527,10 +1566,11 @@ pub(super) fn spatial_lines<'m>(
                     }
                     let lead = text.len() - text.trim_start().len();
                     let spans = spans_of(&text, lead, &spans);
-                    let text = text.trim();
-                    (!text.is_empty()).then(|| SpatialPiece {
+                    // A check box's placeholder becomes a span that carries its state.
+                    let (text, spans) = crate::ticks::piece(text.trim(), spans);
+                    (!text.is_empty() || !spans.is_empty()).then_some(SpatialPiece {
                         col,
-                        text: text.to_string(),
+                        text,
                         spans,
                     })
                 })
@@ -1670,6 +1710,7 @@ mod tests {
                 pictures: Vec::new(),
                 codes: Vec::new(),
                 given: Vec::new(),
+                face: layoutregions::FaceIn::Unjudged,
             };
             let unsure: Vec<bool> = (0..regions.len()).map(|_| roll(3) != 0).collect();
             let ink: Vec<Option<Ink>> = regions.iter().map(|p| Ink::of(&page, p)).collect();
@@ -1697,6 +1738,84 @@ mod tests {
             shared > 20 && between > 20,
             "{shared} share rows, {between} interleave"
         );
+    }
+
+    /// Pictures beside text are parted only where a bound or the stop cut the segmentation
+    /// short; damaged pieces cut nothing short, so they give no `PICTURES_UNPARTED` figure.
+    #[test]
+    fn damaged_pieces_do_not_part_pictures_as_a_cut_short_segmentation_does() {
+        use layoutregions::{Bounds, Issue, IssueKind};
+        let at = |x0: f32, y0: f32, x1: f32, y1: f32| Bounds { x0, y0, x1, y1 };
+        let page = PageIn {
+            page: 1,
+            size: [612.0, 792.0],
+            turn: 0,
+            texts: vec![layoutregions::TextRun {
+                text: "Muster".into(),
+                x: 60.0,
+                y: 700.0,
+                w: 30.0,
+                h: 9.0,
+                size: 9.0,
+                font: 1,
+                font_kind: layoutregions::FontKind::Proportional,
+                bold: false,
+                italic: false,
+                color: None,
+                shift: layoutregions::Shift::Base,
+                line: 0,
+                off_axis: false,
+                gaps: Vec::new(),
+            }],
+            rules: Vec::new(),
+            boxes: Vec::new(),
+            pictures: vec![layoutregions::PictureIn {
+                bounds: at(200.0, 600.0, 300.0, 700.0),
+            }],
+            codes: Vec::new(),
+            given: Vec::new(),
+            face: layoutregions::FaceIn::Unjudged,
+        };
+        let mut segs =
+            layoutregions::segment::segment_page(&page, &layoutregions::Limits::default(), &|| {
+                false
+            });
+        // One segment holds the text and the picture, whatever the segmentation made of them.
+        let root = segs.root.0 as usize;
+        segs.all[root].prims = vec![PrimId::Text(0), PrimId::Picture(0)];
+        let decision = Decision {
+            seg: segs.root,
+            kind: Kind::Paragraph,
+            certainty: Certainty::Rule,
+            score: Score(600),
+            signals: Vec::new(),
+            alternatives: Vec::new(),
+        };
+        let mut parted = |issue: Option<IssueKind>| {
+            segs.issues = issue
+                .map(|kind| Issue {
+                    what: "an issue".into(),
+                    kind,
+                })
+                .into_iter()
+                .collect();
+            let mut decisions = vec![decision.clone()];
+            let (mut pre, mut own) = (vec![None], vec![None]);
+            let (mut limit, mut apart) = (vec![false], vec![false]);
+            part_pictures(
+                &page,
+                &segs,
+                &mut decisions,
+                &mut pre,
+                &mut own,
+                (&mut limit, &mut apart),
+            );
+            decisions.len()
+        };
+        assert_eq!(parted(Some(IssueKind::Limit)), 2);
+        assert_eq!(parted(Some(IssueKind::Stopped)), 2);
+        assert_eq!(parted(Some(IssueKind::Damaged)), 1);
+        assert_eq!(parted(None), 1);
     }
 
     fn typed(kind: Kind, score: u16) -> Typed {
@@ -1823,6 +1942,7 @@ mod tests {
                     role: None,
                     group: None,
                 }],
+                face: layoutregions::FaceIn::Unjudged,
             }
         };
         let signal = |_: usize| {
@@ -1850,7 +1970,7 @@ mod tests {
             let d = decide(
                 &page,
                 &grids,
-                (&facts, &index),
+                (&facts, &index, Edges::default()),
                 &|_| false,
                 (&pre, &signal),
                 &Limits::default(),
@@ -1935,6 +2055,7 @@ mod tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given: Vec::new(),
+            face: layoutregions::FaceIn::Unjudged,
         }
     }
 
@@ -1959,7 +2080,7 @@ mod tests {
             let d = decide(
                 page,
                 &grids,
-                (&facts, &index),
+                (&facts, &index, Edges::default()),
                 &|_| false,
                 (&pre, &signal),
                 &Limits::default(),

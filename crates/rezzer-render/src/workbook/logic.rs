@@ -223,6 +223,7 @@ pub(super) fn stale_callout(doc: &Document) -> Option<String> {
         table_style: Default::default(),
         column_numbers: false,
         level: Default::default(),
+        vision: Default::default(),
     };
     Some(blocks::blocks(&[callout], &ctx, 0, 3, false))
 }

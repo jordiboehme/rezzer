@@ -1,0 +1,271 @@
+{
+  "messages": [
+    {
+      "id": 0,
+      "root": 0,
+      "container": null,
+      "source": "raw",
+      "text_body": [
+        1
+      ],
+      "html_body": [
+        1
+      ],
+      "attachments": [
+        2
+      ],
+      "has_attachments": true
+    }
+  ],
+  "parts": [
+    {
+      "id": 0,
+      "message": 0,
+      "parent": null,
+      "kind": "multipart",
+      "children": [
+        1,
+        2
+      ],
+      "encoding": "none",
+      "flags": [],
+      "roles": [],
+      "role": "container",
+      "offset_header": 0,
+      "offset_body": 417,
+      "offset_end": 2170,
+      "headers": [
+        {
+          "name": "Date",
+          "value": {
+            "date_time": {
+              "year": 2000,
+              "month": 5,
+              "day": 19,
+              "hour": 10,
+              "minute": 26,
+              "second": 12,
+              "tz_before_gmt": true,
+              "tz_hour": 4,
+              "tz_minute": 0
+            }
+          },
+          "offset_field": 0,
+          "offset_start": 5,
+          "offset_end": 45
+        },
+        {
+          "name": "From",
+          "value": {
+            "address": [
+              {
+                "mailbox": {
+                  "name": "Doug Sauder",
+                  "address": "doug@penguin.example.com"
+                }
+              }
+            ]
+          },
+          "offset_field": 45,
+          "offset_start": 50,
+          "offset_end": 91
+        },
+        {
+          "name": "To",
+          "value": {
+            "address": [
+              {
+                "mailbox": {
+                  "name": "Joe Blow",
+                  "address": "blow@example.com"
+                }
+              },
+              {
+                "mailbox": {
+                  "name": "Heinz Müller",
+                  "address": "mueller@example.com"
+                }
+              }
+            ]
+          },
+          "offset_field": 91,
+          "offset_start": 94,
+          "offset_end": 185
+        },
+        {
+          "name": "Subject",
+          "value": {
+            "text": "Die Hasen und die Frösche"
+          },
+          "offset_field": 185,
+          "offset_start": 193,
+          "offset_end": 240
+        },
+        {
+          "name": "Message-ID",
+          "value": {
+            "text_list": [
+              "Pine.LNX.4.21.0005191024380.8452-200000@penguin.example.com"
+            ]
+          },
+          "offset_field": 240,
+          "offset_start": 251,
+          "offset_end": 315
+        },
+        {
+          "name": "MIME-Version",
+          "value": {
+            "text": "1.0"
+          },
+          "offset_field": 315,
+          "offset_start": 328,
+          "offset_end": 334
+        },
+        {
+          "name": "Content-Type",
+          "value": {
+            "content_type": {
+              "type": "multipart",
+              "subtype": "mixed",
+              "attributes": [
+                [
+                  "boundary",
+                  "-1463757054-891160829-958746372=:8452"
+                ]
+              ]
+            }
+          },
+          "offset_field": 334,
+          "offset_start": 347,
+          "offset_end": 415
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "message": 0,
+      "parent": 0,
+      "kind": "text",
+      "encoding": "none",
+      "flags": [],
+      "roles": [
+        "text_body",
+        "html_body"
+      ],
+      "role": "text_body",
+      "offset_header": 678,
+      "offset_body": 724,
+      "offset_end": 724,
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": {
+            "content_type": {
+              "type": "text",
+              "subtype": "plain",
+              "attributes": [
+                [
+                  "charset",
+                  "US-ASCII"
+                ]
+              ]
+            }
+          },
+          "offset_field": 678,
+          "offset_start": 691,
+          "offset_end": 722
+        }
+      ],
+      "text": "",
+      "decode_problems": []
+    },
+    {
+      "id": 2,
+      "message": 0,
+      "parent": 0,
+      "kind": "text",
+      "encoding": "base64",
+      "flags": [],
+      "roles": [
+        "attachment"
+      ],
+      "role": "attachment",
+      "offset_header": 767,
+      "offset_body": 1085,
+      "offset_end": 2125,
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": {
+            "content_type": {
+              "type": "text",
+              "subtype": "plain",
+              "attributes": [
+                [
+                  "charset",
+                  "iso-8859-1"
+                ],
+                [
+                  "name",
+                  "HasenundFrösche.txt"
+                ]
+              ]
+            }
+          },
+          "offset_field": 767,
+          "offset_start": 780,
+          "offset_end": 856
+        },
+        {
+          "name": "Content-Transfer-Encoding",
+          "value": {
+            "text": "BASE64"
+          },
+          "offset_field": 856,
+          "offset_start": 882,
+          "offset_end": 891
+        },
+        {
+          "name": "Content-ID",
+          "value": {
+            "text_list": [
+              "Pine.LNX.4.21.0005191026120.8452@penguin.example.com"
+            ]
+          },
+          "offset_field": 891,
+          "offset_start": 902,
+          "offset_end": 959
+        },
+        {
+          "name": "Content-Description",
+          "value": {
+            "text": "Short story in German"
+          },
+          "offset_field": 959,
+          "offset_start": 979,
+          "offset_end": 1003
+        },
+        {
+          "name": "Content-Disposition",
+          "value": {
+            "content_type": {
+              "type": "attachment",
+              "subtype": null,
+              "attributes": [
+                [
+                  "filename",
+                  "HasenundFrösche.txt"
+                ]
+              ]
+            }
+          },
+          "offset_field": 1003,
+          "offset_start": 1023,
+          "offset_end": 1083
+        }
+      ],
+      "text": "Die Hasen und die Frösche\r\r\n\r\r\nDie Hasen klagten einst über ihre mißliche Lage; \"wir leben\", sprach ein Redner, \"in steter Furcht vor Menschen und Tieren, eine Beute der Hunde, der Adler, ja fast aller Raubtiere! Unsere stete Angst ist ärger als der Tod selbst. Auf, laßt uns ein für allemal sterben.\" \r\r\n\r\r\nIn einem nahen Teich wollten sie sich nun ersäufen; sie eilten ihm zu; allein das außerordentliche Getöse und ihre wunderbare Gestalt erschreckte eine Menge Frösche, die am Ufer saßen, so sehr, daß sie aufs schnellste untertauchten. \r\r\n\r\r\n\"Halt\", rief nun eben dieser Sprecher, \"wir wollen das Ersäufen noch ein wenig aufschieben, denn auch uns fürchten, wie ihr seht, einige Tiere, welche also wohl noch unglücklicher sein müssen als wir.\" \r\r\n\r\r\n",
+      "decode_problems": []
+    }
+  ]
+}

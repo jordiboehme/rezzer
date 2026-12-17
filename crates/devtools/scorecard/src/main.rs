@@ -16,6 +16,14 @@
 //! #n` when a read of a set was being checked, and nothing else.
 //!   `--tsv` and `--regions-tsv` add the lines of the set named by `--set` to the scorecard
 //!   and regions tables.
+//! - `scorecard bar [--allow <file>] [--truth-change <file>] [--watch <file>] <before-dir>
+//!   <after-dir>`: compares two folders scored with the same tool (as `scorecard.sh` or `rescore.sh` writes
+//!   them, each with its truth) fact by fact. It prints every fact whose verdict changed and
+//!   every break: a set, half and class with more wrong or fewer passed facts or another
+//!   total, a fact that is wrong now, a held fact that is not held now, a fact of one truth
+//!   only. `--allow` names facts that may go from held to missing, `--truth-change` the facts
+//!   that one truth adds or drops, `--watch` facts that no change may move from their
+//!   baseline verdict (only a new watch file moves a baseline). Exit code 1 on a break, 2 on an error.
 //! - `scorecard trace <json> <anchor or text>`: the kind, certainty, evidence ids and bounds
 //!   of the region at the anchor, or of the regions that hold the text. No other text.
 //! - `scorecard gen tagged <json>`, `gen invoice <pdf> <json>`, `gen fields <json>` and
@@ -37,13 +45,14 @@ use rezzer_model::Document;
 use scorecard::facts::Fact;
 use scorecard::generate::{fields::fields, invoice, tagged::tagged, writable};
 use scorecard::report::CURRENT;
-use scorecard::report::{REGION_HEAD, SCORE_HEAD, score_set, summary};
+use scorecard::report::{REGION_HEAD, SCORE_HEAD, bar, score_set, summary};
 use scorecard::split::{half, key};
 use scorecard::strip::{Stripped, strip_tags};
 use scorecard::trace::trace;
 
 const USAGE: &str = "usage: scorecard check [--names] [--set <name>] [--tsv <file>] \
 [--regions-tsv <file>] <assertions-dir> <json-dir>
+       scorecard bar [--allow <file>] [--truth-change <file>] [--watch <file>] <before-dir> <after-dir>
        scorecard trace <json> <anchor or text>
        scorecard gen tagged <json>
        scorecard gen invoice <pdf> <json>
@@ -53,11 +62,14 @@ const USAGE: &str = "usage: scorecard check [--names] [--set <name>] [--tsv <fil
        scorecard half <name>
        scorecard summary <title> <scorecard.tsv> <regions.tsv>";
 
-/// What a command ends with besides success: a wrong call, a failure, or a PDF with no tags.
+/// What a command ends with besides success: a wrong call, a failure, a PDF with no tags, a
+/// broken bar, or an input the bar cannot read.
 enum Stop {
     Usage,
     Failed(String),
     NotTagged,
+    Broken,
+    Refused(String),
 }
 
 impl From<String> for Stop {
@@ -136,6 +148,60 @@ fn check(args: &[String]) -> Result<(), Stop> {
     Ok(())
 }
 
+/// Compares two scored folders fact by fact and prints the changes and the breaks.
+fn compare(args: &[String]) -> Result<(), Stop> {
+    let (mut allow, mut change, mut watch, mut dirs) = (None, None, None, Vec::new());
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--allow" => allow = Some(args.next().ok_or(Stop::Usage)?.as_str()),
+            "--truth-change" => change = Some(args.next().ok_or(Stop::Usage)?.as_str()),
+            "--watch" => watch = Some(args.next().ok_or(Stop::Usage)?.as_str()),
+            flag if flag.starts_with("--") => return Err(Stop::Usage),
+            dir => dirs.push(dir),
+        }
+    }
+    let [before, after] = dirs.as_slice() else {
+        return Err(Stop::Usage);
+    };
+    let bar =
+        bar(Path::new(before), Path::new(after), allow, change, watch).map_err(Stop::Refused)?;
+    let mut out = String::new();
+    for c in &bar.changed {
+        out.push_str(&format!(
+            "{}\t{}\t{} -> {}{}\t{}\n",
+            c.set,
+            c.file,
+            c.before.name(),
+            c.after.name(),
+            if c.allowed { " (allowed)" } else { "" },
+            c.fact
+        ));
+    }
+    for line in &bar.watched {
+        out.push_str(&format!("{line}\n"));
+    }
+    for note in &bar.notes {
+        out.push_str(&format!("{note}\n"));
+    }
+    for why in &bar.broken {
+        out.push_str(&format!("broken\t{why}\n"));
+    }
+    out.push_str(&format!(
+        "{} facts changed, {} truth changes ({} wrong), {} breaks\n",
+        bar.changed.len(),
+        bar.truth_changes,
+        bar.truth_wrong,
+        bar.broken.len()
+    ));
+    print!("{out}");
+    if bar.broken.is_empty() {
+        Ok(())
+    } else {
+        Err(Stop::Broken)
+    }
+}
+
 /// The facts of one generator that may be written (see [`writable`]) and that no generator
 /// before it wrote for this file (`seen`), with a comment line that names the generator;
 /// nothing for no facts.
@@ -198,6 +264,7 @@ fn run(args: &[String]) -> Result<(), Stop> {
     let texts: Vec<&str> = rest.iter().map(String::as_str).collect();
     match (command.as_str(), texts.as_slice()) {
         ("check", _) => check(rest),
+        ("bar", _) => compare(rest),
         ("gen", _) => generate(rest),
         ("trace", [json, what]) => {
             let lines = trace(&document(json)?, what);
@@ -245,5 +312,10 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Err(Stop::NotTagged) => ExitCode::from(3),
+        Err(Stop::Broken) => ExitCode::FAILURE,
+        Err(Stop::Refused(why)) => {
+            eprintln!("scorecard: {why}");
+            ExitCode::from(2)
+        }
     }
 }

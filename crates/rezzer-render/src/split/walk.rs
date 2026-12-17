@@ -6,14 +6,12 @@
 
 use super::*;
 
-/// The body without the leading level-1 heading that is the title (as the content writes
-/// it).
+/// The body without the leading level-1 heading that is the title and the paragraphs of
+/// anchor marks before it (as the content writes it).
 pub(super) fn content_body<'d>(doc: &'d Document, title: &str) -> &'d [Block] {
-    match doc.body.first() {
-        Some(Block::Heading {
-            level: 1, inlines, ..
-        }) if rezzer_model::plain_text(inlines).trim() == title => &doc.body[1..],
-        _ => &doc.body,
+    match crate::title_heading(&doc.body, title) {
+        Some((at, _)) => &doc.body[at + 1..],
+        None => &doc.body,
     }
 }
 
@@ -26,8 +24,7 @@ pub(super) fn page_number(b: &Block) -> Option<u32> {
             ..
         } => anchor
             .as_ref()
-            .and_then(|a| a.0.strip_prefix('p'))
-            .and_then(|n| n.parse().ok()),
+            .and_then(|a| rezzer_model::page_number(&a.0)),
         _ => None,
     }
 }
@@ -193,7 +190,8 @@ pub(super) fn walk<'x>(list: &'x [Block], depth: usize, f: &mut dyn FnMut(Node<'
         match b {
             Block::Section { blocks, .. }
             | Block::Quote { blocks, .. }
-            | Block::Callout { blocks, .. } => walk(blocks, depth + 1, f),
+            | Block::Callout { blocks, .. }
+            | Block::ModelRead { blocks, .. } => walk(blocks, depth + 1, f),
             Block::List { items, .. } => {
                 for item in items {
                     walk(item, depth + 1, f);
@@ -278,6 +276,7 @@ fn block_anchor(b: &Block) -> Option<&str> {
         | Block::Media { anchor, .. }
         | Block::Callout { anchor, .. }
         | Block::Rule { anchor, .. }
+        | Block::ModelRead { anchor, .. }
         | Block::Task { anchor, .. } => anchor.as_ref().map(|a| a.0.as_str()),
     }
 }

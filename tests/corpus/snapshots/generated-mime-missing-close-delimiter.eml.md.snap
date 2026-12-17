@@ -1,0 +1,48 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "Saying Hello"
+description: "Mail from jdoe@machine.example to 1 recipient, 1997-11-21T09:55:06-06:00"
+resource: "content:c2a6ec8a95d73c40a14eb786"
+tags: ["rezzer", "mail", "eml"]
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "f5eeb1c841018c0c6b8dc276ee3724f2ccf05aeb2c5446ee479ca59a4a8ac7dc"
+source_size: 232
+format: eml
+detected_by: "mail header block with From, Date, Subject"
+reader: "mail/0.2.0"
+completeness: partial
+losses: 3
+mail_key: "c2a6ec8a95d73c40a14eb786"
+mail_thread: "c2a6ec8a95d73c40a14eb786"
+mail_id_from: "content"
+mail_date: "1997-11-21T09:55:06-06:00"
+mail_from: ["John Doe <jdoe@machine.example>"]
+mail_to: ["Mary Smith <mary@example.net>"]
+---
+
+# Saying Hello
+
+## Overview
+
+- Not read: 3
+
+| Field | Value |
+| --- | --- |
+| From | John Doe &lt;jdoe@machine.example> |
+| To | Mary Smith &lt;mary@example.net> |
+| Date | 1997-11-21T09:55:06-06:00 |
+| Subject | Saying Hello |
+
+no end
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| part/1 | part 1 is damaged (missing_delimiter) and was read leniently | damaged | info |
+| parts | a multipart of the mail has no end delimiter: its last part runs to the end of the mail | damaged | warning |
+| header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |

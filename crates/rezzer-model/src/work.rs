@@ -10,7 +10,8 @@
 //! in [`crate::locate_cells`] for each point, each tree node an area is put into or a point
 //! looks at, and each ended area taken out of a heap. [`crate::Geometry::add_page`] and
 //! [`crate::Geometry::push`] count one step for each page they look at (`add_page` one more
-//! for its check of the last page).
+//! for its check of the last page). [`crate::main_content`] and
+//! [`crate::main_content_fields`] count one step for each block, inline and field they look at.
 
 #[cfg(debug_assertions)]
 thread_local! {

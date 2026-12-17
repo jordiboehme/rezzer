@@ -14,8 +14,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use rezzer_model::{
-    Align, Annotation, Asset, Barcode, Block, CalloutKind, Cell, Inline, SectionKind, StatusColor,
-    TaskState, column_letter, plain_text, sheet_cell,
+    Align, Annotation, Asset, Barcode, Block, CalloutKind, Cell, CellDiff, Document, Inline,
+    SectionKind, StatusColor, TaskState, VisionFacts, column_letter, plain_text, sheet_cell,
 };
 
 mod inline;
@@ -67,6 +67,91 @@ pub(crate) struct Ctx<'a> {
     pub column_numbers: bool,
     /// Which notes the content shows.
     pub level: crate::NoteLevel,
+    /// What a vision run read.
+    pub vision: Vision<'a>,
+}
+
+/// What a vision run read, for the markers: the targets read and the marks of the blocks of
+/// scanned pages, by anchor.
+#[derive(Default)]
+pub(crate) struct Vision<'a> {
+    facts: Option<&'a VisionFacts>,
+    marks: HashMap<&'a str, f32>,
+}
+
+impl<'a> Vision<'a> {
+    pub(crate) fn of(doc: &'a Document) -> Vision<'a> {
+        let facts = doc.vision.as_ref();
+        let marks = facts
+            .iter()
+            .flat_map(|f| &f.marks)
+            .map(|m| (m.anchor.0.as_str(), m.certainty))
+            .collect();
+        Vision { facts, marks }
+    }
+
+    /// True when the model read the asset `id` whole.
+    fn read(&self, id: &str) -> bool {
+        self.facts.is_some_and(|f| f.read.iter().any(|r| r == id))
+    }
+
+    /// The model's certainty for the block anchored `anchor`, when a model read it.
+    fn mark(&self, anchor: Option<&str>) -> Option<f32> {
+        self.marks.get(anchor?).copied()
+    }
+
+    fn model(&self) -> &str {
+        self.facts.map_or("", |f| f.model.as_str())
+    }
+}
+
+/// The marker of what a model read: `:status[Read by model]{blue} Read by a local model
+/// (<model>), certainty 0.82.`, with `reading` the sentence that says it is no text of the file.
+fn model_status(model: &str, certainty: f32, reading: bool) -> Block {
+    let mut words = format!(" Read by a local model ({model}), certainty {certainty:.2}.");
+    if reading {
+        words.push_str(" This is a reading, not the file's text.");
+    }
+    Block::paragraph(vec![
+        Inline::Status {
+            text: "Read by model".into(),
+            color: StatusColor::Blue,
+        },
+        Inline::plain(words),
+    ])
+}
+
+/// A model's reading as a quote block: its marker, the reading, then the cells that differ
+/// from the table Rezzer read.
+fn model_read(model: &str, certainty: f32, inner: &[Block], differs: &[CellDiff]) -> Block {
+    let mut list = vec![model_status(model, certainty, true)];
+    list.extend(inner.iter().cloned());
+    if !differs.is_empty() {
+        list.push(Block::paragraph(vec![Inline::plain("Cells that differ:")]));
+        list.push(Block::List {
+            ordered: false,
+            start: None,
+            items: differs
+                .iter()
+                .map(|d| {
+                    vec![Block::paragraph(vec![Inline::plain(format!(
+                        "row {}, column {}: text layer \"{}\", model \"{}\"",
+                        d.row + 1,
+                        d.column + 1,
+                        d.text_layer,
+                        d.model
+                    ))])]
+                })
+                .collect(),
+            anchor: None,
+        });
+    }
+    Block::Quote {
+        blocks: list,
+        cite: None,
+        kind: None,
+        anchor: None,
+    }
 }
 
 /// The annotations of a document by the anchor they stand at, and which of them the content
@@ -152,6 +237,7 @@ fn passage_anchor(b: &Block) -> Option<&str> {
         | Block::Media { anchor, .. }
         | Block::Callout { anchor, .. }
         | Block::Rule { anchor, .. }
+        | Block::ModelRead { anchor, .. }
         | Block::Task { anchor, .. } => anchor.as_ref().map(|a| a.0.as_str()),
     }
 }
@@ -288,6 +374,9 @@ struct Prev {
     task: bool,
     /// A paragraph, list or task: a following list may join it tightly.
     tight_lead: bool,
+    /// An ordered list written with list numbers whose first number is not 1. CommonMark lets
+    /// such a list break into a paragraph only after a blank line.
+    late_start: bool,
 }
 
 /// Renders a block sequence. `level` is the heading level for titled sections; `tight`
@@ -302,10 +391,13 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
         alt: false,
         task: false,
         tight_lead: false,
+        late_start: false,
     };
     // Blocks kept as laid out that stand in the same columns are written once, as one
     // aligned block where the first of them stands.
     let runs = rezzer_model::spatial_runs(list);
+    // Whether a block a model read was written already.
+    let mut marked = false;
     let mut in_run: HashMap<usize, Option<&[usize]>> = HashMap::new();
     for run in &runs {
         for (i, &k) in run.iter().enumerate() {
@@ -329,6 +421,7 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
                         alt: false,
                         task: false,
                         tight_lead: false,
+                        late_start: false,
                     },
                 )
             }
@@ -351,11 +444,18 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
                         alt,
                         task: true,
                         tight_lead: true,
+                        late_start: false,
                     },
                 )
             }
-            Block::List { ordered, items, .. } => {
-                let same = if *ordered {
+            Block::List {
+                ordered,
+                start,
+                items,
+                ..
+            } => {
+                let numbers = list_numbers(*ordered, *start, items.len());
+                let same = if numbers.is_some() {
                     PrevKind::Ordered
                 } else {
                     PrevKind::Bullet
@@ -363,7 +463,7 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
                 let alt = prev.kind == same && !prev.alt;
                 (
                     with_notes(
-                        list_block(*ordered, items, alt, ctx, depth, level),
+                        list_block(*ordered, *start, items, alt, ctx, depth, level),
                         passage_anchor(item),
                         ctx,
                         depth,
@@ -374,6 +474,7 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
                         alt,
                         task: false,
                         tight_lead: true,
+                        late_start: numbers.is_some_and(|first| first != 1),
                     },
                 )
             }
@@ -390,15 +491,46 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
                     alt: false,
                     task: false,
                     tight_lead: matches!(other, Block::Paragraph { .. }),
+                    late_start: false,
                 },
             ),
         };
         if text.is_empty() {
             continue;
         }
+        // A block of a scanned page that a model read: its marker stands after the first such
+        // block of the list and after every heading, and before every table.
+        let text = match ctx.vision.mark(passage_anchor(item)) {
+            Some(certainty) => {
+                let first = !std::mem::replace(&mut marked, true);
+                let status = block(
+                    &model_status(ctx.vision.model(), certainty, false),
+                    ctx,
+                    depth,
+                    level,
+                );
+                match item {
+                    Block::Table { .. } => format!("{status}\n\n{text}"),
+                    Block::Heading { .. } => format!("{text}\n\n{status}"),
+                    _ if first => format!("{text}\n\n{status}"),
+                    _ => text,
+                }
+            }
+            None => text,
+        };
+        // A quote with a source names it in a line before the quote.
+        let text = match cite_line(list, k) {
+            Some(line) => format!("{line}\n\n{text}"),
+            None => text,
+        };
         if !out.is_empty() {
+            // A list that starts late after a paragraph line needs the blank line; after a
+            // list or a task it starts a list of its own.
             let joins_tight = (prev.task && now.task)
-                || (tight && prev.tight_lead && now.kind != PrevKind::Other);
+                || (tight
+                    && prev.tight_lead
+                    && now.kind != PrevKind::Other
+                    && !(now.late_start && prev.kind == PrevKind::Other));
             out.push_str(if joins_tight { "\n" } else { "\n\n" });
         }
         if out.is_empty() {
@@ -409,6 +541,28 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
         prev = now;
     }
     out
+}
+
+/// The paragraph that names where the quote at `list[k]` comes from, once before each run of
+/// consecutive quotes with the same cite: `Quoted from [[mail/<key>]]` when the cite is a
+/// mail Rezzer writes as a wikilink ([`crate::wikilink_target`]), else `Quoted from <cite>`
+/// as escaped text. `None` for a quote without a cite, one that continues a run and any other
+/// block.
+fn cite_line(list: &[Block], k: usize) -> Option<String> {
+    fn cite_of(b: &Block) -> Option<&str> {
+        match b {
+            Block::Quote { cite, .. } => cite.as_deref().filter(|c| !c.trim().is_empty()),
+            _ => None,
+        }
+    }
+    let cite = cite_of(&list[k])?;
+    if k.checked_sub(1).and_then(|p| cite_of(&list[p])) == Some(cite) {
+        return None;
+    }
+    if crate::wikilink_target(cite) == Some("mail") {
+        return Some(format!("Quoted from [[{cite}]]"));
+    }
+    Some(paragraph(&[Inline::plain(format!("Quoted from {cite}"))]))
 }
 
 fn block(b: &Block, ctx: &Ctx, depth: usize, level: u8) -> String {
@@ -454,8 +608,46 @@ fn block(b: &Block, ctx: &Ctx, depth: usize, level: u8) -> String {
         }
         Block::Paragraph {
             inlines: content, ..
-        } => paragraph(content),
-        Block::List { ordered, items, .. } => list_block(*ordered, items, false, ctx, depth, level),
+        } => {
+            // A line that starts with a check box, the one box of the paragraph, is written as
+            // a task of a task list: the text after it is its label. A paragraph with more
+            // boxes is a line of options (or a block a box happens to open), no task, and a
+            // box with no text after it labels nothing.
+            let first = content.iter().find(|i| !matches!(i, Inline::LineBreak));
+            let boxes = content
+                .iter()
+                .filter(|i| matches!(i, Inline::Text { mark: Some(_), .. }))
+                .count();
+            let labelled = !plain_text(content).trim().is_empty();
+            let task = matches!(first, Some(Inline::Text { mark: Some(_), .. }))
+                && boxes == 1
+                && labelled
+                && content
+                    .iter()
+                    .filter(|i| matches!(i, Inline::LineBreak))
+                    .count()
+                    == content
+                        .iter()
+                        .take_while(|i| matches!(i, Inline::LineBreak))
+                        .count()
+                        + content
+                            .iter()
+                            .rev()
+                            .take_while(|i| matches!(i, Inline::LineBreak))
+                            .count();
+            let text = paragraph(content);
+            if task && !text.is_empty() {
+                format!("- {text}")
+            } else {
+                text
+            }
+        }
+        Block::List {
+            ordered,
+            start,
+            items,
+            ..
+        } => list_block(*ordered, *start, items, false, ctx, depth, level),
         Block::Table {
             caption,
             header_rows,
@@ -515,6 +707,18 @@ fn block(b: &Block, ctx: &Ctx, depth: usize, level: u8) -> String {
         }
         Block::Rule { .. } => "---".into(),
         Block::Task { state, inlines, .. } => task(*state, inlines, false),
+        Block::ModelRead {
+            model,
+            certainty,
+            blocks: inner,
+            differs,
+            ..
+        } => block(
+            &model_read(model, *certainty, inner, differs),
+            ctx,
+            depth,
+            level,
+        ),
     }
 }
 
@@ -642,8 +846,48 @@ fn hang(first: &str, body: &str, indent: usize) -> String {
     out
 }
 
+/// The highest number CommonMark reads as a list number: it reads at most nine digits.
+const MAX_LIST_NUMBER: u64 = 999_999_999;
+
+/// The first number of an ordered list of `len` items that starts at `start` (`None` is 1),
+/// when the list is written with list numbers: `None` for a bullet list and for an ordered
+/// list whose last number passes nine digits, which is written as bullets with each item's
+/// number as its first text.
+fn list_numbers(ordered: bool, start: Option<u32>, len: usize) -> Option<u64> {
+    let first = u64::from(start.unwrap_or(1));
+    let last = first.saturating_add(u64::try_from(len).unwrap_or(u64::MAX).saturating_sub(1));
+    (ordered && last <= MAX_LIST_NUMBER).then_some(first)
+}
+
+/// A list written with list numbers that does not start at 1: it needs a blank line after a
+/// paragraph line.
+fn starts_late(b: &Block) -> bool {
+    match b {
+        Block::List {
+            ordered,
+            start,
+            items,
+            ..
+        } => list_numbers(*ordered, *start, items.len()).is_some_and(|first| first != 1),
+        _ => false,
+    }
+}
+
+/// An item of an ordered list written as bullets: its number `n` as the first text of its
+/// first paragraph, or as a paragraph of its own before a first block of another kind.
+fn numbered_item(n: u64, item: &[Block]) -> Vec<Block> {
+    let number = Inline::plain(format!("{n}. "));
+    let mut out = item.to_vec();
+    match out.first_mut() {
+        Some(Block::Paragraph { inlines, .. }) => inlines.insert(0, number),
+        _ => out.insert(0, Block::paragraph(vec![Inline::plain(format!("{n}."))])),
+    }
+    out
+}
+
 pub(crate) fn list_block(
     ordered: bool,
+    start: Option<u32>,
     items: &[Vec<Block>],
     alt: bool,
     ctx: &Ctx,
@@ -665,12 +909,22 @@ pub(crate) fn list_block(
             !(lead && listy)
         })
     });
+    let numbers = list_numbers(ordered, start, items.len());
+    let first = u64::from(start.unwrap_or(1));
     let rendered: Vec<String> = items
         .iter()
         .enumerate()
         .map(|(i, item)| {
-            let marker = if ordered {
-                format!("{}{} ", i + 1, if alt { ')' } else { '.' })
+            let n = first.saturating_add(u64::try_from(i).unwrap_or(u64::MAX));
+            let as_text;
+            let item = if ordered && numbers.is_none() {
+                as_text = numbered_item(n, item);
+                &as_text[..]
+            } else {
+                &item[..]
+            };
+            let marker = if numbers.is_some() {
+                format!("{n}{} ", if alt { ')' } else { '.' })
             } else if alt {
                 "* ".to_string()
             } else {
@@ -682,10 +936,14 @@ pub(crate) fn list_block(
                 let first = format!("{marker}[{}] ", task_mark(*state));
                 let head = paragraph(inlines);
                 let rest = blocks(&item[1..], ctx, depth + 1, level, !loose);
-                let tight_next =
-                    !loose && matches!(item.get(1), Some(Block::List { .. } | Block::Task { .. }));
+                let tight_next = !loose
+                    && matches!(item.get(1), Some(Block::List { .. } | Block::Task { .. }))
+                    && !item.get(1).is_some_and(starts_late);
                 let body = match (head.is_empty(), rest.is_empty()) {
                     (_, true) => head,
+                    // A check box without text is paragraph text to plain CommonMark, which a
+                    // late list cannot break into.
+                    (true, false) if item.get(1).is_some_and(starts_late) => format!("\n\n{rest}"),
                     (true, false) => format!("\n{rest}"),
                     (false, false) if tight_next => format!("{head}\n{rest}"),
                     (false, false) => format!("{head}\n\n{rest}"),
@@ -770,7 +1028,7 @@ fn spatial_run(list: &[Block], run: &[usize]) -> String {
             _ => None,
         })
     };
-    let written = |p: &&rezzer_model::SpatialPiece| !p.text.trim().is_empty();
+    let written = |p: &&rezzer_model::SpatialPiece| piece_written(p);
     let left = parts()
         .flat_map(|(lines, _)| lines)
         .flat_map(|l| l.pieces.iter().filter(written))
@@ -799,7 +1057,8 @@ fn spatial_run(list: &[Block], run: &[usize]) -> String {
                     u64::from(n > 0)
                 };
                 body.extend(std::iter::repeat_n(' ', pad as usize));
-                let text = piece.text.trim_end();
+                let marked = piece_with_marks(piece);
+                let text = marked.trim_end();
                 body.extend(text.chars().map(|c| {
                     if matches!(
                         c,
@@ -942,7 +1201,7 @@ const MAX_LINE_INDENT: u64 = 32;
 /// text is escaped. A line without text is left out; a line break inside a piece is written
 /// as a space (a piece is one line).
 fn spatial_block(lines: &[rezzer_model::SpatialLine], links: &[String]) -> String {
-    let written = |p: &&rezzer_model::SpatialPiece| !p.text.trim().is_empty();
+    let written = |p: &&rezzer_model::SpatialPiece| piece_written(p);
     // The column the leftmost line starts at: the indent of a line is counted from it.
     let left = lines
         .iter()
@@ -998,6 +1257,39 @@ fn spatial_block(lines: &[rezzer_model::SpatialLine], links: &[String]) -> Strin
     paragraph(&out)
 }
 
+/// Whether a piece of a spatial line is written: it holds text or a check box.
+fn piece_written(p: &rezzer_model::SpatialPiece) -> bool {
+    !p.text.trim().is_empty() || p.spans.iter().any(|s| s.mark.is_some())
+}
+
+/// The text of a piece with each check box in it written where it stands (`[x]`, a space
+/// before the text after it), as a fence shows it.
+fn piece_with_marks(p: &rezzer_model::SpatialPiece) -> std::borrow::Cow<'_, str> {
+    if !p.spans.iter().any(|s| s.mark.is_some()) {
+        return std::borrow::Cow::Borrowed(&p.text);
+    }
+    let chars: Vec<char> = p.text.chars().collect();
+    let mut out = String::with_capacity(p.text.len() + 8);
+    let mut at = 0usize;
+    for s in p.spans.iter() {
+        let Some(mark) = s.mark else {
+            continue;
+        };
+        let k = (s.start as usize).clamp(at, chars.len());
+        out.extend(&chars[at..k]);
+        at = k;
+        if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        out.push_str(mark.markdown());
+        if at < chars.len() {
+            out.push(' ');
+        }
+    }
+    out.extend(&chars[at..]);
+    std::borrow::Cow::Owned(out)
+}
+
 /// The inlines of one piece of a spatial line: its text without the white space around it,
 /// each span as what it is. A span that is a footnote reference is written as the reference
 /// in place of the marker as printed; spans of one link that follow one another are one link.
@@ -1034,6 +1326,21 @@ fn spatial_piece(piece: &rezzer_model::SpatialPiece, links: &[String], out: &mut
             out.push(Inline::plain(text(at, start)));
             at = start;
         }
+        if let Some(mark) = span.mark {
+            // A check box: written with its state, a space before the text after it.
+            if out
+                .last()
+                .is_some_and(|i| matches!(i, Inline::Text { mark: Some(_), .. }))
+            {
+                out.push(Inline::plain(" "));
+            }
+            out.push(Inline::check_box(mark));
+            if start < last {
+                out.push(Inline::plain(" "));
+            }
+            linked = None;
+            continue;
+        }
         if end == start {
             continue;
         }
@@ -1048,6 +1355,8 @@ fn spatial_piece(piece: &rezzer_model::SpatialPiece, links: &[String], out: &mut
             emphasis: span.emphasis,
             strong: span.strong,
             strike: false,
+            mark: None,
+            no_label: false,
         };
         let link = span
             .link
@@ -1182,7 +1491,7 @@ fn media(id: &str, place: Option<&str>, ctx: &Ctx) -> String {
 }
 
 /// The inlines of a picture by its asset `id` (see [`media`]): the picture, or why it is not
-/// extracted, its caption, and whether it needs vision.
+/// extracted, its caption, and whether it needs vision, a model read it, or why it needs none.
 fn media_inlines(id: &str, place: Option<&str>, ctx: &Ctx) -> Vec<Inline> {
     let mut parts: Vec<Inline> = Vec::new();
     let text = Inline::plain;
@@ -1192,6 +1501,45 @@ fn media_inlines(id: &str, place: Option<&str>, ctx: &Ctx) -> Vec<Inline> {
         Some(asset) => {
             let alt = place.or(asset.alt.as_deref());
             match &asset.path {
+                // A file of no type Rezzer can tell: no import takes it, so it is named, not
+                // linked (`rezzer_model::UNTYPED_ASSET_EXTENSION`).
+                Some(path) if rezzer_model::is_untyped_asset_path(path) => {
+                    parts.push(text(format!(
+                        "Picture {} ({}) is written as ",
+                        asset.id, asset.mime
+                    )));
+                    parts.push(Inline::Code { text: path.clone() });
+                    parts.push(text(
+                        ", not linked: its bytes show no type Rezzer can tell.".into(),
+                    ));
+                }
+                // A type the bytes confirm that no import takes (SVG, video): named, not
+                // linked (`rezzer_model::IMPORTED_ASSET_EXTENSIONS`).
+                Some(path) if !rezzer_model::is_imported_asset_path(path) => {
+                    let noun = if asset.mime.starts_with("image/") {
+                        "Picture"
+                    } else {
+                        "File"
+                    };
+                    parts.push(text(format!(
+                        "{noun} {} ({}) is written as ",
+                        asset.id, asset.mime
+                    )));
+                    parts.push(Inline::Code { text: path.clone() });
+                    parts.push(text(
+                        ", not linked: an import into Crystalline takes no file of this type."
+                            .into(),
+                    ));
+                }
+                // The written file is of a type that is no picture (the pipeline names a file
+                // after the type its bytes confirm): a link to the file, never a picture.
+                Some(path) if !asset.mime.starts_with("image/") => parts.push(Inline::Link {
+                    target: format!("{}{}", ctx.link_base, asset_target(path)),
+                    title: None,
+                    internal: false,
+                    wiki: false,
+                    inlines: vec![text(asset.id.clone())],
+                }),
                 Some(path) => parts.push(Inline::Image {
                     target: format!("{}{}", ctx.link_base, asset_target(path)),
                     alt: alt
@@ -1216,14 +1564,34 @@ fn media_inlines(id: &str, place: Option<&str>, ctx: &Ctx) -> Vec<Inline> {
                     emphasis: true,
                     strong: false,
                     strike: false,
+                    mark: None,
+                    no_label: false,
                 });
             }
-            if asset.needs_vision {
+            // A model read it; else it needs a look, or the reader says why it needs none.
+            if ctx.vision.read(&asset.id) {
+                parts.push(text(" ".into()));
+                parts.push(Inline::Status {
+                    text: "Read by model".into(),
+                    color: StatusColor::Blue,
+                });
+            } else if asset.needs_vision {
                 parts.push(text(" ".into()));
                 parts.push(Inline::Status {
                     text: "Needs vision".into(),
                     color: StatusColor::Yellow,
                 });
+            } else if let Some(note) = asset
+                .vision_note
+                .as_deref()
+                .filter(|n| !n.trim().is_empty())
+            {
+                parts.push(text(" ".into()));
+                parts.push(Inline::Status {
+                    text: "No vision needed".into(),
+                    color: StatusColor::Grey,
+                });
+                parts.push(text(format!(" ({})", note.trim())));
             }
         }
     }

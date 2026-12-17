@@ -1,0 +1,10 @@
+[
+  {
+    "pointer": "/source/format",
+    "equals": "mbox"
+  },
+  {
+    "pointer": "/losses",
+    "contains": "An mbox file is a mailbox"
+  }
+]

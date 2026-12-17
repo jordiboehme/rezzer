@@ -5,7 +5,7 @@
 use std::io::{Cursor, Write};
 
 use rezzer_detect::{
-    OpenError, detect, detect_with_hints, from_bytes, from_bytes_with_hints, open,
+    OpenError, detect, detect_with_hints, from_bytes, from_bytes_with_hints, open, open_file,
 };
 use rezzer_limits::Limits;
 use rezzer_model::{Confidence, FormatId};
@@ -87,7 +87,11 @@ fn confirmed_media_types_come_from_the_bytes_only() {
             vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10],
             Some("image/jpeg"),
         ),
-        ("gif", b"GIF89a\x01\0\x01\0".to_vec(), Some("image/gif")),
+        (
+            "gif",
+            b"GIF89a\x01\0\x01\0\x80\0\0".to_vec(),
+            Some("image/gif"),
+        ),
         (
             "webp",
             b"RIFF\x10\0\0\0WEBPVP8 ".to_vec(),
@@ -2315,4 +2319,695 @@ Content-Type: text/html\n\
         let (f, d) = detect("x", page(&format!("{header}\n")).as_bytes());
         assert_eq!(f, FormatId::Eml, "{header}: {}", d.evidence);
     }
+}
+
+#[test]
+fn open_file_takes_type_and_size_from_the_handle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, "hello\n").unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    // The path is swapped after the open: a larger file, and then a directory.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, vec![b'x'; 10 * 1024 * 1024]).unwrap();
+    let src = open_file(file, &path, None, &Limits::default(), &detect_with_hints).unwrap();
+    assert_eq!(src.size, 6);
+    assert_eq!(src.name, "a.txt");
+    assert_eq!(src.path.as_deref(), Some(path.as_path()));
+    let dir_handle = std::fs::File::open(dir.path());
+    if let Ok(handle) = dir_handle {
+        let err = open_file(
+            handle,
+            dir.path(),
+            None,
+            &Limits::default(),
+            &detect_with_hints,
+        )
+        .unwrap_err();
+        assert!(matches!(err, OpenError::NotAFile(_)), "{err:?}");
+    }
+    // By path it is still the by-path open.
+    assert_eq!(
+        open(&path, &Limits::default()).unwrap().size,
+        10 * 1024 * 1024
+    );
+}
+
+#[test]
+fn open_file_with_a_name_detects_under_that_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".x.rezzer-1-1");
+    std::fs::write(&path, "a,b\n1,2\n3,4\n").unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    let src = open_file(
+        file,
+        &path,
+        Some("data.csv"),
+        &Limits::default(),
+        &detect_with_hints,
+    )
+    .unwrap();
+    assert_eq!(src.name, "data.csv");
+    assert_eq!(src.format, FormatId::Csv);
+}
+
+#[test]
+fn a_file_is_detected_without_being_read_as_a_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plain.zip");
+    std::fs::write(&path, zip_of(&[("a.txt", b"alpha")])).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    assert_eq!(
+        rezzer_detect::detect_file(&file, "plain.zip").unwrap().0,
+        FormatId::Zip
+    );
+    // A packaged document is its own format, not a plain archive.
+    let docx = dir.path().join("d.docx");
+    std::fs::write(
+        &docx,
+        zip_of(&[
+            ("[Content_Types].xml", &content_types(r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#)),
+            ("word/document.xml", b"<w:document/>"),
+        ]),
+    )
+    .unwrap();
+    let file = std::fs::File::open(&docx).unwrap();
+    assert_eq!(
+        rezzer_detect::detect_file(&file, "d.docx").unwrap().0,
+        FormatId::Docx
+    );
+}
+
+#[test]
+fn an_unpacked_file_reads_like_bytes_under_its_own_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".x.csv.rezzer-1-0-0123");
+    let bytes = b"a,b,c\n1,2,3\n4,5,6\n".to_vec();
+    std::fs::write(&path, &bytes).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    let limits = Limits::default();
+    let unpacked =
+        rezzer_detect::open_unpacked(file, "x.csv", &limits, &rezzer_detect::detect_with_hints)
+            .unwrap();
+    let from_bytes = rezzer_detect::from_bytes("x.csv", bytes, &limits).unwrap();
+    assert_eq!(unpacked.path, None);
+    assert_eq!(unpacked.name, "x.csv");
+    assert_eq!(unpacked.modified, None);
+    assert_eq!(unpacked.created, None);
+    assert_eq!(unpacked.format, from_bytes.format);
+    assert_eq!(unpacked.sha256, from_bytes.sha256);
+    // The file limit holds for it too.
+    let file = std::fs::File::open(&path).unwrap();
+    let small = Limits {
+        max_file_bytes: 4,
+        ..Limits::default()
+    };
+    assert!(
+        rezzer_detect::open_unpacked(file, "x.csv", &small, &rezzer_detect::detect_with_hints)
+            .is_err()
+    );
+}
+
+#[test]
+fn data_uri_charset_reaches_source_mime() {
+    let src = rezzer_detect::from_bytes_with_hints(
+        "a.html",
+        Some("text/html;charset=windows-1252"),
+        b"<!doctype html><title>x</title>".to_vec(),
+        &Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(src.mime.as_deref(), Some("text/html;charset=windows-1252"));
+    assert_eq!(src.format, FormatId::Html);
+    // Type and subtype are lowercased and the text is trimmed; parameters stay as written.
+    let src = rezzer_detect::from_bytes_with_hints(
+        "a.html",
+        Some(" Text/HTML ; charset=Shift_JIS "),
+        b"<html></html>".to_vec(),
+        &Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(src.mime.as_deref(), Some("text/html;charset=Shift_JIS"));
+    let src =
+        rezzer_detect::from_bytes_with_hints("a.txt", None, b"x".to_vec(), &Limits::default())
+            .unwrap();
+    assert_eq!(src.mime, None);
+}
+
+#[test]
+fn a_pdf_sent_as_text_html_stays_a_pdf() {
+    let src = rezzer_detect::from_bytes_with_hints(
+        "a.html",
+        Some("text/html;charset=utf-8"),
+        b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n1 0 obj\n<<>>\nendobj\n".to_vec(),
+        &Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(src.format, FormatId::Pdf);
+    assert_eq!(src.mime.as_deref(), Some("text/html;charset=utf-8"));
+}
+
+#[test]
+fn a_hostile_declared_mime_is_dropped_and_detection_goes_by_content() {
+    use rezzer_detect::declared_mime;
+    use rezzer_limits::MAX_MIME_BYTES;
+    let at = |n: usize| {
+        let head = "text/html;charset=";
+        format!("{head}{}", "a".repeat(n - head.len()))
+    };
+    assert_eq!(MAX_MIME_BYTES, 256);
+    assert_eq!(declared_mime(&at(256)).map(|m| m.len()), Some(256));
+    assert_eq!(declared_mime(&at(257)), None);
+    for bad in [
+        "text/html;charset=a\nb",
+        "text/html;charset=a\rb",
+        "text/html;charset=a\0b",
+        "text/html;charset=a\u{7f}b",
+        "text/html;charset=a\u{202e}b",
+        "garbage",
+        " ;charset=x",
+        "/html",
+        "text/",
+        "te xt/html",
+        "text/html/x",
+    ] {
+        assert_eq!(declared_mime(bad), None, "{bad:?}");
+    }
+    assert_eq!(
+        declared_mime(" Text/Vnd.A+B ; charset=\"a;b\" ").as_deref(),
+        Some("text/vnd.a+b;charset=\"a;b\"")
+    );
+    let src = from_bytes_with_hints(
+        "a.html",
+        Some("text/html;charset=a\nb"),
+        b"<!doctype html><p>x".to_vec(),
+        &Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(src.mime, None);
+    assert_eq!(src.format, FormatId::Html);
+}
+
+fn html_of(bytes: &[u8]) -> (FormatId, Confidence, String) {
+    let (f, d) = detect("x", bytes);
+    (f, d.confidence, d.evidence)
+}
+
+#[test]
+fn a_long_licence_comment_before_the_doctype_is_html() {
+    let mut s = String::from("<!--\n");
+    s.push_str(&"Licensed under some licence, line of text.\n".repeat(400));
+    s.push_str("-->\n<!DOCTYPE html>\n<html><body>Hi</body></html>\n");
+    let (f, c, e) = html_of(s.as_bytes());
+    assert_eq!((f, c), (FormatId::Html, Confidence::Certain), "{e}");
+    assert_eq!(e, "html doctype");
+}
+
+#[test]
+fn xhtml_doctype_names_xhtml() {
+    let s = "<?xml version=\"1.0\"?>\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"\n \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><body/></html>";
+    let (f, c, e) = html_of(s.as_bytes());
+    assert_eq!(
+        (f, c, e.as_str()),
+        (FormatId::Html, Confidence::Certain, "xhtml doctype")
+    );
+    let (_, _, e) = html_of(b"\xEF\xBB\xBF  <!doctype HTML>\n<p>x</p>");
+    assert_eq!(e, "html doctype");
+}
+
+#[test]
+fn prefixed_xhtml_root_is_html() {
+    let ok = "<?xml version=\"1.0\"?>\n<h:html xmlns:h=\"http://www.w3.org/1999/xhtml\"><h:body/></h:html>";
+    let (f, c, e) = html_of(ok.as_bytes());
+    assert_eq!(
+        (f, c, e.as_str()),
+        (FormatId::Html, Confidence::Certain, "html root element")
+    );
+    let bare = "<?xml version=\"1.0\"?>\n<h:html><h:body/></h:html>";
+    assert_ne!(html_of(bare.as_bytes()).0, FormatId::Html);
+    let other = "<x:html xmlns:x=\"urn:other\"><x:body/></x:html>";
+    assert_ne!(html_of(other.as_bytes()).0, FormatId::Html);
+    let (f, c, e) = html_of(b"<!-- c -->\n<HTML lang=en>");
+    assert_eq!(
+        (f, c, e.as_str()),
+        (FormatId::Html, Confidence::Certain, "html root element")
+    );
+    assert_ne!(html_of(b"<htmlx>text</htmlx>").0, FormatId::Html);
+}
+
+#[test]
+fn head_or_body_first_is_likely_html() {
+    for s in [
+        "<head><title>t</title></head><body>x</body>",
+        "<!-- a -->\n<body>x</body>",
+    ] {
+        let (f, c, e) = html_of(s.as_bytes());
+        assert_eq!(
+            (f, c, e.as_str()),
+            (
+                FormatId::Html,
+                Confidence::Likely,
+                "html document without html element"
+            )
+        );
+    }
+}
+
+#[test]
+fn svg_with_foreign_object_html_is_not_html() {
+    let s = "<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"><foreignObject><html xmlns=\"http://www.w3.org/1999/xhtml\"><body>x</body></html></foreignObject></svg>\n";
+    assert_ne!(html_of(s.as_bytes()).0, FormatId::Html);
+}
+
+#[test]
+fn xslt_with_an_html_template_is_not_html() {
+    let s = "<?xml version=\"1.0\"?>\n<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\n<xsl:output method=\"html\"/>\n<xsl:template match=\"/\"><html><body/></html></xsl:template>\n</xsl:stylesheet>\n";
+    assert_ne!(html_of(s.as_bytes()).0, FormatId::Html);
+}
+
+#[test]
+fn markdown_starting_with_p_align_center_stays_markdown() {
+    let s = "<p align=\"center\">\n  <img src=\"logo.png\" width=\"120\">\n</p>\n\n# Project\n\nSome text with <html> in a code span.\n\n- one\n- two\n";
+    assert_eq!(html_of(s.as_bytes()).0, FormatId::Markdown);
+}
+
+#[test]
+fn an_unclosed_comment_ends_the_walk_with_no_result() {
+    let s = "<!-- never closed\n<!DOCTYPE html>\n<html><body>x</body></html>\n";
+    assert_ne!(html_of(s.as_bytes()).0, FormatId::Html);
+    let s = "<?xml version=\"1.0\"\n<!DOCTYPE html>\n<html></html>\n";
+    assert_ne!(html_of(s.as_bytes()).0, FormatId::Html);
+    let s = "<!DOCTYPE html PUBLIC \"-//x\n<html></html>\n";
+    assert_ne!(html_of(s.as_bytes()).0, FormatId::Html);
+}
+
+#[test]
+fn prolog_walk_stops_at_64_kib() {
+    let doctype = "<!DOCTYPE html>";
+    let pad = |n: usize| format!("<!--{}-->", "a".repeat(n - 7));
+    let n = 64 * 1024;
+    let late = format!("{}{}<html></html>", pad(n + 1), doctype);
+    assert_ne!(html_of(late.as_bytes()).0, FormatId::Html);
+    let at_edge = format!("{}{}<html></html>", pad(n - 20), doctype);
+    assert_eq!(html_of(at_edge.as_bytes()).0, FormatId::Html);
+}
+
+#[test]
+fn nested_comment_openers_and_a_bom_then_binary_are_no_html() {
+    let s = format!("{}<!DOCTYPE html>", "<!--".repeat(20_000));
+    assert_ne!(html_of(s.as_bytes()).0, FormatId::Html);
+    let mut b = vec![0xEF, 0xBB, 0xBF];
+    b.extend((0u8..=255).cycle().take(5000));
+    assert_ne!(html_of(&b).0, FormatId::Html);
+}
+
+#[test]
+fn mhtml_and_mail_still_win_over_the_html_walk() {
+    let mht = "From: <Saved by Blink>\nSubject: t\nDate: Mon, 1 Jan 2024 10:00:00 +0000\nMIME-Version: 1.0\nContent-Type: multipart/related;\n\ttype=\"text/html\";\n\tboundary=\"b1\"\n\n--b1\nContent-Type: text/html\n\n<!DOCTYPE html><html></html>\n--b1--\n";
+    assert_eq!(html_of(mht.as_bytes()).0, FormatId::Mhtml);
+    let eml = "From: a@example.org\nTo: b@example.org\nDate: Mon, 1 Jan 2024 10:00:00 +0000\nSubject: hi\n\n<!DOCTYPE html><html></html>\n";
+    assert_eq!(html_of(eml.as_bytes()).0, FormatId::Eml);
+}
+
+const MAIL_HEAD: &str = "From: a@example.org\nTo: b@example.org\nDate: Mon, 1 Jan 2024 10:00:00 +0000\nSubject: hi\n\nbody\n";
+
+#[test]
+fn emlx_is_detected_before_eml() {
+    let emlx = format!("{}\n{MAIL_HEAD}", MAIL_HEAD.len());
+    let (f, d) = detect("x", emlx.as_bytes());
+    assert_eq!(f, FormatId::Emlx, "{}", d.evidence);
+    assert_eq!(d.confidence, Confidence::Likely);
+    assert_eq!(
+        d.evidence,
+        "byte count line followed by a mail header block"
+    );
+    // Apple Mail pads the count with spaces; spaces before the digits are allowed too.
+    for count in ["1234        ", "  98", " 7 "] {
+        let emlx = format!("{count}\n{MAIL_HEAD}");
+        assert_eq!(detect("x", emlx.as_bytes()).0, FormatId::Emlx, "{count:?}");
+    }
+    // A count line ended by CRLF, with a CRLF header block.
+    let crlf = format!("{}\r\n{}", MAIL_HEAD.len(), MAIL_HEAD.replace('\n', "\r\n"));
+    assert_eq!(detect("x", crlf.as_bytes()).0, FormatId::Emlx);
+    // Without the count line the same mail is eml.
+    assert_eq!(detect("x", MAIL_HEAD.as_bytes()).0, FormatId::Eml);
+}
+
+#[test]
+fn a_count_line_before_prose_is_text() {
+    assert_eq!(detect("x", b"12\nhello").0, FormatId::Text);
+    assert_eq!(
+        detect(
+            "x",
+            b"123456789012\nhello world, this is a line of prose.\n"
+        )
+        .0,
+        FormatId::Text
+    );
+    for body in [
+        &b"42\n"[..],
+        b"12\nhello\n",
+        b"1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n",
+    ] {
+        let (f, d) = detect("x", body);
+        assert_ne!(f, FormatId::Emlx, "{body:?}: {}", d.evidence);
+        assert_ne!(f, FormatId::Eml, "{body:?}: {}", d.evidence);
+    }
+    // A count line before a header block that is not a mail stays out too.
+    assert_ne!(detect("x", b"12\nName: value\n\nbody\n").0, FormatId::Emlx);
+    // A number column in a .csv file stays what it was.
+    let csv = b"12\n34\n56\n78\n";
+    let (f, _) = detect("x.csv", csv);
+    assert_ne!(f, FormatId::Emlx);
+    // Not digits: a sign, a decimal point or a letter.
+    for count in ["-12", "1.5", "12a", ""] {
+        let emlx = format!("{count}\n{MAIL_HEAD}");
+        assert_ne!(detect("x", emlx.as_bytes()).0, FormatId::Emlx, "{count:?}");
+    }
+}
+
+#[test]
+fn count_line_digit_limit_moves_both_ways() {
+    let twelve = format!("{}\n{MAIL_HEAD}", "9".repeat(12));
+    let (f, d) = detect("x", twelve.as_bytes());
+    assert_eq!(f, FormatId::Emlx, "{}", d.evidence);
+    let thirteen = format!("{}\n{MAIL_HEAD}", "9".repeat(13));
+    let (f, d) = detect("x", thirteen.as_bytes());
+    assert_ne!(f, FormatId::Emlx, "{}", d.evidence);
+    let one = format!("0\n{MAIL_HEAD}");
+    assert_eq!(detect("x", one.as_bytes()).0, FormatId::Emlx);
+}
+
+/// A header block of `folds` folded To lines, the To field first, Subject and Date after it.
+fn mail_with_long_to(folds: usize) -> String {
+    let to: Vec<String> = (0..folds).map(|i| format!("p{i}@example.net")).collect();
+    format!(
+        "From: anne@example.org\r\nTo: {}\r\nSubject: Many\r\nDate: Tue, 1 Dec 2026 10:00:00 \
+         +0000\r\n\r\nBody.\r\n",
+        to.join(",\r\n ")
+    )
+}
+
+#[test]
+fn subject_and_date_after_a_long_field_keep_a_mail_a_mail() {
+    // 1,000 folded To lines: Subject and Date stand past line 200, well inside the bytes the
+    // mail rule looks at.
+    let mail = mail_with_long_to(1_000);
+    let (f, d) = detect("x", mail.as_bytes());
+    assert_eq!(f, FormatId::Eml, "{}", d.evidence);
+    assert_eq!(d.evidence, "mail header block with From, Date, Subject");
+    // The same block behind a count line is an .emlx.
+    let emlx = format!("{}\n{mail}", mail.len());
+    assert_eq!(detect("x", emlx.as_bytes()).0, FormatId::Emlx);
+}
+
+#[test]
+fn a_header_block_still_going_at_the_byte_bound_is_a_mail() {
+    // 100,000 folded To lines, about 2 MiB: Subject and Date lie past the bound (and past the
+    // sniffed bytes); From and To in a block of nothing but fields and folds are the evidence.
+    let mail = mail_with_long_to(100_000);
+    let (f, d) = detect("x", mail.as_bytes());
+    assert_eq!(f, FormatId::Eml, "{}", d.evidence);
+    assert_eq!(
+        d.evidence,
+        "mail header block with From, still going after 262144 bytes"
+    );
+    // A line that is no field before the bound: no mail, the delimited text stays CSV.
+    let mut csv = mail_with_long_to(1_000)
+        .split("\r\nSubject")
+        .next()
+        .unwrap()
+        .to_string();
+    csv.push_str("\r\nname,size,owner\r\n");
+    for i in 0..1_000 {
+        csv.push_str(&format!("n{i},{i},o{i}\r\n"));
+    }
+    let (f, d) = detect("x", csv.as_bytes());
+    assert_ne!(f, FormatId::Eml, "{}", d.evidence);
+    // A closed block with only From and To stays no mail, as before.
+    let two = "From: anne@example.org\r\nTo: bert@example.net\r\n\r\nBody.\r\n";
+    assert_ne!(detect("x", two.as_bytes()).0, FormatId::Eml);
+}
+
+#[test]
+fn the_mail_head_byte_bound_moves_both_ways() {
+    // From with a folded value, then Subject and Date: within the bound the whole block is
+    // seen; past it only From is, and From alone in an open block is no evidence of a mail.
+    let mail = |fold_bytes: usize| {
+        let folds = "\r\n x".repeat(fold_bytes / 4);
+        format!(
+            "From: anne@example.org{folds}\r\nSubject: Long\r\nDate: Tue, 1 Dec 2026 10:00:00 \
+             +0000\r\n\r\nBody.\r\n"
+        )
+    };
+    let within = mail(200 * 1024);
+    let (f, d) = detect("x", within.as_bytes());
+    assert_eq!(f, FormatId::Eml, "{}", d.evidence);
+    assert_eq!(d.evidence, "mail header block with From, Date, Subject");
+    let past = mail(300 * 1024);
+    let (f, d) = detect("x", past.as_bytes());
+    assert_ne!(f, FormatId::Eml, "{}", d.evidence);
+}
+
+/// A picture signature counts only with its whole header, and never for bytes that are plain
+/// text (valid UTF-8 without a NUL): a text that starts with `GIF89a` is text. Each signature
+/// moves both ways: the full header is a picture, one byte less is not.
+#[test]
+fn picture_signatures_need_their_whole_header_and_no_plain_text() {
+    use rezzer_detect::{confirmed_media_type, confirmed_picture_type};
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    let jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+    let gif = b"GIF89a\x01\0\x01\0\x80\0\0".to_vec();
+    let gif87 = b"GIF87a\x01\0\x01\0\x80\0\0".to_vec();
+    let webp = b"RIFF\x10\0\0\0WEBPVP8 ".to_vec();
+    for (what, bytes, want) in [
+        ("png", &png, "image/png"),
+        ("jpeg", &jpeg, "image/jpeg"),
+        ("gif", &gif, "image/gif"),
+        ("gif87", &gif87, "image/gif"),
+        ("webp", &webp, "image/webp"),
+    ] {
+        assert_eq!(confirmed_picture_type(bytes), Some(want), "{what}");
+        assert_eq!(confirmed_media_type(bytes), Some(want), "{what}");
+        let short = &bytes[..bytes.len() - 1];
+        assert_eq!(confirmed_picture_type(short), None, "{what} one byte short");
+        assert_ne!(
+            confirmed_media_type(short),
+            Some(want),
+            "{what} one byte short"
+        );
+    }
+    // A JPEG start without a marker after it is no JPEG.
+    assert_eq!(confirmed_picture_type(&[0xFF, 0xD8, 0xFF, 0x00]), None);
+    // A PNG signature with another first chunk is no PNG.
+    assert_eq!(
+        confirmed_picture_type(b"\x89PNG\r\n\x1a\n\0\0\0\rIDAT"),
+        None
+    );
+    // Text with a picture signature is text, also with a whole header's length.
+    for text in [
+        &b"GIF89a is a picture format from 1989.\n"[..],
+        b"GIF87a and GIF89a are two versions.",
+        b"RIFF1234WEBPVP8 is the WebP codec.",
+    ] {
+        assert_eq!(confirmed_picture_type(text), None);
+        assert_eq!(confirmed_media_type(text), Some("text/plain"));
+    }
+    // The same bytes with a NUL (a real header) are a picture again.
+    assert_eq!(
+        confirmed_picture_type(b"GIF89a is\0a picture"),
+        Some("image/gif")
+    );
+}
+
+#[test]
+fn a_declared_type_that_is_not_used_says_why() {
+    use rezzer_detect::{MimeRefused, check_declared_mime};
+    assert_eq!(
+        check_declared_mime(" Text/HTML; charset=Shift_JIS"),
+        Ok("text/html;charset=Shift_JIS".to_string())
+    );
+    let at = format!(
+        "text/html;x={}",
+        "a".repeat(rezzer_limits::MAX_MIME_BYTES - 12)
+    );
+    assert_eq!(at.len(), rezzer_limits::MAX_MIME_BYTES);
+    assert!(check_declared_mime(&at).is_ok());
+    let over = format!("{at}a");
+    assert_eq!(check_declared_mime(&over), Err(MimeRefused::TooLong));
+    assert_eq!(
+        check_declared_mime("text/html\u{202E}"),
+        Err(MimeRefused::Unsafe)
+    );
+    assert_eq!(check_declared_mime("html"), Err(MimeRefused::Shape));
+    assert_eq!(check_declared_mime("text/ht ml"), Err(MimeRefused::Shape));
+    assert_eq!(MimeRefused::TooLong.says(), "it is longer than 256 bytes");
+}
+
+/// An MHTML file whose parts after the root hold raw bytes (`Content-Transfer-Encoding:
+/// binary`), as some saving tools write it: `binary` is the part's bytes as they are.
+fn binary_mhtml(part: &[u8], media: &str) -> Vec<u8> {
+    let mut out = b"From: <Saved by Blink>\r\n\
+Snapshot-Content-Location: https://example.org/notes/\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/related;\r\n\ttype=\"text/html\";\r\n\tboundary=\"----B--1\"\r\n\
+\r\n\
+------B--1\r\n\
+Content-Type: text/html\r\n\
+Content-Location: https://example.org/notes/\r\n\
+\r\n\
+<html><body><p>Notes</p><img src=\"a.bin\"></body></html>\r\n\
+------B--1\r\n"
+        .to_vec();
+    out.extend_from_slice(
+        format!(
+            "Content-Type: {media}\r\nContent-Transfer-Encoding: binary\r\n\
+             Content-Location: https://example.org/notes/a.bin\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(part);
+    out.extend_from_slice(b"\r\n------B--1--\r\n");
+    out
+}
+
+#[test]
+fn mhtml_with_binary_parts_is_still_mhtml() {
+    // Bytes that fail the text check: control bytes and invalid UTF-8 all through.
+    let noise: Vec<u8> = (0..64 * 1024u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    let bytes = binary_mhtml(&noise, "image/png");
+    let (f, d) = detect("page.mhtml", &bytes);
+    assert_eq!(f, FormatId::Mhtml, "{}", d.evidence);
+    assert_eq!(d.confidence, Confidence::Certain);
+    // A ZIP part is no zip archive after a stub: the MIME header comes first.
+    let zip = zip_of(&[
+        ("a.txt", b"hello".as_slice()),
+        ("b.txt", b"world".as_slice()),
+    ]);
+    let mut part = noise.clone();
+    part.extend_from_slice(&zip);
+    let bytes = binary_mhtml(&part, "application/zip");
+    let (f, d) = detect("page.mhtml", &bytes);
+    assert_eq!(f, FormatId::Mhtml, "{}", d.evidence);
+    // The mail rule still holds for a binary body: a mail header keeps it a mail (or at
+    // least no MHTML).
+    let mail = [
+        b"To: a@example.org\r\n".as_slice(),
+        &binary_mhtml(&noise, "image/png")[b"From: <Saved by Blink>\r\nSnapshot-Content-Location: https://example.org/notes/\r\n".len()..],
+    ]
+    .concat();
+    assert_ne!(detect("x", &mail).0, FormatId::Mhtml);
+    // Binary bytes with no MIME header block stay unknown.
+    assert_eq!(detect("x", &noise).0, FormatId::Unknown);
+}
+
+#[test]
+fn a_binary_mhtml_head_needs_a_field_name_within_78_bytes() {
+    // The header check looks for the first field's colon within 78 bytes (RFC 5322 2.1.1).
+    let noise: Vec<u8> = (0..4096u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    let with_first = |name: &str| {
+        let mut bytes = binary_mhtml(&noise, "image/png");
+        bytes.splice(0..0, format!("{name}: x\r\n").into_bytes());
+        bytes
+    };
+    let at = "X".repeat(77);
+    assert_eq!(detect("x", &with_first(&at)).0, FormatId::Mhtml);
+    let over = "X".repeat(78);
+    assert_ne!(detect("x", &with_first(&over)).0, FormatId::Mhtml);
+}
+
+#[test]
+fn a_head_element_or_div_first_with_html_structure_is_likely_html() {
+    for s in [
+        "<meta charset=\"utf-8\"><title>Report</title>\n<h1>Report</h1>\n<p>Sales rose.</p>\n",
+        "<title>Report</title>\n<h1>Report</h1>\n",
+        "<!-- saved -->\n<base href=\"https://example.org/\"><p>Hi</p>\n",
+        "<link rel=stylesheet href=s.css>\n<div><p>x</p></div>\n",
+        "<div dir=\"ltr\">Hi,<div><br></div><div>Thanks for the notes.</div></div>\n",
+        "<div class=\"help\">\n<h2>Install</h2>\n<p>Run the installer.</p>\nThen restart.\n</div>\n",
+        // Two of three lines start with a tag: the least that counts (one of three is prose,
+        // below).
+        "<div><p>One</p>\nTwo words\n<p>Three</p></div>\n",
+    ] {
+        let (f, c, e) = html_of(s.as_bytes());
+        assert_eq!(
+            (f, c, e.as_str()),
+            (
+                FormatId::Html,
+                Confidence::Likely,
+                "html element first, html structure"
+            ),
+            "{s}"
+        );
+    }
+}
+
+#[test]
+fn text_or_markdown_that_starts_with_a_tag_is_not_html() {
+    for s in [
+        // Prose that names a tag: no end tag.
+        "<div> is the generic block element of HTML.\nUse it to group content.\n",
+        "<meta> tags hold data about a page.\n",
+        // An end tag, but the lines are prose.
+        "<div> starts a block and </div> ends it.\nMost pages use many of them.\nThis note \
+         says why.\n",
+        // A README that opens with centred HTML and goes on in Markdown.
+        "<div align=\"center\">\n  <img src=\"logo.png\" width=\"120\">\n  <h1>Tool</h1>\n</div>\n\n\
+         # Tool\n\nA tool that reads files.\n\n- fast\n- small\n",
+        "<div align=\"center\">\n<img src=\"logo.png\">\n</div>\n\nRead the [guide](docs/guide.md) \
+         first.\n",
+        "<div align=\"center\">\n<img src=\"logo.png\">\n</div>\n\n```sh\nmake\n```\n",
+        // Another element first: not HTML by this rule.
+        "<p>Hello</p>\n<p>World</p>\n",
+    ] {
+        assert_ne!(html_of(s.as_bytes()).0, FormatId::Html, "{s}");
+    }
+    // The README shapes stay Markdown.
+    let readme = "<div align=\"center\">\n  <img src=\"logo.png\" width=\"120\">\n</div>\n\n# Tool\n\n\
+                  A tool.\n\n- fast\n- small\n";
+    assert_eq!(html_of(readme.as_bytes()).0, FormatId::Markdown);
+}
+
+#[test]
+fn the_lines_inside_style_script_and_pre_do_not_judge_the_file() {
+    // A generated report: a CSS block comment (" * Report styles" reads like a list line) and
+    // a long style block. Only the page's own lines count, and they are tags.
+    let mut css = String::from("/*\n * Report styles\n * Generated\n */\n");
+    for k in 0..60 {
+        css.push_str(&format!("td.c{k} {{ color: #{k:03}; padding: 2px; }}\n"));
+    }
+    let page = format!(
+        "<meta charset=\"utf-8\">\n<title>Report</title>\n<style>\n{css}</style>\n\
+         <script>\nconst rows = 3;\n- rows;\n</script>\n<pre>\n# not a heading\nplain lines\n</pre>\n\
+         <h1>Report</h1>\n<table><tr><td>1</td></tr></table>\n"
+    );
+    let (f, c, _) = html_of(page.as_bytes());
+    assert_eq!((f, c), (FormatId::Html, Confidence::Likely), "{page}");
+    // Both ways: the same lines outside a style block keep the file from being HTML.
+    let loose = format!("<meta charset=\"utf-8\">\n<title>Report</title>\n{css}</div>\n");
+    assert_ne!(html_of(loose.as_bytes()).0, FormatId::Html);
+}
+
+/// A declared signed type counts only with its signature and when the bytes confirm no other
+/// type: SVG bytes declared SVG are SVG; PNG bytes declared SVG are not; SVG bytes declared
+/// as another type, or a type off the list, give nothing.
+#[test]
+fn a_declared_signed_type_needs_its_signature_and_no_other_type() {
+    use rezzer_detect::confirmed_declared_type;
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+    assert_eq!(
+        confirmed_declared_type("image/svg+xml", svg),
+        Some("image/svg+xml")
+    );
+    assert_eq!(confirmed_declared_type("image/bmp", svg), None);
+    assert_eq!(confirmed_declared_type("image/heic", svg), None);
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    assert_eq!(confirmed_declared_type("image/svg+xml", png), None);
+    // A BMP header declared BMP is a BMP.
+    let bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0";
+    assert_eq!(confirmed_declared_type("image/bmp", bmp), Some("image/bmp"));
 }

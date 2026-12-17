@@ -11,7 +11,7 @@ name = "rezzer"
 path = "src/main.rs"
 
 [features]
-default = ["fmt-text", "fmt-markdown", "fmt-csv", "fmt-xlsx", "fmt-ods", "fmt-pdf"]
+default = ["fmt-text", "fmt-markdown", "fmt-csv", "fmt-xlsx", "fmt-ods", "fmt-pdf", "fmt-html", "fmt-mail", "vision"]
 fmt-text = ["dep:rezzer-read-text"]
 fmt-markdown = ["dep:rezzer-read-markdown"]
 fmt-csv = ["dep:rezzer-read-csv"]
@@ -19,22 +19,41 @@ fmt-csv = ["dep:rezzer-read-csv"]
 fmt-xlsx = ["dep:rezzer-read-sheet", "rezzer-read-sheet/xlsx"]
 fmt-ods = ["dep:rezzer-read-sheet", "rezzer-read-sheet/ods"]
 fmt-pdf = ["dep:rezzer-read-pdf"]
+fmt-html = ["dep:rezzer-read-html", "rezzer-read-markdown?/html"]
+# EML and Apple Mail EMLX files.
+fmt-mail = ["dep:rezzer-read-mail", "rezzer-cli/mail"]
+# The vision engine: pagevision's detectors and Qwen through llama.cpp (C++, Metal on macOS),
+# and `rezzer model pull` (TLS with ring, C and assembly). On by default for the macOS and
+# Linux builds; the Windows builds turn it off with --no-default-features, as cargo features
+# cannot differ per target.
+vision = ["dep:rezzer-vision", "rezzer-vision/engine", "rezzer-cli/pull"]
 
 [dependencies]
 rezzer-limits = { path = "../rezzer-limits" }
-rezzer-cli = { path = "../rezzer-cli" }
+rezzer-cli = { path = "../rezzer-cli", default-features = false }
 rezzer-model = { path = "../rezzer-model" }
+rezzer-vision = { path = "../rezzer-vision", optional = true }
 rezzer-read-text = { path = "../readers/rezzer-read-text", optional = true }
 rezzer-read-markdown = { path = "../readers/rezzer-read-markdown", optional = true }
 rezzer-read-csv = { path = "../readers/rezzer-read-csv", optional = true }
 rezzer-read-sheet = { path = "../readers/rezzer-read-sheet", optional = true, default-features = false }
 rezzer-read-pdf = { path = "../readers/rezzer-read-pdf", optional = true }
+rezzer-read-html = { path = "../readers/rezzer-read-html", optional = true }
+rezzer-read-mail = { path = "../readers/rezzer-read-mail", optional = true }
 
 [dev-dependencies]
 rezzer-derez = { path = "../rezzer-derez" }
+rezzer-detect = { path = "../rezzer-detect" }
+htmlparts = { path = "../formats/htmlparts" }
+mimeparts = { path = "../formats/mimeparts" }
+rezzer-read-html = { path = "../readers/rezzer-read-html" }
 rezzer-model = { path = "../rezzer-model" }
 rezzer-pipeline = { path = "../rezzer-pipeline" }
+rezzer-collection = { path = "../rezzer-collection", default-features = false }
+rezzer-mail = { path = "../rezzer-mail" }
 rezzer-render = { path = "../rezzer-render" }
+# The skill text that `rezzer skill` prints.
+rezzer-mcp = { path = "../rezzer-mcp" }
 insta.workspace = true
 sha2.workspace = true
 assert_cmd.workspace = true
@@ -47,7 +66,11 @@ zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 flate2 = { workspace = true, features = ["zlib-rs"] }
 barcodes = { path = "../formats/barcodes", features = ["encode"] }
 sheetlayout = { path = "../formats/sheetlayout" }
+# The model file names in the `rezzer model pull` test.
+pagevision = { path = "../formats/pagevision" }
 
 [target.'cfg(unix)'.dev-dependencies]
 # Only for getrusage and wait4 in the tests.
 libc.workspace = true
+# Only to send SIGINT to a `rezzer convert` the tests started.
+rustix = { workspace = true, features = ["process"] }

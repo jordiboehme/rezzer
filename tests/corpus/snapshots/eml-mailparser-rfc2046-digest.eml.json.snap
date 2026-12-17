@@ -1,0 +1,382 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "header_rows": 1,
+      "role": "headers",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Field",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Value",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "From",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Moderator-Address",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "To",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Recipient-List",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Date",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "1994-03-22T13:34:51+00:00",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Subject",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Internet Digest, volume 42",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    },
+    {
+      "inlines": [
+        {
+          "text": "...Introductory text or table of contents...",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "header_rows": 1,
+      "role": "parts",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Part",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Type",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Name",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Size",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Role",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "2.1",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "message/rfc822",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "100",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "forward",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "2.2",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "message/rfc822",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "125",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "forward",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    }
+  ],
+  "facets": {
+    "links": [
+      {
+        "kind": "has_attachment",
+        "target": "mail/34c9b6725f841e53721f3dfd"
+      },
+      {
+        "kind": "has_attachment",
+        "target": "mail/cb9a40c2163b2c7f5e6d405f"
+      }
+    ],
+    "mail": {
+      "date": "1994-03-22T13:34:51+00:00",
+      "forwards": [
+        {
+          "key": "34c9b6725f841e53721f3dfd"
+        },
+        {
+          "key": "cb9a40c2163b2c7f5e6d405f"
+        }
+      ],
+      "from": [
+        {
+          "name": "Moderator-Address"
+        }
+      ],
+      "id_from": "content",
+      "key": "3094f0a1af5353464d7de414",
+      "resource": "content:3094f0a1af5353464d7de414",
+      "source_format": "eml",
+      "subject": "Internet Digest, volume 42",
+      "thread": "3094f0a1af5353464d7de414",
+      "to": [
+        {
+          "name": "Recipient-List"
+        }
+      ]
+    }
+  },
+  "losses": [
+    {
+      "location": "header/Message-ID",
+      "severity": "info",
+      "what": "no Message-ID: replies cannot point to this mail",
+      "why": "unsupported"
+    },
+    {
+      "location": "header/From",
+      "severity": "info",
+      "what": "From: 1 items are not read as addresses, kept as written",
+      "why": "damaged"
+    },
+    {
+      "location": "header/To",
+      "severity": "info",
+      "what": "To: 1 items are not read as addresses, kept as written",
+      "why": "damaged"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Not read",
+        "3"
+      ]
+    ]
+  },
+  "properties": {
+    "description": "Mail from Moderator-Address to 1 recipient, 1994-03-22T13:34:51+00:00",
+    "title": "Internet Digest, volume 42"
+  },
+  "source": {
+    "detection": {
+      "confidence": "likely",
+      "evidence": "mail header block with From, Date, Subject"
+    },
+    "format": "eml",
+    "name": "3094f0a1af5353464d7de414",
+    "reader": {
+      "id": "mail",
+      "version": "0.2.0"
+    },
+    "sha256": "e25ebb5c13ab9a8ccaea6a5a0a6c6f5c54ce11070b0fe15ea9605716cb1a01e7",
+    "size": 727
+  }
+}

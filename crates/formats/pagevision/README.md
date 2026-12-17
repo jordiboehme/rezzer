@@ -10,7 +10,7 @@ The crate is standalone. It depends on no other rezzer crate.
 
 - `serde`: `Serialize` and `Deserialize` for all public types.
 - `llama`: the llama.cpp backend. This is native code and is off by default. It uses `mtmd` with
-  `metal` on macOS and `mtmd` with `openmp` on other systems.
+  `metal` on macOS and `mtmd` on other systems.
 - `detect`: the layout detector (PP-DocLayoutV3) and the text line detector (PP-OCRv6 small det)
   on Candle. It is pure Rust and runs on the CPU. It is off by default. `detect::Detectors`
   loads both and returns the regions of a page (`Detectors::regions`).
@@ -93,8 +93,9 @@ expected file names, sizes and SHA-256 values are in `model::QWEN35_4B`.
 
 The `config.json` of PP-DocLayoutV3 is part of the crate and checked by SHA-256.
 
-Tests that need the model are `#[ignore]` and find the folder through the environment variable
-`PAGEVISION_MODEL_DIR`.
+Tests that need the model are built only with the `model-tests` feature, which no CI job and no
+workspace run turns on. They find the folder through the environment variable
+`PAGEVISION_MODEL_DIR`. In the Rezzer repository, `scripts/vision-model-tests.sh` runs them.
 
 ## Licence
 

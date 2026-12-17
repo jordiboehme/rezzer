@@ -79,6 +79,35 @@ fn js(script: &str) -> Dictionary {
     dictionary! { "S" => "JavaScript", "JS" => text(script) }
 }
 
+/// A real field value is printed with every digit the file gives, in the shortest form that
+/// reads back as the same number: `1234567.89`, not `1234567.9`, and `0.1`, not
+/// `0.10000000149011612`.
+#[test]
+fn real_field_values_keep_their_digits() {
+    let pdf = with_form(|doc, _| {
+        let mut fields = Vec::new();
+        for (name, v) in [
+            ("long", 1234567.89),
+            ("tenth", 0.1),
+            ("half", 12.5),
+            ("whole", 3.0),
+            ("small", -0.000123456789),
+        ] {
+            let id = doc.add_object(dictionary! {
+                "T" => text(name), "FT" => "Tx", "V" => Object::Real(v),
+            });
+            fields.push(id.into());
+        }
+        dictionary! { "Fields" => fields }
+    });
+    let value = |name| field(&pdf, name).value.as_deref().map(str::to_string);
+    assert_eq!(value("long").as_deref(), Some("1234567.89"));
+    assert_eq!(value("tenth").as_deref(), Some("0.1"));
+    assert_eq!(value("half").as_deref(), Some("12.5"));
+    assert_eq!(value("whole").as_deref(), Some("3"));
+    assert_eq!(value("small").as_deref(), Some("-0.000123456789"));
+}
+
 #[test]
 fn calculation_order_and_reads() {
     let pdf = corpus("pdfjs-text-field-calc.pdf");
@@ -761,4 +790,56 @@ fn a_closed_name_of_the_same_size_fits_the_budget() {
     let pdf = named_with_budget(long_escaped_name(Some(b"en")), 64 * 1024);
     assert!(!form_limit(&pdf), "{:?}", pdf.issues());
     assert_eq!(pdf.form().unwrap().fields.len(), 1);
+}
+
+/// Each widget of a field keeps its page, its box (normalized), its appearance state, whether
+/// a viewer hides it, and the text size of its default appearance (the widget's own, else the
+/// field's; `0` is automatic). A widget without a box is not listed.
+#[test]
+fn widgets_keep_box_state_flags_and_size() {
+    let pdf = with_form(|doc, page| {
+        let check = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Btn", "T" => text("tick"),
+            "Rect" => vec![30.into(), 40.into(), 10.into(), 20.into()],
+            "AS" => "Yes", "F" => 2, "P" => page,
+        });
+        let parent = doc.new_object_id();
+        let own = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "Parent" => parent,
+            "Rect" => vec![0.into(), 0.into(), 100.into(), 12.into()],
+            "DA" => text("/Helv 9.5 Tf 0 g"), "P" => page,
+        });
+        let inherited = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "Parent" => parent,
+            "Rect" => vec![0.into(), 20.into(), 100.into(), 32.into()], "P" => page,
+        });
+        let boxless = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "Parent" => parent, "P" => page,
+        });
+        doc.objects.insert(
+            parent,
+            Object::Dictionary(dictionary! {
+                "T" => text("street"), "FT" => "Tx", "DA" => text("/Helv 0 Tf 0 g"),
+                "Kids" => vec![own.into(), inherited.into(), boxless.into()],
+            }),
+        );
+        dictionary! { "Fields" => vec![check.into(), parent.into()] }
+    });
+    let tick = field(&pdf, "tick");
+    assert_eq!(tick.widgets.len(), 1);
+    let w = &tick.widgets[0];
+    assert_eq!(w.page, 1);
+    assert_eq!(w.rect, [10.0, 20.0, 30.0, 40.0]);
+    assert_eq!(w.state.as_deref(), Some("Yes"));
+    assert!(w.hidden);
+    assert_eq!(w.size, None);
+    let street = field(&pdf, "street");
+    let sizes: Vec<Option<f32>> = street.widgets.iter().map(|w| w.size).collect();
+    assert_eq!(sizes, [Some(9.5), Some(0.0)]);
+    assert!(
+        street
+            .widgets
+            .iter()
+            .all(|w| !w.hidden && w.state.is_none())
+    );
 }

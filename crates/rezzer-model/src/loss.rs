@@ -52,6 +52,10 @@ pub const STRIP_FOUND_BY: &str = "Found by: label and value pairs from rows of f
      between drawn rules; each label is the smaller text and pairs with the value beside it or \
      under it.";
 
+/// The found-by note before the first table of form field values of a page.
+pub const FIELD_FOUND_BY: &str = "Found by: the values of form fields, each paired with the \
+     label the page prints under, over or beside the field's box.";
+
 /// The found-by note before the first table on a page that a column of totals adds to.
 pub const SIDE_FOUND_BY: &str = "Found by: a column of amounts beside a table, drawn with \
      rules that line up with the table's rules; its amounts are read as one more column of the \
@@ -60,6 +64,14 @@ pub const SIDE_FOUND_BY: &str = "Found by: a column of amounts beside a table, d
 /// How a footnote legend is found: the words of the footnote note after its count.
 pub const FOOTNOTE_FOUND_BY: &str = "set in one size below all other text, each opening \
      with a note marker, the first of which also stands after a word above";
+
+/// The words of the loss a PDF reader writes for the glyphs of a page that have no Unicode
+/// mapping (`3 glyphs without a Unicode mapping on page 1`).
+pub const UNMAPPED_GLYPHS: &str = " without a Unicode mapping on page ";
+
+/// The end of a loss about a part that a local vision model read after all (the unmapped
+/// glyphs of a scanned page): the loss stays true about the file, but the part is read.
+pub const READ_BY_MODEL: &str = "; the page was read by the local model";
 
 /// Something the reader could not read, with the reason. Rezzer never drops content silently.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -73,10 +85,11 @@ pub struct Loss {
 }
 
 impl Loss {
-    /// True when the loss says something was not read: every loss but an uncertain one. An
-    /// uncertain loss (an unsure region, a guessed dialect) was read, only not surely.
+    /// True when the loss says something was not read: every loss but an uncertain one and one
+    /// whose part a local model read ([`READ_BY_MODEL`]). An uncertain loss (an unsure region, a
+    /// guessed dialect) was read, only not surely.
     pub fn is_not_read(&self) -> bool {
-        self.why != LossReason::Uncertain
+        self.why != LossReason::Uncertain && !self.what.ends_with(READ_BY_MODEL)
     }
 }
 

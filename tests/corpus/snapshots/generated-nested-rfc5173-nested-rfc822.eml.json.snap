@@ -1,0 +1,418 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "header_rows": 1,
+      "role": "headers",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Field",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Value",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "From",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Whomever",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "To",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Someone",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Date",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Whenever",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Subject",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "whatever",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Hello",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "header_rows": 1,
+      "role": "parts",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Part",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Type",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Name",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Size",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Role",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "1.1",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "text/plain",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "6",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "text version",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "2",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "message/rfc822",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "60",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "forward",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    }
+  ],
+  "facets": {
+    "links": [
+      {
+        "kind": "has_attachment",
+        "target": "mail/a03bc9e98d8291125eae29b7"
+      }
+    ],
+    "mail": {
+      "date_written": "Whenever",
+      "forwards": [
+        {
+          "key": "a03bc9e98d8291125eae29b7"
+        }
+      ],
+      "from": [
+        {
+          "name": "Whomever"
+        }
+      ],
+      "id_from": "content",
+      "key": "ab0c7eb8f6960e49a089266c",
+      "resource": "content:ab0c7eb8f6960e49a089266c",
+      "source_format": "eml",
+      "subject": "whatever",
+      "thread": "ab0c7eb8f6960e49a089266c",
+      "to": [
+        {
+          "name": "Someone"
+        }
+      ]
+    },
+    "page": {
+      "declared_encoding": "us-ascii",
+      "encoding_from": "utf-8",
+      "parser": "html"
+    }
+  },
+  "losses": [
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "the note before the first part (for mail programs without MIME) was not read",
+      "why": "unsupported"
+    },
+    {
+      "location": "part/1",
+      "severity": "info",
+      "what": "the note before the first part (for mail programs without MIME) was not read",
+      "why": "unsupported"
+    },
+    {
+      "location": "part/1",
+      "severity": "info",
+      "what": "text outside the parts was not read",
+      "why": "damaged"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "text outside the parts was not read",
+      "why": "damaged"
+    },
+    {
+      "location": "header/Message-ID",
+      "severity": "info",
+      "what": "no Message-ID: replies cannot point to this mail",
+      "why": "unsupported"
+    },
+    {
+      "location": "header/Date",
+      "severity": "info",
+      "what": "the Date field is not read as a date (a zone or form whose instant is not known): it is kept as written",
+      "why": "unsupported"
+    },
+    {
+      "location": "header/From",
+      "severity": "info",
+      "what": "From: 1 items are not read as addresses, kept as written",
+      "why": "damaged"
+    },
+    {
+      "location": "header/To",
+      "severity": "info",
+      "what": "To: 1 items are not read as addresses, kept as written",
+      "why": "damaged"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Main content",
+        "the whole body, nothing moved (1 paragraph)"
+      ],
+      [
+        "Parser",
+        "html, no doctype (quirks mode)"
+      ],
+      [
+        "Not read",
+        "8"
+      ]
+    ]
+  },
+  "properties": {
+    "description": "Mail from Whomever to 1 recipient, Whenever",
+    "title": "whatever"
+  },
+  "source": {
+    "detection": {
+      "confidence": "likely",
+      "evidence": "mail header block with From, Date, Subject"
+    },
+    "format": "eml",
+    "name": "ab0c7eb8f6960e49a089266c",
+    "reader": {
+      "id": "mail",
+      "version": "0.2.0"
+    },
+    "sha256": "4fe82ffcdc87f10d262a93ebef7ba1f17e844c23dcaff24060c62c051a60c6b3",
+    "size": 626
+  }
+}

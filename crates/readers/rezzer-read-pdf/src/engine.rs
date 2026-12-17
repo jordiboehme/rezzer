@@ -14,7 +14,7 @@ use layoutregions::{GivenRegion, Kind};
 
 use crate::layout::{Drawn, Run};
 use crate::order::Turn;
-use crate::tables::{Rule, RuleKind};
+use crate::tables::Rule;
 use crate::text::PageItems;
 
 /// The primitives of one page. `runs` are the runs of the page's flow in order (after the
@@ -35,6 +35,14 @@ pub(crate) fn page_in(
         .iter()
         .map(|b| box_in(b, false))
         .chain(drawn.widgets.iter().map(|b| box_in(b, true)))
+        // The boxes of the values flattened form fields drew are form fields too.
+        .chain(
+            items
+                .fields
+                .iter()
+                .filter(|f| f.field.is_none() && !f.empty)
+                .map(|f| box_in(&f.b, true)),
+        )
         .collect();
     let pictures = drawn
         .images
@@ -73,6 +81,8 @@ pub(crate) fn page_in(
         pictures,
         codes,
         given: Vec::new(),
+        // The layout judges the face once on this page (`judge_face`).
+        face: layoutregions::FaceIn::Unjudged,
     }
 }
 
@@ -98,8 +108,13 @@ pub(crate) fn text_run(r: &Run) -> TextRun {
         w: r.w,
         h: r.h,
         size: r.size,
-        font: r.family,
-        font_kind: FontKind::Unknown,
+        // The key names the family only; the face is the kind (see `TextRun::font`).
+        font: r.family & !crate::text::MONOSPACED,
+        font_kind: if crate::text::is_monospaced(r.family) {
+            FontKind::Monospace
+        } else {
+            FontKind::Unknown
+        },
         bold: r.bold,
         italic: r.italic,
         color: None,
@@ -127,7 +142,7 @@ pub(crate) fn rule_in(r: &Rule) -> RuleIn {
         y1: r.y1,
         thick: 0.0,
         dashed: false,
-        rect: r.kind == RuleKind::Rect,
+        rect: r.kind.rect(),
     }
 }
 
@@ -211,6 +226,7 @@ mod tests {
 
     #[test]
     fn rules_and_rects_map_with_their_kind() {
+        use crate::tables::RuleKind;
         let rules = [
             Rule {
                 x0: 10.0,
@@ -322,11 +338,14 @@ pub(crate) const FIELD_ROLE: &str = "form-field";
 /// its element. A form field is the form's layer: a `Paragraph` of the role [`FIELD_ROLE`] of
 /// its box and the runs whose centre lies in it that no tag element holds (the runs sorted by
 /// their centre once), so no rule of the page reads pairs or tables over it. Untagged runs
-/// belong to none. In the order of their first run; the fields after the tag elements.
+/// belong to none, and neither do the runs of a paragraph element that `paired` names: a
+/// printed label that the pre-pass reading paired with its field's value. In the order of
+/// their first run; the fields after the tag elements.
 pub(crate) fn given_regions(
     page: &PageIn,
     slots: &[crate::layout::Slot],
     table_kept: &dyn Fn(usize) -> bool,
+    paired: &std::collections::HashSet<u32>,
 ) -> Vec<GivenRegion> {
     use crate::layout::Slot;
     use std::collections::HashMap;
@@ -335,6 +354,11 @@ pub(crate) fn given_regions(
     let mut out: Vec<GivenRegion> = Vec::new();
     let mut held = vec![false; page.texts.len()];
     for (i, slot) in slots.iter().enumerate().take(page.texts.len()) {
+        // A paragraph element that labels a field is read with its value (the pre-pass
+        // reading takes only whole plain paragraph elements, see `today::whole_elements`).
+        if matches!(slot, Slot::Para(_, None)) && paired.contains(&(i as u32)) {
+            continue;
+        }
         let (key, kind, level, role, list) = match *slot {
             Slot::Heading(level, e) => ((0, e), Kind::Heading, Some(level), None, None),
             Slot::Para(e, Some("footnote")) => ((1, e), Kind::FootnoteLegend, None, None, None),
@@ -382,6 +406,11 @@ pub(crate) fn given_regions(
             .filter(|r| r.1 >= f.y0 && r.1 <= f.y1 && !held[r.2 as usize])
             .map(|r| r.2)
             .collect();
+        // A value paired with its printed label is read with it.
+        if !inside.is_empty() && inside.iter().all(|i| paired.contains(i)) {
+            continue;
+        }
+        inside.retain(|i| !paired.contains(i));
         inside.sort_unstable();
         let mut prims = vec![PrimId::Box(b as u32)];
         for i in inside {
@@ -442,6 +471,7 @@ mod given_tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given: Vec::new(),
+            face: layoutregions::FaceIn::Unjudged,
         };
         // A field box over the footnote's run (a tag holds it) and a free run.
         page.boxes.push(box_in(&[45.0, 575.0, 200.0, 612.0], true));
@@ -457,7 +487,7 @@ mod given_tests {
             Slot::Para(17, Some("footnote")),
             Slot::Free,
         ];
-        let given = given_regions(&page, &slots, &|_| true);
+        let given = given_regions(&page, &slots, &|_| true, &Default::default());
         type Got = (
             Kind,
             Option<u8>,

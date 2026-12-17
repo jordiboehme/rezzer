@@ -342,7 +342,7 @@ fn listed(
     let list = if items.is_empty() {
         String::new()
     } else {
-        list_block(false, &items, false, ctx, depth, level)
+        list_block(false, None, &items, false, ctx, depth, level)
     };
     match lead {
         Some(lead) if list.is_empty() => format!("{}:", line_text(&lead)),
@@ -963,6 +963,7 @@ fn records(
             Block::paragraph(vec![Inline::plain(head_line)]),
             Block::List {
                 ordered: false,
+                start: None,
                 items: fields,
                 anchor: None,
             },
@@ -972,7 +973,7 @@ fn records(
     parts.extend(
         items
             .chunks(RECORDS_PER_BLOCK)
-            .map(|chunk| list_block(false, chunk, false, ctx, depth, level)),
+            .map(|chunk| list_block(false, None, chunk, false, ctx, depth, level)),
     );
     let cut = grid.cut_notes();
     if !cut.is_empty() {

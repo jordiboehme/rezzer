@@ -131,6 +131,33 @@ fn field_value_changes() {
     );
 }
 
+/// A real field value in a revision is printed with every digit the file gives, in the
+/// shortest form that reads back as the same number.
+#[test]
+fn real_field_values_in_revisions_keep_their_digits() {
+    let mut bytes = corpus_bytes("pdfbox-sf1199a-direct-deposit.pdf");
+    let fields = [
+        (
+            106,
+            b"<</T(Name)/FT/Tx/Ff 12582912/V 1234567.89/Kids[160 0 R 39 0 R 78 0 R]>>".to_vec(),
+        ),
+        (
+            109,
+            b"<</T(Phone)/FT/Tx/Ff 12582912/V 0.1/Kids[163 0 R 40 0 R 81 0 R]>>".to_vec(),
+        ),
+    ];
+    update_with(&mut bytes, &fields, "/Size 271 /Root 156 0 R /Info 154 0 R");
+    let r = revisions_of(&bytes);
+    assert_eq!(r.list.len(), 3);
+    assert_eq!(
+        r.list[2].changes,
+        [
+            "field Name value changed from nothing to 1234567.89",
+            "field Phone value changed from nothing to 0.1",
+        ]
+    );
+}
+
 #[test]
 fn eof_inside_stream_is_not_a_boundary() {
     let noise = b"BT (x) Tj ET\n%%EOF\nstartxref\n0\n%%EOF\n";

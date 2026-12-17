@@ -1,0 +1,28 @@
+[package]
+name = "rezzer-mail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Writes a mail and its attachments into the mail and attachment folders"
+
+[dependencies]
+rezzer-pipeline = { path = "../rezzer-pipeline" }
+rezzer-model = { path = "../rezzer-model" }
+rezzer-limits = { path = "../rezzer-limits" }
+rezzer-read-mail = { path = "../readers/rezzer-read-mail" }
+mailstore = { path = "../formats/mailstore" }
+zipguard = { path = "../formats/zipguard" }
+sha2.workspace = true
+
+[dev-dependencies]
+rezzer-read-text = { path = "../readers/rezzer-read-text" }
+rezzer-read-pdf = { path = "../readers/rezzer-read-pdf" }
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
+tempfile.workspace = true
+# The vision step with the scripted engine, and the page picture it is fed.
+rezzer-vision = { path = "../rezzer-vision", features = ["fake"] }
+pagevision = { path = "../formats/pagevision" }
+image.workspace = true
+serde_json.workspace = true

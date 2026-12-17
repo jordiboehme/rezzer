@@ -451,6 +451,7 @@ fn cut_row(row: Vec<PlannedCell>, cuts: &Cuts) -> Vec<PlannedCell> {
                         row_span: c.row_span,
                         col_span: 1,
                         status: None,
+                        slotted: false,
                     });
                 }
             }
@@ -670,6 +671,7 @@ pub(crate) fn tagged(
                     row_span: elems[*c].row_span.max(1),
                     col_span: elems[*c].col_span.max(1),
                     status: None,
+                    slotted: false,
                 })
                 .collect();
             if in_header && row_cells.iter().all(|c| elems[*c].role == "TH") {
@@ -745,6 +747,7 @@ pub(crate) fn tagged(
         }
         let (at, top) = first[&t];
         out.push(Planned {
+            released: Vec::new(),
             at,
             top,
             rows,

@@ -17,6 +17,7 @@ fn source(name: &str, format: FormatId, bytes: &[u8]) -> Source {
     Source {
         path: None,
         name: name.into(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(bytes.to_vec())),
         sha256: "00".repeat(32),
         size: bytes.len() as u64,

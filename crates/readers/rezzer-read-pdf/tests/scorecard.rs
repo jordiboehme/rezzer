@@ -48,7 +48,7 @@ fn a_tagged_file_gives_its_facts_and_its_tagged_read_holds_them_all() {
     let view = View::of(&with_tags);
     let failing: Vec<&str> = written
         .iter()
-        .filter(|w| !check(&view, &w.fact).pass)
+        .filter(|w| !check(&view, &w.fact).pass())
         .map(|w| w.line.as_str())
         .collect();
     assert!(failing.is_empty(), "{failing:#?}");
@@ -62,7 +62,7 @@ fn a_tagged_file_gives_its_facts_and_its_tagged_read_holds_them_all() {
     let view = View::of(&without_tags);
     let passed = written
         .iter()
-        .filter(|w| check(&view, &w.fact).pass)
+        .filter(|w| check(&view, &w.fact).pass())
         .count();
     // The text of the page is still read: most facts of its text hold. How many of the table
     // facts hold is the score of the layout engine, which this test does not pin.
@@ -70,7 +70,10 @@ fn a_tagged_file_gives_its_facts_and_its_tagged_read_holds_them_all() {
         .iter()
         .filter(|w| w.fact.class == Class::Text)
         .collect();
-    let held = texts.iter().filter(|w| check(&view, &w.fact).pass).count();
+    let held = texts
+        .iter()
+        .filter(|w| check(&view, &w.fact).pass())
+        .count();
     assert!(held * 2 > texts.len(), "{held} of {}", texts.len());
     assert!(passed <= written.len());
 }

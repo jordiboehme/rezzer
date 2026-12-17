@@ -33,10 +33,10 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use rezzer_model::{
-    BOX_FOUND_BY, Block, Document, FOOTNOTE_FOUND_BY, FOOTNOTE_LINKED, FOOTNOTES_LINKED,
-    FOUND_BY_ROLE, KEPT_AS_LAID_OUT, LAID_OUT_ABOUT_EQUALLY, LAID_OUT_NO_EVIDENCE,
-    LAID_OUT_NOT_CLEARLY, LayoutKind, Loss, LossReason, MARKED_IN_JSON_ONLY, SIDE_FOUND_BY,
-    STRIP_FOUND_BY, SectionKind, Severity,
+    BOX_FOUND_BY, Block, Document, FIELD_FOUND_BY, FOOTNOTE_FOUND_BY, FOOTNOTE_LINKED,
+    FOOTNOTES_LINKED, FOUND_BY_ROLE, KEPT_AS_LAID_OUT, LAID_OUT_ABOUT_EQUALLY,
+    LAID_OUT_NO_EVIDENCE, LAID_OUT_NOT_CLEARLY, LayoutKind, Loss, LossReason, MARKED_IN_JSON_ONLY,
+    SIDE_FOUND_BY, STRIP_FOUND_BY, SectionKind, Severity,
 };
 
 use crate::blocks::MAX_DEPTH;
@@ -90,7 +90,7 @@ pub(crate) fn found_by_shown(text: &str, level: NoteLevel) -> bool {
 /// linked to their markers. A footnote note that says a marker is not linked stays: a link is
 /// missing.
 fn says_how_found(text: &str) -> bool {
-    [BOX_FOUND_BY, STRIP_FOUND_BY, SIDE_FOUND_BY].contains(&text)
+    [BOX_FOUND_BY, STRIP_FOUND_BY, SIDE_FOUND_BY, FIELD_FOUND_BY].contains(&text)
         || (text.contains(FOOTNOTE_FOUND_BY)
             && (text.ends_with(FOOTNOTE_LINKED) || text.ends_with(FOOTNOTES_LINKED)))
 }

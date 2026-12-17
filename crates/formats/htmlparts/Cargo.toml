@@ -1,0 +1,17 @@
+[package]
+name = "htmlparts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Bounded reading of HTML documents into a tree of facts, for untrusted files"
+repository = "https://github.com/jordiboehme/rezzer"
+
+[dependencies]
+html5ever.workspace = true
+xml5ever.workspace = true
+markup5ever.workspace = true
+encoding_rs.workspace = true
+textenc = { path = "../textenc" }
+serde.workspace = true
+serde_json.workspace = true

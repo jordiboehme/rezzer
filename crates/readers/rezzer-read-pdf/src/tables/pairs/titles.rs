@@ -39,7 +39,7 @@ pub(crate) fn underlined_titles(
     stop: &dyn Fn() -> bool,
 ) -> (Vec<BoxTitle>, Option<&'static str>) {
     // A line rule runs along one axis by how it is made: it is flat when it is wider than high.
-    let flat = |r: &Rule| r.kind == RuleKind::Line && (r.y0 - r.y1).abs() < (r.x0 - r.x1).abs();
+    let flat = |r: &Rule| r.kind.line() && (r.y0 - r.y1).abs() < (r.x0 - r.x1).abs();
     let segs: Vec<Line> = rules
         .iter()
         .filter(|r| flat(r))

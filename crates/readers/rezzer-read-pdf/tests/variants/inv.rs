@@ -132,9 +132,20 @@ pub(crate) fn read(page: &Page) -> ReadOutcome {
     read_engine(page).0
 }
 
-/// [`read`] with each page as the region engine laid it out.
+/// [`read`] with each page as the region engine laid it out. A variant is read with the time
+/// limit of the measure's dump of it (`dump_generated_reads`, see `common::NO_TIME_STOP`): its
+/// read is compared with its reference's, and a time stop of the barcode scans on a busy
+/// machine would make the two differ by the load alone.
 pub(crate) fn read_engine(page: &Page) -> (ReadOutcome, Vec<rezzer_read_pdf::EnginePage>) {
-    let (mut out, pages) = crate::common::read_engine_pages(&file(page));
+    let limits = rezzer_limits::Limits {
+        max_time: crate::common::NO_TIME_STOP,
+        ..rezzer_limits::Limits::default()
+    };
+    let (mut out, pages) = rezzer_read_pdf::read_engine_pages(
+        &crate::common::source(&file(page)),
+        &rezzer_model::ReadOptions::default(),
+        &rezzer_limits::Budget::new(limits),
+    );
     out.document.body = hoist(std::mem::take(&mut out.document.body));
     (out, pages)
 }
@@ -151,6 +162,7 @@ fn agrees(kind: layoutregions::Kind, word: &str) -> Option<bool> {
         K::List => &["list"],
         K::Table | K::LabelValue | K::Totals => &["table"],
         K::Spatial => &["spatial"],
+        K::Preformatted => &["code"],
         K::HeaderBand => &["page-header"],
         K::FooterBand => &["page-footer"],
         K::FootnoteLegend => &["section", "footnote"],

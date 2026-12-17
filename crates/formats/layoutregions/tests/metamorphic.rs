@@ -73,6 +73,7 @@ fn page(texts: Vec<TextRun>, rules: Vec<RuleIn>) -> PageIn {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
+        face: layoutregions::FaceIn::Unjudged,
     }
 }
 
@@ -522,6 +523,52 @@ fn a_page_of_prose_and_a_ruled_table_reads_the_same_under_every_change_but_known
         .collect();
     // Nothing is pinned. With the runs in another order the page read the table with a rule
     // more, until the runs were read in the order of their places (`RunOrder`).
+    assert_eq!(broken, [""; 0], "{:#?}", findings);
+}
+
+/// A page of prose with a listing in the monospaced face, its runs handed in another order:
+/// the engine judges the face on the runs in the order of their places, so the listing is a
+/// preformatted block the same way.
+#[test]
+fn a_page_with_code_reads_the_same_with_its_runs_in_another_order() {
+    let line = "the pipe reads each new file once and keeps a note of the files";
+    let mut texts: Vec<TextRun> = (0..3u32)
+        .map(|k| spaced(line, 72.0, 740.0 - 12.0 * k as f32, 9.0, k))
+        .collect();
+    for (k, (indent, code)) in [
+        (0.0f32, "pipe:"),
+        (2.0, "name: load_events"),
+        (2.0, "source:"),
+        (4.0, "stage: gamma_stage"),
+        (2.0, "mode: append"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut r = run(
+            code,
+            72.0 + indent * 5.4,
+            690.0 - 11.0 * k as f32,
+            9.0,
+            3 + k as u32,
+        );
+        r.font_kind = FontKind::Monospace;
+        r.w = code.chars().count() as f32 * 5.4;
+        texts.push(r);
+    }
+    for k in 0..3u32 {
+        texts.push(spaced(line, 72.0, 610.0 - 12.0 * k as f32, 9.0, 8 + k));
+    }
+    let pages = vec![page(texts, Vec::new())];
+    let base = decide(&pages);
+    let kinds: Vec<Kind> = base[0].iter().map(|d| d.0).collect();
+    assert!(kinds.contains(&Kind::Preformatted), "{kinds:?}");
+    let findings = meta::sweep(&pages, &[Transform::ReorderRuns], &decide);
+    let broken: Vec<String> = findings
+        .iter()
+        .filter(|f| !f.verdict.broken.is_empty())
+        .map(|f| format!("{} {}", f.transform.name(), f.page + 1))
+        .collect();
     assert_eq!(broken, [""; 0], "{:#?}", findings);
 }
 

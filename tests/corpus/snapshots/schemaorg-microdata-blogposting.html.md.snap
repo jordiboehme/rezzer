@@ -1,0 +1,100 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "Library Metadata Evolution: The Final Mile"
+description: "HTML, 3100 bytes, \"Library Metadata Evolution: The Final Mile\", 2023-03-01. 4 headings, 1 part not read."
+resource: "<corpus>/html/schemaorg-microdata-blogposting.html"
+tags: ["rezzer", "html"]
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+source_date: <modified>
+temporal_confidence: explicit
+status: stable
+source_sha256: "33109e8f132abc7b542538d645d5ae6482ab1d3165ea449376acd56fa5aa60ed"
+source_size: 3100
+file_modified: <modified>
+format: html
+detected_by: "html doctype"
+encoding: "UTF-8"
+reader: "html/0.2.0"
+completeness: complete
+losses: 1
+authors: ["Richard Wallis"]
+language: "en"
+created: "2019-05-14T17:30:57+01:00"
+modified: "2023-03-01T17:18:17+01:00"
+---
+
+# Library Metadata Evolution: The Final Mile
+
+## Overview
+
+- Main content: the whole page, nothing moved (8 paragraphs)
+- Headings: 4 (h1 1, h2 3)
+- Encoding: UTF-8 (meta)
+- Parser: html, doctype html
+- Published: 2019-05-14T17:30:57+01:00 (microdata)
+- Modified: 2023-03-01T17:18:17+01:00 (microdata)
+- Entities: 5 (BlogPosting 1, Person 2, Organization 1, Comment 1)
+- Main entity: BlogPosting: Library Metadata Evolution: The Final Mile, author Richard Wallis, publisher Dataliberate
+- Links: 2 external
+- Top hosts: schoenstatt.link 1, www.dataliberate.com 1
+- Not read: 1
+
+Posted by [Richard Wallis](https://www.dataliberate.com/author/richard-wallis/) in Winton on the Green on May 14, 2019 (2019-05-14T17:30:57+01:00), and updated on March 1, 2023 (2023-03-01T17:18:17+01:00).
+
+## Abstract
+
+When Schema.org arrived on the scene I thought we might have arrived at the point where library metadata could finally blossom; adding value outside of library systems to help library curated resources become first class citizens, and hence results, in the global web we all inhabit. But as yet it has not happened.
+
+---
+
+## Introduction
+
+I have been rattling around the library systems industry/sector for nigh on thirty years, with metadata always being somewhere near the core of my thoughts. From that time as a programmer wrestling with the new to me ‘so-called’ standard MARC (Machine-Readable Cataloging); reacting to meet the challenges of the burgeoning web; through the elephantine gestation of RDA (Resource Description \& Access); several experiments with linked library data; and the false starts of BIBFRAME (Bibliographic Framework), it has consistently never scaled to the real world beyond the library walls and firewall.
+
+## Comments ( 1)
+
+[Jeff](https://schoenstatt.link/en/)
+
+I've been looking for a decent metadata scheme for use in a home-brew library system for the past 4 years now.
+
+Comment posted on 2019-06-23T17:31:15+01:00
+
+Tagged with: Bibframe2Schema.org, Libraries, Library of Congress
+
+© 2019 Dataliberate
+
+## Logic
+
+### Entities
+
+| Type | Name | Source | Properties |
+| --- | --- | --- | --- |
+| BlogPosting | Library Metadata Evolution: The Final Mile | microdata | wordCount=481<br>author=→ Person: Richard Wallis<br>locationCreated=Winton on the Green<br>datePublished=2019-05-14T17:30:57+01:00<br>dateModified=2023-03-01T17:18:17+01:00<br>abstract=Abstract When Schema.org arrived on the scene I thought we might have arrived at the point where library metadata could finally blossom; adding value outside of library systems to help library curated resources become first class citizens, and hence results, in the global web we all inhabit. But as yet it has not happened.<br>and 5 more |
+| Person | Richard Wallis | microdata | url=https://www.dataliberate.com/author/richard-wallis/ |
+| Organization | Dataliberate | microdata |  |
+| Comment |  | microdata | author=→ Person: Jeff<br>text=I've been looking for a decent metadata scheme for use in a home-brew library system for the past 4 years now.<br>datePublished=2019-06-23T17:31:15+01:00 |
+| Person | Jeff | microdata | url=https://schoenstatt.link/en/ |
+
+### Graph: entities
+
+Kind entity, 5 nodes, 3 edges.
+```mermaid
+flowchart LR
+    n_e1["BlogPosting: Library Metadata Evolution: The Final Mile"]
+    n_e2["Person: Richard Wallis"]
+    n_e3["Organization: Dataliberate"]
+    n_e4["Comment"]
+    n_e5["Person: Jeff"]
+    n_e1 -->|"author"| n_e2
+    n_e1 -->|"publisher"| n_e3
+    n_e4 -->|"author"| n_e5
+```
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| structured data | microdata values longer than 500 characters were cut (a text value stays whole in the body) | limit | info |

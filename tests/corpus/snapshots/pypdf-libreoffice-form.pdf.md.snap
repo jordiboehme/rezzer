@@ -4,10 +4,10 @@ source: crates/rezzer/tests/corpus.rs
 ---
 type: source
 title: "Example for a Form"
-description: "PDF, 1 page, \"Example for a Form\", 2022-06-26. 8 form fields, 1 region to look at."
+description: "PDF, 1 page, \"Example for a Form\", 2022-06-26. 1 table, 8 form fields, 1 region to look at."
 resource: "<corpus>/pdf/pypdf-libreoffice-form.pdf"
 tags: ["rezzer", "pdf", "form"]
-generated: { by: rezzer/0.1.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: explicit
 status: stable
@@ -16,7 +16,7 @@ source_size: 34186
 file_modified: <modified>
 format: pdf
 detected_by: "pdf header %PDF-"
-reader: "pdf/0.1.0"
+reader: "pdf/0.2.0"
 completeness: complete
 losses: 1
 pages: 1
@@ -51,33 +51,42 @@ title_from: "largest heading in the top third of page 1"
 
 ## Example for a Form
 
-First Name   Last Name\
+Found by: the values of form fields, each paired with the label the page prints under, over or beside the field's box.
+
+|  |  |
+| --- | --- |
+| First Name | Alice |
+
+                           Last Name\
 Birthday
 
-Picture page-1-region-1 (image/png, text kept as laid out at p1:b2, box 57, 694 to 268, 722) is not extracted. :status[Needs vision]{yellow}
+Picture page-1-region-1 (image/png, text kept as laid out at p1:b3, box 57, 694 to 268, 722) is not extracted. :status[Needs vision]{yellow}
 
 Gender:
 
-Female Male
+[ ] Female [ ] Male
 
 Nationality:
 
-Agree to privacy policy Other
+[ ] Agree to privacy policy\
+[ ] Other
+
+Bob
 
 ## Logic
 
 ### Form
 
-| Field | Type | Role | Value | Format | Rule | Reads | Flags |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| First Name | text | input | Alice |  |  |  |  |
-| Last Name | text | input |  |  |  |  |  |
-| female | radio | input | Off |  |  |  | no-toggle-to-off |
-| Birthday | text | input |  |  |  |  |  |
-| gdpr | checkbox | input | Off |  |  |  |  |
-| other | checkbox | input | Off |  |  |  |  |
-| First Name_2 | text | input | Bob |  |  |  | multiline |
-| Nationality | combo | input |  |  |  |  |  |
+| Field | Label | Type | Role | Value | Format | Rule | Reads | Flags |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| First Name | First Name | text | input | Alice |  |  |  |  |
+| Last Name | Last Name | text | input |  |  |  |  |  |
+| female |  | radio | input | Off |  |  |  | no-toggle-to-off |
+| Birthday | Birthday | text | input |  |  |  |  |  |
+| gdpr | Agree to privacy policy | checkbox | input | Off |  |  |  |  |
+| other | Other | checkbox | input | Off |  |  |  |  |
+| First Name_2 |  | text | input | Bob |  |  |  | multiline |
+| Nationality | Nationality: | combo | input |  |  |  |  |  |
 
 ## Embedded
 
@@ -85,10 +94,10 @@ Agree to privacy policy Other
 
 | Picture | File | Caption | Note |
 | --- | --- | --- | --- |
-| page-1-region-1 | not extracted |  | text kept as laid out at p1:b2, box 57, 694 to 268, 722 |
+| page-1-region-1 | not extracted |  | text kept as laid out at p1:b3, box 57, 694 to 268, 722 |
 
 ## Not read
 
 | Where | What | Why | Severity |
 | --- | --- | --- | --- |
-| p1:b2 | the region at p1:b2 is kept as laid out, line by line: no region type has clear evidence for it | uncertain | info |
+| p1:b3 | the region at p1:b3 is kept as laid out, line by line: no region type has clear evidence for it | uncertain | info |

@@ -4,14 +4,16 @@
 
 //! The detectors against the ONNX Runtime CPU reference of the runtime spike.
 //!
-//! All tests are opt-in (`--run-ignored`). They need the model files in
+//! All tests are built only with the `model-tests` feature, which no CI job and no workspace
+//! run turns on (`scripts/vision-model-tests.sh` runs them). They need the model files in
 //! `PAGEVISION_MODEL_DIR`. The public tests compare with `tests/fixtures/detect/`. The private
 //! tests also need `PAGEVISION_SPIKE_OUT` (the spike's `out` folder: the ONNX Runtime
 //! reference in `ort/` and, for the layout order, the spike's Candle output in `candle-cpu/`) and
 //! `PAGEVISION_PRIVATE_EVAL` (the page images). They find their pages through the reference
-//! files and name a failing page by its index only.
+//! files and name a failing page by its index only. They stay ignored even with the feature: the
+//! script sets only the model folder.
 
-#![cfg(feature = "detect")]
+#![cfg(feature = "model-tests")]
 
 use std::path::{Path, PathBuf};
 
@@ -112,7 +114,6 @@ fn text_detector() -> TextLineDetector {
 }
 
 #[test]
-#[ignore = "needs PAGEVISION_MODEL_DIR"]
 fn v6_lines_match_reference_on_public_pages() {
     let det = text_detector();
     let mut failures = Vec::new();
@@ -335,7 +336,6 @@ fn drawn_count(boxes: &[(usize, [f64; 4])]) -> usize {
 }
 
 #[test]
-#[ignore = "needs PAGEVISION_MODEL_DIR"]
 fn v3_matches_reference_on_public_pages() {
     let det = layout_detector();
     let mut failures = Vec::new();
@@ -450,7 +450,6 @@ fn compare_rects(got: &[[f64; 4]], want: &[[f64; 4]]) -> Result<f64, String> {
 /// C1 bar, the lines equal the v6 fixtures, and the snapped regions equal `regions_from` over the
 /// fixture boxes.
 #[test]
-#[ignore = "needs PAGEVISION_MODEL_DIR"]
 fn regions_of_public_pages_match_fixture_regions() {
     let files = ModelFiles::in_dir(&model_dir());
     let det = Detectors::load(&files.layout, &files.text_det).unwrap();

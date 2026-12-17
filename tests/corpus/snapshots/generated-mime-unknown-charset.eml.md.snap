@@ -1,0 +1,68 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "Saying Hello"
+description: "Mail from jdoe@machine.example to 1 recipient, 1997-11-21T09:55:06-06:00"
+resource: "content:45b24f811f552145df0fd0aa"
+tags: ["rezzer", "mail", "eml"]
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "54fb64e154c098decb6f16d2cf1dafad0c3f52a9e89e74146d14da4f82be6b1d"
+source_size: 826
+format: eml
+detected_by: "mail header block with From, Date, Subject"
+reader: "mail/0.2.0"
+completeness: complete
+losses: 7
+mail_key: "45b24f811f552145df0fd0aa"
+mail_thread: "45b24f811f552145df0fd0aa"
+mail_id_from: "content"
+mail_date: "1997-11-21T09:55:06-06:00"
+mail_from: ["John Doe <jdoe@machine.example>"]
+mail_to: ["Mary Smith <mary@example.net>"]
+---
+
+# Saying Hello
+
+## Overview
+
+- Not read: 7
+
+| Field | Value |
+| --- | --- |
+| From | John Doe &lt;jdoe@machine.example> |
+| To | Mary Smith &lt;mary@example.net> |
+| Date | 1997-11-21T09:55:06-06:00 |
+| Subject | Saying Hello |
+
+café
+
+café
+
+café =ZZ
+
+café
+
+caf�
+
+�
+
+ハ
+
+| Part | Type | Name | Size | Role |
+| --- | --- | --- | --- | --- |
+| 6 | application/octet-stream |  |  | other |
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| part/2 | part 2 has an unknown or damaged transfer encoding: an unknown one is not read, a damaged one is read by the lenient rules of RFC 2045 | damaged | info |
+| part/3 | part 3 has an unknown or damaged transfer encoding: an unknown one is not read, a damaged one is read by the lenient rules of RFC 2045 | damaged | info |
+| part/6 | part 6 has an unknown or damaged transfer encoding: an unknown one is not read, a damaged one is read by the lenient rules of RFC 2045 | damaged | info |
+| header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |
+| part/4 | part 4 names the charset x-unknown, which is not known: read as UTF-8 with replacement characters | damaged | info |
+| part/5 | part 5 holds bytes that are not valid in its charset utf-8: they are read as replacement characters | damaged | info |
+| part/7 | part 7 holds bytes that are not valid in its charset iso-8859-3: they are read as replacement characters | damaged | info |

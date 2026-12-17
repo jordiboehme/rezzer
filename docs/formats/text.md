@@ -2,13 +2,13 @@
 
 Rezzer reads plain text in any encoding and says how it found the encoding, which line endings the file uses and which language it is most likely in.
 
-Status: ✅ available in the development version. It is part of 0.1.0, the first release.
+Status: ✅ available since 0.1.0, the first release.
 
 File types: `.txt` and other plain text files. Rezzer detects the format by content, not by extension. A `.txt` file is also checked for delimited data (see [CSV and TSV](csv.md)), mbox `From ` lines and mail headers (see [mail](mail.md)). The output says how the format was decided.
 
-Built on (versions as tested on 2026-10-19):
+Built on (versions as checked on 2026-12-17):
 
-- [encoding_rs](https://crates.io/crates/encoding_rs) 0.8.42 and [chardetng](https://crates.io/crates/chardetng) 1.0.0 for the encoding. The order is: byte order mark first, then strict UTF-8, then a guess with chardetng
+- [encoding_rs](https://crates.io/crates/encoding_rs) 0.8.44 and [chardetng](https://crates.io/crates/chardetng) 1.0.0 for the encoding. The order is: byte order mark first, then strict UTF-8, then a guess with chardetng
 - [whatlang](https://crates.io/crates/whatlang) 0.18.0 for a language hint
 - Rezzer's own reader for line endings and the byte order mark
 
@@ -43,7 +43,7 @@ title: "text-cp1252-derived-gutenberg-alice.txt"
 description: "Text, 877 paragraphs."
 resource: "/path/to/tests/corpus/web-text/text-cp1252-derived-gutenberg-alice.txt"
 tags: ["rezzer", "text"]
-generated: { by: rezzer/0.1.0, at: 2026-10-26T08:17:44Z }
+generated: { by: rezzer/0.2.0, at: 2026-10-26T08:17:44Z }
 source_date: 2026-10-22
 temporal_confidence: inferred
 status: stable
@@ -54,7 +54,7 @@ file_modified: 2026-10-22T14:15:20Z
 format: text
 detected_by: "text (windows-1252)"
 encoding: "windows-1252"
-reader: "text/0.1.0"
+reader: "text/0.2.0"
 completeness: complete
 losses: 0
 language: "en"

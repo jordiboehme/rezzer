@@ -1,0 +1,36 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "会議の資料"
+description: "Mail from sender1@example.org to 1 recipient, 2025-12-01T09:00:00+00:00"
+resource: "mid:cjk-iso-2022-jp@example.org"
+tags: ["rezzer", "mail", "eml"]
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "ff90a3ad35a87d2258b05c400c4d11d70c76c35ed2b163f6125cd841837ee73a"
+source_size: 367
+format: eml
+detected_by: "mail header block with From, Date, Subject"
+reader: "mail/0.2.0"
+completeness: complete
+losses: 0
+mail_id: "cjk-iso-2022-jp@example.org"
+mail_key: "21d3c60fbf724699f93729f6"
+mail_thread: "21d3c60fbf724699f93729f6"
+mail_date: "2025-12-01T09:00:00+00:00"
+mail_from: ["山田 花子 <sender1@example.org>"]
+mail_to: ["Mary Smith <mary@example.net>"]
+---
+
+# 会議の資料
+
+| Field | Value |
+| --- | --- |
+| From | 山田 花子 &lt;sender1@example.org> |
+| To | Mary Smith &lt;mary@example.net> |
+| Date | 2025-12-01T09:00:00+00:00 |
+| Subject | 会議の資料 |
+
+明日の会議の資料です。

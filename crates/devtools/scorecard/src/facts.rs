@@ -9,6 +9,7 @@
 //! row: A | B@2 | C [table]
 //! same_row: A | B [table]
 //! not_row: A | B [table]
+//! not_cell: A | B [pair]
 //! cell_under: HEADER => VALUE [table]
 //! pair: LABEL == VALUE [pair]
 //! heading: TEXT [heading]
@@ -32,7 +33,7 @@
 
 use std::fmt;
 
-use crate::text::{Number, norm};
+use crate::text::{Number, has_soft, norm_truth, soft_as};
 
 /// What a fact counts for in the scorecard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -101,7 +102,7 @@ impl Term {
     pub fn exact(text: &str) -> Term {
         Term {
             mode: Mode::Exact,
-            text: norm(text),
+            text: norm_truth(text),
             line: None,
         }
     }
@@ -110,7 +111,7 @@ impl Term {
     pub fn contains(text: &str) -> Term {
         Term {
             mode: Mode::Contains,
-            text: norm(text),
+            text: norm_truth(text),
             line: None,
         }
     }
@@ -197,6 +198,9 @@ pub enum Kind {
     SameRow(Vec<Term>),
     /// The two texts never stand in one table row.
     NotRow(Term, Term),
+    /// The two texts never stand in one table cell or in one pair value: a value is not glued
+    /// to the label after it on its line.
+    NotCell(Term, Term),
     /// The value is in the column whose header cell holds the header.
     CellUnder { header: Term, value: Term },
     /// A label and its value.
@@ -237,6 +241,13 @@ impl Fact {
         Fact {
             kind: Kind::NotRow(a, b),
             class: Class::Table,
+        }
+    }
+
+    pub fn not_cell(a: Term, b: Term) -> Fact {
+        Fact {
+            kind: Kind::NotCell(a, b),
+            class: Class::Pair,
         }
     }
 
@@ -285,11 +296,46 @@ impl Fact {
         }
     }
 
+    /// Whether the fact says that something is not so: a `not_` kind.
+    pub fn is_negative(&self) -> bool {
+        matches!(self.kind, Kind::NotRow(..) | Kind::NotCell(..))
+    }
+
+    /// Whether a text of the fact holds a word broken by a soft hyphen: the check reads it
+    /// both ways (see [`Fact::soft_as`]).
+    pub fn has_soft(&self) -> bool {
+        self.terms().into_iter().any(|t| has_soft(&t.text))
+    }
+
+    /// The fact with each word broken by a soft hyphen read as `with` (`-` or nothing).
+    pub fn soft_as(&self, with: &str) -> Fact {
+        let mut fact = self.clone();
+        let at = |t: &mut Term| t.text = soft_as(&t.text, with, t.mode == Mode::Contains);
+        match &mut fact.kind {
+            Kind::Row(t) | Kind::SameRow(t) => t.iter_mut().for_each(at),
+            Kind::NotRow(a, b) | Kind::NotCell(a, b) | Kind::Order(a, b) => {
+                at(a);
+                at(b);
+            }
+            Kind::CellUnder { header, value } => {
+                at(header);
+                at(value);
+            }
+            Kind::Pair { label, value } => {
+                at(label);
+                at(value);
+            }
+            Kind::Heading { text, .. } | Kind::Text(text) => at(text),
+            Kind::Link(_) => {}
+        }
+        fact
+    }
+
     /// The texts of the fact, in the order it names them.
     pub fn terms(&self) -> Vec<&Term> {
         match &self.kind {
             Kind::Row(t) | Kind::SameRow(t) => t.iter().collect(),
-            Kind::NotRow(a, b) | Kind::Order(a, b) => vec![a, b],
+            Kind::NotRow(a, b) | Kind::NotCell(a, b) | Kind::Order(a, b) => vec![a, b],
             Kind::CellUnder { header, value } => vec![header, value],
             Kind::Pair { label, value } => vec![label, value],
             Kind::Heading { text, .. } | Kind::Text(text) => vec![text],
@@ -310,6 +356,7 @@ impl fmt::Display for Fact {
             Kind::Row(t) => write!(f, "row: {}", joined(t, " | "))?,
             Kind::SameRow(t) => write!(f, "same_row: {}", joined(t, " | "))?,
             Kind::NotRow(a, b) => write!(f, "not_row: {a} | {b}")?,
+            Kind::NotCell(a, b) => write!(f, "not_cell: {a} | {b}")?,
             Kind::CellUnder { header, value } => write!(f, "cell_under: {header} => {value}")?,
             Kind::Pair { label, value } => write!(f, "pair: {label} == {value}")?,
             Kind::Heading { text, level } => {
@@ -390,7 +437,7 @@ fn term(raw: &str) -> Result<Term, String> {
     }
     let term = Term {
         mode,
-        text: norm(&text),
+        text: norm_truth(&text),
         line,
     };
     if term.is_empty() {
@@ -439,6 +486,10 @@ fn fact(line: &str) -> Result<Fact, String> {
         "not_row" => {
             let (a, b) = two(body, "|")?;
             Kind::NotRow(a, b)
+        }
+        "not_cell" => {
+            let (a, b) = two(body, "|")?;
+            Kind::NotCell(a, b)
         }
         "cell_under" => {
             let (header, value) = two(body, "=>")?;
@@ -521,9 +572,10 @@ mod tests {
         let text = "# facts\n\nrow: A | B@2 | C [table]\nsame_row: ~A | #1.50 [table]\n\
                     not_row: A | B [table]\ncell_under: H => V [table]\npair: L == V [pair]\n\
                     pair: * == #10 [pair]\nheading: T [heading]\nheading: T level 2 [heading]\n\
-                    order: A << B [order]\ntext: T [text]\nlink: https://example.org/a?b=c [link]\n";
+                    order: A << B [order]\ntext: T [text]\nlink: https://example.org/a?b=c [link]\n\
+                    not_cell: A | #1 [pair]\n";
         let facts = parse(text).unwrap();
-        assert_eq!(facts.len(), 11);
+        assert_eq!(facts.len(), 12);
         assert_eq!(facts[0].number, 3);
         assert_eq!(facts[0].line, "row: A | B@2 | C [table]");
         assert_eq!(
@@ -543,6 +595,10 @@ mod tests {
         );
         assert_eq!(facts[7].fact, Fact::heading("T", Some(2)));
         assert_eq!(facts[10].fact, Fact::link("https://example.org/a?b=c"));
+        assert_eq!(
+            facts[11].fact,
+            Fact::not_cell(Term::exact("A"), Term::number(Number::parse("1").unwrap()))
+        );
     }
 
     #[test]
@@ -560,6 +616,7 @@ mod tests {
             Fact::order(Term::contains("a<b"), Term::contains("c")),
             Fact::cell_under(Term::exact("km/h"), Term::exact("1/2")),
             Fact::not_row(Term::exact("*"), Term::exact("#1")),
+            Fact::not_cell(Term::contains("a | b"), Term::exact("#1")),
             Fact::text(Term::contains("x  y")),
             Fact::link("https://example.org/[1]"),
         ];

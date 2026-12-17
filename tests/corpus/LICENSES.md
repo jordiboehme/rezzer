@@ -942,6 +942,7 @@ License text: https://creativecommons.org/licenses/by/4.0/legalcode . `pdf/arxiv
 - `pdf/scan-truman-letter-nara.pdf`: letter from Harry S. Truman to Eleanor Roosevelt, National Archives and Records Administration via the Digital Public Library of America, public domain on Wikimedia Commons (page named in `MANIFEST.md`).
 - `pdf/senate-expenditures.pdf`: report of the expenditures of a US Senate office, https://github.com/jsvine/pdfplumber/blob/4c64b92d5caccd71c645e98e0fabb0c4dba7ff45/tests/pdfs/senate-expenditures.pdf . Work of the US government, public domain. It was found in the pdfplumber test files; the MIT license of that repository does not cover them, so the file is used for its public domain status.
 - `pdf/nics-background-checks-2015-11.pdf`: NICS firearm background checks, November 2015, Federal Bureau of Investigation, https://github.com/jsvine/pdfplumber/blob/4c64b92d5caccd71c645e98e0fabb0c4dba7ff45/tests/pdfs/nics-background-checks-2015-11.pdf . Work of the US government, public domain. It was found in the pdfplumber test files, as above.
+- `pdf/usgs-fs-128-99-long-pond-chart.pdf`: USGS Fact Sheet FS-128-99, "Phosphorus Loads Entering Long Pond, a Small Embayment of Lake Ontario near Rochester, New York", by Donald A. Sherwood, US Geological Survey, https://pubs.usgs.gov/fs/1999/0128/fs12899.pdf . Work of the US government, public domain. The file is not changed.
 - `pdf/pdfbox-poems-article-threads.pdf` has public domain poems (Goethe and others) as text. The file itself is an Apache PDFBox test resource (Apache-2.0).
 
 ### Apache-2.0 sources
@@ -1063,3 +1064,314 @@ NOTICE of the Mustang project (section 4(d) of the license), source: https://raw
     Based on https://xmlgraphics.apache.org/fop under the APL2.0
     Based on https://github.com/saucecontrol/Compact-ICC-Profiles/ under the Public Domain
     http://ftp.gnu.org/gnu/freefont/
+
+## Mail corpus (`mail/`)
+
+`MANIFEST.md` gives the source and license of each file. The files right in `mail/` that are not "derived" and the files in `mail/mail-parser-maildir/` are not changed. Files of these sources were checked and left out: mail-parser's `eml/legacy/` (its `COPYING` names Hunny Software as copyright holder and grants no license), and `eml/malformed/` and `eml/thirdparty/` (their `COPYING` says Dovecot, MIT, but the messages are from the tests in Dovecot's `src/lib-mail/`, which Dovecot's own `COPYING` puts under LGPL-2.1), and `eml/rfc/009.eml` (a copy of the test message in Dovecot Pigeonhole's `tests/extensions/body/content.svtest`, LGPL-2.1).
+
+### RFC text (IETF Trust)
+
+The example messages of RFC 5322 Appendix A (https://www.rfc-editor.org/rfc/rfc5322.txt , "Copyright (C) The IETF Trust (2008)", subject to the rights, licenses and restrictions in BCP 78) are in `mail/mbox-derived-rfc5322-thread.mbox` and in every file of `mail/generated/` except `nested/`. The example of RFC 2049 Appendix A (https://www.rfc-editor.org/rfc/rfc2049.txt , Copyright (C) The Internet Society (1996)) is in `mail/eml-rfc2046-multipart-example.eml` (the file name is from the 2026-10-19 trial) and the example of RFC 2046 section 5.1.5 (https://www.rfc-editor.org/rfc/rfc2046.txt , Copyright (C) The Internet Society (1996)) in `mail/eml-mailparser-rfc2046-digest.eml`, as mail-parser's test corpus has them. The example of RFC 5173 section 5.2 (https://www.rfc-editor.org/rfc/rfc5173.txt , "Copyright (C) The IETF Trust (2008)", subject to BCP 78) is in `mail/generated/nested/rfc5173-nested-rfc822.eml`, word for word. The changes in `mail/generated/` are listed per file in `MANIFEST.md` and in `scripts/corpus/make-mail-stores.py`.
+
+### CPython test data (PSF License 2.0): `mail/eml-cpython-*.eml`, `mail/mbox-derived-rfc5322-thread.mbox`
+
+Source: https://github.com/python/cpython/tree/1c2a5e44395bf169f8af8d6230e6b282ed1a3a1a/Lib/test/test_email/data (`msg_07.txt`, `msg_15.txt`, `msg_43.txt`). Copyright (c) 2001 Python Software Foundation; All Rights Reserved. Changes (clause 3 below): the three files are renamed, their bytes are not changed; `mbox-derived-rfc5322-thread.mbox` holds `msg_07.txt` after the RFC 5322 Appendix A.2 messages, each after a `From ` line. License text, source: https://raw.githubusercontent.com/python/cpython/1c2a5e44395bf169f8af8d6230e6b282ed1a3a1a/LICENSE
+
+    PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2
+    --------------------------------------------
+
+    1. This LICENSE AGREEMENT is between the Python Software Foundation
+    ("PSF"), and the Individual or Organization ("Licensee") accessing and
+    otherwise using this software ("Python") in source or binary form and
+    its associated documentation.
+
+    2. Subject to the terms and conditions of this License Agreement, PSF hereby
+    grants Licensee a nonexclusive, royalty-free, world-wide license to reproduce,
+    analyze, test, perform and/or display publicly, prepare derivative works,
+    distribute, and otherwise use Python alone or in any derivative version,
+    provided, however, that PSF's License Agreement and PSF's notice of copyright,
+    i.e., "Copyright (c) 2001 Python Software Foundation; All Rights Reserved"
+    are retained in Python alone or in any derivative version prepared by Licensee.
+
+    3. In the event Licensee prepares a derivative work that is based on
+    or incorporates Python or any part thereof, and wants to make
+    the derivative work available to others as provided herein, then
+    Licensee hereby agrees to include in any such work a brief summary of
+    the changes made to Python.
+
+    4. PSF is making Python available to Licensee on an "AS IS"
+    basis.  PSF MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR
+    IMPLIED.  BY WAY OF EXAMPLE, BUT NOT LIMITATION, PSF MAKES NO AND
+    DISCLAIMS ANY REPRESENTATION OR WARRANTY OF MERCHANTABILITY OR FITNESS
+    FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF PYTHON WILL NOT
+    INFRINGE ANY THIRD PARTY RIGHTS.
+
+    5. PSF SHALL NOT BE LIABLE TO LICENSEE OR ANY OTHER USERS OF PYTHON
+    FOR ANY INCIDENTAL, SPECIAL, OR CONSEQUENTIAL DAMAGES OR LOSS AS
+    A RESULT OF MODIFYING, DISTRIBUTING, OR OTHERWISE USING PYTHON,
+    OR ANY DERIVATIVE THEREOF, EVEN IF ADVISED OF THE POSSIBILITY THEREOF.
+
+    6. This License Agreement will automatically terminate upon a material
+    breach of its terms and conditions.
+
+    7. Nothing in this License Agreement shall be deemed to create any
+    relationship of agency, partnership, or joint venture between PSF and
+    Licensee.  This License Agreement does not grant permission to use PSF
+    trademarks or trade name in a trademark sense to endorse or promote
+    products or services of Licensee, or any third party.
+
+    8. By copying, installing or otherwise using Python, Licensee
+    agrees to be bound by the terms and conditions of this License
+    Agreement.
+
+### mail-parser test corpus (Apache-2.0 OR MIT, used under MIT): `mail/eml-mailparser-*.eml`, `mail/eml-rfc2046-multipart-example.eml`, `mail/mail-parser-maildir/`, `mail/generated/mime/`
+
+Source: https://github.com/stalwartlabs/mail-parser/tree/a56d5f1dc0050a9de123df926081e436334ba9e5/resources . Copyright (C) 2020, Stalwart Labs LLC. The files were added to that repository by its maintainers (commits 2d8dbed, d230fce, 402ee4c and 096b8b0 of the upstream history); `eml/regressions/README.md` there names the origin of each regression file. The Apache License 2.0 text is above (section "Spreadsheet corpus"). MIT license text, source: `vendor/mail-parser/LICENSES/MIT.txt` (the same file as `LICENSES/MIT.txt` at the commit above):
+
+    Copyright (C) 2020, Stalwart Labs LLC
+
+    Permission is hereby granted, free of charge, to any
+    person obtaining a copy of this software and associated
+    documentation files (the "Software"), to deal in the
+    Software without restriction, including without
+    limitation the rights to use, copy, modify, merge,
+    publish, distribute, sublicense, and/or sell copies of
+    the Software, and to permit persons to whom the Software
+    is furnished to do so, subject to the following
+    conditions:
+
+    The above copyright notice and this permission notice
+    shall be included in all copies or substantial portions
+    of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+    ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+    TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+    PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+    SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+    CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+    OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+    IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+
+## HTML corpus (`html/`)
+
+The HTML pages were fetched on the dates and from the addresses in `MANIFEST.md` and are
+stored byte for byte unchanged. Only the page itself was fetched, none of the files it points to.
+
+### MDN Web Docs (CC BY-SA 2.5): `html/mdn-details-element.html`
+
+"<details> HTML details disclosure element", MDN Web Docs,
+https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details ,
+by Mozilla Contributors, licensed under CC-BY-SA 2.5
+(https://creativecommons.org/licenses/by-sa/2.5/ ; MDN: "CC-BY-SA, v2.5 or any later version",
+https://developer.mozilla.org/en-US/docs/MDN/Writing_guidelines/Attrib_copyright_license).
+The page footer says: "Portions of this content are (c)1998-2026 by individual mozilla.org
+contributors." The code samples on MDN are public domain (CC0). The file is not changed. The
+share-alike term applies to this file and to adaptations of it, not to Rezzer code that only
+reads it.
+
+### Python Enhancement Proposals (public domain or CC0-1.0): `html/python-pep-758.html`, `html/python-pep-758.mhtml`
+
+`html/python-pep-758.mhtml` is derived: the page below wrapped as an MHTML archive by
+`scripts/corpus/mhtml-from-page.py`, with a style sheet and an icon that the script writes and
+that are dedicated to the public domain (CC0-1.0).
+
+"PEP 758: Allow except and except* expressions without parentheses", by Pablo Galindo Salgado
+and Brett Cannon, https://peps.python.org/pep-0758/ , source
+https://github.com/python/peps/blob/main/peps/pep-0758.rst . The PEP says of itself: "This
+document is placed in the public domain or under the CC0-1.0-Universal license, whichever is
+more permissive." The page template is the PEP theme of the python/peps repository
+(`pep_sphinx_extensions`), whose LICENCE.rst says: "Unless otherwise stated, the files in this
+directory are placed in the public domain or under the CC0-1.0-Universal license, whichever is
+more permissive." The inline icon sprite of the page is marked in the theme as "Adapted from
+Just the Docs" and Furo; both are under the MIT license, with these notices:
+
+    Copyright (c) 2016 Patrick Marsceill (Just the Docs,
+    https://github.com/just-the-docs/just-the-docs)
+
+    Copyright (c) 2020 Pradyun Gedam (Furo, https://github.com/pradyunsg/furo)
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+### The Rust Programming Language (MIT OR Apache-2.0): `html/rust-book-chapter.html`
+
+Chapter 3.2 "Data Types" of "The Rust Programming Language", https://doc.rust-lang.org/book/ch03-02-data-types.html ,
+source https://github.com/rust-lang/book (LICENSE-MIT and LICENSE-APACHE). The text is used
+under the MIT license; text below from
+https://raw.githubusercontent.com/rust-lang/book/main/LICENSE-MIT (fetched 2026-12-14). The
+page is mdBook output: its page template and inline scripts come from mdBook
+(https://github.com/rust-lang/mdBook , MPL-2.0), and its inline icons are Font Awesome Free
+6.2.0 (icons CC BY 4.0, code MIT; the notice is in a comment inside each icon in the file).
+
+    Copyright (c) 2010 The Rust Project Developers
+    
+    Permission is hereby granted, free of charge, to any
+    person obtaining a copy of this software and associated
+    documentation files (the "Software"), to deal in the
+    Software without restriction, including without
+    limitation the rights to use, copy, modify, merge,
+    publish, distribute, sublicense, and/or sell copies of
+    the Software, and to permit persons to whom the Software
+    is furnished to do so, subject to the following
+    conditions:
+    
+    The above copyright notice and this permission notice
+    shall be included in all copies or substantial portions
+    of the Software.
+    
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+    ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+    TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+    PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+    SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+    CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+    OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+    IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+
+### Wikipedia (CC BY-SA 4.0): `html/wikipedia-pythagorean-theorem.html`, `html/wikipedia-nobel-physics.html`, `html/ko-wikipedia-pythagoras.html`
+
+Text from Wikipedia, by Wikipedia contributors, licensed under the Creative Commons
+Attribution-ShareAlike 4.0 International License (https://creativecommons.org/licenses/by-sa/4.0/ ;
+each page footer says so, and https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use). The
+authors of each revision are listed in its history:
+
+- "Pythagorean theorem", revision 1379898070,
+  https://en.wikipedia.org/w/index.php?title=Pythagorean_theorem&oldid=1379898070 (history:
+  https://en.wikipedia.org/w/index.php?title=Pythagorean_theorem&action=history)
+- "List of Nobel laureates in Physics", revision 1381788123,
+  https://en.wikipedia.org/w/index.php?title=List_of_Nobel_laureates_in_Physics&oldid=1381788123
+  (history: https://en.wikipedia.org/w/index.php?title=List_of_Nobel_laureates_in_Physics&action=history)
+- Korean Wikipedia, the article on the Pythagorean theorem, revision 41768717,
+  https://ko.wikipedia.org/w/index.php?title=%ED%94%BC%ED%83%80%EA%B3%A0%EB%9D%BC%EC%8A%A4_%EC%A0%95%EB%A6%AC&oldid=41768717
+  (history: the same address with `&action=history` in place of the `oldid`)
+
+The files are the pages as Wikipedia served them on 2026-12-16, not changed. The share-alike
+term applies to these files and to adaptations of them, not to Rezzer code that only reads
+them. The page template, its style rules and its short inline scripts come from MediaWiki
+(https://www.mediawiki.org/ , GPL-2.0-or-later). The Wikipedia pages carry these MediaWiki
+scripts under the GNU General Public License as inert data: they are never run, and no part
+of them is linked into Rezzer. The licence text: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html .
+Pictures the pages point to were not fetched.
+
+### GOV.UK (Open Government Licence v3.0): `html/govuk-highway-code.html`
+
+"The Highway Code", https://www.gov.uk/guidance/the-highway-code , published by the
+Department for Transport. Contains public sector information licensed under the Open
+Government Licence v3.0 (https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/ ;
+the page footer says: "All content is available under the Open Government Licence v3.0, except
+where otherwise stated"). Crown copyright. The page template is GOV.UK Frontend and the GOV.UK
+publishing components (https://github.com/alphagov/govuk-frontend ,
+https://github.com/alphagov/govuk_publishing_components), both under the MIT license, with
+the notice "Copyright (C) 2017 Crown Copyright (Government Digital Service)" and the MIT
+license text given for the Rust book above.
+
+### WHATWG HTML Standard (CC BY 4.0): `html/whatwg-tables.html`
+
+"HTML Standard", section 4.9 "Tabular data", https://html.spec.whatwg.org/multipage/tables.html ,
+Last Updated 16 December 2026. "Copyright (c) WHATWG (Apple, Google, Mozilla, Microsoft).
+This work is licensed under a Creative Commons Attribution 4.0 International License. To the
+extent portions of it are incorporated into source code, such portions in the source code are
+licensed under the BSD 3-Clause License instead." (from
+https://html.spec.whatwg.org/multipage/acknowledgements.html ; the WHATWG IPR Policy section
+7.1, https://whatwg.org/ipr-policy , says the same). License:
+https://creativecommons.org/licenses/by/4.0/ . The file is not changed.
+
+### W3C Web Accessibility Initiative (W3C Software and Document License): `html/w3c-wai-forms-validation.html`, `html/w3c-wai-forms-grouping.html`
+
+"Validating Input", https://www.w3.org/WAI/tutorials/forms/validation/ , and "Grouping
+Controls", https://www.w3.org/WAI/tutorials/forms/grouping/ , W3C Web Accessibility
+Initiative (WAI) tutorials, editors Eric Eggert and Shadi Abou-Zahra, developed by the
+Education and Outreach Working Group (EOWG). Copyright (c) 2026 World Wide Web Consortium. The
+page footers say that W3C liability, trademark and permissive license rules apply, and link
+"permissive license" to the W3C Software and Document License
+(https://www.w3.org/copyright/software-license-2023/). WAI's page on using its material
+(https://www.w3.org/WAI/about/using-wai-material/) says that WAI material that names no other
+license is under the W3C Document License (https://www.w3.org/copyright/document-license-2023/),
+which allows copies of complete documents with the address, copyright and status. The files
+are complete and not changed. The notice of the W3C Software and Document License:
+
+    This work is being provided by the copyright holders under the following license.
+
+    License
+
+    By obtaining and/or copying this work, you (the licensee) agree that you have read,
+    understood, and will comply with the following terms and conditions.
+
+    Permission to copy, modify, and distribute this work, with or without modification, for
+    any purpose and without fee or royalty is hereby granted, provided that you include the
+    following on ALL copies of the work or portions thereof, including modifications:
+
+    - The full text of this NOTICE in a location viewable to users of the redistributed or
+      derivative work.
+    - Any pre-existing intellectual property disclaimers, notices, or terms and conditions.
+      If none exist, the W3C software and document short notice should be included.
+    - Notice of any changes or modifications, through a copyright statement on the new code
+      or document such as "This software or document includes material copied from or
+      derived from [title and URI of the W3C document]. Copyright (c) [$year-of-document]
+      World Wide Web Consortium. https://www.w3.org/copyright/software-license-2023/"
+
+    Disclaimers
+
+    THIS WORK IS PROVIDED "AS IS," AND COPYRIGHT HOLDERS MAKE NO REPRESENTATIONS OR
+    WARRANTIES, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO, WARRANTIES OF
+    MERCHANTABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF THE SOFTWARE OR
+    DOCUMENT WILL NOT INFRINGE ANY THIRD PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR OTHER
+    RIGHTS.
+
+    COPYRIGHT HOLDERS WILL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL OR CONSEQUENTIAL
+    DAMAGES ARISING OUT OF ANY USE OF THE SOFTWARE OR DOCUMENT.
+
+    The name and trademarks of copyright holders may NOT be used in advertising or publicity
+    pertaining to the work without specific, written prior permission. Title to copyright in
+    this work will at all times remain with copyright holders.
+
+### schema.org examples (CC BY-SA 3.0): `html/schemaorg-microdata-blogposting.html`
+
+Derived: the microdata markup of example #eg-0476 (Blog, BlogPosting) of
+https://github.com/schemaorg/schemaorg/blob/bfe752ea1bdd19984d603351f4e8bb39f0385b95/data/sdo-blogpost-examples.txt ,
+copied as written and put in a minimal page by `scripts/corpus/schemaorg-example-page.py`. The
+schema.org terms of service (https://schema.org/docs/terms.html) license the sponsors'
+copyrights in the schema under the Creative Commons Attribution-ShareAlike License 3.0
+(https://creativecommons.org/licenses/by-sa/3.0/); the repository is under Apache-2.0. The
+example describes a blog post by Richard Wallis on https://www.dataliberate.com/ . The page
+head and the body element written by the script are dedicated to the public domain (CC0-1.0).
+
+### Standard Ebooks (CC0 1.0): `html/standardebooks-on-liberty.html`
+
+"On Liberty" by John Stuart Mill (1859), the Standard Ebooks edition,
+https://standardebooks.org/ebooks/john-stuart-mill/on-liberty , single-page edition
+https://standardebooks.org/ebooks/john-stuart-mill/on-liberty/text/single-page . The text is
+in the public domain. Standard Ebooks dedicates its own work to the public domain under the
+CC0 1.0 Universal Public Domain Dedication (https://creativecommons.org/publicdomain/zero/1.0/ ;
+https://standardebooks.org/about and the book's own Uncopyright page say so). The file is not
+changed.
+
+### Aozora Bunko (public domain text): `html/aozora-botchan.html`
+
+Natsume Soseki, "Botchan" (坊っちゃん), the XHTML edition of Aozora Bunko,
+https://www.aozora.gr.jp/cards/000148/files/752_14964.html . Natsume Soseki died in 1916; the
+work is in the public domain. Aozora Bunko's terms for its files
+(https://www.aozora.gr.jp/guide/kijyunn.html , section "著作権の切れている作品", works whose
+copyright has expired) say that such files can be copied, redistributed and shared freely, for
+a fee or without one, with no payment and no permission needed. They ask that the file's own
+facts (title, author, source book, input and proofreading volunteers, dates and the Aozora
+Bunko note) are not removed: the file is stored byte for byte, with all of them. Input by
+真先芳秋, proofreading by 柳沢成雄, as the file says.

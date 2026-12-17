@@ -43,7 +43,8 @@ pub(crate) fn label(text: &str) -> String {
             '%' => out.push_str("#37;"),
             // Mermaid renders `$$...$$` in a label as KaTeX math.
             '$' => out.push_str("#36;"),
-            '\n' | '\r' => out.push(' '),
+            // Line and paragraph separators break a line in some renderers, as `\n` does.
+            '\n' | '\r' | '\u{2028}' | '\u{2029}' => out.push(' '),
             c if c.is_control() => out.push(' '),
             c => out.push(c),
         }

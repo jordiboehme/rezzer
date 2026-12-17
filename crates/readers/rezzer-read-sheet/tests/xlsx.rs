@@ -1078,7 +1078,9 @@ fn raw_zip(files: &[(&str, String)]) -> Vec<u8> {
 }
 
 /// A package whose sheet relationships and sheet elements are given, with a small sheet at
-/// `xl/worksheets/sheet1.xml` and a different part at `xl/./worksheets/sheet1.xml`.
+/// `xl/worksheets/sheet1.xml` and a large sheet at `xl/worksheets/bomb.xml` that no
+/// relationship names. A second copy at `xl/./worksheets/sheet1.xml` is refused by the archive
+/// itself (`unnamed_dotted_copy_is_refused`), so the markup checks are tested on their own.
 fn split_pkg(sheet_rels: &str, sheet_elems: &str, rels_ns: &str) -> Vec<u8> {
     split_pkg_ns(sheet_rels, sheet_elems, rels_ns, " xmlns:x=\"urn:x\"")
 }
@@ -1116,7 +1118,7 @@ fn split_pkg_ns(sheet_rels: &str, sheet_elems: &str, rels_ns: &str, wb_ns: &str)
             format!("<Relationships xmlns=\"{PKG}\"{rels_ns}>{sheet_rels}</Relationships>"),
         ),
         ("xl/worksheets/sheet1.xml", small_sheet()),
-        ("xl/./worksheets/sheet1.xml", bomb),
+        ("xl/worksheets/bomb.xml", bomb),
     ])
 }
 
@@ -1136,7 +1138,7 @@ fn canonical_package_reads() {
         "<Relationship Id=\"rId1\" Type=\"{RELS}/worksheet\" Target=\"worksheets/sheet1.xml\"/>"
     );
     let out = read_with(split_pkg(&rels, SHEET, ""), split_limits());
-    // The dotted entry is never named, so the package is plain; only the small sheet is read.
+    // The large sheet is never named; only the small sheet is read.
     assert_ne!(
         out.completeness,
         Completeness::Failed,
@@ -1144,6 +1146,16 @@ fn canonical_package_reads() {
         out.document.losses
     );
     assert_eq!(cell_text(&out.document, "S!A1").as_deref(), Some("1"));
+}
+
+#[test]
+fn unnamed_dotted_copy_is_refused() {
+    // A second copy of a part under a dotted path is refused even when no relationship names
+    // it: another reader could take that copy.
+    let book = Book::default()
+        .sheet("S", &small_sheet())
+        .entry("xl/./worksheets/sheet1.xml", bomb_sheet());
+    refused(&read(&book), &[LossReason::Damaged]);
 }
 
 #[test]

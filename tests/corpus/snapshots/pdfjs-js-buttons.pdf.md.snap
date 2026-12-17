@@ -7,7 +7,7 @@ title: "pdfjs-js-buttons.pdf"
 description: "PDF, 1 page, 2021-01-08. 1 outline, 10 form fields."
 resource: "<corpus>/pdf/pdfjs-js-buttons.pdf"
 tags: ["rezzer", "pdf", "form"]
-generated: { by: rezzer/0.1.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: explicit
 status: stable
@@ -16,9 +16,9 @@ source_size: 29410
 file_modified: <modified>
 format: pdf
 detected_by: "pdf header %PDF-"
-reader: "pdf/0.1.0"
+reader: "pdf/0.2.0"
 completeness: complete
-losses: 0
+losses: 1
 pages: 1
 tagged: false
 encrypted: false
@@ -57,11 +57,13 @@ modified: "2021-01-08T06:22:14-08:00"
 
 :status[Page 1]{grey}
 
-Radios
+Radios [ ] [ ] [ ] [ ]
 
-Checkboxes
+Checkboxes [ ] [ ] [ ] [ ]
 
-Radio Checkboxes
+Radio Checkboxes [ ] [ ] [ ] [ ]
+
+[ ] [ ] [ ]
 
 ## Logic
 
@@ -175,3 +177,9 @@ var t = this.getField("Field1");
 t.value = [this.getField("NoAct1").value,
            this.getField("Group2").value].join(";");
 ```
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| p1 | 14 check boxes on page 1 have no label beside them: their states are written where they stand | uncertain | info |

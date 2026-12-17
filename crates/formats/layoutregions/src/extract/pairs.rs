@@ -25,6 +25,7 @@ use crate::extract::text::address_shaped;
 use crate::line::{LABEL_STEP, LineRun};
 
 pub mod blocks;
+pub mod fields;
 pub mod strips;
 
 /// Why a box beside fields is not read as a field.
@@ -184,13 +185,114 @@ pub fn inked<R: LineRun>(r: &R) -> bool {
 /// reference of one or two characters, set smaller and higher): it goes with that run and
 /// counts for no style of its own.
 pub(crate) fn raised<R: LineRun>(r: &R, left: &R) -> bool {
+    r.note() || (marker_text(r.text()) && raised_place(r.size(), r.y(), left.size(), left.y()))
+}
+
+/// The most a raised marker's size is of the size of the word it follows: a footnote number or
+/// an ordinal is set smaller than its word, by a fifth or more.
+pub const MARK_SIZE: f32 = 0.8;
+
+/// The least a raised marker's baseline stands over the baseline of the word it follows, as a
+/// share of that word's size: higher than the jitter of one baseline, which stays well under a
+/// tenth.
+pub const MARK_RISE: f32 = 0.2;
+
+/// Whether `t` reads as a raised marker: one or two letters, digits or stars (a footnote
+/// number, a star, an ordinal suffix, a power).
+pub fn marker_text(t: &str) -> bool {
+    let t = t.trim();
+    !t.is_empty() && t.chars().count() <= 2 && t.chars().all(|c| c.is_alphanumeric() || c == '*')
+}
+
+/// Whether text of `size` on the baseline `y` stands raised after text of `left_size` on the
+/// baseline `left_y`: smaller by [`MARK_SIZE`] and higher by [`MARK_RISE`] of the size of
+/// the text before it. The one test of a raised place that the engine and the readers share
+/// (a reader that builds the rows of a page asks it before the engine sees the runs).
+pub fn raised_place(size: f32, y: f32, left_size: f32, left_y: f32) -> bool {
+    size <= MARK_SIZE * left_size && y - left_y >= MARK_RISE * left_size
+}
+
+/// The length units after which a raised `2` or `3` is a power (an area or a volume: `m2`,
+/// `cm3`), not a footnote marker. A raised power after a length unit is an exponent on any
+/// form. The list is closed, so that the rule for powers does not grow into a guess: a raised
+/// digit after any other word is a marker. `in` is left out on purpose: it is a common last
+/// word of a label in English and German, and a raised digit after it is a marker.
+pub const UNIT_WORDS: &[&str] = &["m", "cm", "mm", "km", "dm", "ft", "yd"];
+
+/// The units that take a power only as the last part of a compound unit: `s` (seconds), as in
+/// an acceleration `m/s2`. A lone `s` is a common word end or letter in a text (a list item, a
+/// plural cut off), and a raised digit after it is a marker; only after a `/` or `·` is it a
+/// unit for sure.
+pub const COMPOUND_UNIT_WORDS: &[&str] = &["s"];
+
+/// Whether the raised run `r` after `left` (see [`raised`]) is a marker that is written apart
+/// from the label it follows, after one space: a footnote number or star that no legend of the
+/// page explains (a reference the legend explains is a note run and stays one). Digits and
+/// stars are set apart, also after a digit (a label `Box 4` with a raised `2` reads `Box 4 2`,
+/// never the other number `42`). Raised letters stay with their word (an ordinal, `21st`), and
+/// so does a raised `2` or `3` after a unit word (see [`UNIT_WORDS`]), also as the last part of a
+/// compound unit (`kg/m3`, `N/mm2`). Two raised digits right after a number that ends with
+/// its point or comma are the cents of a price (`12,⁵⁰` is `12,50`, `9.⁹⁹` is `9.99`) and stay
+/// with it too; a single raised digit or a star there is a marker (`2025.` with a raised `2`).
+pub fn set_apart<R: LineRun>(r: &R, left: &R) -> bool {
     let t = r.text().trim();
-    r.note()
-        || (!t.is_empty()
-            && t.chars().count() <= 2
-            && t.chars().all(|c| c.is_alphanumeric() || c == '*')
-            && r.size() <= 0.8 * left.size()
-            && r.y() - left.y() >= 0.2 * left.size())
+    if r.note() || t.is_empty() || !raised(r, left) {
+        return false;
+    }
+    if !t.chars().all(|c| c.is_ascii_digit() || c == '*') {
+        return false;
+    }
+    if cents(t, left.text()) {
+        return false;
+    }
+    // The unit word is the last part of the last word: a compound unit (`kg/m`, `N/mm`,
+    // `l·m`) keeps the power of its last unit.
+    let last = left.text().split_whitespace().next_back().unwrap_or("");
+    let compound = last.contains(['/', '·']);
+    let word = last
+        .rsplit(['/', '·'])
+        .next()
+        .map_or("", |w| w.trim_matches(|c: char| !c.is_alphanumeric()));
+    let unit = UNIT_WORDS.contains(&word) || (compound && COMPOUND_UNIT_WORDS.contains(&word));
+    !(matches!(t, "2" | "3") && unit)
+}
+
+/// Whether the raised text `t` is the cents of the number that `before` ends with: exactly two
+/// digits after a number and its point or comma. Cents are two digits by the way prices are
+/// written, so this is no measure of the page; one digit is a marker, and three or more are no
+/// raised marker at all (see [`raised`]). A legend that names the digits as a note makes the
+/// run a note run first, and a note run is never cents.
+fn cents(t: &str, before: &str) -> bool {
+    let number = before
+        .trim_end()
+        .strip_suffix(['.', ','])
+        .is_some_and(|n| n.ends_with(|c: char| c.is_ascii_digit()));
+    number && t.len() == 2 && t.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The runs of `runs` (one label or cell, in any order) that are set apart from the run
+/// before them on their line (see [`set_apart`]): each line by page and line number, left to
+/// right, the run before being the last one with ink.
+pub fn markers_apart<R: LineRun>(runs: &[R]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..runs.len()).filter(|&i| inked(&runs[i])).collect();
+    // The walk and the sort of the cell's runs, about one step a run and a step a halving.
+    crate::work::add(
+        (runs.len() + order.len() * (usize::BITS - order.len().leading_zeros()) as usize) as u64,
+    );
+    order.sort_by(|&a, &b| {
+        let (ra, rb) = (&runs[a], &runs[b]);
+        (ra.page(), ra.line())
+            .cmp(&(rb.page(), rb.line()))
+            .then(ra.x().total_cmp(&rb.x()))
+    });
+    order
+        .windows(2)
+        .filter(|w| {
+            let (left, r) = (&runs[w[0]], &runs[w[1]]);
+            (left.page(), left.line()) == (r.page(), r.line()) && set_apart(r, left)
+        })
+        .map(|w| w[1])
+        .collect()
 }
 
 /// The raised markers of `lines` (see `raised`): each goes with the run before it.

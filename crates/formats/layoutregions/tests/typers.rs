@@ -55,6 +55,7 @@ fn page(number: u32, texts: Vec<TextRun>) -> PageIn {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
+        face: layoutregions::FaceIn::Unjudged,
     }
 }
 
@@ -1819,6 +1820,21 @@ fn a_code_and_its_readable_line() {
         let picture = tree.typed(&holding(vec![PrimId::Picture(0)]));
         assert_eq!(ids(of(&picture, Kind::Figure)), ["figure.picture"]);
     }
+    // A code box handed in upside down (its edges swapped) reads as the box the right way
+    // round: the line under it is still its value.
+    for line in ["4 012345 678901", "Plimdorn"] {
+        let tree = code_page(line);
+        let want = tree.typed(&holding(vec![PrimId::Code(0)]));
+        let mut turned = code_page(line);
+        let b = &mut turned.page.codes[0].bounds;
+        (b.x0, b.x1, b.y0, b.y1) = (b.x1, b.x0, b.y1, b.y0);
+        let got = turned.typed(&holding(vec![PrimId::Code(0)]));
+        assert_eq!(
+            ids(of(&got, Kind::Code)),
+            ids(of(&want, Kind::Code)),
+            "{line}"
+        );
+    }
     // A segment of a code and a picture is neither: it is the parent of both.
     let mut tree = code_page("");
     tree.page.texts.clear();
@@ -2317,6 +2333,159 @@ fn a_lone_line_of_a_label_and_a_shaped_value_is_a_pair() {
     assert!(find(&typed, Kind::LabelValue).is_none(), "{typed:#?}");
 }
 
+/// A lone line of a short label with a colon and a short value without a shape (a title, a
+/// sentence after a run-in label) is a pair only when a line beside it parts the same way:
+/// within the pitch of the lines of one block (`BLOCK_PITCH`, 4 sizes) and at the same left edge
+/// (`EDGE_SIZES`, a tenth of the size), each moved both ways, or that opens with a short label
+/// and a colon there, whatever its value. A value shaped as a number needs no line beside it.
+#[test]
+fn a_lone_colon_line_is_a_pair_only_beside_a_line_that_parts_the_same_way() {
+    let size = 9.2;
+    // The typers' answer for the first line, with `second` (its text, its shift to the right
+    // and its distance under the first, in sizes) beside it.
+    let pairs = |first: &str, second: Option<(&str, f32, f32)>| {
+        let mut texts = vec![run(first, 72.0, 600.0, size, 100)];
+        if let Some((text, dx, pitch)) = second {
+            texts.push(run(text, 72.0 + dx * size, 600.0 - pitch * size, size, 101));
+        }
+        let tree = Tree {
+            page: sheet(texts, Vec::new()),
+        };
+        // The first line as a group of its own, whatever segments the cut made.
+        let typed = tree.with(|view| {
+            let seg = Segment {
+                id: SegId(u32::MAX),
+                bounds: Bounds {
+                    x0: 70.0,
+                    y0: 598.0,
+                    x1: 300.0,
+                    y1: 612.0,
+                },
+                prims: (0..view.page.texts.len())
+                    .filter(|&i| view.page.texts[i].line == 100)
+                    .map(|i| PrimId::Text(i as u32))
+                    .collect(),
+                source: Source::Rest,
+                parent: None,
+                children: Vec::new(),
+                alternatives: Vec::new(),
+            };
+            all_typed(view, &seg)
+        });
+        find(&typed, Kind::LabelValue).is_some()
+    };
+    let title = "Alpha Beta: Gamma Delta";
+    let beside = "Epsilon: Zeta Eta";
+    assert!(!pairs(title, None));
+    assert!(pairs(title, Some((beside, 0.0, 3.9))));
+    assert!(!pairs(title, Some((beside, 0.0, 4.1))));
+    assert!(pairs(title, Some((beside, 0.05, 2.2))));
+    assert!(!pairs(title, Some((beside, 0.2, 2.2))));
+    assert!(!pairs(title, Some(("Epsilon Zeta Eta Theta", 0.0, 2.2))));
+    // A line of the column of labels backs it, whatever its value says.
+    let sentence = "Epsilon: zeta eta theta iota kappa lambda mu nu.";
+    assert!(pairs(title, Some((sentence, 0.0, 2.2))));
+    assert!(!pairs(title, Some((sentence, 0.2, 2.2))));
+    assert!(pairs("Alpha Beta: 4711", None));
+}
+
+/// A lone colon line with a short value of words, far from any other line, is a pair on a
+/// page where at least two other lines read as pairs on their own evidence (`PAGE_PAIRS`):
+/// one other pair is not enough, two are. A value that holds a label of its own is no
+/// value of one label even there, and a label that ends in a number names a part.
+#[test]
+fn a_lone_colon_line_is_a_pair_on_a_page_of_pairs() {
+    let size = 9.2;
+    let typed = |first: &str, others: &[&str]| {
+        let mut texts = vec![run(first, 72.0, 600.0, size, 100)];
+        for (k, t) in others.iter().enumerate() {
+            texts.push(run(t, 300.0, 520.0 - 60.0 * k as f32, size, 101 + k as u32));
+        }
+        let tree = Tree {
+            page: sheet(texts, Vec::new()),
+        };
+        let typed = tree.with(|view| {
+            let seg = Segment {
+                id: SegId(u32::MAX),
+                bounds: Bounds {
+                    x0: 70.0,
+                    y0: 598.0,
+                    x1: 300.0,
+                    y1: 612.0,
+                },
+                prims: (0..view.page.texts.len())
+                    .filter(|&i| view.page.texts[i].line == 100)
+                    .map(|i| PrimId::Text(i as u32))
+                    .collect(),
+                source: Source::Rest,
+                parent: None,
+                children: Vec::new(),
+                alternatives: Vec::new(),
+            };
+            all_typed(view, &seg)
+        });
+        find(&typed, Kind::LabelValue).is_some()
+    };
+    let title = "Alpha Beta: Gamma Delta";
+    assert!(!typed(title, &["Note no: 20481"]));
+    assert!(typed(title, &["Note no: 20481", "Parcels: 3"]));
+    assert!(!typed(
+        "Program: Ab12  Version: Cd",
+        &["Note no: 20481", "Parcels: 3"]
+    ));
+}
+
+/// A lone colon line with a short value of words is a pair on a page that holds a table of
+/// rows on its own evidence (a ruled grid of numbers far from it), and not on the same page
+/// without the table.
+#[test]
+fn a_lone_colon_line_is_a_pair_on_a_page_with_a_table() {
+    let size = 9.2;
+    let typed = |table: bool| {
+        let mut texts = vec![run("Alpha Beta: Gamma Delta", 72.0, 600.0, size, 100)];
+        let mut rules = Vec::new();
+        if table {
+            let rows: [&[&str]; 4] = [
+                &["Item", "Count", "Price"],
+                &["Lorem", "12", "3,50"],
+                &["Ipsum", "7", "1,20"],
+                &["Dolor", "4", "9,00"],
+            ];
+            texts.extend(rows_at(&rows, &[303.0, 383.0, 463.0], 420.0, size, 200));
+            rules = grid_rules(
+                &[300.0, 380.0, 460.0, 540.0],
+                &[432.0, 418.0, 404.0, 390.0, 376.0],
+            );
+        }
+        let tree = Tree {
+            page: sheet(texts, rules),
+        };
+        let typed = tree.with(|view| {
+            let seg = Segment {
+                id: SegId(u32::MAX),
+                bounds: Bounds {
+                    x0: 70.0,
+                    y0: 598.0,
+                    x1: 300.0,
+                    y1: 612.0,
+                },
+                prims: (0..view.page.texts.len())
+                    .filter(|&i| view.page.texts[i].line == 100)
+                    .map(|i| PrimId::Text(i as u32))
+                    .collect(),
+                source: Source::Rest,
+                parent: None,
+                children: Vec::new(),
+                alternatives: Vec::new(),
+            };
+            all_typed(view, &seg)
+        });
+        find(&typed, Kind::LabelValue).is_some()
+    };
+    assert!(!typed(false));
+    assert!(typed(true));
+}
+
 /// Items of a list that read `label: value`, each cut into a
 /// band of its own by the equal white space between them, are items of their list and no
 /// tables of one row: with a bullet set as a letter that every item opens with, or with an
@@ -2519,7 +2688,7 @@ fn an_address_in_small_print_is_a_paragraph_with_its_breaks() {
             block: &block,
             own: &[],
         };
-        match next_block(&lines, 0, false, &cx) {
+        match next_block(&lines, 0, None, &cx) {
             (TextBlock::Paragraph { breaks }, 3) => breaks,
             other => panic!("{other:?}"),
         }
@@ -3955,13 +4124,23 @@ fn decided(parts: &[(&'static str, f32, f32, f32, u32)]) -> Vec<(Kind, Vec<&'sta
 /// places of its runs in `own` in the order of the region. Every run of `own` stands in
 /// exactly one region.
 fn decided_on(own: Vec<TextRun>, rules: Vec<RuleIn>) -> Vec<(Kind, Vec<usize>)> {
+    decided_over(own, rules, prose(50, 500.0))
+}
+
+/// [`decided_on`] over the runs `body` instead of the block of prose: the prose sets the
+/// body size of the page.
+fn decided_over(
+    own: Vec<TextRun>,
+    rules: Vec<RuleIn>,
+    body: Vec<TextRun>,
+) -> Vec<(Kind, Vec<usize>)> {
     use layoutregions::segment::drawn::grids;
     use layoutregions::segment::segment_page_drawn;
     use layoutregions::typers::type_page;
     let n = own.len();
     let mut texts = own;
     // Prose far under the parts: they are a group of the page, not the page.
-    texts.extend(prose(50, 500.0));
+    texts.extend(body);
     let mut p = page(1, texts);
     p.rules = rules;
     let file = [FilePage::of(&p)];
@@ -4592,5 +4771,309 @@ fn rows_of_a_table_with_a_wrapped_last_row_are_no_side_blocks() {
             }
         });
         assert!(seen > 0);
+    }
+}
+
+/// A letter's head: a bold name over the bold lines of its address, in the
+/// name's size, and a date label with its date far right on the name's baseline. The date is
+/// no part of the address: the address is one paragraph of its three lines, and the date pair
+/// is a block of its own. Read on whole layout lines, the date pair was a part of the name's
+/// line inside the address. Set over the lines of the address, a little left of their right
+/// edge, the piece stays on the name's line.
+#[test]
+fn a_date_far_right_of_the_name_is_a_block_of_its_own() {
+    let wide = |r: TextRun, w: f32| TextRun { w, ..r };
+    let read = |day: f32, street: f32| {
+        let texts = vec![
+            wide(bold(run("Alma Quintberg", 40.0, 720.0, 9.0, 0)), 78.0),
+            wide(run(" Day", day, 720.0, 8.0, 0), 23.6),
+            wide(run(" 01.02.2026", day + 40.0, 720.0, 8.0, 0), 40.0),
+            wide(bold(run("Lane 1", 40.0, 708.3, 9.0, 1)), street),
+            wide(bold(run("12345 Townly", 40.0, 696.6, 9.0, 2)), 78.5),
+        ];
+        // The body of the letter: ten lines of 7 points under the head, as a letter sets it.
+        let mut body: Vec<TextRun> = vec![
+            wide(bold(run("Bill", 40.0, 640.0, 9.0, 40)), 44.0),
+            wide(
+                bold(run("Total sum 2.345,67 EUR", 40.0, 600.0, 9.0, 41)),
+                119.5,
+            ),
+            wide(run("Sum 1.234,56", 40.0, 580.0, 9.0, 42), 67.5),
+        ];
+        body.extend((0..10u32).map(|k| {
+            let line = "the firm sends the goods on the terms agreed with the buyer and";
+            wide(run(line, 40.0, 500.0 - 9.1 * k as f32, 7.0, 50 + k), 221.0)
+        }));
+        decided_over(texts, Vec::new(), body)
+    };
+    let far = read(400.0, 54.5);
+    let address = far.iter().find(|r| r.1.contains(&0)).expect("the name");
+    assert_eq!(address.0, Kind::Paragraph, "{far:?}");
+    assert_eq!(address.1, [0, 3, 4], "{far:?}");
+    let date = far.iter().find(|r| r.1.contains(&1)).expect("the date");
+    assert_eq!(date.1, [1, 2], "{far:?}");
+    assert_eq!(date.0, Kind::LabelValue, "{far:?}");
+    // The date pair set in the face of the address lines (bold 9) or every line plain: no
+    // style step parts it, the address test does.
+    for face in [true, false] {
+        let set = |r: TextRun| TextRun { bold: face, ..r };
+        let texts = vec![
+            wide(set(run("Alma Quintberg", 40.0, 720.0, 9.0, 0)), 78.0),
+            wide(set(run(" Day", 400.0, 720.0, 9.0, 0)), 23.6),
+            wide(set(run(" 01.02.2026", 440.0, 720.0, 9.0, 0)), 40.0),
+            wide(set(run("Lane 1", 40.0, 708.3, 9.0, 1)), 54.5),
+            wide(set(run("12345 Townly", 40.0, 696.6, 9.0, 2)), 78.5),
+        ];
+        let mut body: Vec<TextRun> = Vec::new();
+        body.extend((0..10u32).map(|k| {
+            let line = "the firm sends the goods on the terms agreed with the buyer and";
+            wide(run(line, 40.0, 500.0 - 9.1 * k as f32, 7.0, 50 + k), 221.0)
+        }));
+        let same = decided_over(texts, Vec::new(), body);
+        let address = same.iter().find(|r| r.1.contains(&0)).expect("the name");
+        assert_eq!(address.1, [0, 3, 4], "bold {face}: {same:?}");
+        let date = same.iter().find(|r| r.1.contains(&1)).expect("the date");
+        assert_eq!(date.1, [1, 2], "bold {face}: {same:?}");
+    }
+    // A street line that reaches to 450 stands under the piece at 400: the piece stays on
+    // the name's line.
+    let over = read(400.0, 410.0);
+    assert!(over.iter().any(|r| r.1.starts_with(&[0, 1])), "{over:?}");
+}
+
+/// A surname over its street and town with the given name far right on
+/// its line (a printed form with name fields): the given name is a part of the name, no
+/// block of its own. The piece of letters stays on the name's line, a date pair goes.
+#[test]
+fn a_given_name_far_right_of_the_surname_stays_with_it() {
+    let wide = |r: TextRun, w: f32| TextRun { w, ..r };
+    let read = |far: &'static str, w: f32| {
+        let texts = vec![
+            wide(run("Quintberg", 40.0, 720.0, 9.0, 0), 45.0),
+            wide(run(far, 150.0, 720.0, 9.0, 0), w),
+            wide(run("Lane 1", 40.0, 708.3, 9.0, 1), 30.0),
+            wide(run("12345 Townly", 40.0, 696.6, 9.0, 2), 60.0),
+        ];
+        let body = (0..10u32)
+            .map(|k| {
+                let line = "the firm sends the goods on the terms agreed with the buyer and";
+                wide(run(line, 40.0, 500.0 - 9.1 * k as f32, 7.0, 50 + k), 221.0)
+            })
+            .collect();
+        decided_over(texts, Vec::new(), body)
+    };
+    let given = read("Alma", 20.0);
+    let name = given
+        .iter()
+        .find(|r| r.1.contains(&0))
+        .expect("the surname");
+    assert!(name.1.contains(&1), "{given:?}");
+    let date = read("Day 01.02.2026", 70.0);
+    let name = date.iter().find(|r| r.1.contains(&0)).expect("the surname");
+    assert!(!name.1.contains(&1), "{date:?}");
+}
+
+/// A street without its number, the number far right on its row (the
+/// street and number fields of a printed form), over a town and a country line: the number
+/// stays in one region with its street.
+#[test]
+fn a_house_number_far_right_of_its_street_stays_with_it() {
+    let wide = |r: TextRun, w: f32| TextRun { w, ..r };
+    let texts = vec![
+        wide(run("Alma Quintberg", 40.0, 720.0, 9.0, 0), 70.0),
+        wide(run("Lane", 40.0, 708.3, 9.0, 1), 20.0),
+        wide(run("12", 300.0, 708.3, 9.0, 1), 10.0),
+        wide(run("12345 Townly", 40.0, 696.6, 9.0, 2), 60.0),
+        wide(run("GERMANY", 40.0, 684.9, 9.0, 3), 40.0),
+    ];
+    let body = (0..10u32)
+        .map(|k| {
+            let line = "the firm sends the goods on the terms agreed with the buyer and";
+            wide(run(line, 40.0, 500.0 - 9.1 * k as f32, 7.0, 50 + k), 221.0)
+        })
+        .collect();
+    let read = decided_over(texts, Vec::new(), body);
+    let street = read.iter().find(|r| r.1.contains(&1)).expect("the street");
+    assert!(street.1.contains(&2), "{read:?}");
+}
+
+/// A letter's head as `a_date_far_right_of_the_name_is_a_block_of_its_own`
+/// sets it, with a far piece beside the name that no rule reads for sure: a date with its
+/// month in words, a month and a year, a short number after a label word. The piece has the
+/// shape of a street with its number, so it is neither parted out nor proven to be a line of
+/// the address: the address is no paragraph that holds it (kept as laid out). Both ways: a
+/// date in figures is parted out and the address stays a paragraph; a given name without a
+/// digit stays in it.
+#[test]
+fn an_unsure_piece_beside_the_name_keeps_the_address_as_laid_out() {
+    let wide = |r: TextRun, w: f32| TextRun { w, ..r };
+    let read = |first: &'static str, second: &'static str| {
+        let texts = vec![
+            wide(bold(run("Alma Quintberg", 40.0, 720.0, 9.0, 0)), 78.0),
+            wide(run(first, 400.0, 720.0, 8.0, 0), 23.6),
+            wide(run(second, 440.0, 720.0, 8.0, 0), 26.7),
+            wide(bold(run("Lane 1", 40.0, 708.3, 9.0, 1)), 54.5),
+            wide(bold(run("12345 Townly", 40.0, 696.6, 9.0, 2)), 78.5),
+        ];
+        // The rest of the letter: a bold title, a bold total, a line of an amount and ten
+        // lines of 7 points.
+        let mut body: Vec<TextRun> = vec![
+            wide(bold(run("Bill", 40.0, 640.0, 9.0, 40)), 44.0),
+            wide(
+                bold(run("Total sum 2.345,67 EUR", 40.0, 600.0, 9.0, 41)),
+                119.5,
+            ),
+            wide(run("Sum 1.234,56", 40.0, 580.0, 9.0, 42), 67.5),
+        ];
+        body.extend((0..10u32).map(|k| {
+            let line = "the firm sends the goods on the terms agreed with the buyer and";
+            wide(run(line, 40.0, 500.0 - 9.1 * k as f32, 7.0, 50 + k), 221.0)
+        }));
+        decided_over(texts, Vec::new(), body)
+    };
+    for (first, second) in [(" March", " 3, 2026"), (" Mai", " 2026"), (" Tel", " 0301")] {
+        let r = read(first, second);
+        let glued = r
+            .iter()
+            .any(|g| g.0 == Kind::Paragraph && g.1.contains(&0) && g.1.contains(&1));
+        assert!(!glued, "{first}{second}: {r:?}");
+    }
+    let parted = read(" Day", " 01.02.2026");
+    let address = parted.iter().find(|g| g.1.contains(&0)).expect("the name");
+    assert_eq!(
+        (address.0, address.1.as_slice()),
+        (Kind::Paragraph, &[0, 3, 4][..]),
+        "{parted:?}"
+    );
+    let given = read(" Alma", " Maria");
+    let address = given.iter().find(|g| g.1.contains(&0)).expect("the name");
+    assert!(address.1.contains(&1), "{given:?}");
+}
+
+/// A bold name over its bold street and town in a heading size over a 7
+/// point body, with a piece far right of the name as one run that the address test reads as
+/// unsure (a date with its month in words, a short number after a label word, a short
+/// street). No text typer takes the block with the piece glued in: the heading and the
+/// paragraph refuse it alike, and the block is kept as laid out (or the piece stands in a
+/// region of its own).
+#[test]
+fn an_unsure_piece_beside_a_name_in_a_heading_face_is_glued_into_no_region() {
+    let wide = |r: TextRun, w: f32| TextRun { w, ..r };
+    let read = |piece: TextRun, size: f32| {
+        let step = size * 1.3;
+        let texts = vec![
+            wide(
+                bold(run("Alma Quintberg", 40.0, 720.0, size, 0)),
+                78.0 * size / 9.0,
+            ),
+            piece,
+            wide(
+                bold(run("Lane 1", 40.0, 720.0 - step, size, 1)),
+                30.0 * size / 9.0,
+            ),
+            wide(
+                bold(run("12345 Townly", 40.0, 720.0 - 2.0 * step, size, 2)),
+                60.0 * size / 9.0,
+            ),
+        ];
+        let body = (0..10u32)
+            .map(|k| {
+                let line = "the firm sends the goods on the terms agreed with the buyer and";
+                wide(run(line, 40.0, 500.0 - 9.1 * k as f32, 7.0, 50 + k), 221.0)
+            })
+            .collect();
+        decided_over(texts, Vec::new(), body)
+    };
+    let probes = [
+        (
+            "bold 9",
+            wide(bold(run("March 3, 2026", 400.0, 720.0, 9.0, 0)), 65.0),
+            9.0,
+        ),
+        (
+            "plain 8",
+            wide(run("March 3, 2026", 400.0, 720.0, 8.0, 0), 58.0),
+            9.0,
+        ),
+        (
+            "bold 12",
+            wide(bold(run("Tel 0301", 400.0, 720.0, 12.0, 0)), 52.0),
+            12.0,
+        ),
+        (
+            "short street",
+            wide(bold(run("Weg 2", 400.0, 720.0, 9.0, 0)), 26.0),
+            9.0,
+        ),
+    ];
+    for (what, piece, size) in probes {
+        let r = read(piece, size);
+        // Kept as laid out (`Spatial`) the block writes each line as it stands; any other
+        // kind that holds the name and the piece reads the piece into the address.
+        let glued = r
+            .iter()
+            .any(|g| g.0 != Kind::Spatial && g.1.contains(&0) && g.1.contains(&1));
+        assert!(!glued, "{what}: {r:?}");
+    }
+}
+
+/// The lines of a grid of tall cells in three drawn rows (the f1040 shape in invented words):
+/// a label at 75 and a cell at 260, the lines of each cell going on in a small letter or under
+/// an empty label. The rows are drawn by filled boxes `height` points high, centred on the
+/// rules between the drawn rows (a rule drawn as a box, `behind` false), or behind each line of
+/// text, centred on the middle of its letters (shaded bands behind the rows, `behind` true).
+fn drawn_bar_rows(height: f32, behind: bool) -> Tree {
+    let lines: [(&str, &str, f32); 6] = [
+        ("(5) Mark if kept with you", "(a) Aye in the town", 700.0),
+        ("over most of the plorn", "(b) Also in the town", 690.0),
+        ("(6) Mark if", "Fulltimer Lastingly pupil", 676.0),
+        ("", "and wholly unfitted", 666.0),
+        ("(7) Grants", "Small levy grant for the", 652.0),
+        ("", "other relatives", 642.0),
+    ];
+    let mut texts = Vec::new();
+    for (k, (label, cell, y)) in lines.iter().enumerate() {
+        if !label.is_empty() {
+            texts.push(run(label, 75.0, *y, 9.2, 100 + k as u32));
+        }
+        texts.push(run(cell, 260.0, *y, 9.2, 100 + k as u32));
+    }
+    // The frame of the form around the grid.
+    let mut page = sheet(texts, box_rules([68.0, 630.0, 425.0, 718.0]));
+    let centres: Vec<f32> = if behind {
+        lines.iter().map(|l| l.2 + 3.0).collect()
+    } else {
+        vec![711.0, 685.0, 661.0, 637.0]
+    };
+    for y in centres {
+        page.boxes.push(BoxIn {
+            bounds: Bounds {
+                x0: 70.0,
+                y0: y - height / 2.0,
+                x1: 420.0,
+                y1: y + height / 2.0,
+            },
+            filled: true,
+            stroked: false,
+            widget: false,
+        });
+    }
+    Tree { page }
+}
+
+/// A filled bar no higher than a drawn rule's snap states a row as a rule does: the grid of
+/// tall cells is a table rebuilt by its drawn rows. Filled boxes as high as a row are no rules,
+/// on the rules' heights or as shaded bands behind the lines of the rows: the lines run on like
+/// prose and no table is typed.
+#[test]
+fn a_thin_filled_bar_is_a_row_rule_and_a_shaded_band_is_not() {
+    let lines = || text_of_lines((100..106).collect());
+    let typed = drawn_bar_rows(1.0, false).typed(&lines());
+    let table = find(&typed, Kind::Table);
+    assert!(table.is_some_and(|t| t.score.0 > 0), "{typed:#?}");
+    for behind in [false, true] {
+        let typed = drawn_bar_rows(10.0, behind).typed(&lines());
+        let table = find(&typed, Kind::Table);
+        assert!(table.is_none_or(|t| t.score.0 == 0), "{typed:#?}");
     }
 }

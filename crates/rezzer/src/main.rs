@@ -13,7 +13,12 @@ use rezzer_model::Registry;
 static ALLOCATOR: rezzer_limits::Allocator = rezzer_limits::Allocator;
 
 fn main() -> std::process::ExitCode {
-    rezzer_cli::main_with(registry(), greetings::after_read)
+    // The vision engine of this build: the real one with the `vision` feature, none without.
+    #[cfg(feature = "vision")]
+    let vision = Some(rezzer_vision::load_engine as rezzer_vision::EngineLoader);
+    #[cfg(not(feature = "vision"))]
+    let vision = None;
+    rezzer_cli::main_with(registry(), greetings::after_read, vision)
 }
 
 /// The readers of this build, chosen by the `fmt-*` cargo features.
@@ -30,5 +35,9 @@ fn registry() -> Registry {
     registry.register(Box::new(rezzer_read_sheet::SheetReader));
     #[cfg(feature = "fmt-pdf")]
     registry.register(Box::new(rezzer_read_pdf::PdfReader));
+    #[cfg(feature = "fmt-html")]
+    registry.register(Box::new(rezzer_read_html::HtmlReader));
+    #[cfg(feature = "fmt-mail")]
+    registry.register(Box::new(rezzer_read_mail::MailReader));
     registry
 }

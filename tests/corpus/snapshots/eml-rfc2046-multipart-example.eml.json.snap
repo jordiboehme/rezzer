@@ -1,0 +1,583 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "assets": [
+    {
+      "id": "mail-3-2",
+      "mime": "image/jpeg",
+      "needs_vision": true,
+      "sha256": "2239e8cb06dcff0a4376c4472e00af42ef47a3ad2f042e4f146b79231aa11c0d"
+    }
+  ],
+  "body": [
+    {
+      "header_rows": 1,
+      "role": "headers",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Field",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Value",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "From",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Nathaniel Borenstein <nsb@nsb.fv.com>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "To",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Ned Freed <ned@innosoft.com>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Date",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "1994-10-07T16:15:05-07:00",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Subject",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "A multipart example",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    },
+    {
+      "inlines": [
+        {
+          "text": "... Some text appears here ...",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "[Note that the blank between the boundary and the start",
+          "type": "text"
+        },
+        {
+          "type": "line_break"
+        },
+        {
+          "text": "of the text in this part means no header fields were",
+          "type": "text"
+        },
+        {
+          "type": "line_break"
+        },
+        {
+          "text": "given and this is text in the US-ASCII character set.",
+          "type": "text"
+        },
+        {
+          "type": "line_break"
+        },
+        {
+          "text": "It could have been done with explicit typing as in the",
+          "type": "text"
+        },
+        {
+          "type": "line_break"
+        },
+        {
+          "text": "next part.]",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "This could have been part of the previous part, but",
+          "type": "text"
+        },
+        {
+          "type": "line_break"
+        },
+        {
+          "text": "illustrates explicit versus implicit typing of body",
+          "type": "text"
+        },
+        {
+          "type": "line_break"
+        },
+        {
+          "text": "parts.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "asset": "mail-3-2",
+      "type": "media"
+    },
+    {
+      "header_rows": 1,
+      "role": "parts",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Part",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Type",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Name",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Size",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Role",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "3.1",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "audio/basic",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "45",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "inline",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "3.2",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "image/jpeg",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "22",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "inline",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "4",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "text/enriched",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "140",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "other",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "5",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "message/rfc822",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "223",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "forward",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    }
+  ],
+  "facets": {
+    "links": [
+      {
+        "kind": "has_attachment",
+        "target": "attachment/fa7bff83afa6c5b29b2710fe"
+      },
+      {
+        "kind": "has_attachment",
+        "target": "mail/2d782431ce07922eba4b652f"
+      }
+    ],
+    "mail": {
+      "attachments": [
+        {
+          "key": "fa7bff83afa6c5b29b2710fe",
+          "mime": "text/enriched",
+          "part": "4",
+          "sha256": "fa7bff83afa6c5b29b2710fe776a204c07f11ef3da6463f4a2de8d697f3312a3",
+          "size": 140
+        }
+      ],
+      "date": "1994-10-07T16:15:05-07:00",
+      "forwards": [
+        {
+          "key": "2d782431ce07922eba4b652f"
+        }
+      ],
+      "from": [
+        {
+          "address": "nsb@nsb.fv.com",
+          "name": "Nathaniel Borenstein"
+        }
+      ],
+      "id_from": "content",
+      "key": "9611bb406603eff7d7c23686",
+      "resource": "content:9611bb406603eff7d7c23686",
+      "source_format": "eml",
+      "subject": "A multipart example",
+      "thread": "9611bb406603eff7d7c23686",
+      "to": [
+        {
+          "address": "ned@innosoft.com",
+          "name": "Ned Freed"
+        }
+      ]
+    }
+  },
+  "losses": [
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "the note before the first part (for mail programs without MIME) was not read",
+      "why": "unsupported"
+    },
+    {
+      "location": "part/3.1",
+      "severity": "info",
+      "what": "part 3.1 has an unknown or damaged transfer encoding: an unknown one is not read, a damaged one is read by the lenient rules of RFC 2045",
+      "why": "damaged"
+    },
+    {
+      "location": "part/3.2",
+      "severity": "info",
+      "what": "part 3.2 has an unknown or damaged transfer encoding: an unknown one is not read, a damaged one is read by the lenient rules of RFC 2045",
+      "why": "damaged"
+    },
+    {
+      "location": "header/Message-ID",
+      "severity": "info",
+      "what": "no Message-ID: replies cannot point to this mail",
+      "why": "unsupported"
+    },
+    {
+      "location": "part/3.2",
+      "severity": "info",
+      "what": "part 3.2 is declared image/jpeg, but Rezzer cannot confirm the type from its bytes: it is listed for vision as declared",
+      "why": "uncertain"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Images",
+        "1"
+      ],
+      [
+        "Not read",
+        "4"
+      ]
+    ]
+  },
+  "properties": {
+    "description": "Mail from nsb@nsb.fv.com to 1 recipient, 1994-10-07T16:15:05-07:00",
+    "language": "en",
+    "title": "A multipart example"
+  },
+  "source": {
+    "detection": {
+      "confidence": "likely",
+      "evidence": "mail header block with From, Date, Subject"
+    },
+    "format": "eml",
+    "name": "9611bb406603eff7d7c23686",
+    "reader": {
+      "id": "mail",
+      "version": "0.2.0"
+    },
+    "sha256": "c2584d07757b16b4f7d035dcc57d8d65f11e9e55ae43a868df3428415c4a5f7f",
+    "size": 1853
+  }
+}

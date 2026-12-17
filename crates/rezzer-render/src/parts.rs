@@ -437,6 +437,14 @@ impl Writer<'_> {
             out.push_str(&bullets::guard(section));
             out.push('\n');
         }
+        // The main document of a split unit is the unit's document: it keeps the one
+        // `## Relations` section of the renderer, with the document's links. The parts have
+        // their own (`part_of`).
+        let relations = crate::relation_lines(self.doc, &opts);
+        if !relations.is_empty() {
+            out.push_str("\n## Relations\n\n");
+            out.extend(relations);
+        }
         out
     }
 
@@ -676,6 +684,16 @@ fn stats(c: &Counts) -> Option<String> {
             "picture that needs vision",
             "pictures that need vision",
         ),
+        (
+            c.vision_read,
+            "picture read by the model",
+            "pictures read by the model",
+        ),
+        (
+            c.no_vision,
+            "picture that needs no vision",
+            "pictures that need no vision",
+        ),
         (c.regions, "region to look at", "regions to look at"),
         (c.not_read, "part not read", "parts not read"),
     ]
@@ -733,7 +751,7 @@ fn item(text: &str) -> String {
 ///
 /// A `(` and `)` are escaped too, so `](` never stands inside the text: Crystalline ends a
 /// link text at a `](` that opens a link to a note, escaped or not.
-fn label(text: &str, bracket_entity: bool) -> String {
+pub(crate) fn label(text: &str, bracket_entity: bool) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     for c in text.chars() {
         match c {
@@ -755,11 +773,12 @@ fn label(text: &str, bracket_entity: bool) -> String {
 /// Crystalline reads a link text up to a `](`, and a raw one would end it there. A path with
 /// an ASCII space (a bare destination ends at one), `(`, `)` or `<` stands in angle
 /// brackets. Other spaces, such as U+3000 and U+00A0, are part of a bare path.
-fn destination(path: &str) -> String {
+pub(crate) fn destination(path: &str) -> String {
     let mut out = String::with_capacity(path.len() + 8);
     for c in path.chars() {
         match c {
             '%' => out.push_str("%25"),
+            '|' => out.push_str("%7C"),
             '#' => out.push_str("%23"),
             '<' => out.push_str("%3C"),
             '>' => out.push_str("%3E"),
@@ -787,6 +806,11 @@ fn destination(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{destination, label};
+
+    #[test]
+    fn destinations_encode_the_pipe() {
+        assert_eq!(destination("a|b/c.md"), "a%7Cb/c.md");
+    }
 
     #[test]
     fn labels_escape_and_stay_on_one_line() {

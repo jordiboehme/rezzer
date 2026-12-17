@@ -1019,3 +1019,25 @@ fn blurred_or_inked_equal_codes_apart_are_each_read() {
     // Most of the 36 settings read one code alone, so their pairs are looked at.
     assert!(looked >= 18, "{looked} of 36 looked at");
 }
+
+/// A stop the caller asks for ends the scan as the time limit does, before the next decoder
+/// call; with no stop asked for the scan reads as `decode` does.
+#[test]
+fn a_stop_asked_for_ends_the_scan() {
+    let (gray, w, h) = modules(Symbology::QrCode, "stop here", None).gray(4, 4, 0);
+    let picture = Picture {
+        pixels: Pixels::Gray(&gray),
+        width: w,
+        height: h,
+    };
+    let before = barcodes::work_steps();
+    match barcodes::decode_until(&picture, &unhurried(), &|| true) {
+        Err(Stop::Time(s)) => assert!(s.codes.is_empty()),
+        other => panic!("{other:?}"),
+    }
+    // No decoder call ran: each call counts one step, and the stop is asked before it.
+    assert!(barcodes::work_steps() <= before.map(|b| b + 1));
+    let s = barcodes::decode_until(&picture, &unhurried(), &|| false).expect("scan");
+    assert_eq!(s.codes.len(), 1);
+    assert_eq!(s.codes[0].payload, Payload::Text("stop here".into()));
+}

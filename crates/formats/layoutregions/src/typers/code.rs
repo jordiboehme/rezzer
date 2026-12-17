@@ -48,13 +48,21 @@ pub(crate) fn readable_shape(text: &str) -> bool {
 /// box at most [`READABLE_GAP`] of its text size, its runs within the box widened by one text
 /// size on each side, and its text in the shape of a code's value (see [`readable_shape`]).
 fn readable_line(view: &PageView<'_>, b: &Bounds) -> bool {
+    // The box the right way round: a box handed in upside down reads as the same box.
+    let b = &Bounds {
+        x0: b.x0.min(b.x1),
+        y0: b.y0.min(b.y1),
+        x1: b.x0.max(b.x1),
+        y1: b.y0.max(b.y1),
+    };
     let texts = &view.page.texts;
     let by_y = view.by_y();
     let lines = view.lines();
     // A line of the largest size a caption search assumes can stand this far off.
     let reach = READABLE_GAP * crate::extract::table::caption::MAX_CAPTION_SIZE;
     let lo = by_y.line_y.partition_point(|y| *y < b.y0 - 2.0 * reach);
-    let hi = by_y.line_y.partition_point(|y| *y <= b.y1 + reach);
+    // Not below `lo`, whatever the numbers (a box of no finite height).
+    let hi = by_y.line_y.partition_point(|y| *y <= b.y1 + reach).max(lo);
     crate::work::add((hi - lo) as u64);
     by_y.lines[lo..hi].iter().any(|&k| {
         let l = &lines[k];

@@ -4,10 +4,10 @@ source: crates/rezzer/tests/corpus.rs
 ---
 type: source
 title: "Standard Form 1199A, Direct Deposit Sign-up Form, June 1987"
-description: "PDF, 4 pages, \"Standard Form 1199A, Direct Deposit Sign-up Form, June 1987\", 2015-11-24. 35 form fields, 13 regions to look at."
+description: "PDF, 4 pages, \"Standard Form 1199A, Direct Deposit Sign-up Form, June 1987\", 2015-11-24. 35 form fields, 12 regions to look at."
 resource: "<corpus>/pdf/pdfbox-sf1199a-direct-deposit.pdf"
 tags: ["rezzer", "pdf", "form"]
-generated: { by: rezzer/0.1.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: explicit
 status: stable
@@ -16,7 +16,7 @@ source_size: 79004
 file_modified: <modified>
 format: pdf
 detected_by: "pdf header %PDF-"
-reader: "pdf/0.1.0"
+reader: "pdf/0.2.0"
 completeness: complete
 losses: 51
 pages: 4
@@ -104,22 +104,22 @@ SIGNATURE   DATE
 
 SIGNATURE   DATE
 
-**D** TYPE OF DEPOSITOR ACCOUNT   CHECKING   SAVINGS
+**D** TYPE OF DEPOSITOR ACCOUNT   [ ] CHECKING   [ ] SAVINGS
 
 **E** DEPOSITOR ACCOUNT NUMBER
 
 Possible table on page 1 not rebuilt (reason: most of its cells are empty)
 
 **F**   TYPE OF PAYMENT (Check only one)\
-     Social Security   Fed. Salary/Mil. Civilian Pay\
-     Supplemental Security Income   Mil. Active
+     [ ] Social Security   [ ] Fed. Salary/Mil. Civilian Pay\
+     [ ] Supplemental Security Income   [ ] Mil. Active
 
 Picture page-1-region-1 (image/png, text kept as laid out at p1:b30, box 310, 511 to 539, 542) is not extracted. :status[Needs vision]{yellow}
 
 ```text
-Railroad Retirement                    Mil. Retire.
-Civil Service Retirement (OPM)         Mil. Survivor
-VA Compensation or Pension             Other
+[ ] Railroad Retirement                  [ ] Mil. Retire.
+[ ] Civil Service Retirement (OPM)      [ ] Mil. Survivor
+[ ] VA Compensation or Pension          [ ] Other
 ```
 
 Picture page-1-region-2 (image/png, text kept as laid out at p1:b31 to p1:b33, box 326, 480 to 490, 507) is not extracted. :status[Needs vision]{yellow}
@@ -216,22 +216,22 @@ SIGNATURE   DATE
 
 SIGNATURE   DATE
 
-**D** TYPE OF DEPOSITOR ACCOUNT   CHECKING   SAVINGS
+**D** TYPE OF DEPOSITOR ACCOUNT   [ ] CHECKING   [ ] SAVINGS
 
 **E** DEPOSITOR ACCOUNT NUMBER
 
 Possible table on page 2 not rebuilt (reason: most of its cells are empty)
 
 **F**   TYPE OF PAYMENT (Check only one)\
-     Social Security   Fed. Salary/Mil. Civilian Pay\
-     Supplemental Security Income   Mil. Active
+     [ ] Social Security   [ ] Fed. Salary/Mil. Civilian Pay\
+     [ ] Supplemental Security Income   [ ] Mil. Active
 
 Picture page-2-region-1 (image/png, text kept as laid out at p2:b30, box 310, 511 to 539, 542) is not extracted. :status[Needs vision]{yellow}
 
 ```text
-Railroad Retirement                    Mil. Retire.
-Civil Service Retirement (OPM)         Mil. Survivor
-VA Compensation or Pension             Other
+[ ] Railroad Retirement                  [ ] Mil. Retire.
+[ ] Civil Service Retirement (OPM)      [ ] Mil. Survivor
+[ ] VA Compensation or Pension          [ ] Other
 ```
 
 Picture page-2-region-2 (image/png, text kept as laid out at p2:b31 to p2:b33, box 326, 480 to 490, 507) is not extracted. :status[Needs vision]{yellow}
@@ -328,22 +328,22 @@ SIGNATURE   DATE
 
 SIGNATURE   DATE
 
-**D** TYPE OF DEPOSITOR ACCOUNT   CHECKING   SAVINGS
+**D** TYPE OF DEPOSITOR ACCOUNT   [ ] CHECKING   [ ] SAVINGS
 
 **E** DEPOSITOR ACCOUNT NUMBER
 
 Possible table on page 3 not rebuilt (reason: most of its cells are empty)
 
 **F**   TYPE OF PAYMENT (Check only one)\
-     Social Security   Fed. Salary/Mil. Civilian Pay\
-     Supplemental Security Income   Mil. Active
+     [ ] Social Security   [ ] Fed. Salary/Mil. Civilian Pay\
+     [ ] Supplemental Security Income   [ ] Mil. Active
 
 Picture page-3-region-1 (image/png, text kept as laid out at p3:b30, box 310, 511 to 539, 542) is not extracted. :status[Needs vision]{yellow}
 
 ```text
-Railroad Retirement                    Mil. Retire.
-Civil Service Retirement (OPM)         Mil. Survivor
-VA Compensation or Pension             Other
+[ ] Railroad Retirement                  [ ] Mil. Retire.
+[ ] Civil Service Retirement (OPM)      [ ] Mil. Survivor
+[ ] VA Compensation or Pension          [ ] Other
 ```
 
 Picture page-3-region-2 (image/png, text kept as laid out at p3:b31 to p3:b33, box 326, 480 to 490, 507) is not extracted. :status[Needs vision]{yellow}
@@ -382,8 +382,6 @@ Financial institutions should refer to the GREEN BOOK for further instructions.\
 
 NSN 7540-01-058-0224   **PAYEE COPY**   1199-207\
                                 Designed using Perform Pro, WHS/DIOR, Mar 97
-
-Picture page-3-region-4 (image/png, text kept as laid out at p3:b47, box 40, 29 to 576, 48) is not extracted. :status[Needs vision]{yellow}
 
 :status[Page 4]{grey}
 
@@ -470,43 +468,43 @@ Federal law provides a fine of not more than $10,000 or imprisonment for not mor
 
 ### Form
 
-| Field | Type | Role | Value | Format | Rule | Reads | Flags |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Checking/Savings | radio | input |  |  |  |  | no-toggle-to-off |
-| Type of Payment | radio | input |  |  |  |  | no-toggle-to-off |
-| signature.1.joint | text | input |  |  |  |  | multiline, do-not-spell-check |
-| signature.1.employee | text | input |  |  |  |  | multiline, do-not-spell-check |
-| signature.2.joint | text | input |  |  |  |  | multiline, do-not-spell-check |
-| signature.2.employee | text | input |  |  |  |  | multiline, do-not-spell-check |
-| signature.representative | text | input |  |  |  |  | multiline, do-not-spell-check |
-| Name | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Address | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| City, State, Zip | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Phone | text | input |  | phone number |  |  | do-not-spell-check, do-not-scroll |
-| Persons Entitled to Payment | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Prefix for Claim or Payrooo ID Number | text | input |  | number, 0 decimals, no thousands separator |  |  | do-not-spell-check, do-not-scroll |
-| Sufffix for Claim or Payroll ID | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Acct Number | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Mil Active Write In | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Mil Retire Write In | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Mil Survivor Write In | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Other Write In | text | input |  |  |  |  | multiline, do-not-spell-check |
-| Allottment Type | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Allottment Amount | text | input |  | number, 2 decimals, "$" before the number |  |  | do-not-spell-check, do-not-scroll |
-| Signature Date 1 | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Signature Date 2 | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Signature Date 3 | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Signature Date 4 | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Govt Agency Name | text | input |  |  |  |  | multiline, do-not-spell-check |
-| Govt Agency Address | text | input |  |  |  |  | multiline, do-not-spell-check |
-| Name and Address of Financial Insititution | text | input |  |  |  |  | multiline, do-not-spell-check |
-| Route No 1 | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Check Digit | text | input |  | number, 0 decimals |  |  | do-not-spell-check, do-not-scroll |
-| Deposit Account Title | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Bank Rep Name | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Bank Rep Phone | text | input |  | phone number |  |  | do-not-spell-check, do-not-scroll |
-| Bank Rep Date | text | input |  | date mm/dd/yyyy |  |  | do-not-spell-check, do-not-scroll |
-| eopf.system.id | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Field | Label | Type | Role | Value | Format | Rule | Reads | Flags |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Checking/Savings |  | radio | input |  |  |  |  | no-toggle-to-off |
+| Type of Payment |  | radio | input |  |  |  |  | no-toggle-to-off |
+| signature.1.joint | SIGNATURE | text | input |  |  |  |  | multiline, do-not-spell-check |
+| signature.1.employee | SIGNATURE | text | input |  |  |  |  | multiline, do-not-spell-check |
+| signature.2.joint | SIGNATURE | text | input |  |  |  |  | multiline, do-not-spell-check |
+| signature.2.employee | SIGNATURE | text | input |  |  |  |  | multiline, do-not-spell-check |
+| signature.representative | SIGNATURE OF REPRESENTATIVE | text | input |  |  |  |  | multiline, do-not-spell-check |
+| Name |  | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Address |  | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| City, State, Zip | CITY | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Phone |  | text | input |  | phone number |  |  | do-not-spell-check, do-not-scroll |
+| Persons Entitled to Payment | NAME OF PERSON(S) ENTITLED TO PAYMENT | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Prefix for Claim or Payrooo ID Number | Prefix | text | input |  | number, 0 decimals, no thousands separator |  |  | do-not-spell-check, do-not-scroll |
+| Sufffix for Claim or Payroll ID | Suffix | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Acct Number | DEPOSITOR ACCOUNT NUMBER | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Mil Active Write In |  | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Mil Retire Write In |  | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Mil Survivor Write In |  | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Other Write In | (s pecify) | text | input |  |  |  |  | multiline, do-not-spell-check |
+| Allottment Type | TYPE | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Allottment Amount | AMOUNT | text | input |  | number, 2 decimals, "$" before the number |  |  | do-not-spell-check, do-not-scroll |
+| Signature Date 1 | DATE | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Signature Date 2 | DATE | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Signature Date 3 | DATE | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Signature Date 4 | DATE | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Govt Agency Name | GOVERNMENT AGENCY NAME | text | input |  |  |  |  | multiline, do-not-spell-check |
+| Govt Agency Address | GOVERNMENT AGENCY ADDRESS | text | input |  |  |  |  | multiline, do-not-spell-check |
+| Name and Address of Financial Insititution |  | text | input |  |  |  |  | multiline, do-not-spell-check |
+| Route No 1 | ROUTING NUMBER | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Check Digit | DIGIT | text | input |  | number, 0 decimals |  |  | do-not-spell-check, do-not-scroll |
+| Deposit Account Title | DEPOSITOR ACCOUNT TITLE | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Bank Rep Name | PRINT OR TYPE REPRESENTATIVE’S NAME | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Bank Rep Phone | TELEPHONE NUMBER | text | input |  | phone number |  |  | do-not-spell-check, do-not-scroll |
+| Bank Rep Date | DATE | text | input |  | date mm/dd/yyyy |  |  | do-not-spell-check, do-not-scroll |
+| eopf.system.id | SF 1199A (Back) | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
 
 ## Changes
 
@@ -607,7 +605,6 @@ AFDate_KeystrokeEx("mm/dd/yyyy");
 | page-3-region-1 | not extracted |  | text kept as laid out at p3:b30, box 310, 511 to 539, 542 |
 | page-3-region-2 | not extracted |  | text kept as laid out at p3:b31 to p3:b33, box 326, 480 to 490, 507 |
 | page-3-region-3 | not extracted |  | text kept as laid out at p3:b34, box 310, 448 to 559, 480 |
-| page-3-region-4 | not extracted |  | text kept as laid out at p3:b47, box 40, 29 to 576, 48 |
 | page-4-region-1 | not extracted |  | text kept as laid out at p4:b7, box 56, 496 to 282, 514 |
 | page-4-region-2 | not extracted |  | text kept as laid out at p4:b8, box 56, 455 to 282, 489 |
 | page-4-region-3 | not extracted |  | text kept as laid out at p4:b12, box 367, 521 to 412, 534 |

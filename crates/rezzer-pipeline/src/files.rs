@@ -27,6 +27,11 @@
 //! the original name, so `a:b.txt` and `a?b.txt` never share a file. On Unix and macOS the
 //! names stay as they are. The frontmatter's `resource` keeps the original name either way.
 //!
+//! Every file is written atomically (a temporary file, then a rename; see `folder.rs`), and a
+//! file Rezzer replaces whose content is the same stays untouched: for a Markdown file the
+//! `generated:` line of the frontmatter is ignored in that comparison, so a second identical
+//! run keeps the old `generated.at` and the old modification time (Q6).
+//!
 //! Rezzer replaces a Markdown file or JSON only when it wrote it for the same source:
 //! its frontmatter has `generated: { by: rezzer/` (a part also its `part:` key), or
 //! the JSON starts with `model_version`; and it names the same source. The same source is the
@@ -83,13 +88,14 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::Path;
 
-use rezzer_model::{Blob, Document, Loss, LossReason, Severity};
+use rezzer_model::{Asset, Blob, Document, Loss, LossReason, Severity};
 use rezzer_render::MAIN_NAME_MAX;
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::WrittenFile;
 use crate::config::{CacheOs, one_line};
-use crate::folder::{EntryKind, Folder};
+use crate::folder::{EntryKind, Folder, WriteMode, Written};
 use crate::names::legal_name;
 
 /// The longest bundle name, in bytes.
@@ -111,6 +117,31 @@ fn last_component(source_name: &str) -> String {
 /// The first 8 hex of the SHA-256 of `name`.
 fn name_hash(name: &str) -> String {
     rezzer_model::text::hex(&Sha256::digest(name.as_bytes())[..4])
+}
+
+/// `<leaf>-<first 8 hex of the SHA-256 of the NFC form of `original`>`: the hash [`main_name`]
+/// adds. `original` is normalised to NFC here, so one name spelled in NFD (macOS) and in NFC
+/// (Linux) gets the same hash.
+pub fn with_name_hash(leaf: &str, original: &str) -> String {
+    let nfc: String = original.nfc().collect();
+    format!("{leaf}-{}", name_hash(&nfc))
+}
+
+/// `<leaf>-<first 8 hex of the SHA-256 of the raw bytes of `original`>`, with no NFC, for a
+/// name that is not UTF-8.
+pub fn with_name_hash_bytes(leaf: &str, original: &[u8]) -> String {
+    format!(
+        "{leaf}-{}",
+        rezzer_model::text::hex(&Sha256::digest(original)[..4])
+    )
+}
+
+/// Whether `name` ends in `.md`, `.json`, `.assets` or `.parts` in any ASCII case: a name a
+/// bundle file or folder could take, so [`folder_stem`] adds the name hash.
+pub fn has_bundle_suffix(name: &str) -> bool {
+    [".md", ".json", ".assets", ".parts"]
+        .iter()
+        .any(|suffix| ends_with_ignore_case(name, suffix))
 }
 
 /// The directory name stem for the assets of `source_name`: the last path component (split at
@@ -175,9 +206,7 @@ pub fn folder_stem(source_name: &str) -> String {
 pub(crate) fn folder_stem_on(source_name: &str, os: CacheOs) -> String {
     let name = last_component(source_name);
     let stem = legal_name(&bundle_name(&name), os).into_owned();
-    let clash = [".md", ".json", ".assets", ".parts"]
-        .iter()
-        .any(|suffix| ends_with_ignore_case(&name, suffix));
+    let clash = has_bundle_suffix(&name);
     if stem != name || clash || looks_hashed(&name) {
         format!("{stem}-{}", name_hash(&name))
     } else {
@@ -304,17 +333,47 @@ const ASSET_TYPES: [(&str, &str); 13] = [
     ("text/plain", "txt"),
 ];
 
-/// The extension of a picture or attachment whose type its bytes do not confirm.
-const OTHER_EXTENSION: &str = "bin";
+/// The media types a reader confirmed by the bytes that Rezzer writes under their own
+/// extension, though Crystalline 0.29.1 does not import them: an agent picks a picture, audio
+/// or video tool by the extension, and `.txt` for an SVG or `.bin` for a video says nothing.
+/// The type counts only when [`rezzer_detect::confirms_media_type`] finds its signature.
+const SIGNED_TYPES: [(&str, &str); 17] = [
+    ("image/svg+xml", "svg"),
+    ("image/avif", "avif"),
+    ("image/jxl", "jxl"),
+    ("image/bmp", "bmp"),
+    ("image/x-icon", "ico"),
+    ("text/vtt", "vtt"),
+    ("video/mp4", "mp4"),
+    ("audio/mp4", "m4a"),
+    ("video/quicktime", "mov"),
+    ("video/webm", "webm"),
+    ("audio/webm", "webm"),
+    ("video/ogg", "ogg"),
+    ("audio/ogg", "ogg"),
+    ("audio/flac", "flac"),
+    ("audio/wav", "wav"),
+    ("audio/mpeg", "mp3"),
+    ("audio/aac", "aac"),
+];
+
+/// The extension of a picture or attachment whose type its bytes do not confirm. The renderer
+/// names such a file in code and never links it (no Crystalline import takes it).
+const OTHER_EXTENSION: &str = rezzer_model::UNTYPED_ASSET_EXTENSION;
 
 /// Whether `name` is a name Rezzer gives a picture or attachment: an id of a
-/// shape the readers make, `page-<n>`, `page-<n>-pic-<m>`, `page-<n>-code-<m>` or
-/// `attachment-<n>`, then `.` and an extension [`asset_extension`] gives. Only such files are
-/// removed as stale, so a user's `logo.png` in the folder stays.
+/// shape the readers make, `page-<n>`, `page-<n>-pic-<m>`, `page-<n>-code-<m>`,
+/// `attachment-<n>`, or the HTML reader's `pic<n>` and `media<n>`, then `.` and an extension
+/// [`asset_extension`] gives. Only such files are removed as stale, so a user's `logo.png` in
+/// the folder stays.
 fn is_asset_name(name: &str) -> bool {
     let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
     let own_id = |id: &str| {
-        if let Some(n) = id.strip_prefix("attachment-") {
+        if let Some(n) = id
+            .strip_prefix("attachment-")
+            .or_else(|| id.strip_prefix("pic"))
+            .or_else(|| id.strip_prefix("media"))
+        {
             return number(n);
         }
         let Some(rest) = id.strip_prefix("page-") else {
@@ -331,17 +390,113 @@ fn is_asset_name(name: &str) -> bool {
         }
     };
     name.rsplit_once('.').is_some_and(|(id, ext)| {
-        own_id(id) && (ext == OTHER_EXTENSION || ASSET_TYPES.iter().any(|(_, e)| *e == ext))
+        own_id(id)
+            && (ext == OTHER_EXTENSION
+                || ASSET_TYPES
+                    .iter()
+                    .chain(&SIGNED_TYPES)
+                    .any(|(_, e)| *e == ext))
     })
 }
 
 /// The extension of a picture or attachment, from what its bytes confirm:
 /// a PNG attachment named `image.png` gets `png`, a file named `x.png` with other bytes
-/// gets `bin`. Neither the name nor the declared type counts.
-fn asset_extension(bytes: &[u8]) -> &'static str {
+/// gets `bin`. Neither the name nor a type alone counts: `mime`, the asset's type, gives the
+/// extension of [`SIGNED_TYPES`] only when the bytes carry its signature and confirm no
+/// other picture or file type (they are text, as SVG and WebVTT are, or unknown).
+/// [`plan_assets`] names files by [`confirmed_asset_type`]; this is its extension alone, for
+/// the tests.
+#[cfg(test)]
+fn asset_extension(bytes: &[u8], mime: &str) -> &'static str {
+    confirmed_asset_type(bytes, mime).map_or(OTHER_EXTENSION, |(_, ext)| ext)
+}
+
+/// The media type and extension the bytes confirm, `None` for bytes of no type Rezzer can
+/// tell: a type of [`ASSET_TYPES`] the bytes show, else `mime` with its extension of
+/// [`SIGNED_TYPES`] when the bytes carry its signature and confirm no other type.
+fn confirmed_asset_type(bytes: &[u8], mime: &str) -> Option<(&'static str, &'static str)> {
+    // The rule the mail reader uses too (`rezzer_detect::confirmed_declared_type`).
+    if let Some(own) = rezzer_detect::confirmed_declared_type(mime, bytes) {
+        return SIGNED_TYPES.iter().find(|(m, _)| *m == own).copied();
+    }
     rezzer_detect::confirmed_media_type(bytes)
-        .and_then(|mime| ASSET_TYPES.iter().find(|(m, _)| *m == mime))
-        .map_or(OTHER_EXTENSION, |(_, ext)| ext)
+        .and_then(|c| ASSET_TYPES.iter().find(|(m, _)| *m == c))
+        .copied()
+}
+
+/// The names writers give JPEG besides `image/jpeg`: `image/jpg` (no registered type, but
+/// common in mail) and `image/pjpeg` (progressive JPEG, from old Internet Explorer). A picture
+/// declared so whose bytes are a JPEG is what it says.
+const JPEG_ALIASES: [&str; 2] = ["image/jpg", "image/pjpeg"];
+
+/// The declared type `declared` (lowercase, as a reader gives it) said in the canonical name
+/// [`ASSET_TYPES`] uses.
+fn canonical_type(declared: &str) -> &str {
+    if JPEG_ALIASES.contains(&declared) {
+        "image/jpeg"
+    } else {
+        declared
+    }
+}
+
+/// What the written file of `asset` says against its declared type, after
+/// [`plan_assets`] named the file after the type its bytes confirm (`confirmed`): an Info loss
+/// when the bytes show no type Rezzer can tell (the file is `.bin`, named and not linked),
+/// when they confirm a type no import takes (an SVG keeps `.svg`, named and not linked), or
+/// when a picture's bytes are another type than declared (the asset takes the type of its
+/// bytes, so the renderer shows it as a picture only when it is one). A file of a document
+/// (`attachment-<n>`) brings the type its document declares, which is often a loose one
+/// (`application/octet-stream`, a PDF's `text/csv`): only a picture's type is checked.
+fn type_loss(
+    asset: &mut Asset,
+    confirmed: Option<(&'static str, &'static str)>,
+    file: &str,
+) -> Option<Loss> {
+    let what = if asset.id.starts_with("attachment-") {
+        "the file"
+    } else {
+        "the picture"
+    };
+    let declared = one_line(&asset.mime);
+    let loss = |what: String, why| Loss {
+        location: format!("asset {}", one_line(&asset.id)),
+        what,
+        why,
+        severity: Severity::Info,
+    };
+    match confirmed {
+        None => Some(loss(
+            format!(
+                "{what} is declared {declared}, but its bytes show no type Rezzer can tell: it \
+                 is written as {file} and not linked, since an import into Crystalline takes \
+                 no file of an unknown type"
+            ),
+            LossReason::Unsupported,
+        )),
+        // A type the bytes confirm that is off the import list (SVG, audio, video, captions):
+        // the file keeps its own extension, but the renderer does not link it.
+        Some((mime, ext)) if !rezzer_model::IMPORTED_ASSET_EXTENSIONS.contains(&ext) => Some(loss(
+            format!(
+                "{what} is written as {file} and not linked, since an import into Crystalline \
+                 takes no {mime} file"
+            ),
+            LossReason::Unsupported,
+        )),
+        Some((mime, _))
+            if asset.mime.starts_with("image/") && canonical_type(&asset.mime) != mime =>
+        {
+            let loss = loss(
+                format!(
+                    "{what} is declared {declared}, but its bytes are {mime}: it is written and \
+                     typed as {mime}"
+                ),
+                LossReason::Damaged,
+            );
+            asset.mime = mime.to_string();
+            Some(loss)
+        }
+        Some(_) => None,
+    }
 }
 
 /// A picture to write: its file name in `<stem>.assets/` and its bytes.
@@ -373,8 +528,18 @@ pub(crate) fn plan_assets(document: &mut Document, blobs: Vec<Blob>, stem: &str)
             });
             continue;
         }
-        let file = format!("{}.{}", asset.id, asset_extension(&blob.bytes));
-        asset.path = Some(format!("{folder}/{file}"));
+        let confirmed = confirmed_asset_type(&blob.bytes, &asset.mime);
+        let file = format!(
+            "{}.{}",
+            asset.id,
+            confirmed.map_or(OTHER_EXTENSION, |(_, ext)| ext)
+        );
+        let path = format!("{folder}/{file}");
+        if let Some(loss) = type_loss(asset, confirmed, &path) {
+            document.losses.push(loss);
+        }
+        let asset = &mut document.assets[index];
+        asset.path = Some(path);
         planned.push(Planned {
             asset: index,
             file,
@@ -387,30 +552,49 @@ pub(crate) fn plan_assets(document: &mut Document, blobs: Vec<Blob>, stem: &str)
 /// Writes the planned pictures to `<dir>/<stem>.assets/`, made when missing (a symlink or a
 /// file there is refused). A picture that cannot be written loses its path and is a loss,
 /// never a failed read. Returns the names written and the assets folder it opened, for
-/// [`clean_assets`], and whether a loss was added (the Markdown must then be rendered again).
+/// [`clean_assets`], whether a loss was added (the Markdown must then be rendered again) and
+/// the first picture write that failed with an error of the operating system ([`from_os`]).
 pub(crate) fn write_assets(
     document: &mut Document,
     planned: Vec<Planned>,
     dir: &Folder,
     stem: &str,
-) -> (HashSet<OsString>, bool, Option<Folder>) {
+    tmp: Option<&Folder>,
+    list: &mut Vec<WrittenFile>,
+) -> (HashSet<OsString>, bool, Option<Folder>, Option<String>) {
     let mut written = HashSet::new();
     let mut lost = false;
+    let mut os = None;
     if planned.is_empty() {
-        return (written, lost, None);
+        return (written, lost, None, os);
     }
     let assets = dir.sub(&format!("{stem}.assets"), true);
     for p in planned {
         let result = match &assets {
             // Pictures are replaced by name.
-            Ok(assets) => write_new(assets, &p.file, &p.bytes, true),
-            Err(e) => Err(std::io::Error::new(e.kind(), e.to_string())),
+            Ok(assets) => write_new(assets, &p.file, &p.bytes, true, tmp),
+            // The error number stays, so a folder the system refuses to make is a write error.
+            Err(e) => Err(e.raw_os_error().map_or_else(
+                || std::io::Error::new(e.kind(), e.to_string()),
+                std::io::Error::from_raw_os_error,
+            )),
         };
         match result {
-            Ok(()) => {
+            Ok((how, hash, size)) => {
+                record(list, format!("{stem}.assets/{}", p.file), (hash, size), how);
                 written.insert(OsString::from(&p.file));
             }
             Err(e) => {
+                if os.is_none() && from_os(&e) {
+                    os = Some(format!(
+                        "cannot write {}: {}",
+                        dir.path()
+                            .join(format!("{stem}.assets"))
+                            .join(&p.file)
+                            .display(),
+                        one_line(&e.to_string())
+                    ));
+                }
                 let asset = &mut document.assets[p.asset];
                 asset.path = None;
                 let location = format!("asset {}", one_line(&asset.id));
@@ -424,7 +608,29 @@ pub(crate) fn write_assets(
             }
         }
     }
-    (written, lost, assets.ok())
+    (written, lost, assets.ok(), os)
+}
+
+/// Why writing the files of a run stopped: the message, and whether the operating system
+/// refused the write ([`from_os`]: a full disk, a folder without write permission), so the
+/// same write may work later. A path held by another file, or a check of Rezzer's own, is not
+/// such an error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WriteFail {
+    pub message: String,
+    pub os: bool,
+}
+
+impl From<String> for WriteFail {
+    fn from(message: String) -> WriteFail {
+        WriteFail { message, os: false }
+    }
+}
+
+/// Whether `e` came from the operating system (it carries an error number) rather than from
+/// a check of Rezzer's own, such as a directory in the way of a file.
+pub(crate) fn from_os(e: &std::io::Error) -> bool {
+    e.raw_os_error().is_some()
 }
 
 /// Removes the pictures an earlier run left in `<dir>/<stem>.assets/` that this run did not
@@ -437,14 +643,15 @@ pub(crate) fn clean_assets(
     assets: Option<&Folder>,
     stem: &str,
     written: &HashSet<OsString>,
-) -> Result<(), String> {
+) -> Result<(), WriteFail> {
     let folder = format!("{stem}.assets");
-    let shown = |e: std::io::Error| {
-        format!(
+    let shown = |e: std::io::Error| WriteFail {
+        message: format!(
             "files of an earlier run in {} were not all removed: {}",
             one_line(&folder),
             one_line(&e.to_string())
-        )
+        ),
+        os: from_os(&e),
     };
     let opened;
     let assets = match assets {
@@ -485,6 +692,12 @@ pub(crate) struct Files<'a> {
     /// `(<folder>/<file>.md, markdown)` in order ([`part_file`] cuts the file name).
     pub parts: Vec<(&'a str, &'a str)>,
     pub json: Option<&'a str>,
+    /// Paths relative to the output folder that the caller knows Rezzer wrote at this place
+    /// (a folder run's journal names them): one that holds Rezzer's output for another source
+    /// is replaced, not refused, and an owned part the read no longer writes is removed. It is
+    /// the same unit, whose source moved (a member of an archive that became a file of a folder
+    /// of the same name), or the same mail read from another file.
+    pub owned: &'a [String],
 }
 
 /// The file name of the part path `path` (`<folder>/<file>.md`): the one component the parts
@@ -506,13 +719,19 @@ fn part_file<'a>(files: &Files<'_>, path: &'a str) -> Result<&'a str, String> {
 /// does not write are removed, and the parts folder too when it is empty then. A symlink is
 /// never written through. Before anything is written, every path is checked
 /// ([`check_paths`]).
-pub(crate) fn write_files(dir: &Folder, files: &Files<'_>) -> Result<(), String> {
-    let shown = |path: &Path, e: std::io::Error| {
-        format!(
+pub(crate) fn write_files(
+    dir: &Folder,
+    files: &Files<'_>,
+    tmp: Option<&Folder>,
+    list: &mut Vec<WrittenFile>,
+) -> Result<(), WriteFail> {
+    let shown = |path: &Path, e: std::io::Error| WriteFail {
+        message: format!(
             "cannot write {}: {}",
             path.display(),
             one_line(&e.to_string())
-        )
+        ),
+        os: from_os(&e),
     };
     let folder = dir.path().join(files.folder);
     check_paths(Some(dir), files)?;
@@ -530,41 +749,77 @@ pub(crate) fn write_files(dir: &Folder, files: &Files<'_>) -> Result<(), String>
     // Each path is looked at again right before its write: only Rezzer's own output for
     // this source is replaced. A file that appeared since the check (another run at the same
     // time, a file of the user's) makes the exclusive create fail instead of being replaced.
-    let put = |at: &Folder, name: &str, bytes: &[u8], what: Target| -> Result<(), String> {
-        let replace = decide(at, OsStr::new(name), &source, what)?;
-        write_new(at, name, bytes, replace).map_err(|e| shown(&at.path().join(name), e))
+    let mut put = |at: &Folder,
+                   shown_path: String,
+                   name: &str,
+                   bytes: &[u8],
+                   what: Target|
+     -> Result<(), WriteFail> {
+        let owned = files.owned.contains(&shown_path);
+        let replace = decide(at, OsStr::new(name), &source, what, owned)?;
+        let (how, hash, size) = write_new(at, name, bytes, replace, tmp)
+            .map_err(|e| shown(&at.path().join(name), e))?;
+        record(list, shown_path, (hash, size), how);
+        Ok(())
     };
     let mut keep: HashSet<OsString> = HashSet::new();
     if let Some(parts) = &parts {
         for (path, markdown) in &files.parts {
             let name = part_file(files, path)?;
-            put(parts, name, markdown.as_bytes(), Target::Part)?;
+            put(
+                parts,
+                format!("{}/{name}", files.folder),
+                name,
+                markdown.as_bytes(),
+                Target::Part,
+            )?;
             keep.insert(OsString::from(name));
         }
     }
     let main = format!("{}.md", files.main);
-    put(dir, &main, files.main_markdown.as_bytes(), Target::Main)?;
+    put(
+        dir,
+        main.clone(),
+        &main,
+        files.main_markdown.as_bytes(),
+        Target::Main,
+    )?;
     if let Some(json) = files.json {
         let mut text = json.to_string();
         if !text.ends_with('\n') {
             text.push('\n');
         }
+        let json_name = format!("{}.json", files.main);
         put(
             dir,
-            &format!("{}.json", files.main),
+            json_name.clone(),
+            &json_name,
             text.as_bytes(),
             Target::Json,
         )?;
     }
     if let Some(parts) = &parts {
-        remove_stale(parts, &keep, Stale::Parts(&source)).map_err(|e| {
-            format!(
+        let which = Stale::Parts {
+            source: &source,
+            folder: files.folder,
+            owned: files.owned,
+        };
+        remove_stale(parts, &keep, which).map_err(|e| WriteFail {
+            message: format!(
                 "cannot remove the parts of an earlier run in {}: {}",
                 folder.display(),
                 one_line(&e.to_string())
-            )
+            ),
+            os: from_os(&e),
         })?;
     }
+    // Parts a first write of this run listed and this one removed are gone.
+    let prefix = format!("{}/", files.folder);
+    list.retain(|f| {
+        f.path
+            .strip_prefix(&prefix)
+            .is_none_or(|name| keep.contains(OsStr::new(name)))
+    });
     if keep.is_empty() {
         remove_if_empty(dir, files.folder);
     }
@@ -580,15 +835,13 @@ pub(crate) fn check_paths(dir: Option<&Folder>, files: &Files<'_>) -> Result<(),
         return Ok(());
     };
     let source = SourceId::of(files);
-    decide(
-        dir,
-        OsStr::new(&format!("{}.md", files.main)),
-        &source,
-        Target::Main,
-    )?;
+    let main = format!("{}.md", files.main);
+    let owned = files.owned.contains(&main);
+    decide(dir, OsStr::new(&main), &source, Target::Main, owned)?;
     if files.json.is_some() {
         let json = format!("{}.json", files.main);
-        decide(dir, OsStr::new(&json), &source, Target::Json)?;
+        let owned = files.owned.contains(&json);
+        decide(dir, OsStr::new(&json), &source, Target::Json, owned)?;
     }
     if files.parts.is_empty() {
         return Ok(());
@@ -613,7 +866,8 @@ pub(crate) fn check_paths(dir: Option<&Folder>, files: &Files<'_>) -> Result<(),
     };
     for (path, _) in &files.parts {
         let name = part_file(files, path)?;
-        decide(&parts, OsStr::new(name), &source, Target::Part)?;
+        let owned = files.owned.iter().any(|o| o == path);
+        decide(&parts, OsStr::new(name), &source, Target::Part, owned)?;
     }
     Ok(())
 }
@@ -627,9 +881,16 @@ enum Target {
 }
 
 /// Whether Rezzer may write `name` in `folder` for `source` now: `Ok(false)` when nothing is
-/// there, `Ok(true)` when it holds Rezzer's own output for this source (so it is replaced),
-/// else the message that stops the run.
-fn decide(folder: &Folder, name: &OsStr, source: &SourceId, what: Target) -> Result<bool, String> {
+/// there, `Ok(true)` when it holds Rezzer's own output for this source, or for another source
+/// when the caller names the path as its own (`owned`), so it is replaced; else the message
+/// that stops the run.
+fn decide(
+    folder: &Folder,
+    name: &OsStr,
+    source: &SourceId,
+    what: Target,
+    owned: bool,
+) -> Result<bool, String> {
     let found = match what {
         Target::Main => holder(folder, name, source, Kind::Main),
         Target::Part => holder(folder, name, source, Kind::Part),
@@ -639,6 +900,7 @@ fn decide(folder: &Folder, name: &OsStr, source: &SourceId, what: Target) -> Res
     match found {
         Holder::Free => Ok(false),
         Holder::Same => Ok(true),
+        Holder::Other(_) if owned => Ok(true),
         Holder::Foreign if what == Target::Part => Err(format!(
             "cannot write the parts: {} is in the way and is not a part Rezzer wrote",
             target.display()
@@ -670,9 +932,15 @@ enum Stale<'a> {
     /// An assets folder: only files named as Rezzer names pictures, never Markdown (a parts
     /// folder of another source may have the same name) or a file a user put there.
     Assets,
-    /// A parts folder: only Markdown parts Rezzer wrote for this source, so a folder of the
-    /// user's own notes, or the parts of another source, lose nothing.
-    Parts(&'a SourceId),
+    /// A parts folder `folder`: only Markdown parts Rezzer wrote for this source, or for another
+    /// source at a path the caller owns (`owned`, as in [`Files::owned`]: the same mail or unit
+    /// read from another file), so a folder of the user's own notes, or the parts of a source
+    /// the caller does not own, lose nothing.
+    Parts {
+        source: &'a SourceId,
+        folder: &'a str,
+        owned: &'a [String],
+    },
 }
 
 /// The most bytes read to find the frontmatter keys of a Markdown file, or the source of a
@@ -872,11 +1140,24 @@ fn remove_stale(folder: &Folder, keep: &HashSet<OsString>, which: Stale) -> std:
         }
         let remove = match which {
             Stale::Assets => name.to_str().is_some_and(is_asset_name),
-            Stale::Parts(source) => {
+            Stale::Parts {
+                source,
+                folder: shown,
+                owned,
+            } => {
                 let markdown = Path::new(&name)
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("md"));
-                markdown && holder(folder, &name, source, Kind::Part) == Holder::Same
+                let is_owned = || {
+                    name.to_str()
+                        .is_some_and(|n| owned.iter().any(|o| *o == format!("{shown}/{n}")))
+                };
+                markdown
+                    && match holder(folder, &name, source, Kind::Part) {
+                        Holder::Same => true,
+                        Holder::Other(_) => is_owned(),
+                        Holder::Free | Holder::Foreign => false,
+                    }
             }
         };
         if remove {
@@ -886,24 +1167,87 @@ fn remove_stale(folder: &Folder, keep: &HashSet<OsString>, which: Stale) -> std:
     Ok(())
 }
 
-/// Writes a new file `name` in `folder`, created exclusively, so a symlink is never written
-/// through. With `replace` an existing entry (also a symlink) is removed first without being
-/// followed; without it nothing is removed, and an entry that is there makes the write fail
-/// ("it appeared while Rezzer was writing").
-fn write_new(folder: &Folder, name: &str, bytes: &[u8], replace: bool) -> std::io::Result<()> {
+/// Writes the file `name` in `folder` atomically ([`Folder::write_atomic`]), so a symlink is
+/// never written through. With `replace` an existing file (or a symlink itself) is replaced,
+/// and one with the same content stays untouched ([`WriteMode::ReplaceIfChanged`]); without it
+/// nothing is replaced, and an entry that is there makes the write fail ("it appeared while
+/// Rezzer was writing"). A directory in the way fails both.
+fn write_new(
+    folder: &Folder,
+    name: &str,
+    bytes: &[u8],
+    replace: bool,
+    tmp: Option<&Folder>,
+) -> std::io::Result<(Written, String, u64)> {
     match folder.kind(OsStr::new(name))? {
         Some(EntryKind::Dir) => {
             return Err(std::io::Error::other("a directory is in the way"));
         }
-        Some(_) if replace => folder.remove_file(OsStr::new(name))?,
-        Some(_) => {
+        Some(_) if !replace => {
             return Err(std::io::Error::other(
                 "it appeared while Rezzer was writing and is not replaced",
             ));
         }
-        None => {}
+        _ => {}
     }
-    folder.create_new(name, bytes)
+    let mode = if replace {
+        WriteMode::ReplaceIfChanged
+    } else {
+        WriteMode::New
+    };
+    let how = folder.write_atomic(name, bytes, mode, tmp)?;
+    // A Markdown file kept for a changed `generated:` line holds the old bytes: the hash
+    // and the size are of what is on disk.
+    let (hash, size) = if how == Written::Unchanged && name.ends_with(".md") {
+        let mut kept = folder
+            .open_file(OsStr::new(name))?
+            .ok_or_else(|| std::io::Error::other("the kept file is gone"))?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 8192];
+        let mut size: u64 = 0;
+        loop {
+            let n = kept.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            size += n as u64;
+        }
+        (rezzer_model::text::hex(&hasher.finalize()), size)
+    } else {
+        (
+            rezzer_model::text::hex(&Sha256::digest(bytes)),
+            bytes.len() as u64,
+        )
+    };
+    Ok((how, hash, size))
+}
+
+/// Notes a file of this run: `path` relative to the output folder, with the SHA-256 and the
+/// size of the bytes the file holds now. A file written again in the same run (the Markdown
+/// after a late loss) replaces its first entry, so every path is listed once; a file this run
+/// made stays `Created`.
+fn record(
+    list: &mut Vec<WrittenFile>,
+    path: String,
+    (sha256, size): (String, u64),
+    written: Written,
+) {
+    let mut entry = WrittenFile {
+        path,
+        sha256,
+        size,
+        written,
+    };
+    match list.iter_mut().find(|f| f.path == entry.path) {
+        Some(old) => {
+            if old.written == Written::Created {
+                entry.written = Written::Created;
+            }
+            *old = entry;
+        }
+        None => list.push(entry),
+    }
 }
 
 #[cfg(test)]

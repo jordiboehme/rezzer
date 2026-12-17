@@ -1,0 +1,256 @@
+# Reply header and Outlook block samples for the quote reader (task 7, step 0).
+# Facts only. Names, addresses and dates are made up (example.com, 2026-12-07 10:15, a Monday).
+# Only the wording, punctuation and spacing come from the named sources.
+# Special spaces are written as the real characters: U+00A0 (no-break space) and U+202F (narrow no-break space).
+# Where a source names no client, the client is given as "not stated" and the format is only what the source shows.
+
+## English
+
+
+### reply-header
+
+
+# source: https://github.com/mozilla/releases-comm-central/blob/master/mail/locales/en-US/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_ondateauthorwrote); output seen in https://lists.debian.org/debian-user/2023/03/msg00003.html, client Thunderbird
+On 07/12/2026 10:15, Alice Example wrote:
+
+# source: https://github.com/mozilla/releases-comm-central/blob/master/mail/locales/en-US/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_authorwrotesingle); output seen in https://lists.debian.org/debian-user/2023/03/msg00006.html, client Thunderbird
+Alice Example wrote:
+
+# source: https://github.com/mozilla/releases-comm-central/blob/master/mail/locales/en-US/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_authorwroteondate, string only), client Thunderbird
+Alice Example wrote on 07/12/2026 10:15:
+
+# source: https://lists.debian.org/debian-user/2023/04/msg00075.html (quoted line), client Apple Mail (format as in source; the source does not name the client)
+On Dec 7, 2026, at 10:15 AM, Alice Example <alice@example.com> wrote:
+
+# source: https://lists.debian.org/debian-user/2023/03/msg00000.html, client Gmail web (format as in source; the source does not name the client; note U+202F before AM)
+On Mon, Dec 7, 2026 at 10:15 AM Alice Example <alice@example.com> wrote:
+
+# source: https://lists.debian.org/debian-user/2023/04/msg00107.html, client not stated
+On Mon  7 Dec 2026, at 10:15, Alice Example <alice@example.com> wrote:
+
+### reply-header-folded
+
+
+# source: https://github.com/alfonsrv/mail-parser-reply/blob/master/test/emails/email_gmail.txt (MIT test fixture, reply to a notification mail), client Inbox by Gmail (fixture comment: inbox replying to a github message)
+On Mon, Dec 7, 2026 at 10:15 AM Alice Example <notifications@example.com>
+wrote:
+
+# source: https://lists.debian.org/debian-user/2023/03/msg00021.html, client not stated
+On Mon, 7 Dec 2026 10:15:00 +0000
+Alice Example <alice@example.com> wrote:
+
+### outlook-block
+
+
+# source: http://archive.ambermd.org/202110/0036.html (label wording and spacing; Outlook adds a line of underscores before From:), client Outlook
+From: Alice Example <alice@example.com>
+Sent: Monday, December 7, 2026 10:15 AM
+To: Bob Example <bob@example.com>
+Cc: Carol Example <carol@example.net>
+Subject: RE: Project plan
+
+## German
+
+
+### reply-header
+
+
+# source: https://github.com/thunderbird/thunderbird-l10n/blob/main/de/mail/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_ondateauthorwrote); output seen in https://lists.debian.org/debian-user-german/2022/12/msg00038.html, client Thunderbird
+Am 07.12.26 um 10:15 schrieb Alice Example:
+
+# source: https://github.com/thunderbird/thunderbird-l10n/blob/main/de/mail/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_authorwrotesingle); output seen in https://lists.debian.org/debian-user-german/2022/12/msg00027.html, client Thunderbird
+Alice Example schrieb:
+
+# source: https://github.com/thunderbird/thunderbird-l10n/blob/main/de/mail/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_authorwroteondate); output seen in https://lists.debian.org/debian-user-german/2022/12/msg00014.html, client Thunderbird
+Alice Example schrieb am 07.12.2026 um 10:15:
+
+# source: https://lists.debian.org/debian-user-german/2022/12/msg00069.html (quoted line), client Apple Mail (format as in source; the source does not name the client)
+Am 07.12.2026 um 10:15 schrieb Alice Example <alice@example.com>:
+
+# source: https://lists.debian.org/debian-user-german/2023/04/msg00005.html (note U+00A0 before Uhr), client Gmail web (format as in source; the source does not name the client)
+Am Mo., 7. Dez. 2026 um 10:15 Uhr schrieb Alice Example <alice@example.com>:
+
+### reply-header-folded
+
+
+# source: https://lists.debian.org/debian-user-german/2023/03/msg00119.html, client not stated
+Am Mon, 7 Dec 2026 10:15:00 +0100
+schrieb Alice Example <alice@example.com>:
+
+### outlook-block
+
+
+# source: https://lore.pengutronix.de/barebox/AM9P192MB08709FA612A57392AE63B854AB3B9@AM9P192MB0870.EURP192.PROD.OUTLOOK.COM/ (From, Sent, To, Subject; Outlook adds a line of 40 underscores before Von:) and the Cc label from a public FragDenStaat document (https://fragdenstaat.de/anfrage/antrag-der-stadt-bielefeld-auf-verlaengerung-von-foerderfristen-fuer-das-projekt-radstation-am-hauptbahnhof-ehem-luftschutzbunker-01-01-2022-bis-heute/1149877/anhang/06-korrespondenz-zeitraum-ende-2027_geschwaerzt.pdf, order Gesendet, An, Cc, Betreff), client Outlook
+Von: Alice Example <alice@example.com>
+Gesendet: Montag, 7. Dezember 2026 10:15
+An: Bob Example <bob@example.com>
+Cc: Carol Example <carol@example.net>
+Betreff: AW: Projektplan
+
+## French
+
+
+### reply-header
+
+
+# source: https://github.com/thunderbird/thunderbird-l10n/blob/main/fr/mail/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_ondateauthorwrote, colon preceded by U+00A0); output seen in https://lists.debian.org/debian-user-french/2023/03/msg00014.html, client Thunderbird
+Le 07/12/2026 à 10:15, Alice Example a écrit :
+
+# source: https://github.com/thunderbird/thunderbird-l10n/blob/main/fr/mail/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_authorwrotesingle, colon preceded by U+00A0), client Thunderbird
+Alice Example a écrit :
+
+# source: https://github.com/thunderbird/thunderbird-l10n/blob/main/fr/mail/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_authorwroteondate, string only), client Thunderbird
+Alice Example a écrit le 07/12/2026 à 10:15 :
+
+# source: https://lists.debian.org/debian-user-french/2023/01/msg00140.html (quoted line), client Apple Mail (format as in source; the source does not name the client)
+Le 7 déc. 2026 à 10:15, Alice Example <alice@example.com> a écrit :
+
+# source: https://lists.debian.org/debian-user-french/2023/03/msg00003.html (plain space before the colon), client Gmail web (format as in source; the source does not name the client)
+Le lun. 7 déc. 2026 à 10:15, Alice Example <alice@example.com> a écrit :
+
+# source: https://lists.debian.org/debian-user-french/2023/03/msg00097.html (U+00A0 before the colon), client Gmail web (format as in source; the source does not name the client)
+Le lun. 7 déc. 2026 à 10:15, Alice Example <alice@example.com> a écrit :
+
+### reply-header-folded
+
+
+# source: https://lists.debian.org/debian-user-french/2023/03/msg00088.html, client Gmail web (format as in source; the source does not name the client)
+Le lun. 7 déc. 2026 à 10:15, Alice Example
+<alice@example.com> a écrit :
+
+# source: https://lists.debian.org/debian-user-french/2023/03/msg00028.html, client not stated
+Le Mon, 7 Dec 2026 10:15:00 +0100,
+Alice Example <alice@example.com> a écrit :
+
+### outlook-block
+
+
+# source: http://archive.ambermd.org/202111/0214.html (Outlook adds a line of 40 underscores before De :), client Outlook
+De : Alice Example [alice@example.com]
+Envoyé : lundi 7 décembre 2026 10:15
+À : Bob Example
+Cc : Carol Example; dave@example.net
+Objet : Re: Plan du projet
+
+## Spanish
+
+
+### reply-header
+
+
+# source: https://github.com/thunderbird/thunderbird-l10n/blob/main/es-ES/mail/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_ondateauthorwrote); output seen in https://lists.debian.org/debian-user-spanish/2022/12/msg00016.html, client Thunderbird
+El 7/12/26 a las 10:15, Alice Example escribió:
+
+# source: https://github.com/thunderbird/thunderbird-l10n/blob/main/es-ES/mail/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_authorwrotesingle, string only), client Thunderbird
+Alice Example escribió:
+
+# source: https://github.com/thunderbird/thunderbird-l10n/blob/main/es-ES/mail/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_authorwroteondate, string only), client Thunderbird
+Alice Example escribió el 7/12/26 a las 10:15:
+
+# source: https://lists.debian.org/debian-user-spanish/2022/12/msg00012.html (line inside a mail sent from an iPhone), client Apple Mail on iPhone (format as in source)
+El 7 dic 2026, a las 10:15, Alice Example <alice@example.com> escribió:
+
+# source: https://lists.debian.org/debian-user-spanish/2023/03/msg00007.html (line 'El sáb, 4 mar 2023 a las 13:40, ... (<...@gmail.com>) escribió:' inside the message), client Gmail web (format as in source; the source does not name the client)
+El lun, 7 dic 2026 a las 10:15, Alice Example (<alice@example.com>) escribió:
+
+### reply-header-folded
+
+
+# source: https://lists.debian.org/debian-user-spanish/2023/03/msg00035.html, client Gmail web (format as in source; the source does not name the client)
+El lun, 7 dic 2026 a las 10:15, Alice Example
+(<alice@example.com>) escribió:
+
+### outlook-block
+
+
+# source: https://lists.geant.org/sympa/arc/geteduroam/2024-10/msg00004.html (De, Enviado el, Para, Asunto) and public documents with the CC label (http://srvcalidad.mincomercio.gov.co/Practicas-Comerciales/Mincomercio/Barras-hierro-2023-T17.pdf, https://www.banecuador.fin.ec/wp-content/lotaip/2023/diciembre/financiero/enlaces/5778599.pdf, order De, Enviado el, Para, CC, Asunto), client Outlook
+De: Alice Example <alice@example.com>
+Enviado el: lunes, 7 de diciembre de 2026 10:15
+Para: Bob Example <bob@example.com>
+CC: Carol Example <carol@example.net>
+Asunto: RE: Plan del proyecto
+
+## Italian
+
+
+### reply-header
+
+
+# source: https://github.com/thunderbird/thunderbird-l10n/blob/main/it/mail/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_ondateauthorwrote); output seen in https://lists.debian.org/debian-italian/2022/03/msg00000.html, client Thunderbird
+Il 07/12/2026 10:15, Alice Example ha scritto:
+
+# source: https://github.com/thunderbird/thunderbird-l10n/blob/main/it/mail/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_authorwrotesingle, string only), client Thunderbird
+Alice Example ha scritto:
+
+# source: https://github.com/thunderbird/thunderbird-l10n/blob/main/it/mail/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_authorwroteondate, string only), client Thunderbird
+Alice Example ha scritto il 07/12/2026 alle 10:15:
+
+# source: https://mailarchive.ietf.org/arch/msg/clue/LqByQS7xxZ8xgmsvrhWIaUbMHtU/ (quoted line) and https://forums.swift.org/t/why-you-cant-make-someone-elses-class-decodable-a-long-winded-explanation-of-required-initializers/6437, client Apple Mail (format as in sources, client not stated)
+Il giorno 7 dic 2026, alle ore 10:15, Alice Example <alice@example.com> ha scritto:
+
+# source: https://archive.midrange.com/rpg400-l/202512/msg00004.html (line seen in a search result snippet, page itself not fetched), client Gmail web (format as in source; the source does not name the client)
+Il giorno lun 7 dic 2026 alle ore 10:15 Alice Example <alice@example.com> ha scritto:
+
+### reply-header-folded
+
+
+# source: https://lists.debian.org/debian-italian/2022/06/msg00030.html, client Gmail web, older form (format as in source, client not stated)
+Il lun 7 dic 2026, 10:15 Alice Example <alice@example.com 
+<mailto:alice@example.com>> ha scritto:
+
+# source: https://lists.debian.org/debian-italian/2022/06/msg00036.html, client not stated
+Il giorno Mon, 7 Dec 2026 10:15:00 +0100
+Alice Example <alice@example.com> ha scritto:
+
+### outlook-block
+
+
+# source: https://mailman.ccsds.org/pipermail/moims-dai/2019-October/001909.html (Da, Inviato, A, Cc, Oggetto), client Outlook
+Da: Alice Example <alice@example.com>
+Inviato: lunedì 7 dicembre 2026 10:15
+A: Bob Example <bob@example.com>
+Cc: Carol Example <carol@example.net>
+Oggetto: R: Piano del progetto
+
+## Dutch
+
+
+### reply-header
+
+
+# source: https://github.com/thunderbird/thunderbird-l10n/blob/main/nl/mail/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_ondateauthorwrote); output seen in https://lists.debian.org/debian-user-dutch/2023/03/msg00003.html, client Thunderbird
+Op 07-12-2026 om 10:15 schreef Alice Example:
+
+# source: https://github.com/thunderbird/thunderbird-l10n/blob/main/nl/mail/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_authorwrotesingle, string only), client Thunderbird
+Alice Example schreef:
+
+# source: https://github.com/thunderbird/thunderbird-l10n/blob/main/nl/mail/chrome/messenger/messengercompose/composeMsgs.properties (mailnews.reply_header_authorwroteondate, string only), client Thunderbird
+Alice Example schreef op 07-12-2026 om 10:15:
+
+# source: https://lists.gnu.org/archive/html/lilypond-user/2026-03/msg00128.html, client Apple Mail (format as in source; the source does not name the client)
+Op 7 dec. 2026 om 10:15 heeft Alice Example <alice@example.com> het volgende geschreven:
+
+# source: https://groups.google.com/g/golden-cheetah-users/c/8EDSFJiRLGU, client Gmail web (format as in source; the source does not name the client)
+Op ma 7 dec. 2026 om 10:15 schreef Alice Example <alice@example.com>:
+
+### reply-header-folded
+
+
+# (none: no folded Dutch reply header was found in a public source)
+
+
+### outlook-block
+
+
+# source: https://www.zuid-holland.nl/publish/besluitenattachments/beantwoording-woo-verzoek-datalekken/samengevoegd-bestand-101-200-pdf.pdf (Verzonden, Aan, CC, Onderwerp) and https://www.staatsbosbeheer.nl/-/media/19-wob/2025/20250710-woo-besluit-projectplan-klimaatrobuuste-inrichting-hagenbeek.pdf (Van, Verzonden), client Outlook
+Van: Alice Example <alice@example.com>
+Verzonden: maandag 7 december 2026 10:15
+Aan: Bob Example <bob@example.com>
+CC: Carol Example <carol@example.net>
+Onderwerp: RE: Projectplan
+
+# Left out for lack of a source:
+# - Outlook (desktop and web) writes no 'wrote:' style reply header in any of the six languages; it writes only the block. The sources do not show which Outlook variant (desktop or web) produced a block, so one block per language is given.
+# - Dutch folded reply header: no public example found.
+# - Thunderbird date text is locale and setting dependent; the dates shown follow the formats seen in the sources.
+# - Italian Thunderbird authorwrotesingle and authorwroteondate, and the other Thunderbird single and wroteondate forms, are given from the l10n strings only.

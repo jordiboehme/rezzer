@@ -10,7 +10,6 @@
 use rezzer_model::{Block, BoxKind, Geometry, MAX_BOXES_PER_PAGE, PlacedBox};
 
 use crate::layout::{self, Laid, Run};
-use crate::tables::RuleKind;
 use crate::text::{PageItems, THIN};
 
 /// The box of a run as the region engine takes it: its advance, from the baseline up its
@@ -73,9 +72,10 @@ pub(crate) fn page_geometry(
         // so a rectangle of exactly `THIN` points is a rule, as there; a rectangle from any
         // other source is held to the same edge.
         let thin = (b[2] - b[0]).min(b[3] - b[1]) <= THIN;
-        let kind = match r.kind {
-            RuleKind::Rect if !thin => BoxKind::Drawn,
-            _ => BoxKind::Rule,
+        let kind = if r.kind.rect() && !thin {
+            BoxKind::Drawn
+        } else {
+            BoxKind::Rule
         };
         Some((kind, b))
     });
@@ -177,7 +177,7 @@ fn ordered(b: [f32; 4]) -> Option<[f32; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tables::Rule;
+    use crate::tables::{Rule, RuleKind};
 
     fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Rule {
         Rule {

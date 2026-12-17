@@ -1,0 +1,176 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "header_rows": 1,
+      "role": "headers",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Field",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Value",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "From",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "山田 花子 <sender1@example.org>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "To",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Mary Smith <mary@example.net>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Date",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "2025-12-01T09:00:00+00:00",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Subject",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "会議の資料",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    },
+    {
+      "inlines": [
+        {
+          "text": "明日の会議の資料です。",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    }
+  ],
+  "facets": {
+    "mail": {
+      "date": "2025-12-01T09:00:00+00:00",
+      "from": [
+        {
+          "address": "sender1@example.org",
+          "name": "山田 花子"
+        }
+      ],
+      "id": "cjk-iso-2022-jp@example.org",
+      "key": "21d3c60fbf724699f93729f6",
+      "resource": "mid:cjk-iso-2022-jp@example.org",
+      "source_format": "eml",
+      "subject": "会議の資料",
+      "thread": "21d3c60fbf724699f93729f6",
+      "to": [
+        {
+          "address": "mary@example.net",
+          "name": "Mary Smith"
+        }
+      ]
+    }
+  },
+  "model_version": 1,
+  "overview": {},
+  "properties": {
+    "description": "Mail from sender1@example.org to 1 recipient, 2025-12-01T09:00:00+00:00",
+    "title": "会議の資料"
+  },
+  "source": {
+    "detection": {
+      "confidence": "likely",
+      "evidence": "mail header block with From, Date, Subject"
+    },
+    "format": "eml",
+    "name": "21d3c60fbf724699f93729f6",
+    "reader": {
+      "id": "mail",
+      "version": "0.2.0"
+    },
+    "sha256": "ff90a3ad35a87d2258b05c400c4d11d70c76c35ed2b163f6125cd841837ee73a",
+    "size": 367
+  }
+}

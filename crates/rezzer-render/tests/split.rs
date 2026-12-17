@@ -487,6 +487,7 @@ fn links_follow_their_targets_across_parts() {
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     });
     d.body.push(heading(2, "Alpha"));
     d.body.push(para(&words(5_000)));
@@ -597,6 +598,7 @@ fn asset_rule_counts_import_length() {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         });
         d.body.push(Block::Media {
             asset: id,
@@ -653,6 +655,7 @@ fn known_limit_pictures_kept_under_another_note_pass_the_part_size() {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         });
         d.body.push(Block::Media {
             asset: id,
@@ -733,6 +736,7 @@ fn trailing_sections_are_units() {
         anchor: None,
         blocks: vec![Block::List {
             ordered: false,
+            start: None,
             items: vec![vec![para("Intro, page 1")], vec![para("End, page 2")]],
             anchor: None,
         }],
@@ -1145,6 +1149,7 @@ fn read_markdown(text: &str) -> Document {
     let src = Source {
         path: None,
         name: "note.md".into(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(text.as_bytes().to_vec())),
         sha256: "00".repeat(32),
         size: text.len() as u64,
@@ -1779,6 +1784,8 @@ fn field(name: &str, calc: bool) -> FormField {
         anchor: Anchor(format!("field:{name}")),
         name: name.into(),
         label: None,
+        printed_label: None,
+        display: None,
         kind: "text".into(),
         value: None,
         role: None,
@@ -1796,6 +1803,7 @@ fn field(name: &str, calc: bool) -> FormField {
         flags: Vec::new(),
         options: Vec::new(),
         pages: Vec::new(),
+        group: None,
     }
 }
 
@@ -1861,6 +1869,7 @@ fn counted_doc(n: usize, formulas: usize) -> Document {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         });
         d.losses.push(loss(&format!("thing {i}")));
     }
@@ -2609,6 +2618,7 @@ fn list_items_doc() -> Document {
         2,
         Block::List {
             ordered: false,
+            start: None,
             items: vec![
                 item(vec![Inline::plain("See "), link("Three", "#chapter-3")]),
                 item(vec![
@@ -2633,6 +2643,7 @@ fn list_items_crystalline_would_read_get_a_star_in_one_file_too() {
     let mut d = doc(FormatId::Markdown);
     d.body.push(Block::List {
         ordered: false,
+        start: None,
         items: vec![
             vec![Block::Paragraph {
                 inlines: vec![
@@ -2969,6 +2980,7 @@ fn a_list_with_one_item_crystalline_would_read_stays_one_list() {
     };
     d.body.push(Block::List {
         ordered: false,
+        start: None,
         items: vec![
             item(vec![Inline::plain("first item")]),
             item(vec![
@@ -3407,4 +3419,27 @@ fn heading_titles_keep_code_and_plain_angle_brackets() {
     let list = units(&d, 2_500);
     assert_eq!(list[0].title, "Vec<T> and Option<T>");
     assert_eq!(list[0].file, "vec-t-and-option-t");
+}
+
+/// A level 1 heading equal to the title after paragraphs of anchor marks is the title line in
+/// the split output too: no part writes it again.
+#[test]
+fn a_title_heading_after_marks_is_in_no_part() {
+    let mut d = doc(FormatId::Markdown);
+    d.properties.title = Some("Report".into());
+    d.body = vec![
+        Block::paragraph(vec![Inline::AnchorMark {
+            anchor: Anchor("id:top".into()),
+        }]),
+        heading(1, "Report"),
+        heading(2, "Alpha"),
+        para(&words(8_000)),
+        heading(2, "Beta"),
+        para(&words(8_000)),
+    ];
+    let list = units(&d, 2_500);
+    for u in &list {
+        assert!(!u.markdown.contains("# Report\n"), "{}", u.file);
+    }
+    assert!(list.iter().any(|u| u.markdown.contains("Alpha")));
 }

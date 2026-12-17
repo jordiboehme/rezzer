@@ -13,6 +13,9 @@ use layoutregions::{Decision, Kind};
 /// The note before the first table of drawn boxes of a page.
 pub(crate) const BOX_FOUND_BY: &str = rezzer_model::BOX_FOUND_BY;
 
+/// The note before the first table of form field values of a page.
+pub(crate) const FIELD_FOUND_BY: &str = rezzer_model::FIELD_FOUND_BY;
+
 /// The note before the first table of fields between rules of a page.
 pub(crate) const STRIP_FOUND_BY: &str = rezzer_model::STRIP_FOUND_BY;
 

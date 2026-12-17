@@ -1,0 +1,15 @@
+[package]
+name = "mail-parser-diff"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+description = "Compares the part trees of the vendored mail-parser with the published one"
+
+# Run once as is (the published crate from the registry) and once with
+# --config 'patch.crates-io.mail-parser.path="../mail-parser"', then diff the dumps.
+# See ../mail-parser/VENDORED.md.
+[dependencies]
+mail-parser = { version = "=1.0.1", default-features = false }
+
+[workspace]

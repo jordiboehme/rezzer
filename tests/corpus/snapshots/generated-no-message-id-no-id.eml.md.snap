@@ -1,0 +1,48 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "Hi everyone. From Joe Q. Public, with a From at the start of a line."
+description: "Mail from john.q.public@example.com to 5 recipients, 2003-07-01T10:52:37+02:00"
+resource: "content:1b1180178061a73936a3ea1c"
+tags: ["rezzer", "mail", "eml"]
+generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+status: stable
+source_sha256: "a2f2d8e31ef8650599c7ab354b2b9b4ce20919f1631333bc28766ab87657c5e4"
+source_size: 291
+format: eml
+detected_by: "mail header block with From, Date"
+reader: "mail/0.2.0"
+completeness: complete
+losses: 1
+mail_key: "1b1180178061a73936a3ea1c"
+mail_thread: "1b1180178061a73936a3ea1c"
+mail_id_from: "content"
+mail_date: "2003-07-01T10:52:37+02:00"
+mail_from: ["Joe Q. Public <john.q.public@example.com>"]
+mail_to: ["Mary Smith <mary@x.test>", "jdoe@example.org", "Who? <one@y.test>"]
+mail_cc: ["boss@nil.test", "Giant; \"Big\" Box <sysservices@example.net>"]
+---
+
+# Hi everyone. From Joe Q. Public, with a From at the start of a line.
+
+## Overview
+
+- Not read: 1
+
+| Field | Value |
+| --- | --- |
+| From | Joe Q. Public &lt;john.q.public@example.com> |
+| To | Mary Smith &lt;mary@x.test>, jdoe@example.org, Who? &lt;one@y.test> |
+| Cc | boss@nil.test, "Giant; \\"Big\\" Box" &lt;sysservices@example.net> |
+| Date | 2003-07-01T10:52:37+02:00 |
+
+Hi everyone.\
+From Joe Q. Public, with a From at the start of a line.
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| header/Message-ID | no Message-ID: replies cannot point to this mail | unsupported | info |

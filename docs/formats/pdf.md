@@ -2,15 +2,15 @@
 
 Rezzer reads the text of a PDF in reading order, and also the layer behind it: outline, annotations with author and date, form fields with their calculations, scripts, signatures and saved revisions.
 
-Status: ✅ available in the development version. It is part of 0.1.0, the first release.
+Status: ✅ available since 0.1.0, the first release.
 
 File types: `.pdf`. Rezzer detects the format by content, not by extension.
 
-Built on (versions as used in the development version):
+Built on (versions as checked on 2026-12-17):
 
-- Rezzer's own crate pdfparts for the object layer. It has its own bounded parser for the file and uses [lopdf](https://crates.io/crates/lopdf) 0.46.0 only on a clean copy it writes itself. It reads metadata, page labels, outline, links, annotations, the tag tree, attachments, layers, threads, forms, scripts, signatures and revisions
+- Rezzer's own crate pdfparts for the object layer. It has its own bounded parser for the file and uses [lopdf](https://crates.io/crates/lopdf) 0.48.0 only on a clean copy it writes itself. It reads metadata, page labels, outline, links, annotations, the tag tree, attachments, layers, threads, forms, scripts, signatures and revisions
 - [hayro](https://crates.io/crates/hayro) 0.8.0 (with hayro-interpret and hayro-syntax) for the text with its position on the page, the exact glyph boxes under an annotation, page renders and as a fallback parser for broken files
-- Rezzer's own crate barcodes for barcodes and QR codes. It uses [rxing](https://crates.io/crates/rxing) 0.9.3 (Apache-2.0) with bounds of its own
+- Rezzer's own crate barcodes for barcodes and QR codes. It uses [rxing](https://crates.io/crates/rxing) 0.9.4 (Apache-2.0) with bounds of its own
 - Rezzer's own crate layoutregions for the layout of a page: its regions, the kind of each region with the evidence for it and the reading order
 - Rezzer's own reader for the interpretation: headings, tables, the form logic, field formats in words and revision diffs
 
@@ -27,6 +27,8 @@ Built on (versions as used in the development version):
   - Bold lines that read as an address or as sentences stay a paragraph with their line breaks.
   - A line that ends in an amount is never a heading. A line under 1.5 times the body size that holds only numbers, codes and dates is no heading either
 - A star or a dash followed by padding (a mark in a form field) is no list bullet
+- A soft hyphen (a mark for a place where a word may break, U+00AD) is never written. When it breaks a word at the end of a line and the next line of its block goes on with a small letter, the two parts are joined into one word. Before a capital or a digit the soft hyphen is dropped and the space stays. A soft hyphen that the page does not draw, inside a line before a space and a small letter, joins the word the same way. A word is never joined across columns, pages or table cells, and a soft hyphen at the end of a block is only dropped. In a tagged table, a word broken over two lines of one cell is joined
+- A soft hyphen that the page draws inside a line, with more text right after it, is a hyphen you can see. It is written as `-` (`Quill- and ink`). On a page that draws one this way, a soft hyphen at a line end keeps its hyphen like a normal hyphen. Document properties, outline titles, annotation texts and the names, labels and values of form fields drop their soft hyphens too
 - Footnotes: lines at the bottom of a page, in its smallest size and below all other text, that start with a note marker (`*`, `**`, `***`, `1)` or a raised number) are footnotes when the same marker stands after a word above:
   - Each one becomes a Markdown footnote at the end of the page, labelled by page and marker (`[^p2-4]`). Each marker above (also a raised number in a table header cell) becomes a reference to it.
   - The footnote text starts after its marker, because the label already names it.
@@ -34,6 +36,7 @@ Built on (versions as used in the development version):
   - A legend entry that no marker above points to stays a paragraph with its marker, because Markdown viewers hide a footnote that nothing refers to.
   - A legend line is never counted for the body size of the page. With `--notes full`, a note at the top of the page says how the footnotes were found.
   - A legend set in columns is cut into its footnotes, and an entry that wraps onto the next line stays whole
+- A raised footnote number or list marker right after a word stays on the line of that word, however high the page sets it and in whatever order the file draws it. After a heading it is part of the heading, set apart from the last word (`Terms of use 1`). After a label it stays in the label and is never the value of the pair: the value of the field stays the value. A tagged file that marks the number as an element of its own reads the same as the file without tags
 - Tables as cells. A tagged PDF gives its tables from the tag tree. On untagged pages Rezzer rebuilds a table from a grid of drawn lines, or from text in columns with white space between them
 - A form often draws one grid over several sections with columns of their own. Rezzer cuts such a grid at a line across its width where the columns above and below differ, or where a header row starts whose column lines hang from its top. Each section is judged as a grid of its own. A section with text that is refused is named as a loss
 - A title line (or two) right above such a cut, or right above the top of a grid that was cut, with no column lines across it, is the title of the section below. It becomes the caption of its table
@@ -57,18 +60,36 @@ A PDF page has no paragraphs and no tables. It has pieces of text at places, dra
 Regions:
 
 - Rezzer cuts each page into regions. It cuts at the boxes and grids the page draws, at the white space between columns and blocks and where the style of the text changes. Every piece of text ends in exactly one region
-- Each region gets one kind: paragraph, heading, list, table, label and value pairs, totals, picture, barcode, footnotes, running header or running footer. The title on page 1 is a kind of its own
+- Each region gets one kind: paragraph, heading, list, table, label and value pairs, totals, picture, barcode, code, footnotes, running header or running footer. The title on page 1 is a kind of its own
 - A kind needs evidence. Each kind looks for its own signs in the region. For a table these are drawn cells, a header row and columns that the rows share. The signs add up to a score from 0 to 1000. A kind wins only when its score is high enough and clearly ahead of the next kind
 - Where it can, Rezzer measures against the file itself, not against fixed numbers: its body text size, its heading sizes, the gaps between its lines. So a page set larger or smaller is read by the same rules
 - In a tagged PDF a region that the tags state keeps the kind the tags give it
+- Justified text stretches the gaps between its words. In a narrow column a line of few words can get gaps as wide as the gap between two table cells. Such a line still reads as a line of its paragraph when its gaps are even, it fills the width of its block and the other lines of the block end at the same right edge. The last line of a paragraph is never taken for a stretched line. A line whose parts hold a number or a `label: value` is a row of cells and stays out of the paragraph. Letters spread out over a whole line read as words, not as one word for each letter
 
 Reading order:
 
 - Columns are read one after the other, each from top to bottom. A title, a picture or a table across the columns parts them into bands
 - Sections side by side are read one after the other, not line by line across both
 - A label stays with its value. Rezzer pairs them in drawn boxes, in rows of fields between rules, on `Label: value` lines, for a label over its value and for a row of labels over the row of their values. The pairs become a table of label and value pairs
+- A label without a colon that stands far to the left of its box, or to the right of it, names the box only when the page backs it up: at least two rows share the column of the labels and the column of the boxes, and their labels stand alike against their boxes. A single row like this stays unpaired. A heading or a line across the page ends such a column. The same text repeated right of the boxes, like a unit (`kg` or `EUR`), names no box. A single letter, a bold title and the lines of a paragraph beside a column of fields are never such labels
+- One line with a colon alone is not enough. It is a pair only when its value is a number, a date or a code, when a gap stands before the value, when a line right over or under it has a label too, or when the page holds other pairs or a table. A title like `Rules in Eta: A Short Guide` stays text
 - The rows of a table stay in order, a heading stands before its section and a caption stays with its picture
 - The order of blocks that do not depend on each other has no meaning: an address beside a date box, boxes at the side, the columns of a footer. It can differ from the order you would read them in
+
+Code:
+
+- Code is often set in a monospaced font, where every character has the same width. Rezzer knows such a font by its flag in the file or by its widths. The name of the font does not count
+- A listing is all lines in a monospaced font with no line of other text between them. Blank lines between its parts do not end it. A gap of more than about three blank lines does. Rezzer reads the listing as a whole. It becomes one code block when some of its lines start one or more characters further right than the others and it is not the rows of a table. Lines at the left edge, a comment that wraps to the next line and comments set in a column after their values are part of the block. A blank gap between two parts becomes one empty line. A listing on one page is one block, also when it stands on a drawn background, and every line keeps its indent from the leftmost line of the listing. The block keeps its lines and the spaces at their start, so the indent of YAML or Python stays. Rezzer does not read pairs, tables or lists in it. It does not guess the language
+- A listing that goes on over a page break is read across the break. The running header, the footer and the page number do not end it. When the part on one page is code, the part on the other page is code too, even a single line. Each page gets its own block
+- On a page where the monospaced font is used for code, Rezzer never reads pairs or tables in its code, at any length. A line all in that font between lines of text is a code block, even a single line. A monospaced word or statement inside a line of text is inline code, also when it fills most of the line. A paragraph with inline code stays one paragraph
+- A table drawn with lines is a table on every page. Text in its cells is the text of the cells, also when it is set in a monospaced font, so a page with code keeps its tables whole. A value in that font a cell gap away from its label or from the other cells of its row is data too, and lines all in that font that are set in columns stay a table. Such pairs and tables read as on a page without code
+- A forms page or an invoice often sets its values, an address or a whole page in a monospaced font. Those lines are no code. Rezzer decides first, for each page, whether the font is used for code, for data or whether that is not clear. It is code only on a page with text in another font and only where it is not set larger than that text. A form sets its values larger than its labels. On top of that, at least half of the lines in that font must stand in indented listings, or, on a page with no such line, the font must stand inside running text, a word space from the words beside it. A form sets its values a cell gap away from their labels
+- It is data on the signs of a form or a print run: the page has no running text in another font, or the font is set larger than the text right around it, or its lines are set in columns, or a value stands a cell gap from its label. Such a page reads as any other
+- When neither is clear (a page with running text and lines in that font, but no indented listing), Rezzer does not guess. A line all in that font is kept as laid out, with a note, and is never read as pairs or a table. Code inside a line of text stays plain text of its paragraph
+- A listing that goes on from a page of code at the head of the next page is code there too, whatever that page is
+- A browser draws a light box behind inline code. Such a box is no cell and no part of a table, and it does not split the paragraph. A box after a label that ends in a colon, or a cell gap away from the text, stays a form field. Lines in a column of a wider line, lines that end in one column like amounts and the rows of a table with wide gaps between its cells are no code either
+- A monospaced word or statement inside a line of text becomes inline code, but only on a page where the font is used for code. It must be set on the same baseline as the text, not larger than it and about a word space away from it. A value that a form prints into a line of labels is set larger, off the baseline or a cell gap away, so it stays plain text. A number, an amount or a date stays plain text too. Inline code that goes over the end of a line stays one piece
+- In the JSON the region of a code block has the kind `preformatted`
 
 A region that no kind is clear for:
 
@@ -76,8 +97,9 @@ A region that no kind is clear for:
 - Its text is written as plain lines in reading order, one line of the page per line. Pieces that stand apart on a line get a wider gap. A line that starts further right than the leftmost line of its region keeps its indent. Where the widest indent of a region is over 32 characters, its indents are scaled down to that. The JSON keeps the true columns
 - Regions that follow one another and line up in the same columns (a row of labels over a row of values) are written as one `text` block, each piece in its column. There the place of a piece is its meaning. A `text` block shows no bold or italic; the JSON keeps them
 - With `--notes full`, a note under "Not read" names each such region and says why, for example: `the region at p1:b30 is kept as laid out, line by line: no region type has clear evidence for it` (`p1:b30` is block 30 of page 1). A region that is one line with one piece of text gets no such note: it reads as it stands. The JSON still lists it as `spatial` and `unsure`. It keeps its note in three cases: a limit left it whole, it is written in columns with other blocks, or the note names a kind it reads as (for example `it reads as header band or as heading about equally`)
-- When the layout says more than the plain lines do (two lines or more, with pieces side by side or with different indents), the area of the region is listed as a picture that needs vision, like `text kept as laid out at p1:b30, box 310, 511 to 539, 542`. With an output directory Rezzer cuts it out of the page render and writes it as `page-<N>-region-<K>.png`, so an agent that can see pictures can look at it
-- A file gets at most 50 such pictures. A note says how many regions got none. They keep their lines
+- A region whose text is read whole is only kept as laid out, with its note. It is not listed as a picture
+- A region is listed as a picture that needs vision only when something in it is not read. That is the case when a glyph has no Unicode mapping, when a separator drawn as a mark is not read, or when the page draws something in the region or within about one line of it that its text may not say: a picture, a code, a curve or slanted line (a signature or a stamp, for example), a bar, a line through the region or one that points at it, or an annotation that draws over it. A frame around the region, a shade behind it or a rule along one of its sides does not count. The picture is listed like `text kept as laid out at p1:b30, box 310, 511 to 539, 542`. With an output directory Rezzer cuts it out of the page render and writes it as `page-<N>-region-<K>.png`, so an agent that can see pictures can look at it
+- A file gets at most 50 such pictures. A region read whole takes no place among them. A note says how many regions got none. They keep their lines
 - No text is lost and no text stands twice
 
 Merged cells:
@@ -100,7 +122,7 @@ How many notes you get:
 Regions in the JSON:
 
 - The JSON model lists the regions of every page in `regions`. The Markdown does not show this list
-- `kind`: `header_band`, `footer_band`, `title_block`, `heading`, `paragraph`, `list`, `table`, `label_value`, `totals`, `figure`, `code`, `footnote_legend` or `spatial` (a region kept as laid out)
+- `kind`: `header_band`, `footer_band`, `title_block`, `heading`, `paragraph`, `list`, `table`, `label_value`, `totals`, `figure`, `code` (a barcode), `preformatted` (a code block), `footnote_legend` or `spatial` (a region kept as laid out)
 - `page` and `anchor`: the page and the block or table the region became, like `p1:b30` or `p1:t2`
 - `bounds`: the box of the region on the page in points, as `x0, y0, x1, y1` from the lower left corner
 - `certainty`: `exact` (the file states it), `rule` (found from the layout) or `unsure`. A region that is `unsure` with the kind `spatial` is kept as laid out. Text that a table finder did not read is `unsure` too, but it keeps its kind and is written as usual
@@ -142,10 +164,21 @@ Pay slips, tax notices and similar forms are often printed in two layers: a temp
 - A header band of drawn cells over value lines: each value line is cut at the column edges of the band, and the lines are the rows of the table. An empty field stays an empty cell in its column
 - One grid over several sections with columns of their own is cut into one table for each section
 - Separators drawn as marks: some forms print an amount or a date in a row of boxes, one digit a box, and draw the decimal comma or the date points as small marks between the boxes. Rezzer puts the separator back into the number, written as the file writes amounts and dates as text elsewhere. A note at the top of the page says how many separators were found this way and how they are written, for example: `Found by: 1 decimal separator and 2 date separators on this page are drawn marks, not text; they are written as "," and "." as in 15 amounts and 2 dates written as text in this file.`
+- Check boxes: a small square drawn on the page, about as high as the text beside it, is a check box. A mark in the box ticks it when it has the shape of a tick: a cross, a check mark with its short leg on the left, one slanted line across the box, a letter `X` or a check sign. A dark square drawn in the box ticks it too, and so does a box filled in black in a row of options, or in a column of options at an even step, where each box has its label and there are at least as many empty boxes as filled ones. In a column, a filled box is ticked only when an empty box of the column stands above it. A filled box above all empty boxes of its column is unsure, because square bullets over a column of boxes look the same. Other filled squares are bullets, not boxes. The box is written where it stands as `[x]` (ticked), `[ ]` (empty) or `[?]` (unsure), its label after it, like `[x] Monthly plan`. In a row of boxes where each box has its own name in the lines right over it or right under it, that name is the label, like `[ ] Retirement plan`. The name is then written once, after the box, not also where the page prints it. The lines of a name are joined when they have the same size and weight, stand about one text size apart and start at the same edge or have the same middle. A heading or a row of values over the names is kept apart when it is set larger, bolder or farther away, when it is not in line with the names, or when it runs over several boxes. When Rezzer cannot tell the name of a box apart from other text, for example a text between two rows of boxes, a line over several boxes that does not split into one name per box, or names with a different number of lines in one row, the boxes are read without names, with a note. A label beside the box comes first. Squares that a drawn line runs through or ends in, like the points of a chart, get no such label. A box is unsure when the mark lies only partly inside it, or when other ink stands in it (a circle, an arrow, a plus sign, a gray square) and its row or column holds other boxes. Alone, such a square is no check box: it stays as drawn and its text is plain text. The frame of a box, its fill in any gray, hatching (three or more parallel lines) and a bevel along its edges are no mark
+- In a grid of options, each box is named by the head of its column after it, like `Paid by the hour? [x] Yes [ ] No`. In a table whose header names the column already, the cell holds only the box. A line that ends in a box ends there: the next line is the next statement
+- A paragraph that starts with its only box is written as a task list item. In the JSON the run carries `mark` with `checked`, `unchecked` or `unsure`, and `no_label: true` when no text beside it and no heads name the box. A box under a form field is left to the form: the field's own state is written there
+- Form field values stand in the page text where their box is. A value the page does not print (a filled field whose look is not drawn) is written at its box, and a check box field as `[x]` or `[ ]`. A choice field writes the text of the chosen option, not its export value. A password field writes `(hidden)`, never its value. A value the page prints and the field holds is written once, also when the page prints it a little beside the box. When that text stands as near to another field as a label does, it may be that field's label: then both are kept, with a note. A small text printed inside the top of a field's box is its label. When the page prints something else in the box, both are kept with a note that names the field. Text in a form field's box is a value, never a heading or a list item
+- A check box field is ticked when its state or, without a state, its value says so. When the two say different things, the box is written as `[?]` with a note
+- A form field value pairs with the label the page prints for its box: under the box, over it, or on its line to the left. Distances are measured to what the page shows of a field: its drawn box or its line, else the ink of its value. The box a form file gives a field is not drawn, so it counts only when nothing else is there. Each text goes to the field it is clearly nearest to. When a text stands about as near to two fields, the page decides: the texts that name one field without doubt show on which side of their fields the page prints its labels, and at what gap. The text then goes to the field on that side at that gap. The smaller the lead of that side, the smaller the distance it may overrule. When the page shows no side, a text as near to two fields names neither, and so does a text that stands mostly in the gap between two boxes. When a field has a text under it and one over it, the same rules decide. A title that is not in line with the field, or that stands over two fields of a row, gives way to the field's own label on the page's side. A heading, a bold title among regular labels, a line of only numbers, an instruction line, a line much wider than the box or the title at the start of a row of check boxes is no label of a text field. One text labels one field only: when a check box and a text field both could take a text, the nearer one gets it, and when both are as near, neither does. This holds for a label beside a check box, for a name over or under it and for the head of a column of check boxes, also for a check box the page only draws. A check box that loses its name is written alone, and the name stays where the page prints it. When a text field takes a column head, every box of that column is written alone. The pairs stand as a table of two columns after the note `Found by: the values of form fields, each paired with the label the page prints under, over or beside the field's box.` When a label is not clear, the value stands alone
+- A value drawn without a form field mark (some tools flatten a form this way) is read as a field's value when it stands on a drawn line or in a box of one line that runs clearly past it, and a smaller label is its own under, over or left of it. It is then paired with that label and is no heading
 - Each kind of note stands once on each page where it applies
 
 What stays under "Not read", with the reason:
 
+- A page whose check boxes are all empty: a choice marked in another way, for example with a stamp, may not be read
+- A check box with no text beside it and no row or column head: its state is written where it stands
+- Empty squares with no label on a page where no box is ticked or labelled: they are not read as check boxes. A note says how many when a text stands near a square on any side. Squares with no text near them, and squares that a drawn line runs through or ends in, like the points of a chart, get no note
+- Check boxes on a page that draws more than 32,768 straight lines: the lines that tick a box may be among those not looked at
 - A separator drawn as a mark when the file writes no amount or date as text, or writes them in two styles, so Rezzer cannot tell which sign it stands for
 - A box with text in three styles or more, or with its label below the value: its text stays as it is and is not paired
 - A field cell whose lines are an address: it is left out of the pairs of its row and read as a whole
@@ -172,7 +205,7 @@ What stays under "Not read", with the reason:
 ### Hidden logic
 
 - Annotations: highlight, underline, strikeout, squiggly, free text, sticky notes, ink, caret, stamps, shapes and others, with author and date. A markup annotation quotes the exact words under it. Replies stay with their annotation, and a review state marks it as resolved
-- Form fields: name, label, type, value, flags (read-only, required, multiline and others) and options
+- Form fields: name, label, type, value, flags (read-only, required, multiline and others) and options. When the page prints a label for a field, the Form table gets a `Label` column with it, and the JSON has `printed_label`. An empty field and a single check box get their label too, also on a tagged page. A text without letters (a number beside a box) is no label. The column is left out when no field has a printed label. A choice field shows its export value with the shown text after it, like `wx (Wexa Mill)`, and the JSON has `display`. A password field's value is `(hidden)`
 - Form calculations: the calculation order and the fields each calculation reads (from `getField("...")` calls)
 - Field formats in words: `AFNumber_Format(2, 0, 0, 0, "$", true)` becomes `number, 2 decimals, "$" before the number`. The same for date, time, percent and special formats (ZIP code, phone number, social security number)
 - Each field gets a role: input (the user fills it), result (a calculation sets it) or constant (read-only, no calculation)
@@ -230,6 +263,38 @@ What stays under "Not read", with the reason:
 - In the JSON, the codes are in `codes` of their asset: kind, text or base64 and the size of the payload in bytes. For a page picture they also have the box on the page in points (`box`) and the place in words (`place`)
 - Bounds: 10 seconds a picture, a quarter of the time limit for the file, 50 codes a picture, 500 a file, 64 KiB a code, 500 parts of pages rendered again a file, pictures up to 100 million pixels, read in tiles of up to 4 million pixels. What is not read because of a bound is named in the output. When the time for codes runs out, the pages not read for codes are named in an info note and the read stays complete: their pictures keep their need of vision. When a page has more than 2,000 groups of small shapes to search for codes, only the largest 2,000 are searched and a note says so
 - A PDF with a user password is read with `--password-stdin` (command line) or the `password` option (MCP). The password never shows up in the output, in the logs or in the cache
+
+### Local vision
+
+Some parts of a PDF hold no text that Rezzer can read: a scanned page, a photo, a chart or a diagram drawn as a picture. With local vision a model on your machine reads them. It is off until you run `rezzer model pull` once. Then `rezzer read file.pdf --vision` (or the `vision` option of `rez` over MCP) reads them.
+
+- What is read: with `needs` (the default of `--vision`), every page and picture marked "Needs vision" and each region kept as laid out that is listed as needing vision. With `all`, also every table and every figure that Rezzer found in the layout. With a list of IDs, only those parts. A page ID like `page-3` reads all parts of that page. A part ID like `page-3/table-1`, as a failed part is named, reads that part. A picture marked "No vision needed" is read only when an ID names it
+- A page without a text layer is read as a whole. The model finds the headings, paragraphs, lists and tables on it, and they become the text of that page. A table becomes a Markdown table when each of its rows has the cells of its header. Otherwise it stays text. They take part in the sections, the pages of the answer and the overview like any other text
+- A picture, a chart or a diagram on a page with a text layer is cut out of the page render and read on its own. The reading stands right below the picture. A diagram comes as Mermaid. A table in the reading becomes a Markdown table under the same rule as on a scanned page. Its cells are not compared, because there is no table from the text layer to compare with. The picture link stays
+- A picture too large for one model call is read in pieces. When the pieces stand side by side, a note in the reading says so. When the text where two pieces overlap does not match, both copies are kept and a note says that lines near the seam may appear twice
+- A table that Rezzer read from the text layer keeps its values. The model reads the table cut out of the page, and its Markdown table goes beside it, followed by "Cells that differ:" with the row, the column, the text layer value and the model value. When a table has merged cells, the cells are not compared and a note says so. When the model's answer holds no valid table, its text is kept as it is, a note says so, the cells are not compared and an `uncertain` loss names the table
+- A part the run leaves out on purpose is listed in the Embedded section under "Parts the vision run left out", with the reason. Examples are a logo or a picture repeated on many pages under `all`, and a picture on a scanned page that is read as a whole. This is a note, not a loss
+- The model's text is never mixed into the text of the file
+
+A picture can carry one of three markers:
+
+- `:status[Needs vision]{yellow}`: the picture may hold content that is not in the text
+- `:status[Read by model]{blue}`: the local model read it. The reading starts with a line like "Read by a local model (qwen3.5-4b-q4_k_m), certainty 0.82. This is a reading, not the file's text."
+- `:status[No vision needed]{grey}`: Rezzer knows why the picture needs no look, for example a logo, a code that Rezzer read or a picture repeated on many pages. The reason follows in brackets
+
+A picture without a marker needs no vision, and Rezzer has no reason to show for it. On a scanned page the marker stands on the first block and on each heading and table the model read.
+
+Certainty goes from 0 to 1. A reading below 0.5 is kept, and it also gets an `uncertain` loss that names the part.
+
+The frontmatter of a vision run has `vision_model` (the model), `vision_read` (the number of pictures and pages read) and `needs_vision` (the number of parts that still need vision). Over MCP the result also lists the IDs in `vision_read` and the parts that failed in `vision_failed`. A page with several pictures counts as read only when the model read all of them in the same run, so a retry of one part like `page-3/picture-2` leaves the page marked "Needs vision". A picture marked "No vision needed" that a list of IDs names counts as read when the model read it. A table or figure that Rezzer read from the text layer counts in neither number: the model's reading of it is an extra. When that reading fails, its loss is an info note that says nothing of the file is missing, and the result stays complete.
+
+A watchdog stops the reading of one page, one picture or one piece of a large picture after 5 minutes (`call_timeout_secs` in the `[vision]` table of the config file). A normal reading takes 10 to 30 seconds. The watchdog does not cover the search for the text regions on a scanned page. While the model takes in the picture, it cannot be stopped: the watchdog stops it when that step is done. The vision run as a whole has no time limit. A part the model could not read is listed under "Not read" with the reason, and the run goes on with the next part:
+
+- `limit`: the call ran past its time limit and was stopped, or the vision job was cancelled
+- `unsupported`: the model cannot take the picture at this size, or it gave no text. An ID that names no part of the file is listed here too, as an info note
+- `internal`: the model failed
+
+Before the model loads, Rezzer checks the memory. On Linux it checks the memory that is free. On macOS it checks the memory built into the machine, so the check passes even when other programs use much of it. If there is too little, the run fails with a message.
 
 ## Example
 
@@ -307,7 +372,21 @@ QR Code: [https://example.org/t/dNuKThV1](https://example.org/t/dNuKThV1)
 ## Known limitations
 
 - XFA forms are not read. The output says "XFA form data present, not read"
+- A value drawn without a form field mark is read as the page sets it when Rezzer finds no field for it: a value set large can then read as a heading. This happens when no drawn line or box under it runs past it, when it has no smaller label of its own, when it is the only such value on the page, or when two such fields stand so close that their labels are not clear
+- An option button or a check box that is one of several boxes of its field gets no label in the Form table: the label beside it names the option, not the field
+- A section title in the same size, weight and line as the labels, that stands clearly nearer to a field than the field's own label, on a page that prints its labels on both sides, can be taken as the field's label
+- A printed form number or similar text right beside a field can become its label. Its parts can be taken too: a hint in brackets, or the first of several column heads over one field
+- Labels in a tight form where every field has a text under it and a text over it at about the same distance, and nothing on the page shows which side the labels are on, stay empty
+- On a tight form whose sections print their labels on different sides (under the fields in one part, over them in another), the labels of the smaller section can stay empty
 - Scripts are listed, never run. When a script builds field names at run time, the dependency is marked "unknown, see script"
+- Round option buttons drawn on the page (not as form fields) are not read as check boxes. Check boxes are read only on pages whose text is set upright
+- A check box without a label can change the order of words in a block that is read as running text
+- Only a cross, a check mark with its short leg on the left, one slanted line, a letter `X`, a check sign or a dark fill tick a box. A tick drawn as a filled outline or with curves, a check mark with a hook or with a very steep long leg, and a cross drawn far off the middle of its box are read as other ink: the box is unsure among other boxes and is no box alone. Hatching with lines very close together (closer than about a fortieth of the text size) can be read as one line
+- A small square with a cross that is a button, not a check box, for example a close button, can read as ticked
+- In a column of options, a box filled in black above all empty boxes of the column reads unsure, also when it is the choice
+- In a column of check boxes, a box whose name stands over it or under it, not beside it, is read without its name. A note says that the box has no label
+- A row of values set over a row of check boxes in the same size as the names of the boxes, at the same line distance and in line with them, is read as the first line of each name
+- A head line over columns of check boxes, printed as one line with the column heads at its end, can join the first statement under it into one line. No word and no box moves
 - Tables marked only by a rule at the top and at the bottom (as in many scientific papers) stay paragraphs. A note says "Possible table on page N not rebuilt" with the reason
 - A header row of several lines is found by bold text or font size, not by its fill color alone
 - A column title drawn as an icon is not read. Its cell stays empty and a note under "Not read" names the cell. On a page that draws more than 8,192 curved or slanted shapes the icons past them are not found. The table then notes that the drawings were looked at only in part. An empty cell of the first row that is struck out with a cross is named in the same way
@@ -315,7 +394,7 @@ QR Code: [https://example.org/t/dNuKThV1](https://example.org/t/dNuKThV1)
 - A word space is left out where a file prints a line in pieces and starts each piece where the space before it starts, in two places of the line or more. A piece that starts inside the space keeps it. A line with only one such place keeps the space, also when no gap is printed there
 - Some line breaks are joined: lines of verse with five words or more, two-line blocks that are aligned right, label pairs and lines like "Suite 200 of the / Old Mill Building". No text is lost
 - Tables on pages with form fields and tables inside pictures are not rebuilt
-- Scans without a text layer need OCR. OCR is a separate, optional part of Rezzer. Until then the page is rendered and listed as needing vision
+- Without local vision (see above), a page without a text layer is rendered and listed as needing vision. Its text is not read. The Windows build has no vision in this release
 - A page render cannot stop in the middle of a page. A page whose pictures would take too much memory is not rendered, and the output says so
 - A small picture in a corner or in the top or bottom band is taken as a logo, even when it shows content. It is listed with its box, but not marked as needing vision
 - A QR code with a logo over more than about 15 % of its area cannot be read. The error correction does not reach that far
@@ -329,7 +408,9 @@ QR Code: [https://example.org/t/dNuKThV1](https://example.org/t/dNuKThV1)
 - Equal pictures are found by all of their data. Two copies of one picture with different compression get a file each, and so do two copies in their own objects after the first 65,536 picture objects of a file. A stencil mask drawn in two colors is one picture
 - At a low memory limit (256 MiB) a large file like the NIST report with 492 pages is not read, and the output says which limit was hit
 - The text parser holds about 2 KB for every page of the file. When that does not fit in the memory left after the objects of the file (for example 100,000 pages with their own content streams at a 512 MiB limit), the text is not read and the output says so
-- A word split by a hyphen at a line end keeps its hyphen ("adip-iscing"). Rezzer cannot tell a break hyphen from a real one, so it keeps both
+- A word split by a normal hyphen at a line end keeps its hyphen ("adip-iscing"). Rezzer cannot tell a break hyphen from a real one, so it keeps both. A soft hyphen is different: it joins the word (see "Structure")
+- A font that writes its normal hyphens as soft hyphens, but only at line ends, with no such hyphen inside a line on the same page, can make two words one (`Quill-` at a line end and `and ink` on the next line read `Quilland ink`)
+- In a ruled table without tags, a cell of two lines can be read as two rows. A word that a soft hyphen breaks there stays in two parts
 - Paragraphs marked only by an indent of their first line, with no space between them, stay one paragraph with line breaks (as in LaTeX two-column papers)
 - On an invoice of two pages, a footer is a running footer only when its lines are cut into the same columns on both pages. When the body text of one page runs across the gap between two footer columns, the footer of that page is cut differently. It is then read column by column as normal text, and a note under "Not read" says that blocks side by side were read one after the other
 - A legend of footnotes that stands at the foot of both pages of a two-page form is taken as a running footer. Its text is kept, but the markers above stay text and do not link to the footnotes
@@ -341,6 +422,11 @@ QR Code: [https://example.org/t/dNuKThV1](https://example.org/t/dNuKThV1)
 - Rows of a small table that stand far apart can be cut into regions of one line each. They are then written as one `text` block in their columns, not as a table
 - In such a `text` block a value set larger than its label can end out of line with it. The start of each piece is in its true column
 - A value on two lines under one label, in a row of labels over their values, can be cut: when its second line stands lower than the rows, that line is a paragraph after the table
+- A label that names two boxes in one row, like street and house number, pairs only with the first box. The value of the second box stays apart as plain text
+- A different unit right of each box in a column of fields can be taken as the label of its box
+- Justified columns side by side in a file that draws each word on its own can be read across the gap between the columns, line by line
+- A row of numbers inside a paragraph, or a row right under a paragraph in three columns, can be joined into that paragraph
+- A region kept as laid out inside a frame with round corners, or under a highlight or another markup annotation, keeps its picture in the list of pictures that need vision, even when its text is read whole
 - Column titles that are whole numbers but do not count by one (`2020 2024`) are read as a row of values, not as a header
 - An amount with its currency as a word is known for EUR, USD, CHF and GBP only
 - Drawn rows that each hold two full lines are read as two rows each
@@ -356,7 +442,7 @@ QR Code: [https://example.org/t/dNuKThV1](https://example.org/t/dNuKThV1)
 
 ## How it is tested
 
-The corpus has 41 public PDF files. Most come from the test suites of pdf.js, qpdf, PDFBox, py-pdf, pdfplumber and Mustang. The others come from the IRS, the National Archives, NIST and arXiv. 39 of them are in the repository. The two large ones (NIST and arXiv) are fetched by a script.
+The corpus has 42 public PDF files. Most come from the test suites of pdf.js, qpdf, PDFBox, py-pdf, pdfplumber and Mustang. The others come from the IRS, the National Archives, the USGS, NIST and arXiv. 40 of them are in the repository. The two large ones (NIST and arXiv) are fetched by a script.
 
 Extreme cases that were held, at the default limits unless a limit is named. Figures from the release build. The case of 100,000 pages is measured as the speed below. The other cases were measured on 2026-10-21 with the development version before the layout engine:
 

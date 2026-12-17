@@ -1375,6 +1375,9 @@ fn a_region_kept_as_laid_out_on_a_page_that_is_not_rendered_keeps_the_read_compl
         c += &format!("BT /F1 8 Tf 40 {y} Td ({}) Tj ET\n", row[0]);
         c += &format!("BT /F1 8 Tf 300 {y} Td ({}) Tj ET\n", row[1]);
     }
+    // A slanted stroke between the columns: a drawing the text does not say, so the region
+    // needs a look (a region read whole gets no picture).
+    c += "150 594 m 200 602 l S\n";
     let with = |bomb: bool, b: &mut Builder| {
         let mut c = c.clone();
         if bomb {
@@ -1767,10 +1770,16 @@ fn the_code_cap_of_a_file_holds() {
             })
             .collect()
     };
+    // Read with no time stop a busy machine could reach (see `common::NO_TIME_STOP`): the cap
+    // of 500 codes, a count, is what stops the scan, never the time for reading codes.
+    let untimed = Limits {
+        max_time: common::NO_TIME_STOP,
+        ..hostile()
+    };
     let (twin, twin_steps) = counted(
         &picture_file(595, 842, &pages(1), &pictures[..30]),
         false,
-        hostile(),
+        untimed.clone(),
     );
     let twin_codes: usize = twin.document.assets.iter().map(|a| a.codes.len()).sum();
     assert_eq!(twin_codes, 30, "{:#?}", twin.document.losses);
@@ -1778,13 +1787,21 @@ fn the_code_cap_of_a_file_holds() {
     let (out, steps) = counted(
         &picture_file(595, 842, &pages(21), &pictures),
         false,
-        hostile(),
+        untimed,
     );
     let took = start.elapsed();
     eprintln!(
         "630 codes: {took:?} of CPU time, max RSS {} MiB",
         common::max_rss_bytes() >> 20
     );
+    // In steps of work (pixels rendered and scanned, and decoder calls; see
+    // `common::counted`), against one page of 30 codes: 16 pages are scanned whole, page 17
+    // brings the 500th code (500 / 30 rounded up) and no page after it is scanned. So the 21
+    // pages cost at most 17 twins and the layout of the 4 pages left, which is less than one
+    // twin more: 18 twins (2026-11-16: 1,553,263 steps against a twin of 92,087, 16.9 times).
+    // Without the cap all 21 pages are scanned, 21 times the twin.
+    let read_pages = 500u64.div_ceil(30) + 1;
+    common::assert_steps_within("630 codes", steps, twin_steps, read_pages, 10_000);
     let codes: usize = out.document.assets.iter().map(|a| a.codes.len()).sum();
     assert_eq!(codes, 500);
     let loss = out
@@ -1794,9 +1811,8 @@ fn the_code_cap_of_a_file_holds() {
         .find(|l| l.what.contains("more than 500 codes"))
         .unwrap_or_else(|| panic!("{:#?}", out.document.losses));
     assert_eq!(loss.why, LossReason::Limit);
-    // In steps of work (pixels rendered and scanned, and decoder calls; see
-    // `common::counted`): 21 pages of 30 codes against one page of them.
-    common::assert_steps_within("630 codes", steps, twin_steps, 30, 10_000);
+    // A guard against a runaway only, on the thread's CPU clock (the decoder's own thread is
+    // not in it): about half a second here.
     assert!(took < Duration::from_secs(120), "{took:?}");
     start.assert_no_hang();
     assert_rss_under_256_mib();

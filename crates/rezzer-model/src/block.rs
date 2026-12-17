@@ -54,6 +54,13 @@ pub struct SpatialSpan {
     pub emphasis: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub strong: bool,
+    /// A check box drawn in the file stands at `start` (the span covers no text), with its
+    /// state, as [`crate::Inline::Text`] carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<crate::Mark>,
+    /// The check box of this span has no label (see [`crate::Inline::Text`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_label: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -148,6 +155,13 @@ pub enum Block {
     List {
         #[serde(default)]
         ordered: bool,
+        /// The number of the first item of an ordered list when it is not 1: `None` for 1 and
+        /// for a bullet list. Left out of the JSON when `None`, so a list without it is written
+        /// as before and an older consumer reads past it. Any `u32` is allowed: a list whose last
+        /// number passes nine digits (more than CommonMark reads) is written as a bullet list
+        /// with each item's number as its first text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<u32>,
         /// One entry per list item, each a sequence of blocks.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         items: Vec<Vec<Block>>,
@@ -200,6 +214,13 @@ pub enum Block {
     Quote {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         blocks: Vec<Block>,
+        /// What the quote names as its source: an address from `blockquote cite`, or a
+        /// document link the mail reader sets.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cite: Option<String>,
+        /// What kind of quote the source marks it as; `None` when it says nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<QuoteKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         anchor: Option<Anchor>,
     },
@@ -236,6 +257,26 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         anchor: Option<Anchor>,
     },
+    /// What a local vision model read from a picture, a figure or a table of a page with a
+    /// text layer. It stands right after the block it reads and is never merged into the text
+    /// Rezzer read from the file.
+    ModelRead {
+        /// The ID of the target read (`page-1-pic-2`, `page-3/table-1`).
+        target: String,
+        /// The model's ID.
+        model: String,
+        /// The model's certainty, 0 to 1.
+        certainty: f32,
+        /// The reading. A paragraph with the role [`crate::VISION_NOTE_ROLE`] says how it
+        /// was read.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blocks: Vec<Block>,
+        /// For a table Rezzer read: the cells whose text the model read otherwise.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        differs: Vec<crate::CellDiff>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<Anchor>,
+    },
     /// A list item with a check box. Readers put it as the first block of a `List` item (the
     /// item's text; further blocks of the item follow it). A run of Task blocks outside a list
     /// is a task list too. Either way it renders as `- [ ] text`.
@@ -248,6 +289,30 @@ pub enum Block {
     },
 }
 
+/// The part of an anchor after the tags of the parts it lies in: a mail read inline puts its
+/// attachment's tag before every anchor of the attachment (`att1-p3`, `att1-att2-p3` for an
+/// attachment of a forwarded mail). An anchor of the file itself has none.
+pub fn without_part_tags(anchor: &str) -> &str {
+    let mut rest = anchor;
+    while let Some(after) = rest.strip_prefix("att") {
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        match after[digits..].strip_prefix('-') {
+            Some(next) if digits > 0 => rest = next,
+            _ => break,
+        }
+    }
+    rest
+}
+
+/// The page number of a page section's anchor: `p3`, also with part tags (`att1-p3`).
+pub fn page_number(anchor: &str) -> Option<u32> {
+    let digits = without_part_tags(anchor).strip_prefix('p')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
 impl Block {
     /// A paragraph without role or anchor.
     pub fn paragraph(inlines: Vec<Inline>) -> Block {
@@ -256,6 +321,13 @@ impl Block {
             role: None,
             anchor: None,
         }
+    }
+
+    /// A paragraph that holds only anchor marks (at least one): it shows no text, it only
+    /// marks a place a link can land on.
+    pub fn marks_only(&self) -> bool {
+        matches!(self, Block::Paragraph { inlines, .. }
+            if !inlines.is_empty() && inlines.iter().all(|i| matches!(i, Inline::AnchorMark { .. })))
     }
 }
 
@@ -283,6 +355,16 @@ pub enum SectionKind {
     Part,
     Layer,
     Other,
+}
+
+/// What kind of quote a [`Block::Quote`] is, when its source marks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuoteKind {
+    /// Quoted mail: the text of an earlier message in a reply or a forward, as mail programs
+    /// mark it in HTML (`blockquote type="cite"`). A mail reader can name the message it
+    /// quotes.
+    Cite,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

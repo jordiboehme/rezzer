@@ -31,7 +31,7 @@ One Rust binary. It runs locally as an MCP server and a CLI on macOS, Linux and 
 
 ## Status
 
-Early. The foundation is in: the pipeline, the document model, the renderer, the CLI and the MCP server. Rezzer reads plain text in any encoding, Markdown, CSV, spreadsheets (XLSX, XLSM, XLSB and ODS) and PDF today. For spreadsheets you get the values and the logic behind them: formulas, inputs, results, names and dependencies. Rezzer finds the tables, headers and titles inside a sheet, can write each row as a record and can read only the sheets you pick. For PDF you get the text in reading order with its tables, the outline, annotations at their passage, form fields with their calculations, scripts, signatures and revisions. These formats make up 0.1.0, the first release. Release 0.2.0 reads whole folders and ZIP archives, HTML pages and mail: single mails, mbox files, Maildir folders and Apple Mail mailboxes. It also reads PDF better. Release 0.3.0 improves the PDF reading further. After that come PowerPoint, Word and EPUB, and dates and titles in more languages. Star the repo if you want to see it rez.
+Early. The foundation is in: the pipeline, the document model, the renderer, the CLI and the MCP server. Rezzer 0.2.0 reads plain text in any encoding, Markdown, CSV, spreadsheets (XLSX, XLSM, XLSB and ODS), PDF, HTML pages and mail. For spreadsheets you get the values and the logic behind them: formulas, inputs, results, names and dependencies. Rezzer finds the tables, headers and titles inside a sheet, can write each row as a record and can read only the sheets you pick. For PDF you get the text in reading order with its tables, the outline, annotations at their passage, form fields with their calculations, scripts, signatures and revisions. For HTML you get the main content without menus and footers. For mail Rezzer reads single mails, mbox files, Maildir folders and Apple Mail mailboxes, with threads and attachments. Rezzer also reads whole folders and ZIP archives. PDF reading is better than in 0.1.0. If you turn it on, a local vision model reads scanned pages and pictures in PDF files, also in the PDF attachments of a mail (see [Local vision](#local-vision)). Release 0.3.0 improves the PDF reading further. After that come PowerPoint, Word and EPUB, and dates and titles in more languages. Star the repo if you want to see it rez.
 
 ## Try it
 
@@ -109,11 +109,14 @@ rezzer read form.pdf --notes full   # every note, also those that only say how a
 rezzer read scan.pdf -o out/      # also writes pages that need vision to out/scan.pdf.assets/
 rezzer read big.pdf -o out/       # a large file becomes out/big.pdf.md plus parts in out/big.pdf.parts/
 rezzer read locked.pdf --password-stdin < password.txt   # the password comes from stdin, never from the command line
+rezzer convert docs/ -o out/      # a whole folder becomes Markdown files with overviews in out/docs/
+rezzer overview out/              # the overview of what was converted, with what could not be read
+rezzer list out/ docs             # the files and folders of docs/, each with its address
 rezzer inspect mystery.bin        # what is it, how sure, which reader
 rezzer formats                    # what this build can read
 ```
 
-With `-o`, `--part-size` sets the largest part in tokens. The default is 10000. With a larger value, parts can fail Crystalline's size check. Rezzer only replaces or removes files it wrote for the same source. A file of yours in the way stops the run with a message. The output of another file with the same name and other content stops it too. So does a name that differs only in letter case (`Notes.pdf` and `notes.pdf`) on a file system that ignores case, like the macOS default. Windows file systems ignore case too. Write such files to different folders. On Windows Rezzer changes the names it makes from the file name when Windows cannot write them. A character like `:` or `?` becomes `_`, and so does a device name like `CON`. A name may not end in a dot or a space on Windows, so the dots and spaces at its end become `_` too. Such a name also gets a short hash. The `resource` in the frontmatter keeps the original name. A part is never named like a Windows device such as `con`, on any system. On macOS and Linux Rezzer never follows a link inside the output folder. It opens each folder there once, so a folder that someone swaps for a link during a run cannot send files elsewhere. On Windows this is a known limit of 0.1.0: such a swap during a run can still send files to the folder the link points to.
+With `-o`, `--part-size` sets the largest part in tokens. The default is 10000. With a larger value, parts can fail Crystalline's size check. Rezzer only replaces or removes files it wrote for the same source. A file of yours in the way stops the run with a message. The output of another file with the same name and other content stops it too. So does a name that differs only in letter case (`Notes.pdf` and `notes.pdf`) on a file system that ignores case, like the macOS default. Windows file systems ignore case too. Write such files to different folders. On Windows Rezzer changes the names it makes from the file name when Windows cannot write them. A character like `:` or `?` becomes `_`, and so does a device name like `CON`. A name may not end in a dot or a space on Windows, so the dots and spaces at its end become `_` too. Such a name also gets a short hash. The `resource` in the frontmatter keeps the original name. A part is never named like a Windows device such as `con`, on any system. On macOS and Linux Rezzer never follows a link inside the output folder. It opens each folder there once, so a folder that someone swaps for a link during a run cannot send files elsewhere. On Windows this is a known limit: such a swap during a run can still send files to the folder the link points to.
 
 Use it from an agent (Claude Code shown, any MCP client works):
 
@@ -121,7 +124,7 @@ Use it from an agent (Claude Code shown, any MCP client works):
 claude mcp add rezzer -- rezzer mcp
 ```
 
-The agent then has three tools: `rez` reads a file (by path, or sent along as a `data:` URI), `inspect` takes a quick look and `formats` lists what Rezzer can read. A file sent along may be up to 32 MiB (`max_inline_bytes` in the `[limits]` of the config file). Give a larger file by path. Long results come in pages. `rez` also takes a `password` for a protected PDF, an `output_dir` to write the Markdown and its pictures to a folder, `part_size` for the largest part, `table_style` for records, `notes` for how many notes you get and `sheets` to pick sheets. With `output_dir` a large document is written as a main document plus parts, and `rez` returns the main document.
+The agent then has seven tools: `rez` reads a file (by path, or sent along as a `data:` URI) and converts a folder or a ZIP archive as a job, `job` tells how a job goes and can stop it, `overview` shows what a converted collection holds, `list` lists its files and folders with their addresses, `read` reads one converted file by its address, `inspect` takes a quick look and `formats` lists what Rezzer can read. A file sent along may be up to 32 MiB (`max_inline_bytes` in the `[limits]` of the config file). Give a larger file by path. Long results come in pages. `rez` also takes a `password` for a protected PDF, an `output_dir` to write the Markdown and its pictures to a folder, `part_size` for the largest part, `table_style` for records, `notes` for how many notes you get and `sheets` to pick sheets. With `output_dir` a large document is written as a main document plus parts, and `rez` returns the main document.
 
 Exit codes: 0 when everything was read, 2 when parts could not be read (the output says which), 1 when the read failed.
 
@@ -130,6 +133,29 @@ The config file is `~/.config/rezzer/config.toml`. When `XDG_CONFIG_HOME` is set
 Its `[read]` table sets your defaults for reading, for example `table_style = "records"` or `notes = "full"`.
 
 Notes cost your agent tokens, and many of them only say how Rezzer read a part. So by default (`--notes brief`) Rezzer leaves those out. Where it leaves out rows of "Not read", one line there says how many. Every note that touches a value or says that something is missing stays where it is. `--notes full` shows all notes. `--notes none` shows no notes and says so in one line where it leaves something out. The frontmatter and `--json` are the same at every level.
+
+### Local vision
+
+Some parts of a file hold no text: a scanned page, a photo, a chart or a diagram. Rezzer can read them with a vision model that runs on your machine. Vision is off until you turn it on, and nothing is downloaded without `rezzer model pull`. In this release vision reads PDF files and the PDF attachments of a mail. It does not read other pictures, for example in an HTML page or in the body of a mail. When you ask for them, the output says that they were not read.
+
+```sh
+rezzer model pull                 # shows the model files and their licences, then downloads them (about 3.6 GB)
+rezzer model status               # says whether the model is installed and verified
+rezzer read scan.pdf --vision     # reads what Rezzer cannot read itself
+rezzer read report.pdf --vision=page-3,page-7-pic-2   # reads only these parts
+```
+
+`rezzer model pull` first lists the four model files with their size, licence and source. Then it asks you to accept the licences. All four are Apache-2.0. `--yes` accepts them without the question. The list is still printed. The files go to the folder that `rezzer model path` prints. `rezzer model verify` checks them against their SHA-256 sums, and `rezzer model remove` deletes them.
+
+`--vision` alone reads what Rezzer cannot read itself (`needs`). `--vision=all` reads every picture, chart and table. A list of IDs reads only those parts. The IDs are the ones in the output, like `page-3` or `page-7-pic-2`. A part the model could not read is named like `page-3/table-1`, and you can ask for that ID again. In a mail the IDs of an attachment start with its prefix, like `att1-page-3`.
+
+What the model reads stays apart from the text of the file. Each reading is marked "Read by a local model" with the model name and its certainty. A picture or chart gets its reading right below it. A diagram comes as Mermaid. A table in a reading comes as a Markdown table when each row has the cells of its header. Otherwise it stays text. A table that Rezzer read itself keeps its values: the model's table goes beside it with a list of the cells that differ. When the model gives no valid table, its text is kept and a note says so. On a scanned page the model's text becomes the text of the page. A part the model could not read is listed under "Not read" with the reason.
+
+Each picture or page takes 10 to 30 seconds. A watchdog stops the reading of one page, one picture or one piece of a large picture after 5 minutes (`call_timeout_secs` in the `[vision]` table of the config file). It does not cover the search for the text regions on a scanned page. While the model takes in the picture, it cannot be stopped: the watchdog stops it when that step is done. Before the model loads, Rezzer checks the memory: a read needs about 5 GB. On Linux it checks the memory that is free. On macOS it checks the memory built into the machine, so the check passes even when other programs use much of it.
+
+Over MCP, `rez` has a `vision` option with the same values. It is listed only while the model is installed and verified, and the server updates its tool list when that changes. The server also serves a skill (`skill://rezzer/SKILL.md`). It tells the agent how to read Rezzer's output and when vision is worth the time. `rezzer skill` prints the same text, for agents that use the command line.
+
+The macOS and Linux builds have vision. The Windows build has no vision in this release.
 
 ## Why
 
@@ -190,7 +216,7 @@ title: "tunnel_design_calculations.xlsx"
 description: "XLSX, 4 sheets, 2026-08-24. 4 tables, 86 formulas."
 resource: "/home/me/projects/tunnel/tunnel_design_calculations.xlsx"
 tags: ["rezzer", "xlsx"]
-generated: { by: rezzer/0.1.0, at: 2026-10-26T14:04:36Z }
+generated: { by: rezzer/0.2.0, at: 2026-10-26T14:04:36Z }
 source_date: 2026-08-24
 temporal_confidence: explicit
 status: stable
@@ -200,7 +226,7 @@ file_created: 2026-10-22T14:15:20Z
 file_modified: 2026-10-22T14:15:20Z
 format: xlsx
 detected_by: "zip with [Content_Types].xml main part spreadsheetml"
-reader: "sheet/0.1.0"
+reader: "sheet/0.2.0"
 completeness: complete
 losses: 0
 authors: ["openpyxl"]
@@ -271,7 +297,7 @@ Label and value pairs A5:C17:
 
 Each format has its own page with what Rezzer extracts and the known limitations. The pages of the available formats also show real output and how they are tested: the test files, the hostile cases and the speed. The [format overview](docs/formats/README.md) explains each status.
 
-✅ available · 🟡 partial · 🗓️ planned for 0.2.0 · 📝 planned, release not set yet · 🔭 later, after 0.2.0
+✅ available · 🟡 partial · 🗓️ in development for the next release · 📝 planned, release not set yet · 🔭 later
 
 | Format | Status | What Rezzer gets | Built on |
 |---|---|---|---|
@@ -282,8 +308,8 @@ Each format has its own page with what Rezzer extracts and the known limitations
 | [CSV, TSV](docs/formats/csv.md) | ✅ | Delimiter, header, titles and several tables, column types, key columns, calculated columns | [csv](https://crates.io/crates/csv) |
 | [Text](docs/formats/text.md) | ✅ | Any encoding, language | [chardetng](https://crates.io/crates/chardetng), [encoding_rs](https://crates.io/crates/encoding_rs), [whatlang](https://crates.io/crates/whatlang) |
 | [Markdown](docs/formats/markdown.md) | ✅ | Structure and existing frontmatter | [pulldown-cmark](https://crates.io/crates/pulldown-cmark) |
-| [HTML](docs/formats/html.md) | 🗓️ | Main content, landmarks, tables, forms, structured data, link graph | [html5ever](https://crates.io/crates/html5ever), own reader |
-| [Mail](docs/formats/mail.md) | 🗓️ | Single mails (EML, Apple Mail EMLX) and mailboxes (mbox, Maildir, Apple Mail): senders, recipients, dates, threads, attachments read as documents of their own | [mail-parser](https://crates.io/crates/mail-parser), own reader |
+| [HTML](docs/formats/html.md) | ✅ | Main content, landmarks, tables, forms, structured data, link graph | [html5ever](https://crates.io/crates/html5ever), own reader |
+| [Mail](docs/formats/mail.md) | ✅ | Single mails (EML, Apple Mail EMLX) and mailboxes (mbox, Maildir, Apple Mail): senders, recipients, dates, threads, attachments read as documents of their own | [mail-parser](https://crates.io/crates/mail-parser), own reader |
 | [DOCX](docs/formats/docx.md) | 📝 | Styles as structure, comments with replies, tracked changes, footnotes, fields, content controls | own reader |
 | [PPTX](docs/formats/pptx.md) | 📝 | Slides, speaker notes, comments, sections, chart data | own reader |
 | [ODT](docs/formats/odt.md) | 📝 | Structure, comments, tracked changes, footnotes | own reader |
@@ -299,7 +325,7 @@ Each format has its own page with what Rezzer extracts and the known limitations
 
 "Own reader" means Rezzer reads that part itself. These readers will be published as crates of their own.
 
-With 0.2.0 Rezzer also reads a whole folder or a ZIP archive. Each file inside becomes a document of its own, and each folder gets an overview. A second run reads only what changed.
+Rezzer also reads a whole folder or a ZIP archive. Each file inside becomes a document of its own, and each folder gets an overview. A second run reads only what changed.
 
 DWG and closed CAD formats like SolidWorks, Creo, NX, CATIA, Inventor or Fusion 360 come after the open CAD formats. Until then Rezzer will detect them and ask for a DXF or STEP AP242 export.
 
@@ -311,7 +337,7 @@ Planned after that:
 | Lotus Notes | 🔭 | NSF mail databases |
 | Calendars and contacts | 🔭 | iCalendar (ICS) and vCard (VCF): events, tasks, recurrence, attendees and contacts |
 | Photos and scans | 🔭 | JPEG, PNG, TIFF, HEIC: metadata, pages and barcodes. Text comes with OCR |
-| Archives | 🔭 | 7z, TAR: each file inside is read as its own document (ZIP comes with 0.2.0) |
+| Archives | 🔭 | 7z, TAR: each file inside is read as its own document (Rezzer reads ZIP already) |
 | Diagrams | 🔭 | draw.io, Visio, Lucidchart, Excalidraw |
 | Design | 🔭 | Figma: frames, components, text and comments |
 | [Calculation sheets](docs/formats/mathcad.md) | 🔭 | Mathcad Prime, Mathcad 12-15, SMath |
@@ -363,7 +389,7 @@ Clients that support MCP tasks can follow the job natively. All others use the j
 
 These come as opt-in features or as a prebuilt image. The core stays small.
 
-- **OCR in tiers.** First the PDF text layer, when there is one. Then the operating system's own text recognition, or a small local model. For hard cases (handwriting, complex tables, diagrams) a larger local vision model that you download once. Everything runs on your machine.
+- **OCR in tiers.** First the PDF text layer, when there is one. For scans, pictures, charts and diagrams there is now local vision, a model that you download once (see [Local vision](#local-vision)). Next come quicker tiers for simple scans: the operating system's own text recognition, or a small local model. Everything runs on your machine.
 - **A printer for your agent.** Rezzer can show up as a network printer (AirPrint and IPP). Print from your phone or any app and the document lands with your agent. Rezzer only accepts print jobs that keep their text, so a print job doesn't turn into an OCR job. First PDF, then PostScript as soon as Rezzer reads its text.
 
 ## How it fits
@@ -378,7 +404,7 @@ flowchart LR
     A --> K[Knowledge base]
 ```
 
-It works with any MCP client (Claude Code and others). Its output follows the frontmatter and Markdown conventions of [Crystalline](https://github.com/jordiboehme/crystalline), so the two fit together without any glue. Rezzer's output needs Crystalline 0.29.1 or later. The output folder imports into Crystalline as it is: import the folder itself, with the main documents, their parts and pictures. An attachment keeps its type in the file name, such as `.png`, `.pdf`, `.txt` or `.json`, when Rezzer can tell the type from its content. Only attachments of an unknown binary type are written as `.bin`. Crystalline does not copy those on import, and it also leaves out files over 10 MiB.
+It works with any MCP client (Claude Code and others). Its output follows the frontmatter and Markdown conventions of [Crystalline](https://github.com/jordiboehme/crystalline), so the two fit together without any glue. Rezzer's output needs Crystalline 0.29.1 or later. The output folder imports into Crystalline as it is: import the folder itself, with the main documents, their parts and pictures. An attachment keeps its type in the file name, such as `.png`, `.pdf`, `.txt` or `.json`, when Rezzer can tell the type from its content. Only attachments of an unknown binary type are written as `.bin`. Crystalline does not copy those on import, and it also leaves out files over 10 MiB. Pictures, audio and video of some other types keep their type in the file name too, such as `.svg` or `.mp4`. Crystalline does not copy those on import, so the output names them without a link.
 
 ## What Rezzer is not
 

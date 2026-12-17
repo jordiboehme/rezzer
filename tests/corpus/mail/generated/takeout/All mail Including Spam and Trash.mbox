@@ -1,0 +1,39 @@
+From 1585043478217393752@xxx Fri Nov 21 15:55:06 +0000 1997
+X-GM-THRID: 1585043478217393752
+X-Gmail-Labels: Sent
+From: John Doe <jdoe@machine.example>
+To: Mary Smith <mary@example.net>
+Subject: Saying Hello
+Date: Fri, 21 Nov 1997 09:55:06 -0600
+Message-ID: <1234@local.machine.example>
+
+This is a message just to say hello.
+So, "Hello".
+
+From 1585043478217393753@xxx Fri Nov 21 16:01:10 +0000 1997
+X-GM-THRID: 1585043478217393752
+X-Gmail-Labels: Inbox,Important,Category Personal,Opened
+From: Mary Smith <mary@example.net>
+To: John Doe <jdoe@machine.example>
+Reply-To: "Mary Smith: Personal Account" <smith@home.example>
+Subject: Re: Saying Hello
+Date: Fri, 21 Nov 1997 10:01:10 -0600
+Message-ID: <3456@example.net>
+In-Reply-To: <1234@local.machine.example>
+References: <1234@local.machine.example>
+
+This is a reply to your hello.
+
+From 1585043478217393754@xxx Fri Nov 21 17:00:00 +0000 1997
+X-GM-THRID: 1585043478217393752
+X-Gmail-Labels: Sent,Projects
+To: "Mary Smith: Personal Account" <smith@home.example>
+From: John Doe <jdoe@machine.example>
+Subject: Re: Saying Hello
+Date: Fri, 21 Nov 1997 11:00:00 -0600
+Message-ID: <abcd.1234@local.machine.test>
+In-Reply-To: <3456@example.net>
+References: <1234@local.machine.example> <3456@example.net>
+
+This is a reply to your reply.
+

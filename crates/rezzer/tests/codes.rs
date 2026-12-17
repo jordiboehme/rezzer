@@ -136,7 +136,8 @@ fn codes_are_read_with_and_without_an_output_directory() {
     let md = std::fs::read_to_string(o.join("invoice.pdf.md")).expect("markdown");
     assert!(
         md.contains(
-            "![QR Code, box 480, 40 to 570, 130](invoice.pdf.assets/page-1-pic-1.png)\n\n\
+            "![QR Code, box 480, 40 to 570, 130](invoice.pdf.assets/page-1-pic-1.png) \
+             :status[No vision needed]{grey} (code read)\n\n\
              QR Code: [https://example.org/t/dNuKThV1](https://example.org/t/dNuKThV1)"
         ),
         "{md}"

@@ -20,15 +20,6 @@ slow-timeout = { period = "60s", terminate-after = 20 }
 filter = 'package(rezzer-read-pdf) & (binary(vision) | binary(variants) | binary(print_forms) | binary(business))'
 slow-timeout = { period = "60s", terminate-after = 3 }
 
-# These tests are load-sensitive: they hold a time bound (the code cap of a file, the caption
-# search beside one huge glyph, rows of field boxes or date labels that must cost about what
-# their text costs) or compare every loss with a reference read (a halftone beside a photo,
-# whose code scan may stop at its time limit on a loaded machine and then says so). Their
-# limits stay as they are; on a busy runner they get two more tries.
-[[profile.default.overrides]]
-filter = 'package(rezzer-read-pdf) & ((binary(hostile_render) & test(=the_code_cap_of_a_file_holds)) | (binary(hostile) & (test(=one_huge_glyph_does_not_widen_the_caption_search) | test(=many_rows_of_field_boxes_beside_dense_text_cost_about_what_their_text_costs) | test(=many_date_labels_on_page_1_cost_about_what_their_text_costs))) | (binary(variants) & test(=a_halftone_beside_a_photo)))'
-retries = 2
-
 # These tests walk hostile shapes with no time stop, so only a work bound ends them. A broken
 # bound loops: it is ended after 2 minutes and fails the run instead of hanging it.
 [[profile.default.overrides]]
@@ -66,3 +57,20 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 [[profile.default.overrides]]
 filter = '(package(sheetparts) & binary(odf)) | (package(rezzer-enrich) & binary(enrich)) | (package(csvsniff) & binary(csvsniff)) | (package(formulakit) & binary(logic)) | (package(rezzer-read-markdown) & binary(markdown)) | (package(rezzer-model) & binary(model)) | (package(rezzer-derez) & (binary(source) | binary(fit)))'
 slow-timeout = { period = "60s", terminate-after = 2 }
+
+# The queue tests of the vision service and the MCP vision tests wait on channels and on the
+# answers of the server, never on time. A broken queue deadlocks: such a test is ended after 2
+# minutes and fails the run instead of hanging it.
+[[profile.default.overrides]]
+filter = '(package(rezzer-vision) & binary(service)) | (package(rezzer-mcp) & binary(vision))'
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+# The real-model tests (feature model-tests, run by scripts/vision-model-tests.sh) each load the
+# vision model of about 3.6 GB. Run in parallel they would swap and spoil the peak memory test,
+# so they run one at a time. Without the feature these binaries hold none of them.
+[test-groups]
+vision-model = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = '(package(pagevision) & (binary(engine) | binary(model) | binary(detect) | test(reads_the_official_v6_graph))) | (package(rezzer-vision) & binary(real))'
+test-group = 'vision-model'

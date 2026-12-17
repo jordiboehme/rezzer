@@ -2,14 +2,14 @@
 
 Rezzer finds the tables, titles and notes inside each sheet and shows the calculation behind them: every formula with the cells it reads, inputs, results and the dependencies between them.
 
-Status: ✅ available for XLSX and XLSM. 🟡 Partial for XLSB: values, formulas and names, see the limitations below. In the development version, and part of 0.1.0, the first release.
+Status: ✅ available for XLSX and XLSM. 🟡 Partial for XLSB: values, formulas and names, see the limitations below. Available since 0.1.0, the first release.
 
 File types: `.xlsx`, `.xlsm`, `.xlsb`. Rezzer detects the format by content, not by extension.
 
-Built on (versions as used in the development version):
+Built on (versions as checked on 2026-12-17):
 
-- [calamine](https://crates.io/crates/calamine) 0.37.0 for values, cached results, formula texts, merged cells and VBA module names
-- [formualizer-parse](https://crates.io/crates/formualizer-parse) 4.1.0, behind Rezzer's own formulakit crate, to find the cells, ranges, names and tables each formula reads
+- [calamine](https://crates.io/crates/calamine) 0.39.0 for values, cached results, formula texts, merged cells and VBA module names
+- [formualizer-parse](https://crates.io/crates/formualizer-parse) 4.4.0, behind Rezzer's own formulakit crate, to find the cells, ranges, names and tables each formula reads
 - Rezzer's own readers on [zip](https://crates.io/crates/zip) and [quick-xml](https://crates.io/crates/quick-xml) for the parts no crate exposes well (XLSX and XLSM): sheetparts for the workbook parts, zipguard to check the package before anything is unpacked
 
 ## What Rezzer reads

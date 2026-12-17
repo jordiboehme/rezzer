@@ -23,6 +23,17 @@ fn defaults_match_spec() {
 }
 
 #[test]
+fn max_markup_bytes_default_and_config() {
+    assert_eq!(Limits::default().max_markup_bytes, 134_217_728);
+    assert_eq!(Limits::default().max_markup_bytes, 128 * 1024 * 1024);
+    let l: Limits = serde_json::from_str(r#"{"max_markup_bytes": 10}"#).unwrap();
+    assert_eq!(l.max_markup_bytes, 10);
+    assert_eq!(l.max_text_bytes, Limits::default().max_text_bytes);
+    // The neighbours stay refused when misspelled.
+    assert!(serde_json::from_str::<Limits>(r#"{"max_markup_byte": 10}"#).is_err());
+}
+
+#[test]
 fn depth_limit_hits_at_max() {
     let b = Budget::new(Limits {
         max_depth: 3,
@@ -319,4 +330,107 @@ fn time_kept_back_ends_a_step_early_and_leaves_the_limit_as_it_is() {
     budget.keep_time(Duration::from_millis(10));
     assert!(budget.check_time_ahead().is_ok(), "90 ms of 90");
     assert!(budget.check_time_ahead().is_err(), "100 ms of 90");
+}
+
+#[test]
+fn the_container_and_walk_limits_have_their_defaults() {
+    let l = Limits::default();
+    assert_eq!(l.max_container_bytes, 1024 * GIB);
+    assert_eq!(l.max_container_entries, 1_000_000);
+    assert_eq!(l.max_walk_depth, 64);
+    assert_eq!(l.max_container_depth, 3);
+    assert_eq!(l.max_nested_container_bytes, 512 * 1024 * 1024);
+}
+
+#[test]
+fn the_container_and_walk_limits_read_from_config() {
+    let l: Limits = serde_json::from_str(
+        r#"{"max_container_bytes": 1, "max_container_entries": 2, "max_walk_depth": 3,
+            "max_container_depth": 4, "max_nested_container_bytes": 5}"#,
+    )
+    .unwrap();
+    assert_eq!(l.max_container_bytes, 1);
+    assert_eq!(l.max_container_entries, 2);
+    assert_eq!(l.max_walk_depth, 3);
+    assert_eq!(l.max_container_depth, 4);
+    assert_eq!(l.max_nested_container_bytes, 5);
+    let bad: Result<Limits, _> = serde_json::from_str(r#"{"max_walk_dept": 3}"#);
+    assert!(bad.is_err(), "an unknown field is still refused");
+}
+
+#[test]
+fn the_container_and_walk_limits_read_from_a_toml_config() {
+    let l: Limits = toml::from_str(
+        "max_container_bytes = 1\nmax_container_entries = 2\nmax_walk_depth = 3\n\
+         max_container_depth = 4\nmax_nested_container_bytes = 5\n",
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            l.max_container_bytes,
+            l.max_container_entries,
+            l.max_walk_depth,
+            l.max_container_depth,
+            l.max_nested_container_bytes
+        ),
+        (1, 2, 3, 4, 5)
+    );
+    assert!(toml::from_str::<Limits>("max_walk_dept = 3").is_err());
+}
+
+#[test]
+fn the_container_and_walk_limits_serialize_and_round_trip() {
+    let l = Limits {
+        max_container_bytes: 10,
+        max_container_entries: 11,
+        max_walk_depth: 12,
+        max_container_depth: 13,
+        max_nested_container_bytes: 14,
+        ..Limits::default()
+    };
+    let back: Limits = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
+    assert_eq!(back, l);
+}
+
+#[test]
+fn the_declared_mime_cap_is_pinned() {
+    // RFC 6838: 127 characters for the type, 127 for the subtype, the rest for parameters.
+    assert_eq!(rezzer_limits::MAX_MIME_BYTES, 256);
+}
+
+/// A token made with `after(n)` answers n questions with "not cancelled", then cancels
+/// itself and stays cancelled; clones share it.
+#[test]
+fn a_token_cancels_itself_after_its_questions() {
+    let t = rezzer_limits::CancelToken::after(2);
+    let c = t.clone();
+    assert!(!t.is_cancelled());
+    assert!(!c.is_cancelled());
+    assert!(t.is_cancelled());
+    assert!(c.is_cancelled());
+    assert!(t.is_cancelled());
+    let now = rezzer_limits::CancelToken::after(0);
+    assert!(now.is_cancelled());
+}
+
+#[test]
+fn a_cancel_runs_the_registered_wakers_until_they_are_dropped() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let token = CancelToken::default();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let count = woken.clone();
+    let waker = token.clone().on_cancel(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    token.cancel();
+    assert!(token.is_cancelled());
+    assert_eq!(woken.load(Ordering::SeqCst), 1);
+    drop(waker);
+    token.cancel();
+    assert_eq!(
+        woken.load(Ordering::SeqCst),
+        1,
+        "a dropped waker does not run"
+    );
 }

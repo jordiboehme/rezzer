@@ -17,10 +17,10 @@
 
 pub mod title;
 
-use crate::extract::pairs::blocks::{address_block, postal};
+use crate::extract::pairs::blocks::{address_block, address_line, postal, postal_any, street_line};
 use crate::file::{Levels, data_only, plain_size};
 use crate::line::{
-    EDGE_SIZES, GAP_RATIO, LABEL_STEP, LineRun, PIECE_GAP, TextLine, ink, same_size,
+    EDGE_SIZES, GAP_RATIO, LABEL_STEP, LineRun, PIECE_GAP, TextLine, ink, same_size, text_line,
 };
 
 /// A line goes on a list item when it starts more than this share of the text size right of
@@ -62,7 +62,7 @@ pub enum TextBlock {
     /// A list item: its marker takes the first `cut` bytes of the trimmed text of its first
     /// line. It `joins` the list of the item before it.
     Item {
-        ordered: bool,
+        mark: ListMark,
         cut: usize,
         joins: bool,
     },
@@ -70,13 +70,49 @@ pub enum TextBlock {
     Paragraph { breaks: Vec<(u32, u32)> },
 }
 
-/// The block that line `i` of `lines` opens, and the line after it. `open_list` is whether
-/// the block before it was a list item that is still open (a line without text leaves it
-/// open; a heading or a paragraph closes it).
+/// The marker of a list item: a bullet, or the number it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListMark {
+    Bullet,
+    Number(u32),
+    /// A number written with a leading zero (`07.`). The model keeps a list's start as a
+    /// number, which has no leading zero, so the label stays in the item's text and the item
+    /// goes on a bullet list, as a list whose numbers pass nine digits is written.
+    Padded(u32),
+}
+
+impl ListMark {
+    /// Whether an item marked `next` goes on the list of an item marked `self`: a bullet after
+    /// a bullet, `n + 1` after `n`. A number that jumps (or goes back) starts a list of its own,
+    /// so the list keeps the number of its first item and its items count on by one.
+    pub fn runs_on_to(self, next: ListMark) -> bool {
+        match (self, next) {
+            (ListMark::Bullet, ListMark::Bullet) => true,
+            (ListMark::Number(n), ListMark::Number(m))
+            | (ListMark::Padded(n), ListMark::Padded(m)) => n.checked_add(1) == Some(m),
+            _ => false,
+        }
+    }
+
+    /// Whether the item is written as an item of an ordered list: a number the list number
+    /// keeps as it is shown.
+    pub fn ordered(self) -> bool {
+        matches!(self, ListMark::Number(_))
+    }
+
+    /// Whether the mark is a number, with or without a leading zero.
+    pub fn numbered(self) -> bool {
+        matches!(self, ListMark::Number(_) | ListMark::Padded(_))
+    }
+}
+
+/// The block that line `i` of `lines` opens, and the line after it. `open_list` is the mark of
+/// the last item of the list still open before it (a line without text leaves it open; a
+/// heading or a paragraph closes it).
 pub fn next_block<R: LineRun>(
     lines: &[TextLine<'_, R>],
     i: usize,
-    open_list: bool,
+    open_list: Option<ListMark>,
     cx: &TextCx<'_>,
 ) -> (TextBlock, usize) {
     debug_assert_eq!(cx.block.len(), lines.len(), "one block key per line");
@@ -103,7 +139,7 @@ pub fn next_block<R: LineRun>(
             .count();
         let mid_sentence =
             k > 0 && goes_on(k - 1, k) && !lines[k - 1].text.ends_with(['.', ':', ';', '!', '?']);
-        (!(found.0 && digits >= 3 && mid_sentence)).then_some(found)
+        (!(found.0.numbered() && digits >= 3 && mid_sentence)).then_some(found)
     };
     if let Some(level) = heading_level(l) {
         // The heading ends with its block of its own (or where its lines end); whether it is
@@ -144,7 +180,7 @@ pub fn next_block<R: LineRun>(
             j,
         );
     }
-    if let Some((ordered, cut)) = marker(i) {
+    if let Some((mark, cut)) = marker(i) {
         let mut j = i + 1;
         while j < lines.len()
             && heading_level(&lines[j]).is_none()
@@ -154,16 +190,11 @@ pub fn next_block<R: LineRun>(
         {
             j += 1;
         }
-        // An item follows the item before it when the gap is not over twice the usual.
-        let joins = i > 0 && open_list && list_gap_ok(&lines[i - 1], l);
-        return (
-            TextBlock::Item {
-                ordered,
-                cut,
-                joins,
-            },
-            j,
-        );
+        // An item follows the item before it when its mark runs on from that item's (see
+        // [`ListMark::runs_on_to`]) and the gap is not over twice the usual.
+        let joins =
+            i > 0 && open_list.is_some_and(|m| m.runs_on_to(mark)) && list_gap_ok(&lines[i - 1], l);
+        return (TextBlock::Item { mark, cut, joins }, j);
     }
     let mut j = i + 1;
     while j < lines.len()
@@ -250,12 +281,17 @@ fn bold_title_after<R: LineRun>(lines: &[TextLine<'_, R>]) -> bool {
     pitch > 0.0 && prev.y - cur.y > TITLE_STEP * pitch
 }
 
-/// The marker of a list line: `(ordered, bytes of marker and the space after it)`.
-pub fn list_marker(text: &str) -> Option<(bool, usize)> {
+/// The largest number of digits a list number has: nine, so that every list number fits the
+/// start a list keeps in the model (a `u32`), and a longer run of digits before a point is an
+/// identifier or an amount, not a line number.
+const MAX_MARK_DIGITS: usize = 9;
+
+/// The marker of a list line: its mark and the bytes of marker and the space after it.
+pub fn list_marker(text: &str) -> Option<(ListMark, usize)> {
     let first = text.chars().next()?;
     if first == '\u{2022}' {
         let rest = &text[first.len_utf8()..];
-        return Some((false, text.len() - rest.trim_start().len()));
+        return Some((ListMark::Bullet, text.len() - rest.trim_start().len()));
     }
     if matches!(first, '-' | '*' | '\u{2013}') {
         let rest = &text[first.len_utf8()..];
@@ -266,12 +302,12 @@ pub fn list_marker(text: &str) -> Option<(bool, usize)> {
         // a code set between stars): no bullet.
         let closed = first == '*' && rest.split_whitespace().any(|w| w == "*");
         if pad == 1 && !closed {
-            return Some((false, text.len() - rest.trim_start().len()));
+            return Some((ListMark::Bullet, text.len() - rest.trim_start().len()));
         }
         return None;
     }
     let digits = text.chars().take_while(char::is_ascii_digit).count();
-    if digits == 0 {
+    if digits == 0 || digits > MAX_MARK_DIGITS {
         return None;
     }
     let rest = &text[digits..];
@@ -279,7 +315,16 @@ pub fn list_marker(text: &str) -> Option<(bool, usize)> {
     if !after.starts_with(char::is_whitespace) {
         return None;
     }
-    Some((true, text.len() - after.trim_start().len()))
+    // Nine digits always fit.
+    let number = text[..digits].parse().ok()?;
+    if digits > 1 && text.starts_with('0') {
+        // The label stays in the text, so the marker cuts nothing.
+        return Some((ListMark::Padded(number), 0));
+    }
+    Some((
+        ListMark::Number(number),
+        text.len() - after.trim_start().len(),
+    ))
 }
 
 /// Whether a line opens with a `*`, `-` or U+2013 run whose padding a piece gap parts from
@@ -488,6 +533,145 @@ pub fn name_over_address<R: LineRun>(
         .map(|n| i + n)
 }
 
+/// The index in `line.runs` (its runs from left to right) of the first run of a piece far
+/// right on the line: the first run with ink that stands apart from the ink before it on the
+/// line by more than the line's own piece gap ([`PIECE_GAP`] of the larger of the two sizes,
+/// a share of the text size so that it holds at every scale), when it starts right of
+/// `right_edge`. What follows it on the line is part of the piece: a later gap does not part
+/// a label from its value. `None` when the line is one piece, or its second piece starts at
+/// or left of `right_edge`.
+pub fn far_piece<R: LineRun>(line: &TextLine<'_, R>, right_edge: f32) -> Option<usize> {
+    let mut before: Option<(f32, f32)> = None;
+    for (k, r) in line.runs.iter().enumerate() {
+        if r.text().trim().is_empty() {
+            continue;
+        }
+        if let Some((end, size)) = before
+            && r.x() - end > PIECE_GAP * size.max(r.size())
+        {
+            return (r.x() > right_edge).then_some(k);
+        }
+        let end = r.x() + r.w().max(0.0);
+        before = Some((before.map_or(end, |b| b.0.max(end)), r.size()));
+    }
+    None
+}
+
+/// Where the piece far right on the name's line starts, when `lines` (from the top down, each
+/// with its runs from left to right) are a name over its address with a piece beside the name
+/// that is no part of the address (a date set on the name's baseline, at the right of a
+/// letter's head): the line of the name and the index of the piece's first run in its runs
+/// (see [`far_piece`]). The address test works on the pieces of a line, not on whole lines:
+///
+/// - the lines share one left edge (see [`EDGE_SIZES`]), at most [`NAME_ADDRESS_LINES`] of
+///   them. The name's line is the first line with two lines or more under it that holds such
+///   a piece: a line over the name (a salutation, `Herrn`) is a line of the block too;
+/// - the right edge of the other lines, the largest right end of their ink, is the support of
+///   the test: two lines or more under the name. A piece beside a name alone, or over one
+///   line, says nothing of a column of its own;
+/// - a piece of the name's line stands apart from the name by more than the piece gap and
+///   starts right of that right edge (see [`far_piece`]);
+/// - the piece says by its text that it is neither a part of the name nor of the address: it
+///   holds a digit (a date, a phone or a customer number), and it is a date in figures (a
+///   word the value shapes and the cut both read as a date) or no line of an address of its
+///   own (see `address_line`: a street or a PO box with its number, a town with its
+///   postcode, a care-of line). A piece of letters only (a given name in a name field, a
+///   legal form) stays on the name's line. A piece in the shape of a street with its number
+///   (a date with its month in words, `March 3, 2026`, or a short number after a label word,
+///   `Tel 0301`) is not parted: see [`FarPiece::Unsure`];
+/// - the lines with the name's line without the piece are a block of an address (see
+///   [`address_block`]) that holds a postal address as German, English or US letters set it
+///   (see `postal_any`).
+///
+/// A word of the name at a word gap stays on the name, and so does a piece over the lines of
+/// the address (two names side by side, each over its own address lines).
+pub fn address_far_piece<R: LineRun>(lines: &[TextLine<'_, R>]) -> Option<(usize, usize)> {
+    match far_piece_of_address(lines)? {
+        FarPiece::Apart { line, run } => Some((line, run)),
+        FarPiece::Unsure => None,
+    }
+}
+
+/// What the address test reads a far piece beside a name over its address as (see
+/// [`address_far_piece`] and [`far_piece_of_address`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FarPiece {
+    /// No part of the address: the piece from run `run` of line `line` on.
+    Apart { line: usize, run: usize },
+    /// Neither parted out nor proven a part of the address: the piece holds a digit and has
+    /// the shape of a street with its number (words, then a short number), which a street, a
+    /// PO box, a date with its month in words (`March 3, 2026`, `Mai 2026`) and a short number
+    /// after a label word (`Tel 0301`) all have. The cue says no more, so the address is no
+    /// paragraph that holds the piece: it is kept as laid out.
+    Unsure,
+}
+
+/// The far piece beside a name over its address, with what the address test reads it as:
+/// the geometry of [`address_far_piece`], then the text of the piece. A piece of letters
+/// only (a given name, a legal form) and an address line of another shape (a care-of line,
+/// a town with its postcode, a street with its number first) belong to the block: `None`,
+/// as for no far piece. A date in figures, or a piece with a digit and no address shape, is
+/// [`FarPiece::Apart`]; a piece with a digit in the shape of a street with its number is
+/// [`FarPiece::Unsure`]. Either needs the block without the piece to be an address.
+pub fn far_piece_of_address<R: LineRun>(lines: &[TextLine<'_, R>]) -> Option<FarPiece> {
+    let first = lines.first()?;
+    if lines.len() < 3 || lines.len() > NAME_ADDRESS_LINES {
+        return None;
+    }
+    let at_edge =
+        |l: &TextLine<'_, R>| (l.x - first.x).abs() <= EDGE_SIZES * first.size.max(l.size);
+    if !lines.iter().all(at_edge) {
+        return None;
+    }
+    let end = |l: &TextLine<'_, R>| {
+        l.runs
+            .iter()
+            .filter(|r| !r.text().trim().is_empty())
+            .map(|r| r.x() + r.w().max(0.0))
+            .fold(f32::MIN, f32::max)
+    };
+    (0..lines.len() - 2).find_map(|i| {
+        let right_edge = lines
+            .iter()
+            .enumerate()
+            .filter(|&(n, _)| n != i)
+            .map(|(_, l)| end(l))
+            .fold(f32::MIN, f32::max);
+        let name_line = &lines[i];
+        let k = far_piece(name_line, right_edge)?;
+        let piece = text_line(&name_line.runs[k..]);
+        if !piece.text.chars().any(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        // A word of the piece that the value shapes and the cut read as a date (in figures)
+        // makes it a date, whatever the words before it: no address line.
+        let dated = piece
+            .text
+            .split_whitespace()
+            .any(|w| crate::typers::pairs::value_shape(w) && crate::segment::cut::reads_as_date(w));
+        let found = if dated || !address_line(&piece.text) {
+            FarPiece::Apart { line: i, run: k }
+        } else if street_line(&piece.text) {
+            FarPiece::Unsure
+        } else {
+            return None;
+        };
+        let name = text_line(&name_line.runs[..k]);
+        let texts: Vec<&str> = lines
+            .iter()
+            .enumerate()
+            .map(|(n, l)| {
+                if n == i {
+                    name.text.as_str()
+                } else {
+                    l.text.as_str()
+                }
+            })
+            .collect();
+        (address_block(&texts) && postal_any(&texts)).then_some(found)
+    })
+}
+
 /// Whether the line `k` of `block` (a paragraph or a heading) starts after a line break
 /// whatever the width of the block, as no wrapped text is made of it and the line over it:
 /// the block's lines are short items (an address, a column of labels, of values, or of fields
@@ -563,7 +747,9 @@ fn line_breaks<R: LineRun>(
         hi += 1;
     }
     let column = &all[lo..hi];
-    let around = wraps(column, &ink_edges(column), ends_in_amount);
+    let column_edges = ink_edges(column);
+    let column_top = top_right_edges(&column_edges);
+    let around = wraps(column, &column_edges, ends_in_amount);
     let edges = ink_edges(lines);
     // One edge of the block's lines, in the largest text size among them (see [`EDGE_SIZES`]).
     let edge = EDGE_SIZES * lines.iter().map(|l| l.size).fold(0.0, f32::max);
@@ -618,12 +804,89 @@ fn line_breaks<R: LineRun>(
         let apart = !wraps[k] || !around[i - lo + k];
         let column = other_column(a, b, lines[k].y - next.y, lines[k].size.max(next.size));
         let own = own.get(i + k + 1).is_some_and(|&o| o);
-        if own || fits || aligned || short || apart || column || lines_apart(lines, k + 1, items) {
+        let wrapped = || filled(&column_edges, &column_top, i - lo + k, next.size, word);
+        let label = label_line(&lines[k], next, wrapped);
+        if own
+            || fits
+            || aligned
+            || short
+            || apart
+            || column
+            || label
+            || lines_apart(lines, k + 1, items)
+        {
             out.push((next.runs[0].page(), next.runs[0].line()));
         }
     }
     out.sort_unstable();
     out
+}
+
+/// The three largest right edges of a column's lines (`edges`, see [`ink_edges`]), each with
+/// its line, the largest first: [`filled`] takes the largest one that is neither of the two
+/// lines it asks about. Found once per block, in work linear in its lines.
+fn top_right_edges(edges: &[(f32, f32)]) -> Vec<(f32, usize)> {
+    crate::work::add(edges.len() as u64);
+    let mut top: Vec<(f32, usize)> = Vec::with_capacity(4);
+    for (m, e) in edges.iter().enumerate() {
+        let at = top.partition_point(|t| t.0 >= e.1);
+        if at < 3 {
+            top.insert(at, (e.1, m));
+            top.truncate(3);
+        }
+    }
+    top
+}
+
+/// Whether the line `at` of a column (with the ink edges `edges` and their largest right edges
+/// `top`, see [`top_right_edges`]) fills its measure, as a line wrapped in prose does: the
+/// measure is the right edge of the column's lines but the next line (`at + 1`, of text
+/// `size`, its first word `word` wide); the line ends within the room [`wraps`] leaves for a
+/// space, [`SPARE`] and that word before it; and a line other than the two ends at the
+/// measure, within a space and [`SPARE`] (the error of a word's width), so the measure is
+/// shown by a line of its own. One line alone shows no measure: the widest line of a block (a
+/// long name over a label line) always reaches its own edge. The work is the same for every
+/// line, whatever the size of the column.
+fn filled(edges: &[(f32, f32)], top: &[(f32, usize)], at: usize, size: f32, word: f32) -> bool {
+    crate::work::add(1);
+    let Some(&(_, end)) = edges.get(at) else {
+        return false;
+    };
+    // The largest edge of a line other than the two: the other lines of the column end at or
+    // before it, so a line ends at the measure exactly when this one does.
+    let Some(&(other, _)) = top.iter().find(|t| t.1 != at && t.1 != at + 1) else {
+        return false;
+    };
+    let measure = end.max(other);
+    end + (0.25 + SPARE) * size + word > measure && other + (0.25 + SPARE) * size > measure
+}
+
+/// Whether `next` is a line of a short label with a colon and its value (it parts so by the
+/// line pair rule, see [`crate::typers::pairs::line_pair_cut`]) that stays text, under `prev`:
+/// it is a line of its own, never joined to the line over it, unless it goes on the sentence
+/// of that line. Only proof says it goes on: `prev` ends with no full stop, `!`, `?`, colon or
+/// semicolon, and
+/// - `prev` is `wrapped`: it fills the measure another line of its block or column ends at
+///   (see [`filled`]), and `next` opens in the face `prev` ends with
+///   (see [`one_face`]: a bold name over a plain label line is no sentence that goes on), or
+/// - `next` opens with a small letter in the monospaced face: a code span that did not fit at
+///   the end of a ragged line of prose.
+///
+/// A short line with no end mark (a name, a town, a short title), or the widest line of a
+/// block with no second line at its edge, keeps the break, whatever the colon line opens with.
+fn label_line<R: LineRun>(
+    prev: &TextLine<'_, R>,
+    next: &TextLine<'_, R>,
+    wrapped: impl FnOnce() -> bool,
+) -> bool {
+    let code = next
+        .runs
+        .iter()
+        .find(|r| !r.text().trim().is_empty())
+        .is_some_and(LineRun::mono);
+    let goes_on = !prev.text.ends_with(['.', '!', '?', ':', ';'])
+        && (one_face(prev, next) && wrapped() || code && next.text.starts_with(char::is_lowercase));
+    !goes_on && crate::typers::pairs::line_pair_cut(next.runs, false).is_some()
 }
 
 /// Under this many sizes, baseline to baseline, a line that shares no stretch of the width
@@ -721,7 +984,13 @@ fn first_word<R: LineRun>(line: &TextLine<'_, R>) -> f32 {
         .map_or(f32::MAX, |r| {
             let text = r.text().trim_start();
             let chars = text.chars().count().max(1) as f32;
-            let first = text.split_whitespace().next().unwrap_or("");
+            // Code in a line of text is not broken inside: a line wraps before the whole of
+            // it, so the whole run is the first word.
+            let first = if r.mono() {
+                text.trim_end()
+            } else {
+                text.split_whitespace().next().unwrap_or("")
+            };
             r.w() * first.chars().count() as f32 / chars
         })
 }
@@ -771,14 +1040,6 @@ fn wraps<R: LineRun>(
     let starred = lines.iter().all(|l| l.text.starts_with('*'));
     let right = edges.iter().map(|e| e.1).fold(f32::MIN, f32::max);
     // A title line in bold over plain text is no line of that text.
-    let one_face = |a: &TextLine<'_, R>, b: &TextLine<'_, R>| {
-        let last = a.runs.iter().rev().find(|r| !r.text().trim().is_empty());
-        let first = b.runs.iter().find(|r| !r.text().trim().is_empty());
-        match (last, first) {
-            (Some(x), Some(y)) => same_face(x, y),
-            (x, y) => x.is_none() && y.is_none(),
-        }
-    };
     let unfilled = !sentences(lines)
         && (0..n - 1).any(|k| {
             let l = &lines[k];
@@ -829,6 +1090,17 @@ fn wraps<R: LineRun>(
     }
 }
 
+/// Whether the line `b` opens in the face the line `a` ends with (see [`same_face`]): a title
+/// line in bold over plain text is no line of that text.
+fn one_face<R: LineRun>(a: &TextLine<'_, R>, b: &TextLine<'_, R>) -> bool {
+    let last = a.runs.iter().rev().find(|r| !r.text().trim().is_empty());
+    let first = b.runs.iter().find(|r| !r.text().trim().is_empty());
+    match (last, first) {
+        (Some(x), Some(y)) => same_face(x, y),
+        (x, y) => x.is_none() && y.is_none(),
+    }
+}
+
 /// Whether the line `text` ends in a hyphen that goes on in the line `next`: a word cut (see
 /// [`word_cut`]), or the hyphen of a range after an amount over a line that opens with a number
 /// and holds words (`08.00-` over `18.00 Uhr`). Over a line of numbers alone the minus is the
@@ -876,10 +1148,29 @@ const SPARE: f32 = 1.0;
 /// face it ends in (a plain label, then a bold value), each as weight, slant, family and size.
 /// Two lines one under the other that are each a label and its value in the same two faces are
 /// two fields, never one line of text going on (see [`line_breaks`]).
+///
+/// Code in a line of text is no label or value: a line whose two faces are a monospaced one
+/// set on the text's baseline no larger than the text (see
+/// [`crate::segment::mono::CODE_SIZE_TIE`]) and the text's is a line of text with a code span.
+/// A print run sets its values in the monospaced face larger than its labels and off their
+/// baseline.
 fn field_line<'a, R: LineRun>(l: &TextLine<'a, R>) -> Option<[&'a R; 2]> {
     let mut inked = l.runs.iter().filter(|r| !r.text().trim().is_empty());
     let first = inked.next()?;
     let last = inked.next_back()?;
+    if first.mono() != last.mono() {
+        let (code, text) = if first.mono() {
+            (first, last)
+        } else {
+            (last, first)
+        };
+        let tie = crate::segment::mono::CODE_SIZE_TIE;
+        if code.size() <= text.size() * (1.0 + tie)
+            && (code.y() - text.y()).abs() <= tie * text.size()
+        {
+            return None;
+        }
+    }
     (!same_face(first, last)).then_some([first, last])
 }
 

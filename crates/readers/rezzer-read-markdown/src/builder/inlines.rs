@@ -21,6 +21,8 @@ impl<'b> Builder<'b> {
                     emphasis: self.emphasis > 0,
                     strong: self.strong > 0,
                     strike: self.strike > 0,
+                    mark: None,
+                    no_label: false,
                 });
             }
         }
@@ -57,6 +59,8 @@ impl<'b> Builder<'b> {
                 emphasis: self.emphasis > 0,
                 strong: self.strong > 0,
                 strike: self.strike > 0,
+                mark: None,
+                no_label: false,
             });
         }
     }
@@ -143,12 +147,16 @@ pub(super) fn push_merged(inlines: &mut Vec<Inline>, inline: Inline) {
         emphasis,
         strong,
         strike,
+        mark: None,
+        no_label: _,
     } = &inline
         && let Some(Inline::Text {
             text: prev,
             emphasis: pe,
             strong: ps,
             strike: pk,
+            mark: None,
+            no_label: _,
         }) = inlines.last_mut()
         && pe == emphasis
         && ps == strong

@@ -3,27 +3,34 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The public test corpus in `tests/corpus/`, run through the real pipeline (text, Markdown,
-//! CSV, spreadsheet and PDF readers, no cache, `generated.at` fixed). Each corpus file has a
-//! `<file>.facts.json` next to it; `corpus_facts` checks them all and reports every failure
-//! at once, `corpus_golden` keeps `insta` snapshots of the model JSON and the Markdown of the
-//! text files, of [`GOLDEN_OFFICE`] and of [`GOLDEN_PDF`]. The named spreadsheet and PDF
-//! tests below check what the files prove: knowledge, not formatting. The large files of
-//! `remote.tsv` are not walked; ignored tests read them after `scripts/fetch-corpus.sh`.
+//! CSV, spreadsheet, PDF and HTML readers, no cache, `generated.at` fixed). Each corpus file
+//! has a `<file>.facts.json` next to it; `corpus_facts` checks them all and reports every
+//! failure at once, `corpus_golden` keeps `insta` snapshots of the model JSON and the Markdown
+//! of the text files, of [`GOLDEN_OFFICE`], of [`GOLDEN_PDF`] and of [`GOLDEN_HTML`]. The named
+//! spreadsheet and PDF tests below check what the files prove: knowledge, not formatting. The
+//! large files of `remote.tsv` are not walked; ignored tests read them after
+//! `scripts/fetch-corpus.sh`.
 //!
 //! A fact is `{ "pointer": "/json/pointer", "equals"?: v, "len"?: n, "min_len"?: n,
 //! "contains"?: "text", "absent"?: true }`. `absent`: the pointer must not exist. `pointer` points into the Document JSON; `contains` is a substring
 //! of the rendered Markdown (without a `pointer`) or of the JSON value at the pointer
-//! (serialized, for a non-string value). Corpus files are untrusted data and are only read.
+//! (serialized, for a non-string value; object keys then come in alphabetical order).
+//! `known_limit`: words only, not checked: why the fact pins an honest fallback instead of
+//! what the file should prove. Corpus files are untrusted data and are only read.
 #![cfg(all(
     feature = "fmt-text",
     feature = "fmt-markdown",
     feature = "fmt-csv",
     feature = "fmt-xlsx",
     feature = "fmt-ods",
-    feature = "fmt-pdf"
+    feature = "fmt-pdf",
+    feature = "fmt-html"
 ))]
 
 mod common;
+#[cfg(feature = "fmt-mail")]
+#[path = "common/crystalline.rs"]
+mod crystalline;
 
 use std::path::{Path, PathBuf};
 
@@ -83,6 +90,80 @@ const GOLDEN_PDF: [&str; 9] = [
     "mustang-gnuaccounting-invoice-508.pdf",
 ];
 
+/// The mail files with golden files, below `tests/corpus/mail/`: every `.eml` and `.emlx`
+/// (`every_mail_file_has_goldens` keeps the list whole). A file of a generated store has the
+/// snapshot name [`mail_golden_name`] gives.
+#[cfg(feature = "fmt-mail")]
+const GOLDEN_MAIL: [&str; 22] = [
+    "eml-cpython-msg07-gif-attachment.eml",
+    "eml-cpython-msg15-alternative-html-latin1.eml",
+    "eml-cpython-msg43-delivery-report.eml",
+    "eml-mailparser-base64-rfc822.eml",
+    "eml-mailparser-missing-close-delimiter.eml",
+    "eml-mailparser-rfc2046-digest.eml",
+    "eml-mailparser-unknown-charset.eml",
+    "eml-rfc2046-multipart-example.eml",
+    "generated/apple/V10/00000000-0000-0000-0000-000000000001/Archive.mbox/2019.mbox/00000000-0000-0000-0000-00000000000A/Data/Messages/5.emlx",
+    "generated/apple/V10/00000000-0000-0000-0000-000000000001/INBOX.mbox/00000000-0000-0000-0000-00000000000A/Data/Messages/1.emlx",
+    "generated/apple/V10/00000000-0000-0000-0000-000000000001/INBOX.mbox/00000000-0000-0000-0000-00000000000A/Data/Messages/2.partial.emlx",
+    "generated/apple/V10/00000000-0000-0000-0000-000000000001/INBOX.mbox/00000000-0000-0000-0000-00000000000A/Data/Messages/3.partial.emlx",
+    "generated/apple/V10/00000000-0000-0000-0000-000000000001/Sent Messages.mbox/00000000-0000-0000-0000-00000000000A/Data/Messages/4.emlx",
+    "generated/cjk/big5-encoded-words.eml",
+    "generated/cjk/gb18030-encoded-words.eml",
+    "generated/cjk/iso-2022-jp-encoded-words.eml",
+    "generated/mime/missing-close-delimiter.eml",
+    "generated/mime/unknown-charset.eml",
+    "generated/nested/rfc5173-nested-rfc822.eml",
+    "generated/no-message-id/no-id.eml",
+    "generated/secure/pgp-encrypted.eml",
+    "generated/secure/smime-signed.eml",
+];
+
+/// The snapshot name of a [`GOLDEN_MAIL`] path: its folders and file joined with `-`, without
+/// the Apple Mail folders that say nothing (`V10`, the account and store ids, `Data`,
+/// `Messages`), spaces as `-`. Several stores have a `1.emlx`, so the name keeps the folders.
+#[cfg(feature = "fmt-mail")]
+fn mail_golden_name(rel: &str) -> String {
+    let id = |c: &str| {
+        c.len() == 36
+            && c.bytes().filter(|b| *b == b'-').count() == 4
+            && c.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit())
+    };
+    rel.split('/')
+        .filter(|c| !(id(c) || ["V10", "Data", "Messages"].contains(c)))
+        .collect::<Vec<_>>()
+        .join("-")
+        .replace(' ', "-")
+}
+
+/// The HTML pages with golden files: a reference page with a disclosure widget, code
+/// examples and a sidebar inside its main region, a standards document (a PEP) with a field
+/// list of terms ending in colons, a site title and breadcrumbs before its main region and a
+/// sidebar and footer after it, and a book chapter (mdBook) with Rust code blocks, tables and
+/// a table of contents in a navigation region; two Wikipedia articles (MathML without TeX,
+/// references as in-page links, broken in-page links, JSON-LD) and a Wikipedia list with
+/// row spans, sort keys and many remote pictures; a Korean article; a GOV.UK guide with
+/// JSON-LD entities and forms with withheld values; a WHATWG chapter with example tables
+/// (captions, spans, `thead`, `tfoot`, a header column); two WAI form tutorials (rules,
+/// input types, fieldset groups, radio groups, `optgroup`); a schema.org microdata example;
+/// a Standard Ebooks XHTML edition with endnotes marked by `epub:type`; and an Aozora Bunko
+/// XHTML page in Shift_JIS with ruby.
+const GOLDEN_HTML: [&str; 13] = [
+    "mdn-details-element.html",
+    "python-pep-758.html",
+    "rust-book-chapter.html",
+    "wikipedia-pythagorean-theorem.html",
+    "wikipedia-nobel-physics.html",
+    "ko-wikipedia-pythagoras.html",
+    "govuk-highway-code.html",
+    "whatwg-tables.html",
+    "w3c-wai-forms-validation.html",
+    "w3c-wai-forms-grouping.html",
+    "schemaorg-microdata-blogposting.html",
+    "standardebooks-on-liberty.html",
+    "aozora-botchan.html",
+];
+
 struct Output {
     json: Value,
     markdown: String,
@@ -101,7 +182,28 @@ fn run_with(pipeline: &Pipeline, file: &Path, notes: NoteLevel) -> Output {
     run_request(pipeline, file, &req)
 }
 
+/// A mail file is read as `rezzer read` and MCP `rez` with a path read it
+/// (`rezzer_mail::read_inline`, the mail's own document): a single mail that starts with an
+/// mbox `From ` line detects as an mbox, which only that entry reads as its one mail. An mbox
+/// of several mails is a mailbox that entry refuses (it is converted, not read): its facts are
+/// what the pipeline says of the file.
 fn run_request(pipeline: &Pipeline, file: &Path, req: &Request) -> Output {
+    #[cfg(feature = "fmt-mail")]
+    let result = if rezzer_mail::is_mail_file(pipeline, file) {
+        let inline = rezzer_mail::read_inline(pipeline, file, req, false);
+        let name = file.file_name().unwrap().to_string_lossy();
+        let mbox = std::fs::File::open(file)
+            .and_then(|f| pipeline.detect_file(&f, &name))
+            .is_ok_and(|(format, _)| format == rezzer_model::FormatId::Mbox);
+        if inline.json.is_none() && mbox {
+            pipeline.run_path(file, req)
+        } else {
+            inline
+        }
+    } else {
+        pipeline.run_path(file, req)
+    };
+    #[cfg(not(feature = "fmt-mail"))]
     let result = pipeline.run_path(file, req);
     let json_text = result
         .json
@@ -200,6 +302,43 @@ fn corpus_facts() {
     );
 }
 
+/// Only the PDF reader makes picture IDs of the shape `page-N...`. The vision step relies on
+/// it: a picture of that shape without a vision target is left to the losses of its page, so a
+/// picture of another reader with that shape would get no note when vision cannot read it. Every
+/// corpus file of another format (a mail as its own document) is read and its asset IDs are
+/// checked; a new reader's corpus files are checked once its folder is walked.
+#[test]
+fn no_reader_but_pdf_makes_page_shaped_picture_ids() {
+    let pipeline = pipeline();
+    let mut checked = 0;
+    let mut wrong = Vec::new();
+    for file in corpus_files() {
+        if file
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        {
+            continue;
+        }
+        let out = run(&pipeline, &file);
+        if out.json.pointer("/source/format") == Some(&Value::from("pdf")) {
+            continue;
+        }
+        checked += 1;
+        for asset in out.json["assets"].as_array().into_iter().flatten() {
+            let id = asset["id"].as_str().unwrap_or_default();
+            if rezzer_model::without_part_tags(id).starts_with("page-") {
+                wrong.push(format!("{}: {id}", relative(&file)));
+            }
+        }
+    }
+    assert!(checked >= 30, "corpus not found: {checked} files");
+    assert!(
+        wrong.is_empty(),
+        "page-shaped picture IDs:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// File system facts that exist on some machines and not on others: their lines are left
 /// out of a snapshot, so it is the same on every machine.
 const MACHINE_KEYS: [&str; 3] = ["file_created: ", "downloaded_from: ", "file_tags: "];
@@ -282,25 +421,33 @@ fn snapshot_json(out: &Output, corpus: &str) -> String {
     redact(&serde_json::to_string_pretty(&value).unwrap(), corpus)
 }
 
-/// Whether `file` has golden snapshots: every text file, and the spreadsheets and PDFs named
-/// in [`GOLDEN_OFFICE`] and [`GOLDEN_PDF`].
+/// Whether `file` has golden snapshots: every text file, and the spreadsheets, PDFs and HTML
+/// pages named in [`GOLDEN_OFFICE`], [`GOLDEN_PDF`] and [`GOLDEN_HTML`]. The mail files have
+/// theirs in `mail_goldens`, by the list `GOLDEN_MAIL`.
 fn golden(file: &Path) -> bool {
     let name = file.file_name().unwrap().to_string_lossy().to_string();
     let office = file.parent().is_some_and(|p| p.ends_with("office"));
     let pdf = file.parent().is_some_and(|p| p.ends_with("pdf"));
-    !(office && !GOLDEN_OFFICE.contains(&name.as_str())
-        || pdf && !GOLDEN_PDF.contains(&name.as_str()))
+    let html = file.parent().is_some_and(|p| p.ends_with("html"));
+    let mail = file.parent().is_some_and(|p| p.ends_with("mail"));
+    !(mail
+        || office && !GOLDEN_OFFICE.contains(&name.as_str())
+        || pdf && !GOLDEN_PDF.contains(&name.as_str())
+        || html && !GOLDEN_HTML.contains(&name.as_str()))
 }
 
 /// Every `.brief.md` snapshot belongs to a corpus file with golden snapshots: one left behind
 /// by a file that is no longer read would never be checked.
 #[test]
 fn every_brief_snapshot_has_its_file() {
-    let names: std::collections::HashSet<String> = corpus_files()
+    #[allow(unused_mut)]
+    let mut names: std::collections::HashSet<String> = corpus_files()
         .into_iter()
         .filter(|f| golden(f))
         .map(|f| f.file_name().unwrap().to_string_lossy().to_string())
         .collect();
+    #[cfg(feature = "fmt-mail")]
+    names.extend(GOLDEN_MAIL.iter().map(|rel| mail_golden_name(rel)));
     let mut orphans = Vec::new();
     for entry in std::fs::read_dir(corpus_dir().join("snapshots")).unwrap() {
         let file = entry.unwrap().file_name().to_string_lossy().to_string();
@@ -360,16 +507,110 @@ fn corpus_golden() {
     });
 }
 
+/// The Markdown `rezzer read` prints for the mail file `file` at the note level `notes`: the
+/// mail with each readable attachment and forward as a section after its body. A file that is
+/// no mail file reads as any file.
+#[cfg(feature = "fmt-mail")]
+fn mail_markdown(pipeline: &Pipeline, file: &Path, notes: NoteLevel) -> String {
+    if !rezzer_mail::is_mail_file(pipeline, file) {
+        return run_with(pipeline, file, notes).markdown;
+    }
+    let req = Request {
+        notes: Some(notes),
+        ..request()
+    };
+    let result = rezzer_mail::read_inline(pipeline, file, &req, true);
+    assert!(
+        result.document.is_some(),
+        "{}: {:?}",
+        file.display(),
+        result.message
+    );
+    result.markdown_pages.join("")
+}
+
+/// The Markdown and model JSON of every [`GOLDEN_MAIL`] file, as `rezzer read` prints them:
+/// the Markdown with the attachments and forwards as sections, the JSON (`--json`) the
+/// mail's own model. At the note level `full`, plus `brief` where its Markdown differs.
+#[cfg(feature = "fmt-mail")]
+#[test]
+fn mail_goldens() {
+    let pipeline = pipeline();
+    let corpus = rezzer_pipeline::strip_verbatim(std::fs::canonicalize(corpus_dir()).unwrap());
+    let corpus = corpus.to_string_lossy().to_string();
+    let mut settings = insta::Settings::clone_current();
+    settings.set_snapshot_path(corpus_dir().join("snapshots"));
+    settings.set_prepend_module_to_snapshot(false);
+    settings.set_omit_expression(true);
+    settings.bind(|| {
+        for rel in GOLDEN_MAIL {
+            let file = corpus_dir().join("mail").join(rel);
+            let name = mail_golden_name(rel);
+            let out = run_with(&pipeline, &file, NoteLevel::Full);
+            insta::assert_snapshot!(format!("{name}.json"), snapshot_json(&out, &corpus));
+            let full = mail_markdown(&pipeline, &file, NoteLevel::Full);
+            insta::assert_snapshot!(format!("{name}.md"), redact(&full, &corpus));
+            let brief = run(&pipeline, &file);
+            assert_eq!(
+                brief.json, out.json,
+                "{name}: the JSON is the same at every level"
+            );
+            let brief = mail_markdown(&pipeline, &file, NoteLevel::Brief);
+            let stale = corpus_dir()
+                .join("snapshots")
+                .join(format!("{name}.brief.md.snap"));
+            if brief != full {
+                insta::assert_snapshot!(format!("{name}.brief.md"), redact(&brief, &corpus));
+            } else {
+                assert!(
+                    !stale.exists(),
+                    "{name}: brief equals full, its snapshot is stale"
+                );
+            }
+        }
+    });
+}
+
+/// [`GOLDEN_MAIL`] names every `.eml` and `.emlx` below `tests/corpus/mail/`, and no two
+/// give one snapshot name.
+#[cfg(feature = "fmt-mail")]
+#[test]
+fn every_mail_file_has_goldens() {
+    let root = corpus_dir().join("mail");
+    let mut found = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "eml" || e == "emlx") {
+                let rel = path.strip_prefix(&root).unwrap();
+                found.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    found.sort();
+    assert_eq!(found, GOLDEN_MAIL);
+    let names: std::collections::BTreeSet<String> = GOLDEN_MAIL
+        .iter()
+        .map(|rel| mail_golden_name(rel))
+        .collect();
+    assert_eq!(names.len(), GOLDEN_MAIL.len(), "{names:?}");
+}
+
 /// The rows of MANIFEST.md: relative path to SHA-256. Only rows whose first cell is a path.
 fn manifest_rows() -> std::collections::BTreeMap<String, String> {
     let manifest = std::fs::read_to_string(corpus_dir().join("MANIFEST.md")).unwrap();
     let mut listed = std::collections::BTreeMap::new();
+    // A path has no space, except in the mail stores, whose layouts name folders with spaces
+    // (`Sent Messages.mbox`, `Local Folders`).
     for line in manifest.lines().filter(|l| {
         l.starts_with("| ")
             && l[2..]
                 .split(" |")
                 .next()
-                .is_some_and(|c| c.contains('/') && !c.contains(' '))
+                .is_some_and(|c| c.contains('/') && (!c.contains(' ') || c.starts_with("mail/")))
     }) {
         let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
         assert_eq!(cells.len(), 4, "bad row: {line}");
@@ -408,6 +649,45 @@ fn corpus_manifest_matches_the_files() {
         match listed.remove(&rel) {
             None => problems.push(format!("{rel}: not in MANIFEST.md")),
             Some(h) if h != hash => problems.push(format!("{rel}: hash differs")),
+            Some(_) => {}
+        }
+    }
+    problems.extend(listed.keys().map(|k| format!("{k}: no such file")));
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Every file under `mail/` (the stores in its subfolders included, without the facts files)
+/// has exactly one row in MANIFEST.md with its full SHA-256, every `mail/` row has a file, and
+/// no file is over 2 MB. Names with spaces, commas and semicolons are compared as written.
+#[test]
+fn every_mail_corpus_file_is_listed() {
+    fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, files);
+            } else if !path.to_string_lossy().ends_with(".facts.json") {
+                files.push(path);
+            }
+        }
+    }
+    let mut listed = manifest_rows();
+    listed.retain(|k, _| k.starts_with("mail/"));
+    let mut files = Vec::new();
+    walk(&corpus_dir().join("mail"), &mut files);
+    files.sort();
+    assert_eq!(listed.len(), 58, "expected 58 mail rows");
+    let mut problems = Vec::new();
+    for file in &files {
+        let rel = relative(file);
+        let len = std::fs::metadata(file).unwrap().len();
+        if len > 2 * 1024 * 1024 {
+            problems.push(format!("{rel}: {len} bytes, over 2 MB"));
+        }
+        match listed.remove(&rel) {
+            None => problems.push(format!("{rel}: not in MANIFEST.md")),
+            Some(h) if h.len() != 64 => problems.push(format!("{rel}: not a full SHA-256")),
+            Some(h) if h != sha256_of(file) => problems.push(format!("{rel}: hash differs")),
             Some(_) => {}
         }
     }
@@ -462,7 +742,7 @@ fn office_corpus_matches_manifest() {
 fn pdf_corpus_matches_manifest() {
     let mut listed = manifest_rows();
     listed.retain(|k, _| k.starts_with("pdf/"));
-    assert_eq!(listed.len(), 39, "expected 39 pdf rows");
+    assert_eq!(listed.len(), 40, "expected 40 pdf rows");
     let mut files: Vec<PathBuf> = std::fs::read_dir(corpus_dir().join("pdf"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -2266,4 +2546,640 @@ fn pdf_note_level_none_keeps_the_pictures() {
     assert!(brief.contains("Merged cells: "), "{brief}");
     let none = run_with(&pipeline, &invoice, NoteLevel::None).markdown;
     assert!(!none.contains("Merged cells: "), "{none}");
+}
+
+/// Corpus mails through `rezzer_mail`, as `rezzer read -o` and MCP `rez` with a path write
+/// them: the forwards and attachments are documents of their own there, which `run_path`
+/// does not render.
+#[cfg(feature = "fmt-mail")]
+mod mail_files {
+    use std::path::{Path, PathBuf};
+
+    use super::{GENERATED_AT, corpus_dir, pipeline};
+    use rezzer_pipeline::{OutputKind, Request};
+
+    fn mail_file(name: &str) -> PathBuf {
+        corpus_dir().join("mail").join(name)
+    }
+
+    fn request(out: &Path) -> Request {
+        Request {
+            output: OutputKind::Markdown,
+            output_dir: Some(out.to_path_buf()),
+            generated_at: Some(GENERATED_AT.to_string()),
+            ..Request::default()
+        }
+    }
+
+    /// The `mail/<key>.md` documents `convert_file` writes for `file`, the file's own mail
+    /// first, then its forwards in path order.
+    fn convert(file: &Path, out: &Path) -> (String, Vec<String>) {
+        let report = rezzer_mail::convert_file(&pipeline(), file, &request(out), out)
+            .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        let own = format!("mail/{}.md", report.mail);
+        let read = |rel: &str| std::fs::read_to_string(out.join(rel)).unwrap();
+        let mut forwards: Vec<&str> = report
+            .written
+            .iter()
+            .map(|w| w.path.as_str())
+            .filter(|p| p.starts_with("mail/") && p.ends_with(".md") && *p != own)
+            .filter(|p| !p.trim_start_matches("mail/").contains('/'))
+            .collect();
+        forwards.sort_unstable();
+        (read(&own), forwards.into_iter().map(read).collect())
+    }
+
+    /// A mail written with an output folder names every picture it extracted, and each
+    /// named file is there; read inline it extracts none and says so. The text and the files
+    /// agree in both (RFC 2049's example JPEG part, a picture that needs vision). That part
+    /// holds placeholder text, so its decoded bytes are no JPEG: the file is `.bin`, named in
+    /// code and not linked (no import takes it), with a loss that says so.
+    #[test]
+    fn pictures_named_in_the_text_are_the_files_written() {
+        let file = mail_file("eml-rfc2046-multipart-example.eml");
+        let out = tempfile::tempdir().unwrap();
+        let (own, _) = convert(&file, out.path());
+        assert!(!own.contains("is not extracted"), "{own}");
+        assert!(!own.contains(".bin)"), "a .bin file is linked: {own}");
+        assert!(
+            own.contains("is declared image/jpeg, but its bytes show no type Rezzer can tell"),
+            "{own}"
+        );
+        let mail_dir = out.path().join("mail");
+        let mut named = 0;
+        for piece in own.split('`').skip(1).step_by(2) {
+            if piece.contains(".assets/") {
+                named += 1;
+                assert!(mail_dir.join(piece).is_file(), "{piece} is not written");
+            }
+        }
+        assert!(named > 0, "the picture is named: {own}");
+        let mut assets = 0;
+        for entry in std::fs::read_dir(&mail_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                for asset in std::fs::read_dir(&path).unwrap() {
+                    let name = asset.unwrap().file_name().to_string_lossy().into_owned();
+                    let dir = path.file_name().unwrap().to_string_lossy().into_owned();
+                    assert!(
+                        own.contains(&format!("`{dir}/{name}`")),
+                        "{name} is not named"
+                    );
+                    assets += 1;
+                }
+            }
+        }
+        assert_eq!(assets, 1);
+        let req = Request {
+            output_dir: None,
+            ..request(out.path())
+        };
+        let inline = rezzer_mail::read_inline(&pipeline(), &file, &req, true);
+        let text = inline.markdown_pages.join("");
+        assert!(
+            text.contains("Picture mail-3-2 (image/jpeg) is not extracted."),
+            "{text}"
+        );
+        assert!(inline.written.is_empty());
+    }
+
+    /// CPython's `msg_43.txt` starts with an mbox `From ` line, so it detects as an mbox of one
+    /// message and reads as that mail (plan, "A saved single mail that starts with a `From `
+    /// line"). The read inline and the read into an output folder agree: the mail's source is
+    /// the message without the separator line, as for every mail of an mbox, and it is tagged
+    /// `mbox`.
+    #[test]
+    fn mail_with_an_mbox_from_line_reads_alike_inline_and_written() {
+        let file = mail_file("eml-cpython-msg43-delivery-report.eml");
+        let out = tempfile::tempdir().unwrap();
+        let (own, _) = convert(&file, out.path());
+        let req = Request {
+            output_dir: None,
+            ..request(out.path())
+        };
+        let inline = rezzer_mail::read_inline(&pipeline(), &file, &req, false);
+        let text = inline.markdown_pages.join("");
+        let keys = [
+            "tags: ",
+            "source_sha256: ",
+            "source_size: ",
+            "format: ",
+            "mail_key: ",
+        ];
+        let lines = |md: &str| -> Vec<String> {
+            md.lines()
+                .filter(|l| keys.iter().any(|k| l.starts_with(k)))
+                .map(str::to_string)
+                .collect()
+        };
+        let written = lines(&own);
+        assert_eq!(written.len(), keys.len(), "{own}");
+        assert_eq!(lines(&text), written);
+        assert!(
+            written.contains(
+                &"source_sha256: \"90bff1442ca0045563bce995406404e942f783a627a219593237ed6b5729d9a6\""
+                    .to_string()
+            ),
+            "{written:?}"
+        );
+        assert!(written[0].contains("\"mbox\""), "{written:?}");
+    }
+
+    /// RFC 2049 Appendix A: the forward's `From: (mailbox in US-ASCII)` and `To: (address in
+    /// US-ASCII)` hold only a comment. They are kept as written with a loss each, never
+    /// dropped; RFC 5173's `From: Someone Else` keeps its text as before.
+    #[test]
+    fn comment_only_address_fields_of_a_forward_are_kept() {
+        let out = tempfile::tempdir().unwrap();
+        let (_, forwards) = convert(&mail_file("eml-rfc2046-multipart-example.eml"), out.path());
+        assert_eq!(forwards.len(), 1);
+        let forward = &forwards[0];
+        for row in [
+            "| From | (mailbox in US-ASCII) |",
+            "| To | (address in US-ASCII) |",
+            "From: 1 items are not read as addresses, kept as written",
+            "To: 1 items are not read as addresses, kept as written",
+        ] {
+            assert!(forward.contains(row), "{row}:\n{forward}");
+        }
+        let out = tempfile::tempdir().unwrap();
+        let (_, forwards) = convert(
+            &mail_file("generated/nested/rfc5173-nested-rfc822.eml"),
+            out.path(),
+        );
+        assert_eq!(forwards.len(), 1);
+        let forward = &forwards[0];
+        for row in [
+            "| From | Someone Else |",
+            "From: 1 items are not read as addresses, kept as written",
+        ] {
+            assert!(forward.contains(row), "{row}:\n{forward}");
+        }
+    }
+}
+
+/// The generated mail stores of `tests/corpus/mail/generated/` (and mail-parser's Maildir
+/// samples) converted as `rezzer convert` converts a folder, with the facts each store is made
+/// to show, and their import into a scratch Crystalline domain.
+#[cfg(feature = "fmt-mail")]
+mod mail_stores {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use super::crystalline::{
+        assert_no_import_errors, mail_crystalline, mail_domain, mail_import, mail_read,
+        relation_state,
+    };
+    use super::{GENERATED_AT, corpus_dir, pipeline};
+    use rezzer_collection::{
+        ConvertOptions, ConvertSource, ProgressCell, RunReport, RunStatus, TestHooks, convert,
+    };
+    use rezzer_pipeline::Request;
+
+    /// The keys of the RFC 5322 Appendix A.2 thread: the first message
+    /// `<1234@local.machine.example>`, the reply `<3456@example.net>` and the reply to the reply
+    /// `<abcd.1234@local.machine.test>`. The thread key is the first message's key.
+    const A2_FIRST: &str = "c150ef54168c395f695b6b94";
+    const A2_REPLY: &str = "63c1c5cac3b6357c9d08e272";
+    const A2_REPLY2: &str = "19e28c2d3a4e5e723273ddf9";
+    /// RFC 5322 A.1.2 (`<5678.21-Nov-1997@example.com>`), A.1.3 (`<testabcd.1234@silly.example>`)
+    /// and A.4 (`<1234@local.node.example>`).
+    const A12: &str = "b0efae96a203de671d655516";
+    const A13: &str = "2774bf309974f1da841bf184";
+    const A4: &str = "20883a9517ef4da6506548da";
+
+    /// What one convert of a store wrote: the report and the text of every Markdown file by
+    /// its path below the output folder.
+    struct Converted {
+        report: RunReport,
+        files: BTreeMap<String, String>,
+    }
+
+    impl Converted {
+        /// The `mail/<key>.md` documents by key.
+        fn mails(&self) -> BTreeMap<&str, &str> {
+            self.docs("mail/")
+        }
+
+        /// The `attachment/<key>.md` documents by key.
+        fn attachments(&self) -> BTreeMap<&str, &str> {
+            self.docs("attachment/")
+        }
+
+        fn docs(&self, dir: &str) -> BTreeMap<&str, &str> {
+            self.files
+                .iter()
+                .filter_map(|(path, text)| {
+                    let key = path.strip_prefix(dir)?.strip_suffix(".md")?;
+                    (!key.contains('/')).then_some((key, text.as_str()))
+                })
+                .collect()
+        }
+
+        fn mail(&self, key: &str) -> &str {
+            self.mails()
+                .get(key)
+                .copied()
+                .unwrap_or_else(|| panic!("no mail/{key}.md: {:?}", self.mails().keys()))
+        }
+    }
+
+    fn convert_store(src: &Path, out: &Path, workers: usize) -> Converted {
+        let options = ConvertOptions {
+            source: ConvertSource::Path(src.to_path_buf()),
+            output: out.to_path_buf(),
+            request: Request {
+                generated_at: Some(GENERATED_AT.to_string()),
+                ..Request::default()
+            },
+            workers,
+            include_hidden: false,
+            progress: Arc::new(ProgressCell::new()),
+            hooks: TestHooks::default(),
+        };
+        let report =
+            convert(&pipeline(), &options).unwrap_or_else(|e| panic!("{}: {e:?}", src.display()));
+        assert_eq!(report.status, RunStatus::Done, "{report:?}");
+        let mut files = BTreeMap::new();
+        let mut stack = vec![out.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "md") {
+                    let rel = path.strip_prefix(out).unwrap();
+                    let rel = rel.to_string_lossy().replace('\\', "/");
+                    files.insert(rel, std::fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+        Converted { report, files }
+    }
+
+    fn store(name: &str) -> std::path::PathBuf {
+        corpus_dir().join("mail").join(name)
+    }
+
+    /// The value of the frontmatter key `key` of `md`, as written.
+    fn field<'a>(md: &'a str, key: &str) -> Option<&'a str> {
+        let prefix = format!("{key}: ");
+        md.split("\n---\n")
+            .next()?
+            .lines()
+            .find_map(|l| l.strip_prefix(prefix.as_str()))
+    }
+
+    /// The keys the relation lines `- <rel> [[mail/<key>]]` of `md` name, in order.
+    fn relations<'a>(md: &'a str, rel: &str) -> Vec<&'a str> {
+        let prefix = format!("- {rel} [[");
+        md.lines()
+            .filter_map(|l| l.strip_prefix(prefix.as_str())?.strip_suffix("]]"))
+            .map(|t| t.rsplit('/').next().unwrap_or(t))
+            .collect()
+    }
+
+    fn tags(md: &str) -> Vec<&str> {
+        let line = field(md, "tags").unwrap_or_else(|| panic!("no tags: {md}"));
+        line.trim_matches(['[', ']'])
+            .split(", ")
+            .map(|t| t.trim_matches('"'))
+            .collect()
+    }
+
+    /// The A.2 thread as each store holds it: every message has the first message's thread key,
+    /// the reply replies to the first message, the reply to the reply to the reply and refers
+    /// to both.
+    fn assert_a2(c: &Converted, keys: &[&str]) {
+        for key in keys {
+            assert_eq!(
+                field(c.mail(key), "mail_thread"),
+                Some(&*format!("\"{A2_FIRST}\""))
+            );
+        }
+        if keys.contains(&A2_REPLY) {
+            let reply = c.mail(A2_REPLY);
+            assert_eq!(relations(reply, "replies_to"), [A2_FIRST], "{reply}");
+            assert_eq!(relations(reply, "references"), [A2_FIRST], "{reply}");
+        }
+        if keys.contains(&A2_REPLY2) {
+            let reply2 = c.mail(A2_REPLY2);
+            assert_eq!(relations(reply2, "replies_to"), [A2_REPLY], "{reply2}");
+            assert_eq!(
+                relations(reply2, "references"),
+                [A2_FIRST, A2_REPLY],
+                "{reply2}"
+            );
+        }
+    }
+
+    #[test]
+    fn generated_stores_convert_to_the_expected_facts() {
+        // Maildir++: INBOX, .Sent and .Archive.2019. The A.2 first message is in INBOX (a list
+        // copy with a footer) and in .Sent (with Bcc): one document, both folders, two copies
+        // that differ. A copy lies in .Sent, so it is a sent mail (whole-branch ruling I-1),
+        // though the INBOX copy is read; the reply in INBOX is received. The `.keep` files are
+        // hidden and named as not read.
+        let out = tempfile::tempdir().unwrap();
+        let maildir = convert_store(&store("generated/maildir"), out.path(), 1);
+        let mails = maildir.mails();
+        assert_eq!(
+            mails.keys().copied().collect::<Vec<_>>(),
+            [A2_REPLY2, A4, A13, A2_REPLY, A12, A2_FIRST]
+        );
+        assert!(maildir.attachments().is_empty());
+        assert_eq!(maildir.report.summary.copies, 1);
+        assert_eq!(maildir.report.summary.not_read, 2);
+        assert_a2(&maildir, &[A2_FIRST, A2_REPLY, A2_REPLY2]);
+        let first = maildir.mail(A2_FIRST);
+        assert_eq!(field(first, "mail_folders"), Some("[\"INBOX\", \"Sent\"]"));
+        assert_eq!(field(first, "mail_copies"), Some("2"));
+        assert_eq!(field(first, "mail_copies_differ"), Some("true"));
+        assert_eq!(
+            tags(first),
+            [
+                "rezzer",
+                "mail",
+                "maildir",
+                "sent",
+                "folder-inbox",
+                "folder-sent"
+            ]
+        );
+        assert_eq!(
+            tags(maildir.mail(A2_REPLY)),
+            ["rezzer", "mail", "maildir", "received", "folder-inbox"]
+        );
+        assert_eq!(
+            tags(maildir.mail(A2_REPLY2)),
+            ["rezzer", "mail", "maildir", "sent", "folder-sent"]
+        );
+        assert_eq!(
+            field(maildir.mail(A12), "mail_folders"),
+            Some("[\"Archive/2019\"]")
+        );
+        assert_eq!(
+            field(maildir.mail(A13), "mail_folders"),
+            Some("[\"INBOX\"]")
+        );
+
+        // The same store after A.1.3 moved from new/ to cur/ with a flag: every mail document
+        // is byte for byte the same.
+        let out = tempfile::tempdir().unwrap();
+        let moved = convert_store(&store("generated/maildir-moved"), out.path(), 4);
+        assert_eq!(moved.mails(), maildir.mails());
+        assert_eq!(moved.report.summary.not_read, 3);
+
+        // Apple Mail V10: INBOX, Sent Messages and Archive/2019. 2.partial.emlx finds its
+        // attachment under Attachments/2/2/ (one attachment document, linked); 3.partial.emlx
+        // does not (a Damaged loss names the folder). The reply's first message is not in this
+        // store.
+        let out = tempfile::tempdir().unwrap();
+        let apple = convert_store(&store("generated/apple"), out.path(), 1);
+        assert_eq!(
+            apple.mails().keys().copied().collect::<Vec<_>>(),
+            [A2_REPLY2, A4, A13, A2_REPLY, A12]
+        );
+        let attachments = apple.attachments();
+        assert_eq!(attachments.len(), 1, "{:?}", attachments.keys());
+        let (hello, text) = attachments.iter().next().unwrap();
+        assert!(
+            text.contains("This is a message just to say hello."),
+            "{text}"
+        );
+        assert_eq!(relations(apple.mail(A4), "has_attachment"), [*hello]);
+        let missing = apple.mail(A12);
+        assert_eq!(field(missing, "completeness"), Some("partial"));
+        assert!(
+            missing.contains("there is no folder Attachments/3/2"),
+            "{missing}"
+        );
+        assert_a2(&apple, &[A2_REPLY, A2_REPLY2]);
+        assert_eq!(
+            tags(apple.mail(A2_REPLY2)),
+            ["rezzer", "mail", "emlx", "sent", "folder-sent-messages"]
+        );
+        assert_eq!(
+            field(apple.mail(A13), "mail_folders"),
+            Some("[\"Archive/2019\"]")
+        );
+
+        // Google Takeout: three messages, all with X-Gmail-Labels: labels become tags, the
+        // Sent label marks sent mail.
+        let out = tempfile::tempdir().unwrap();
+        let takeout = convert_store(&store("generated/takeout"), out.path(), 1);
+        assert_eq!(takeout.mails().len(), 3);
+        assert_a2(&takeout, &[A2_FIRST, A2_REPLY, A2_REPLY2]);
+        let folder = "folder-all-mail-including-spam-and-trash";
+        assert_eq!(
+            tags(takeout.mail(A2_FIRST)),
+            ["rezzer", "mail", "mbox", "sent", folder, "label-sent"]
+        );
+        assert_eq!(
+            tags(takeout.mail(A2_REPLY)),
+            ["rezzer", "mail", "mbox", "received", folder, "label-inbox"]
+        );
+        assert_eq!(
+            tags(takeout.mail(A2_REPLY2)),
+            [
+                "rezzer",
+                "mail",
+                "mbox",
+                "sent",
+                folder,
+                "label-projects",
+                "label-sent"
+            ]
+        );
+
+        // One labelled message is no Takeout export: no labels.
+        let out = tempfile::tempdir().unwrap();
+        let one = convert_store(&store("generated/takeout-one"), out.path(), 1);
+        assert_eq!(one.mails().len(), 1);
+        assert!(!one.mail(A12).contains("label-"), "{}", one.mail(A12));
+
+        // Thunderbird: Inbox (From - separators) and Inbox.sbd/Projects; the index file is
+        // named as not read. Projects holds RFC 5322 A.3, a resent copy of the first message:
+        // one document with both folders.
+        let out = tempfile::tempdir().unwrap();
+        let thunderbird = convert_store(&store("generated/thunderbird"), out.path(), 1);
+        assert_eq!(
+            thunderbird.mails().keys().copied().collect::<Vec<_>>(),
+            [A2_REPLY, A2_FIRST]
+        );
+        assert_eq!(thunderbird.report.summary.not_read, 1);
+        assert_eq!(
+            field(thunderbird.mail(A2_FIRST), "mail_folders"),
+            Some("[\"Inbox\", \"Inbox/Projects\"]")
+        );
+        assert_eq!(field(thunderbird.mail(A2_FIRST), "mail_copies"), Some("2"));
+        assert_a2(&thunderbird, &[A2_FIRST, A2_REPLY]);
+
+        // A mail without Message-ID as .eml and in an mbox (a >From line): one key from the
+        // content, two copies that do not differ.
+        let out = tempfile::tempdir().unwrap();
+        let no_id = convert_store(&store("generated/no-message-id"), out.path(), 1);
+        let (_, doc) = no_id.mails().into_iter().next().unwrap();
+        assert_eq!(no_id.mails().len(), 1);
+        assert_eq!(field(doc, "mail_id_from"), Some("\"content\""));
+        assert_eq!(field(doc, "mail_copies_differ"), Some("false"));
+        assert!(
+            doc.contains("From Joe Q. Public, with a From at the start of a line."),
+            "{doc}"
+        );
+
+        // CRLF mbox: quoted From lines lose one `>` (mboxrd), an undated From line stays
+        // text. `>>From twice.` is `>From twice.` in the mail, a line quoted with `>`.
+        let out = tempfile::tempdir().unwrap();
+        let crlf = convert_store(&store("generated/crlf"), out.path(), 1);
+        assert_eq!(crlf.mails().len(), 2);
+        let quoted = crlf.mail(A12);
+        assert!(
+            quoted.contains("From the list: a quoted From line."),
+            "{quoted}"
+        );
+        assert!(quoted.contains("\n> From twice.\n"), "{quoted}");
+        assert!(!quoted.contains(">>"), "{quoted}");
+        let undated = crlf.mail(A13);
+        assert!(
+            undated.contains("From Pete, a line with no date."),
+            "{undated}"
+        );
+        assert!(
+            undated.contains("a body line starting with From has no date"),
+            "{undated}"
+        );
+
+        // mail-parser's header-only files with RFC 5322 fields: an unknown charset and a
+        // multipart without its end delimiter, each said.
+        let out = tempfile::tempdir().unwrap();
+        let mime = convert_store(&store("generated/mime"), out.path(), 1);
+        let all: String = mime.mails().values().copied().collect();
+        assert_eq!(mime.mails().len(), 2);
+        assert!(
+            all.contains("names the charset x-unknown, which is not known"),
+            "{all}"
+        );
+        assert!(all.contains("has no end delimiter"), "{all}");
+
+        // RFC 5173 section 5.2: the forward is a mail document of its own, linked.
+        let out = tempfile::tempdir().unwrap();
+        let nested = convert_store(&store("generated/nested"), out.path(), 1);
+        assert_eq!(nested.mails().len(), 2);
+        let (outer, forward): (Vec<_>, Vec<_>) = nested
+            .mails()
+            .into_iter()
+            .partition(|(_, md)| md.contains("title: \"whatever\""));
+        assert_eq!(relations(outer[0].1, "has_attachment"), [forward[0].0]);
+        assert!(
+            forward[0].1.contains("Please say Hello"),
+            "{}",
+            forward[0].1
+        );
+
+        // Encoded words in ISO-2022-JP, GB18030 and Big5: subjects and names decoded.
+        let out = tempfile::tempdir().unwrap();
+        let cjk = convert_store(&store("generated/cjk"), out.path(), 1);
+        let all: String = cjk.mails().values().copied().collect();
+        assert_eq!(cjk.mails().len(), 3);
+        for text in [
+            "title: \"\u{4f1a}\u{8b70}\u{306e}\u{8cc7}\u{6599}\"",
+            "\u{5c71}\u{7530} \u{82b1}\u{5b50} <sender1@example.org>",
+            "\u{660e}\u{65e5}\u{306e}\u{4f1a}\u{8b70}\u{306e}\u{8cc7}\u{6599}\u{3067}\u{3059}\u{3002}",
+            "title: \"\u{5b63}\u{5ea6}\u{62a5}\u{544a}\"",
+            "\u{738b} \u{5c0f}\u{660e} <sender2@example.org>",
+            "title: \"\u{6703}\u{8b70}\u{901a}\u{77e5}\"",
+            "\u{9673} \u{5927}\u{6587} <sender3@example.org>",
+        ] {
+            assert!(all.contains(text), "{text}: {all}");
+        }
+        assert!(!all.contains('\u{fffd}'), "{all}");
+
+        // A signed mail reads its text and lists the signature; an encrypted one says so.
+        let out = tempfile::tempdir().unwrap();
+        let secure = convert_store(&store("generated/secure"), out.path(), 1);
+        let (signed, encrypted): (Vec<_>, Vec<_>) = secure
+            .mails()
+            .into_iter()
+            .partition(|(_, md)| md.contains("Signed notes"));
+        assert!(
+            signed[0].1.contains("The notes are signed."),
+            "{}",
+            signed[0].1
+        );
+        assert!(
+            signed[0]
+                .1
+                .contains("| 2 | application/pkcs7-signature | smime.p7s | 59 | signature |"),
+            "{}",
+            signed[0].1
+        );
+        assert_eq!(field(encrypted[0].1, "completeness"), Some("partial"));
+        assert!(
+            encrypted[0]
+                .1
+                .contains("encrypted body (S/MIME or PGP), not decrypted"),
+            "{}",
+            encrypted[0].1
+        );
+        assert!(
+            !encrypted[0].1.contains("placeholder"),
+            "{}",
+            encrypted[0].1
+        );
+
+        // mail-parser's Maildir samples are two-byte placeholders in a folder without tmp/:
+        // no Maildir and no mail, read as plain files.
+        let out = tempfile::tempdir().unwrap();
+        let samples = convert_store(&store("mail-parser-maildir"), out.path(), 1);
+        assert!(samples.mails().is_empty());
+        assert_eq!(samples.report.summary.read, 2);
+    }
+
+    /// The Markdown files of `c` as the import helper takes them.
+    fn import_files(c: &Converted) -> Vec<(&str, String)> {
+        c.files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.clone()))
+            .collect()
+    }
+
+    /// The converted Maildir++ and Apple stores, each imported into a scratch domain of its
+    /// own: no errors, every Markdown file converted, and every `replies_to` of a mail resolved
+    /// exactly when its target is a mail of the same store (the Apple store holds the reply but
+    /// not the mail it replies to). Prints `crystalline <version>` first.
+    #[test]
+    fn store_import_has_no_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["maildir", "apple"] {
+            let Some(cr) = mail_crystalline(&tmp.path().join(format!("cr-{name}"))) else {
+                return;
+            };
+            mail_domain(&cr);
+            let out = tmp.path().join(format!("out-{name}"));
+            let c = convert_store(&store(&format!("generated/{name}")), &out, 1);
+            let files = import_files(&c);
+            let import = mail_import(&cr, &format!("import-{name}"), &files);
+            assert_no_import_errors(&import, files.len() as u64);
+            let mails = c.mails();
+            let mut checked = 0;
+            for (key, md) in &mails {
+                let engram = mail_read(&cr, &format!("mail/{key}"));
+                for target in relations(md, "replies_to") {
+                    let state = relation_state(&engram, "replies_to");
+                    let resolved = state
+                        .as_ref()
+                        .is_some_and(|(t, ok)| *ok && t == &format!("mail/{target}"));
+                    assert_eq!(
+                        resolved,
+                        mails.contains_key(target),
+                        "{name}: mail/{key} replies_to {target}: {state:?}"
+                    );
+                    checked += 1;
+                }
+            }
+            assert!(checked >= 2, "{name}: {checked} replies checked");
+        }
+    }
 }

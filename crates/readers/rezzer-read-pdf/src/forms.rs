@@ -103,9 +103,14 @@ fn facts(
     }
 }
 
-/// The anchor of the field `name`.
+/// The anchor of the field `name`. A soft hyphen is never written: in an anchor it stands as
+/// `%C2%AD`, its bytes as a link writes them, so that two fields whose names differ only by a
+/// soft hyphen keep two anchors. A name without one keeps its anchor as it is.
 fn anchor(name: &str) -> Anchor {
-    Anchor(format!("field:{name}"))
+    Anchor(format!(
+        "field:{}",
+        name.replace(crate::soft::SOFT_HYPHEN, "%C2%AD")
+    ))
 }
 
 /// Where the signed bytes end: the end of the last range of `/ByteRange`, `None` when the
@@ -336,10 +341,20 @@ fn fields(form: &Form, scripts: &[Script], kept: &Kept<'_>, out: &mut Out) {
             anchor: anchor(name),
             name: name.to_string(),
             label: f.alt_name.as_deref().map(str::to_string),
+            printed_label: u32::try_from(k)
+                .ok()
+                .and_then(|k| out.field_labels.get(&k))
+                .cloned(),
             kind: kind.to_string(),
+            // A password field's value is never written.
             value: f.value.as_deref().map(|v| Value::Text {
-                value: v.to_string(),
+                value: if f.kind == pdfparts::FieldKind::Text && f.flags & (1 << 13) != 0 {
+                    "(hidden)".to_string()
+                } else {
+                    v.to_string()
+                },
             }),
+            display: f.display.as_deref().map(str::to_string),
             role: Some(role),
             format,
             calc_order: order,
@@ -347,6 +362,7 @@ fn fields(form: &Form, scripts: &[Script], kept: &Kept<'_>, out: &mut Out) {
             flags: f.flag_words.iter().map(|w| (*w).to_string()).collect(),
             options: f.options.iter().map(|o| o.to_string()).collect(),
             pages: f.pages.clone(),
+            group: None,
         };
         let mut reads: Vec<String> = Vec::new();
         for (event, text) in &f.actions {

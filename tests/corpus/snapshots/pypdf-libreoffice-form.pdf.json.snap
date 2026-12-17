@@ -4,12 +4,12 @@ source: crates/rezzer/tests/corpus.rs
 {
   "assets": [
     {
-      "alt": "text kept as laid out at p1:b2, box 57, 694 to 268, 722",
+      "alt": "text kept as laid out at p1:b3, box 57, 694 to 268, 722",
       "id": "page-1-region-1",
       "mime": "image/png",
       "needs_vision": true,
       "sha256": "",
-      "shows": "p1:b2"
+      "shows": "p1:b3"
     }
   ],
   "body": [
@@ -40,6 +40,46 @@ source: crates/rezzer/tests/corpus.rs
         },
         {
           "anchor": "p1:b2",
+          "inlines": [
+            {
+              "text": "Found by: the values of form fields, each paired with the label the page prints under, over or beside the field's box.",
+              "type": "text"
+            }
+          ],
+          "role": "found-by",
+          "type": "paragraph"
+        },
+        {
+          "anchor": "p1:t1",
+          "header_rows": 0,
+          "rows": [
+            [
+              {
+                "col_span": 1,
+                "inlines": [
+                  {
+                    "text": "First Name",
+                    "type": "text"
+                  }
+                ],
+                "row_span": 1
+              },
+              {
+                "col_span": 1,
+                "inlines": [
+                  {
+                    "text": "Alice",
+                    "type": "text"
+                  }
+                ],
+                "row_span": 1
+              }
+            ]
+          ],
+          "type": "table"
+        },
+        {
+          "anchor": "p1:b3",
           "grid": {
             "col": 0
           },
@@ -47,11 +87,7 @@ source: crates/rezzer/tests/corpus.rs
             {
               "pieces": [
                 {
-                  "col": 0,
-                  "text": "First Name"
-                },
-                {
-                  "col": 29,
+                  "col": 27,
                   "text": "Last Name"
                 }
               ]
@@ -68,13 +104,13 @@ source: crates/rezzer/tests/corpus.rs
           "type": "spatial"
         },
         {
-          "alt": "text kept as laid out at p1:b2, box 57, 694 to 268, 722",
+          "alt": "text kept as laid out at p1:b3, box 57, 694 to 268, 722",
           "anchor": "p1:m1",
           "asset": "page-1-region-1",
           "type": "media"
         },
         {
-          "anchor": "p1:b3",
+          "anchor": "p1:b4",
           "grid": {
             "col": 0
           },
@@ -91,17 +127,31 @@ source: crates/rezzer/tests/corpus.rs
           "type": "spatial"
         },
         {
-          "anchor": "p1:b4",
+          "anchor": "p1:b5",
           "inlines": [
             {
-              "text": "Female Male",
+              "mark": "unchecked",
+              "text": "",
+              "type": "text"
+            },
+            {
+              "text": " Female ",
+              "type": "text"
+            },
+            {
+              "mark": "unchecked",
+              "text": "",
+              "type": "text"
+            },
+            {
+              "text": " Male",
               "type": "text"
             }
           ],
           "type": "paragraph"
         },
         {
-          "anchor": "p1:b5",
+          "anchor": "p1:b6",
           "grid": {
             "col": 0
           },
@@ -118,10 +168,37 @@ source: crates/rezzer/tests/corpus.rs
           "type": "spatial"
         },
         {
-          "anchor": "p1:b6",
+          "anchor": "p1:b7",
           "inlines": [
             {
-              "text": "Agree to privacy policy Other",
+              "mark": "unchecked",
+              "text": "",
+              "type": "text"
+            },
+            {
+              "text": " Agree to privacy policy",
+              "type": "text"
+            },
+            {
+              "type": "line_break"
+            },
+            {
+              "mark": "unchecked",
+              "text": "",
+              "type": "text"
+            },
+            {
+              "text": " Other",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "anchor": "p1:b8",
+          "inlines": [
+            {
+              "text": "Bob",
               "type": "text"
             }
           ],
@@ -141,6 +218,7 @@ source: crates/rezzer/tests/corpus.rs
         "pages": [
           1
         ],
+        "printed_label": "First Name",
         "role": "input",
         "value": {
           "type": "text",
@@ -154,6 +232,7 @@ source: crates/rezzer/tests/corpus.rs
         "pages": [
           1
         ],
+        "printed_label": "Last Name",
         "role": "input",
         "value": {
           "type": "text",
@@ -183,6 +262,7 @@ source: crates/rezzer/tests/corpus.rs
         "pages": [
           1
         ],
+        "printed_label": "Birthday",
         "role": "input",
         "value": {
           "type": "text",
@@ -196,6 +276,7 @@ source: crates/rezzer/tests/corpus.rs
         "pages": [
           1
         ],
+        "printed_label": "Agree to privacy policy",
         "role": "input",
         "value": {
           "type": "text",
@@ -209,6 +290,7 @@ source: crates/rezzer/tests/corpus.rs
         "pages": [
           1
         ],
+        "printed_label": "Other",
         "role": "input",
         "value": {
           "type": "text",
@@ -247,6 +329,7 @@ source: crates/rezzer/tests/corpus.rs
         "pages": [
           1
         ],
+        "printed_label": "Nationality:",
         "role": "input",
         "value": {
           "type": "text",
@@ -257,9 +340,9 @@ source: crates/rezzer/tests/corpus.rs
   },
   "losses": [
     {
-      "location": "p1:b2",
+      "location": "p1:b3",
       "severity": "info",
-      "what": "the region at p1:b2 is kept as laid out, line by line: no region type has clear evidence for it",
+      "what": "the region at p1:b3 is kept as laid out, line by line: no region type has clear evidence for it",
       "why": "uncertain"
     }
   ],
@@ -320,26 +403,6 @@ source: crates/rezzer/tests/corpus.rs
         712.34,
         357.0,
         716.19
-      ],
-      "certainty": "exact",
-      "evidence": [
-        {
-          "detail": "paragraph",
-          "id": "given.file_states",
-          "kind": "rule"
-        }
-      ],
-      "kind": "paragraph",
-      "page": 1,
-      "score": 1000
-    },
-    {
-      "anchor": "p1",
-      "bounds": [
-        119.55,
-        710.39,
-        203.9,
-        718.14
       ],
       "certainty": "exact",
       "evidence": [
@@ -474,12 +537,12 @@ source: crates/rezzer/tests/corpus.rs
       "score": 1000
     },
     {
-      "anchor": "p1",
+      "anchor": "p1:b8",
       "bounds": [
         77.25,
         490.99,
         230.8,
-        499.44
+        502.25
       ],
       "certainty": "exact",
       "evidence": [
@@ -490,6 +553,26 @@ source: crates/rezzer/tests/corpus.rs
         }
       ],
       "kind": "paragraph",
+      "page": 1,
+      "score": 1000
+    },
+    {
+      "anchor": "p1:t1",
+      "bounds": [
+        56.7,
+        710.19,
+        149.05,
+        721.39
+      ],
+      "certainty": "rule",
+      "evidence": [
+        {
+          "detail": "Found by: the values of form fields, each paired with the label the page prints under, over or beside the field's box.",
+          "id": "pdf.field_values",
+          "kind": "rule"
+        }
+      ],
+      "kind": "label_value",
       "page": 1,
       "score": 1000
     },
@@ -508,7 +591,7 @@ source: crates/rezzer/tests/corpus.rs
       "score": 0
     },
     {
-      "anchor": "p1:b4",
+      "anchor": "p1:b5",
       "bounds": [
         73.3,
         650.89,
@@ -528,7 +611,7 @@ source: crates/rezzer/tests/corpus.rs
       "score": 300
     },
     {
-      "anchor": "p1:b6",
+      "anchor": "p1:b7",
       "bounds": [
         73.3,
         541.29,
@@ -565,7 +648,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/pdf/pypdf-libreoffice-form.pdf",
     "reader": {
       "id": "pdf",
-      "version": "0.1.0"
+      "version": "0.2.0"
     },
     "sha256": "9105eeef8c8cafdb141b7edd768a5e08adffe320d1d4f89e1a7112a2b37d1c57",
     "size": 34186

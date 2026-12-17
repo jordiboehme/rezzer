@@ -20,6 +20,7 @@
 //! max_time = 120
 //! max_elements = 2000000
 //! max_text_bytes = 268435456
+//! max_markup_bytes = 134217728
 //! page_tokens = 20000
 //! part_size = 10000
 //!
@@ -29,6 +30,9 @@
 //! [read]
 //! table_style = "records"
 //! notes = "full"
+//!
+//! [mail]
+//! account_addresses = ["me@example.org"]
 //! ```
 
 use std::ffi::OsStr;
@@ -37,6 +41,7 @@ use std::path::{Path, PathBuf};
 use rezzer_enrich::EnrichOptions;
 use rezzer_limits::Limits;
 use rezzer_render::{NoteLevel, TableStyle};
+use rezzer_vision::VisionConfig;
 use serde::Deserialize;
 
 /// Settings for every run of the pipeline.
@@ -55,6 +60,27 @@ pub struct Config {
     pub cache_max_bytes: u64,
     pub enrich: EnrichOptions,
     pub read: ReadDefaults,
+    pub mail: MailConfig,
+    /// The `[vision]` table: the model folder and the call time limit.
+    pub vision: VisionConfig,
+}
+
+/// Settings for reading mail, from the `[mail]` table.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct MailConfig {
+    /// The user's own addresses, so the mail reader can tell which mails the user sent. They
+    /// are personal data: never put them in a log, an error or the output. Use
+    /// `Pipeline::account_addresses` to get them normalized (and a request's override).
+    pub account_addresses: Vec<String>,
+}
+
+/// Shows only the number of addresses: they are personal data.
+impl std::fmt::Debug for MailConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MailConfig")
+            .field("account_addresses", &self.account_addresses.len())
+            .finish()
+    }
 }
 
 /// Defaults for how a read is written, from the `[read]` table.
@@ -89,6 +115,8 @@ impl Default for Config {
             cache_max_bytes: DEFAULT_CACHE_MAX_BYTES,
             enrich: EnrichOptions::default(),
             read: ReadDefaults::default(),
+            mail: MailConfig::default(),
+            vision: VisionConfig::default(),
         }
     }
 }
@@ -102,7 +130,8 @@ pub enum ConfigError {
     Invalid { path: String, message: String },
 }
 
-#[derive(Debug, Default, Deserialize)]
+/// Not Debug: `mail` may hold addresses.
+#[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ConfigFile {
     limits: Limits,
@@ -111,6 +140,9 @@ struct ConfigFile {
     cache_max_bytes: Option<u64>,
     enrich: EnrichFile,
     read: ReadFile,
+    /// Any type, so that a wrong one gives a message without the value (it may be an address).
+    mail: Option<toml::Value>,
+    vision: VisionFile,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -119,6 +151,13 @@ struct ReadFile {
     /// Any type, so that a wrong one gives a message that names the key.
     table_style: Option<toml::Value>,
     notes: Option<toml::Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct VisionFile {
+    model_dir: Option<PathBuf>,
+    call_timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -171,6 +210,19 @@ impl Config {
                 dir.display()
             )));
         }
+        if let Some(dir) = &file.vision.model_dir
+            && !dir.is_absolute()
+        {
+            return Err(invalid(format!(
+                "vision.model_dir must be an absolute path, got {}",
+                dir.display()
+            )));
+        }
+        if file.vision.call_timeout_secs == Some(0) {
+            return Err(invalid(
+                "vision.call_timeout_secs must be at least 1".to_string(),
+            ));
+        }
         rezzer_limits::check_part_size(file.limits.part_size)
             .map_err(|e| invalid(format!("limits.{e}")))?;
         rezzer_limits::check_inline_bytes(file.limits.max_inline_bytes)
@@ -209,6 +261,7 @@ impl Config {
                 )));
             }
         };
+        let mail = mail_config(file.mail.as_ref()).map_err(invalid)?;
         Ok(Config {
             limits: file.limits,
             cache: file.cache.unwrap_or(true),
@@ -218,8 +271,47 @@ impl Config {
                 disabled: file.enrich.disabled,
             },
             read: ReadDefaults { table_style, notes },
+            mail,
+            vision: VisionConfig {
+                model_dir: file.vision.model_dir,
+                call_timeout_secs: file
+                    .vision
+                    .call_timeout_secs
+                    .unwrap_or(rezzer_vision::DEFAULT_CALL_TIMEOUT_SECS),
+            },
         })
     }
+}
+
+/// The `[mail]` table. A message names the key and the expected type, never a value: the
+/// values are addresses.
+fn mail_config(value: Option<&toml::Value>) -> Result<MailConfig, String> {
+    let Some(value) = value else {
+        return Ok(MailConfig::default());
+    };
+    let toml::Value::Table(table) = value else {
+        return Err("mail must be a table".to_string());
+    };
+    let mut mail = MailConfig::default();
+    for (key, value) in table {
+        if key != "account_addresses" {
+            return Err(format!(
+                "mail: unknown key {}, expected account_addresses",
+                one_line(key)
+            ));
+        }
+        let wrong = || "mail.account_addresses must be a list of strings".to_string();
+        let toml::Value::Array(items) = value else {
+            return Err(wrong());
+        };
+        for item in items {
+            match item {
+                toml::Value::String(text) => mail.account_addresses.push(text.clone()),
+                _ => return Err(wrong()),
+            }
+        }
+    }
+    Ok(mail)
 }
 
 /// The config file path from the values of `XDG_CONFIG_HOME`, `HOME` and `USERPROFILE`. An

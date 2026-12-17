@@ -1,0 +1,213 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "header_rows": 1,
+      "role": "headers",
+      "rows": [
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Field",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Value",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "From",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Joe Q. Public <john.q.public@example.com>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "To",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Mary Smith <mary@x.test>, jdoe@example.org, Who? <one@y.test>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Cc",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "boss@nil.test, \"Giant; \\\"Big\\\" Box\" <sysservices@example.net>",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ],
+        [
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "Date",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          },
+          {
+            "col_span": 1,
+            "inlines": [
+              {
+                "text": "2003-07-01T10:52:37+02:00",
+                "type": "text"
+              }
+            ],
+            "row_span": 1
+          }
+        ]
+      ],
+      "type": "table"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Hi everyone.",
+          "type": "text"
+        },
+        {
+          "type": "line_break"
+        },
+        {
+          "text": "From Joe Q. Public, with a From at the start of a line.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    }
+  ],
+  "facets": {
+    "mail": {
+      "cc": [
+        {
+          "address": "boss@nil.test"
+        },
+        {
+          "address": "sysservices@example.net",
+          "name": "Giant; \"Big\" Box"
+        }
+      ],
+      "date": "2003-07-01T10:52:37+02:00",
+      "from": [
+        {
+          "address": "john.q.public@example.com",
+          "name": "Joe Q. Public"
+        }
+      ],
+      "id_from": "content",
+      "key": "1b1180178061a73936a3ea1c",
+      "resource": "content:1b1180178061a73936a3ea1c",
+      "source_format": "eml",
+      "thread": "1b1180178061a73936a3ea1c",
+      "to": [
+        {
+          "address": "mary@x.test",
+          "name": "Mary Smith"
+        },
+        {
+          "address": "jdoe@example.org"
+        },
+        {
+          "address": "one@y.test",
+          "name": "Who?"
+        }
+      ]
+    }
+  },
+  "losses": [
+    {
+      "location": "header/Message-ID",
+      "severity": "info",
+      "what": "no Message-ID: replies cannot point to this mail",
+      "why": "unsupported"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Not read",
+        "1"
+      ]
+    ]
+  },
+  "properties": {
+    "description": "Mail from john.q.public@example.com to 5 recipients, 2003-07-01T10:52:37+02:00",
+    "title": "Hi everyone. From Joe Q. Public, with a From at the start of a line."
+  },
+  "source": {
+    "detection": {
+      "confidence": "likely",
+      "evidence": "mail header block with From, Date"
+    },
+    "format": "eml",
+    "name": "1b1180178061a73936a3ea1c",
+    "reader": {
+      "id": "mail",
+      "version": "0.2.0"
+    },
+    "sha256": "a2f2d8e31ef8650599c7ab354b2b9b4ce20919f1631333bc28766ab87657c5e4",
+    "size": 291
+  }
+}

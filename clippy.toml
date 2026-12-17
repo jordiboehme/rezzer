@@ -1,0 +1,8 @@
+# AGENTS.md: no external processes. These llama-cpp-2 constructors go through
+# mtmd_helper_bitmap_init_from_buf, which can start ffmpeg and ffprobe from PATH for video
+# input. Use MtmdBitmap::from_image_data with decoded pixels instead. The vision builds also
+# turn the video input off at build time (.cargo/config.toml).
+disallowed-methods = [
+    { path = "llama_cpp_2::mtmd::MtmdBitmap::from_file", reason = "AGENTS.md: no external processes (mtmd can start ffmpeg); use from_image_data" },
+    { path = "llama_cpp_2::mtmd::MtmdBitmap::from_buffer", reason = "AGENTS.md: no external processes (mtmd can start ffmpeg); use from_image_data" },
+]

@@ -1,0 +1,38 @@
+[package]
+name = "rezzer-collection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = ["mail"]
+# Mail files in folder runs are mail units, written into the mail layout. Without it a folder
+# run links no mail crate and reads a mail file as any other file.
+mail = ["dep:rezzer-mail", "dep:rezzer-read-mail", "dep:mimeparts", "dep:mailstore"]
+
+[dependencies]
+rezzer-pipeline = { path = "../rezzer-pipeline" }
+rezzer-render = { path = "../rezzer-render" }
+rezzer-model = { path = "../rezzer-model" }
+rezzer-detect = { path = "../rezzer-detect" }
+rezzer-enrich = { path = "../rezzer-enrich" }
+rezzer-limits = { path = "../rezzer-limits" }
+rezzer-mail = { path = "../rezzer-mail", optional = true }
+rezzer-read-mail = { path = "../readers/rezzer-read-mail", optional = true }
+mimeparts = { path = "../formats/mimeparts", optional = true }
+mailstore = { path = "../formats/mailstore", optional = true }
+zipguard = { path = "../formats/zipguard" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+rezzer-read-text = { path = "../readers/rezzer-read-text" }
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
+tempfile.workspace = true
+serde_json.workspace = true
+sha2.workspace = true

@@ -32,7 +32,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use layoutregions::{Bounds, BoxIn, GapIn, Kind, PageIn, PrimId, RuleIn, TextRun};
+use layoutregions::{Bounds, BoxIn, FaceIn, GapIn, Kind, PageIn, PrimId, RuleIn, TextRun};
 
 /// The decisions of one page: each its kind, its primitives and what made its segment (for
 /// the reports), in the engine's order.
@@ -167,6 +167,11 @@ impl Transform {
         assert!(
             page.given.is_empty(),
             "the changes keep no given regions: the pages are the engine's input before any"
+        );
+        // A face a host judged names the runs it judged: a change of the runs is judged anew.
+        assert!(
+            !matches!(page.face, FaceIn::Judged(_)),
+            "the changes keep no judged face: the pages are the engine's input before any"
         );
         let same = Origin::same(page);
         match self {

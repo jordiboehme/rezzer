@@ -15,6 +15,7 @@ use rezzer_model::{
 
 use crate::Selection;
 use crate::blocks::{self, Ctx, MAX_DEPTH, Mode, Notes, cell_text, code_span, pipe_table};
+use crate::entities;
 use crate::form::{self, FORM_GRAPH, PDF_JS};
 use crate::mermaid;
 use crate::workbook;
@@ -116,6 +117,7 @@ pub(crate) fn logic(doc: &Document, math: bool, selection: Option<&Selection>) -
     }
     let form = form::section(doc);
     let with_form = form.is_some();
+    let entities = entities::section(doc);
     let formulas: Vec<&Formula> = doc
         .facets
         .formulas
@@ -126,13 +128,17 @@ pub(crate) fn logic(doc: &Document, math: bool, selection: Option<&Selection>) -
         .facets
         .graphs
         .iter()
-        .filter(|g| !(with_form && g.id == FORM_GRAPH))
+        .filter(|g| {
+            !(with_form && g.id == FORM_GRAPH)
+                && !(entities.is_some() && entities::is_entity_graph(g))
+        })
         .collect();
-    if formulas.is_empty() && graphs.is_empty() && form.is_none() {
+    if formulas.is_empty() && graphs.is_empty() && form.is_none() && entities.is_none() {
         return None;
     }
     let mut parts = vec!["## Logic".to_string()];
     parts.extend(form);
+    parts.extend(entities);
     // One pass: formulas without a pattern by dialect, the others by pattern, each list in
     // order of first appearance.
     let mut singles: Vec<(&str, Vec<&Formula>)> = Vec::new();
@@ -241,6 +247,8 @@ pub(crate) fn annotation_item(a: &Annotation, depth: usize) -> Vec<Block> {
         emphasis: false,
         strong: true,
         strike: false,
+        mark: None,
+        no_label: false,
     }];
     if let Some(author) = a.author.as_deref().filter(|s| !s.is_empty()) {
         meta.push(text(&format!(" by {author}")));
@@ -275,6 +283,8 @@ pub(crate) fn annotation_item(a: &Annotation, depth: usize) -> Vec<Block> {
     if let Some(q) = a.quoted.as_deref().filter(|q| !q.trim().is_empty()) {
         item.push(Block::Quote {
             blocks: vec![paragraph(vec![text(q)])],
+            cite: None,
+            kind: None,
             anchor: None,
         });
     }
@@ -289,6 +299,7 @@ pub(crate) fn annotation_item(a: &Annotation, depth: usize) -> Vec<Block> {
         } else {
             item.push(Block::List {
                 ordered: false,
+                start: None,
                 items: a
                     .replies
                     .iter()
@@ -321,6 +332,8 @@ pub(crate) fn passage_note(a: &Annotation) -> Block {
     if let Some(q) = a.quoted.as_deref().filter(|q| !q.trim().is_empty()) {
         item.push(Block::Quote {
             blocks: vec![paragraph(vec![text(q)])],
+            cite: None,
+            kind: None,
             anchor: None,
         });
     }
@@ -341,6 +354,7 @@ pub(crate) fn passage_note(a: &Annotation) -> Block {
     if !a.replies.is_empty() {
         item.push(Block::List {
             ordered: false,
+            start: None,
             items: a.replies.iter().map(|r| annotation_item(r, 1)).collect(),
             anchor: None,
         });
@@ -379,6 +393,7 @@ pub(crate) fn annotations(
     }
     let list = Block::List {
         ordered: false,
+        start: None,
         items,
         anchor: None,
     };
@@ -426,10 +441,15 @@ pub(crate) fn changes(doc: &Document) -> Option<String> {
 
 /// `## Embedded`: scripts, macros, objects and references (never run or followed) with the
 /// texts of the scripts ([`form::scripts`]), then the pictures the calling agent should look
-/// at. `link_base` goes before every asset path in a link (see `Ctx::link_base`).
+/// at, then the parts a vision run left out on purpose. `link_base` goes before every asset
+/// path in a link (see `Ctx::link_base`).
 pub(crate) fn embedded(doc: &Document, link_base: &str) -> Option<String> {
     let vision: Vec<_> = doc.assets.iter().filter(|a| a.needs_vision).collect();
-    if doc.facets.embedded.is_empty() && vision.is_empty() {
+    let skipped = doc
+        .vision
+        .as_ref()
+        .map_or(&[][..], |v| v.skipped.as_slice());
+    if doc.facets.embedded.is_empty() && vision.is_empty() && skipped.is_empty() {
         return None;
     }
     let mut parts = vec!["## Embedded".to_string()];
@@ -499,6 +519,14 @@ pub(crate) fn embedded(doc: &Document, link_base: &str) -> Option<String> {
             &[],
             &rows,
         ));
+    }
+    if !skipped.is_empty() {
+        parts.push("### Parts the vision run left out".into());
+        let rows: Vec<Vec<String>> = skipped
+            .iter()
+            .map(|s| vec![cell_text(&s.id), cell_text(&s.reason)])
+            .collect();
+        parts.push(pipe_table(&header(&["Part", "Why"]), &[], &rows));
     }
     Some(parts.join("\n\n"))
 }

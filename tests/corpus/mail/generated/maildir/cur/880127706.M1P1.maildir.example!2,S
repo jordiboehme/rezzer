@@ -1,0 +1,14 @@
+From: John Doe <jdoe@machine.example>
+To: Mary Smith <mary@example.net>
+Subject: Saying Hello
+Date: Fri, 21 Nov 1997 09:55:06 -0600
+List-Id: Hello list <hello.example.net>
+List-Unsubscribe: <mailto:hello-leave@example.net>
+Message-ID: <1234@local.machine.example>
+
+This is a message just to say hello.
+So, "Hello".
+
+-- 
+hello mailing list, hello@example.net
+To leave the list, write to hello-leave@example.net

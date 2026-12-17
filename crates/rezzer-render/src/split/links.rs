@@ -183,7 +183,8 @@ pub(super) fn rewrite_block(b: &mut Block, links: &Links<'_>, depth: usize) {
     match b {
         Block::Section { blocks, .. }
         | Block::Quote { blocks, .. }
-        | Block::Callout { blocks, .. } => {
+        | Block::Callout { blocks, .. }
+        | Block::ModelRead { blocks, .. } => {
             for inner in blocks {
                 rewrite_block(inner, links, depth + 1);
             }

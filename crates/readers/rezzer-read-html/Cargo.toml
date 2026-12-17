@@ -1,0 +1,19 @@
+[package]
+name = "rezzer-read-html"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The HTML reader of Rezzer"
+
+[dependencies]
+rezzer-model = { path = "../../rezzer-model" }
+rezzer-limits = { path = "../../rezzer-limits" }
+htmlparts = { path = "../../formats/htmlparts" }
+mimeparts = { path = "../../formats/mimeparts" }
+rezzer-html = { path = "../../rezzer-html" }
+
+[dev-dependencies]
+rezzer-pipeline = { path = "../../rezzer-pipeline" }
+serde_json.workspace = true

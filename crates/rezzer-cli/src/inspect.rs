@@ -27,9 +27,11 @@ pub(crate) fn run(config: Config, registry: Registry, path: &Path) -> Result<Exi
         one_line(&info.detection.evidence),
         info.size,
         info.sha256,
-        info.reader
-            .as_deref()
-            .unwrap_or("none (this build cannot read the format)"),
+        match (&info.reader, &info.read_elsewhere) {
+            (Some(reader), _) => reader.clone(),
+            (None, Some(why)) => format!("none ({})", one_line(why)),
+            (None, None) => "none (this build cannot read the format)".to_string(),
+        },
     );
     print(&text)?;
     Ok(ExitCode::SUCCESS)

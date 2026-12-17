@@ -1,0 +1,29 @@
+628
+From: "Joe Q. Public" <john.q.public@example.com>
+To: Mary Smith <mary@x.test>, jdoe@example.org, Who? <one@y.test>
+Cc: <boss@nil.test>, "Giant; \"Big\" Box" <sysservices@example.net>
+Date: Tue, 1 Jul 2003 10:52:37 +0200
+Message-ID: <5678.21-Nov-1997@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="part-boundary"
+
+--part-boundary
+Content-Type: text/plain; charset=us-ascii
+
+Hi everyone.
+--part-boundary
+Content-Type: text/plain; charset=us-ascii; name="everyone.txt"
+Content-Transfer-Encoding: 7bit
+Content-Disposition: attachment; filename="everyone.txt"
+X-Apple-Content-Length: 14
+
+
+--part-boundary--
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>flags</key>
+	<integer>1</integer>
+</dict>
+</plist>

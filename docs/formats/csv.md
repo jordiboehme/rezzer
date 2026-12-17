@@ -2,14 +2,14 @@
 
 Rezzer reads delimited data files as tables and describes the data: column types, keys, missing values, units and relations between columns that it can check.
 
-Status: ✅ available in the development version. It is part of 0.1.0, the first release.
+Status: ✅ available since 0.1.0, the first release.
 
 File types: `.csv`, `.tsv` and delimited data in `.txt` files. Rezzer detects the format by content, not by extension. A `.txt` file is checked for delimited data, and the output says how the format was decided.
 
-Built on (versions as tested on 2026-10-19):
+Built on (versions as checked on 2026-12-17):
 
 - [csv](https://crates.io/crates/csv) 1.4.0 to read the records (quoting, line breaks in fields, CRLF)
-- The same encoding detection as for [plain text](text.md): [encoding_rs](https://crates.io/crates/encoding_rs) 0.8.42 and [chardetng](https://crates.io/crates/chardetng) 1.0.0
+- The same encoding detection as for [plain text](text.md): [encoding_rs](https://crates.io/crates/encoding_rs) 0.8.44 and [chardetng](https://crates.io/crates/chardetng) 1.0.0
 - Rezzer's own reader for the delimiter, the header row, column types and the relation check
 - Rezzer's own sheetlayout crate, the same one as for spreadsheets, to find titles and tables in the file
 

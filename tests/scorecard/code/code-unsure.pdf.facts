@@ -1,0 +1,15 @@
+# Written by hand from the content tables of the generator (code_blocks.rs: RUNNING, the
+# code lines of unsure_page, SHORT). Flat one-liners between paragraphs: the use of the face
+# is unsure.
+# Not measured (a gap of the fact kinds): whether a run reads as a code span or a line as
+# code, and the indentation of a listing; a text fact holds in a block of any kind.
+text: The pipe reads each new file once and keeps a note of the files it has read so far, [text]
+text: transform: [text]
+text: id: "GET($1, 'id')" [text]
+text: mode: append [text]
+text: For a test of the pipe, an app could write a message into s3://alpha-bucket/beta/{date}/ and the pipe reads it, with the field event_kind set to the name of the event that made it. [text]
+order: transform: << id: "GET($1, 'id')" [order]
+order: id: "GET($1, 'id')" << mode: append [order]
+order: mode: append << For a test of the pipe [order]
+not_row: mode | append [table]
+not_row: id | "GET($1, 'id')" [table]

@@ -1,0 +1,982 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "inlines": [
+        {
+          "text": "PEP 758 – Allow except and except* expressions without parentheses",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:pep-758--allow-except-and-except-expressions-without-parentheses",
+      "inlines": [
+        {
+          "text": "PEP 758 – Allow ",
+          "type": "text"
+        },
+        {
+          "text": "except",
+          "type": "code"
+        },
+        {
+          "text": " and ",
+          "type": "text"
+        },
+        {
+          "text": "except*",
+          "type": "code"
+        },
+        {
+          "text": " expressions without parentheses",
+          "type": "text"
+        }
+      ],
+      "level": 1,
+      "type": "heading"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "text": "Author: Pablo Galindo Salgado <pablogsal at python.org>, Brett Cannon <brett at python.org>",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "text": "Discussions-To: ",
+                "type": "text"
+              },
+              {
+                "inlines": [
+                  {
+                    "text": "Discourse thread",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://discuss.python.org/t/66453",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "text": "Status: Final (Accepted and implementation complete, or no longer active)",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "text": "Type: Standards Track (Normative PEP with a new feature for Python, implementation change for CPython or interoperability standard for the ecosystem)",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "text": "Created: 30-Sep-2024",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "text": "Python-Version: 3.14",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "text": "Post-History: ",
+                "type": "text"
+              },
+              {
+                "inlines": [
+                  {
+                    "text": "02-Oct-2024",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://discuss.python.org/t/66453",
+                "title": "Discourse thread",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "text": "Resolution: ",
+                "type": "text"
+              },
+              {
+                "inlines": [
+                  {
+                    "text": "14-Mar-2025",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "https://discuss.python.org/t/66453/63",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ]
+      ],
+      "ordered": false,
+      "type": "list"
+    },
+    {
+      "type": "rule"
+    },
+    {
+      "blocks": [
+        {
+          "items": [
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Abstract",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#abstract",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Motivation",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#motivation",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Rationale",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#rationale",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Specification",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#specification",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Backwards Compatibility",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#backwards-compatibility",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Security Implications",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#security-implications",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "How to Teach This",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#how-to-teach-this",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Reference Implementation",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#reference-implementation",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Rejected Ideas",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#rejected-ideas",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Deferred Ideas",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#deferred-ideas",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Footnotes",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#footnotes",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ],
+            [
+              {
+                "inlines": [
+                  {
+                    "inlines": [
+                      {
+                        "text": "Copyright",
+                        "type": "text"
+                      }
+                    ],
+                    "internal": true,
+                    "target": "#copyright",
+                    "type": "link"
+                  }
+                ],
+                "type": "paragraph"
+              }
+            ]
+          ],
+          "ordered": false,
+          "type": "list"
+        }
+      ],
+      "folded": true,
+      "kind": "details",
+      "title": "Table of Contents",
+      "type": "callout"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Important",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "This PEP is a historical document. The up-to-date, canonical documentation can now be found at ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "The try statement",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "https://docs.python.org/3/reference/compound_stmts.html#try",
+          "title": "(in Python)",
+          "type": "link"
+        },
+        {
+          "text": ".",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "×",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "See ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "PEP 1",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "../pep-0001/",
+          "title": "PEP 1 – PEP Purpose and Guidelines",
+          "type": "link"
+        },
+        {
+          "text": " for how to propose changes.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "anchor": "id:abstract",
+          "type": "anchor_mark"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:abstract",
+      "inlines": [
+        {
+          "inlines": [
+            {
+              "text": "Abstract",
+              "type": "text"
+            }
+          ],
+          "internal": true,
+          "target": "#abstract",
+          "type": "link"
+        }
+      ],
+      "level": 2,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "text": "This PEP ",
+          "type": "text"
+        },
+        {
+          "anchor": "id:id1",
+          "type": "anchor_mark"
+        },
+        {
+          "inlines": [
+            {
+              "text": "[1]",
+              "type": "text"
+            }
+          ],
+          "internal": true,
+          "target": "#footnotes",
+          "type": "link"
+        },
+        {
+          "text": " proposes to allow unparenthesized ",
+          "type": "text"
+        },
+        {
+          "text": "except",
+          "type": "code"
+        },
+        {
+          "text": " and ",
+          "type": "text"
+        },
+        {
+          "text": "except*",
+          "type": "code"
+        },
+        {
+          "text": " blocks in Python’s exception handling syntax only when not using the ",
+          "type": "text"
+        },
+        {
+          "text": "as",
+          "type": "code"
+        },
+        {
+          "text": " clause. Currently, when catching multiple exceptions, parentheses are required around the exception types. This was a Python 2 remnant. This PEP suggests allowing the omission of these parentheses, simplifying the syntax, making it more consistent with other parts of the syntax that make parentheses optional, and improving readability in certain cases.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    "<52 more items>"
+  ],
+  "facets": {
+    "embedded": [
+      {
+        "detail": "/pagefind/pagefind-component-ui.css",
+        "kind": "local-resource",
+        "name": "local style sheet 1",
+        "target": "/pagefind/pagefind-component-ui.css"
+      },
+      {
+        "detail": "../_static/style.css",
+        "kind": "local-resource",
+        "name": "local style sheet 2",
+        "target": "../_static/style.css"
+      },
+      {
+        "detail": "../_static/mq.css",
+        "kind": "local-resource",
+        "name": "local style sheet 3",
+        "target": "../_static/mq.css"
+      },
+      {
+        "detail": "../_static/pygments.css",
+        "kind": "local-resource",
+        "name": "local style sheet 4",
+        "target": "../_static/pygments.css"
+      },
+      {
+        "detail": "../_static/pygments_dark.css",
+        "kind": "local-resource",
+        "name": "local style sheet 5",
+        "target": "../_static/pygments_dark.css"
+      },
+      {
+        "detail": "111 bytes inline",
+        "kind": "script",
+        "name": "script 1"
+      },
+      {
+        "detail": "local",
+        "kind": "script",
+        "name": "../_static/colour_scheme.js",
+        "target": "../_static/colour_scheme.js"
+      },
+      {
+        "detail": "local",
+        "kind": "script",
+        "name": "../_static/wrap_tables.js",
+        "target": "../_static/wrap_tables.js"
+      },
+      {
+        "detail": "local",
+        "kind": "script",
+        "name": "../_static/sticky_banner.js",
+        "target": "../_static/sticky_banner.js"
+      },
+      {
+        "detail": "remote",
+        "kind": "script",
+        "name": "https://analytics.python.org/js/script.outbound-links.js",
+        "target": "https://analytics.python.org/js/script.outbound-links.js"
+      },
+      {
+        "detail": "type module, local",
+        "kind": "script",
+        "name": "/pagefind/pagefind-component-ui.js",
+        "target": "/pagefind/pagefind-component-ui.js"
+      }
+    ],
+    "fields": [
+      {
+        "anchor": "field:colour-scheme-cycler",
+        "kind": "button",
+        "name": "colour-scheme-cycler",
+        "value": {
+          "type": "text",
+          "value": "Toggle light / dark / auto colour theme"
+        }
+      }
+    ],
+    "page": {
+      "canonical": "https://peps.python.org/pep-0758/",
+      "counts": {
+        "browser_links": 1,
+        "custom_elements": [
+          [
+            "pagefind-searchbox",
+            2
+          ]
+        ],
+        "handlers": 1,
+        "scripts": 6
+      },
+      "declared_encoding": "utf-8",
+      "doctype": "html",
+      "encoding_from": "meta",
+      "landmarks": [
+        {
+          "anchor": "chrome:outside",
+          "characters": 396,
+          "kind": "outside",
+          "moved": true,
+          "section": "h:outside-the-main-content"
+        },
+        {
+          "anchor": "chrome:1",
+          "characters": 93,
+          "kind": "other",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:other-content-outside-the-main-region"
+        },
+        {
+          "characters": 6843,
+          "kind": "main"
+        },
+        {
+          "anchor": "chrome:2",
+          "characters": 199,
+          "kind": "navigation",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:navigation"
+        },
+        {
+          "anchor": "chrome:3",
+          "characters": 104,
+          "kind": "other",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:other-content-outside-the-main-region-1"
+        }
+      ],
+      "link_list": [
+        {
+          "href": "https://www.python.org/",
+          "target": "https://www.python.org/",
+          "text": "Python"
+        },
+        {
+          "href": "../",
+          "target": "../",
+          "text": "PEP Index"
+        },
+        {
+          "href": "https://discuss.python.org/t/66453",
+          "target": "https://discuss.python.org/t/66453",
+          "text": "Discourse thread"
+        },
+        {
+          "href": "https://discuss.python.org/t/66453",
+          "target": "https://discuss.python.org/t/66453",
+          "text": "02-Oct-2024"
+        },
+        {
+          "href": "https://discuss.python.org/t/66453/63",
+          "target": "https://discuss.python.org/t/66453/63",
+          "text": "14-Mar-2025"
+        },
+        {
+          "anchor": "h:abstract",
+          "href": "#abstract",
+          "target": "#abstract",
+          "text": "Abstract"
+        },
+        {
+          "anchor": "h:motivation",
+          "href": "#motivation",
+          "target": "#motivation",
+          "text": "Motivation"
+        },
+        {
+          "anchor": "h:rationale",
+          "href": "#rationale",
+          "target": "#rationale",
+          "text": "Rationale"
+        },
+        {
+          "anchor": "h:specification",
+          "href": "#specification",
+          "target": "#specification",
+          "text": "Specification"
+        },
+        {
+          "anchor": "h:backwards-compatibility",
+          "href": "#backwards-compatibility",
+          "target": "#backwards-compatibility",
+          "text": "Backwards Compatibility"
+        },
+        {
+          "anchor": "h:security-implications",
+          "href": "#security-implications",
+          "target": "#security-implications",
+          "text": "Security Implications"
+        },
+        {
+          "anchor": "h:how-to-teach-this",
+          "href": "#how-to-teach-this",
+          "target": "#how-to-teach-this",
+          "text": "How to Teach This"
+        },
+        "<37 more items>"
+      ],
+      "link_stats": {
+        "by_scheme": [
+          [
+            "https",
+            9
+          ]
+        ],
+        "external": 9,
+        "internal": 40,
+        "top_hosts": [
+          [
+            "github.com",
+            4
+          ],
+          [
+            "discuss.python.org",
+            3
+          ],
+          [
+            "docs.python.org",
+            1
+          ],
+          [
+            "www.python.org",
+            1
+          ]
+        ]
+      },
+      "links": [
+        {
+          "href": "https://peps.python.org/pep-0758/",
+          "rel": "canonical"
+        },
+        {
+          "href": "https://peps.python.org/peps.rss",
+          "rel": "alternate",
+          "title": "Latest PEPs",
+          "type": "application/rss+xml"
+        }
+      ],
+      "meta": [
+        [
+          "viewport",
+          "width=device-width, initial-scale=1.0"
+        ],
+        [
+          "color-scheme",
+          "light dark"
+        ],
+        [
+          "description",
+          "This PEP 1 proposes to allow unparenthesized except and except* blocks in Python’s exception handling syntax only when not using the as clause. Currently, when catching multiple exceptions, parentheses are required around the exception types. This was a..."
+        ],
+        [
+          "theme-color",
+          "#3776ab"
+        ]
+      ],
+      "open_graph": [
+        [
+          "og:title",
+          "PEP 758 – Allow except and except* expressions without parentheses | peps.python.org"
+        ],
+        [
+          "og:description",
+          "This PEP 1 proposes to allow unparenthesized except and except* blocks in Python’s exception handling syntax only when not using the as clause. Currently, when catching multiple exceptions, parentheses are required around the exception types. This was a..."
+        ],
+        [
+          "og:type",
+          "website"
+        ],
+        [
+          "og:url",
+          "https://peps.python.org/pep-0758/"
+        ],
+        [
+          "og:site_name",
+          "Python Enhancement Proposals (PEPs)"
+        ],
+        [
+          "og:image",
+          "https://peps.python.org/_static/og-image.png"
+        ],
+        [
+          "og:image:alt",
+          "Python PEPs"
+        ],
+        [
+          "og:image:width",
+          "200"
+        ],
+        [
+          "og:image:height",
+          "200"
+        ]
+      ],
+      "parser": "html",
+      "title": "PEP 758 – Allow except and except* expressions without parentheses | peps.python.org"
+    }
+  },
+  "losses": [
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "1 hidden part of the page was left out; its text: \"Following system colour scheme Selected dark colour scheme Selected light colour...\"",
+      "why": "unsupported"
+    },
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "5 style sheets (4 at addresses relative to the page, 1 at an address from the root of the site or disk the page came from, starting with \"/\") were not read; their hiding rules are not applied; their addresses are listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "the page has 6 scripts; content they build when the page is shown is not here; 1 event handler attribute (onclick, onload and the like) is not run",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "2 custom elements hold no content in the file (pagefind-searchbox); scripts would build it",
+      "why": "not_implemented"
+    },
+    {
+      "location": "pictures",
+      "severity": "info",
+      "what": "3 references to shapes outside the picture, to pictures at other addresses or to data: addresses were left out of the SVG pictures; what they show is missing there",
+      "why": "not_implemented"
+    },
+    {
+      "location": "pictures",
+      "severity": "info",
+      "what": "6 parts of the SVG pictures that Rezzer does not write into a picture file (style sheets, style and class attributes, url() values naming other files, unknown elements and attributes) were left out; the drawing may look different",
+      "why": "not_implemented"
+    },
+    {
+      "location": "pictures",
+      "severity": "info",
+      "what": "3 inline SVG pictures draw nothing the page holds (they are empty, or hold only references to shapes outside them); no asset was made, their alt text and drawn text are kept",
+      "why": "not_implemented"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Main content",
+        "the main region (6,843 characters, 63 paragraphs)"
+      ],
+      [
+        "Moved after it",
+        "2 runs of other content, 1 navigation region (396 characters)"
+      ],
+      [
+        "Headings",
+        "13 (h1 1, h2 12)"
+      ],
+      [
+        "Lists",
+        "5 (2 unordered, 3 numbered)"
+      ],
+      [
+        "Code blocks",
+        "9 (no language 9)"
+      ],
+      [
+        "Encoding",
+        "UTF-8 (meta)"
+      ],
+      [
+        "Parser",
+        "html, doctype html"
+      ],
+      [
+        "Site name",
+        "Python Enhancement Proposals (PEPs)"
+      ],
+      [
+        "Canonical address",
+        "https://peps.python.org/pep-0758/"
+      ],
+      [
+        "Links",
+        "40 internal, 9 external"
+      ],
+      [
+        "Top hosts",
+        "github.com 4, discuss.python.org 3, docs.python.org 1, www.python.org 1"
+      ],
+      [
+        "Feeds",
+        "https://peps.python.org/peps.rss (application/rss+xml, \"Latest PEPs\")"
+      ],
+      "<5 more items>"
+    ],
+    "parts": [
+      {
+        "id": "h:outside-the-main-content",
+        "kind": "other",
+        "name": "Outside the main content",
+        "size": "22 paragraphs"
+      }
+    ]
+  },
+  "properties": {
+    "description": "This PEP 1 proposes to allow unparenthesized except and except* blocks in Python’s exception handling syntax only when not using the as clause. Currently, when catching multiple exceptions, parentheses are required around the exception types. This was a...",
+    "language": "en",
+    "title": "PEP 758 – Allow except and except* expressions without parentheses | peps.python.org"
+  },
+  "source": {
+    "detection": {
+      "confidence": "certain",
+      "evidence": "html doctype"
+    },
+    "encoding": "UTF-8",
+    "format": "html",
+    "modified": "<modified>",
+    "name": "python-pep-758.html",
+    "path": "<corpus>/html/python-pep-758.html",
+    "reader": {
+      "id": "html",
+      "version": "0.2.0"
+    },
+    "sha256": "79b2ce31c5db90ab13bf84c3461cba0e6a0d439f1ade0536705208b2802c06e0",
+    "size": 24798
+  }
+}

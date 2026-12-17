@@ -189,10 +189,10 @@ pub struct PageGrid {
 /// The grid of `page`. None for a page without text.
 pub fn page_grid(page: &PageIn) -> Option<PageGrid> {
     crate::work::add(1 + page.texts.len() as u64);
-    if page.texts.is_empty() {
-        return None;
-    }
-    let (left, unit) = origin(page.texts.iter());
+    // A run the engine cannot read (see `TextRun::usable`) sets no edge or column of the grid.
+    let usable = page.texts.iter().filter(|r| r.usable());
+    usable.clone().next()?;
+    let (left, unit) = origin(usable);
     Some(PageGrid {
         left,
         unit,
@@ -215,7 +215,10 @@ pub const PITCH_STEPS: usize = 3;
 pub fn line_pitch(page: &PageIn) -> Option<f32> {
     let inked = || {
         page.texts.iter().filter(|r| {
-            !r.off_axis && r.shift == crate::input::Shift::Base && !r.text.trim().is_empty()
+            r.usable()
+                && !r.off_axis
+                && r.shift == crate::input::Shift::Base
+                && !r.text.trim().is_empty()
         })
     };
     let mut sizes: Vec<f32> = inked()
@@ -464,6 +467,7 @@ mod tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given: Vec::new(),
+            face: crate::FaceIn::Unjudged,
         }
     }
 

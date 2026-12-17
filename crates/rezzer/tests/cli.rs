@@ -109,6 +109,39 @@ fn missing_path_exits_1() {
 }
 
 #[test]
+fn web_address_path_is_refused_without_a_request() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let env = Env::new();
+    for scheme in ["http", "https", "HTTP", "hTTps"] {
+        let address = format!("{scheme}://127.0.0.1:{port}/page.html");
+        env.cmd()
+            .args(["read", &address])
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(format!("rezzer: {}\n", rezzer_pipeline::NO_FETCH_TEXT));
+    }
+    // Leading white space is trimmed as MCP does, and the address is refused before a
+    // password is read.
+    let address = format!("  https://127.0.0.1:{port}/page.html");
+    env.cmd()
+        .args(["read", &address])
+        .assert()
+        .code(1)
+        .stderr(format!("rezzer: {}\n", rezzer_pipeline::NO_FETCH_TEXT));
+    env.cmd()
+        .args(["read", "--password-stdin", &address])
+        .assert()
+        .code(1)
+        .stderr(format!("rezzer: {}\n", rezzer_pipeline::NO_FETCH_TEXT));
+    let err = listener.accept().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(env.cache_entries(), 0);
+}
+
+#[test]
 fn broken_csv_exits_2() {
     let env = Env::new();
     let csv = env.file("broken.csv", broken_csv().as_bytes());
@@ -517,6 +550,73 @@ fn formats_lists_text_markdown_csv() {
     }
 }
 
+/// `rezzer skill` prints the skill the MCP server serves, byte for byte, without the config: a
+/// broken config file does not stop it.
+#[test]
+fn rezzer_skill_prints_the_skill() {
+    let env = Env::new();
+    env.cmd()
+        .arg("skill")
+        .assert()
+        .code(0)
+        .stdout(predicate::eq(rezzer_mcp::skill::SKILL_MD))
+        .stderr(predicate::str::is_empty());
+    let config = env.root.path().join("config/rezzer/config.toml");
+    std::fs::write(&config, "colour = \"red\"\n").unwrap();
+    env.cmd()
+        .arg("skill")
+        .assert()
+        .code(0)
+        .stdout(predicate::eq(rezzer_mcp::skill::SKILL_MD));
+}
+
+/// Every command (`rezzer ...`) the skill names runs, and every flag (`--...` or `-o`) it names
+/// is in the help of `rezzer read`.
+#[test]
+fn the_skill_names_only_commands_and_flags_that_exist() {
+    let env = Env::new();
+    let out = env.cmd().args(["read", "--help"]).output().expect("help");
+    assert!(out.status.success());
+    let help = String::from_utf8_lossy(&out.stdout).to_string();
+    let spans: Vec<&str> = rezzer_mcp::skill::SKILL_MD
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .collect();
+    let mut checked = 0;
+    for span in spans {
+        if let Some(command) = span.strip_prefix("rezzer ") {
+            let mut args: Vec<&str> = command.split_whitespace().collect();
+            args.push("--help");
+            env.cmd().args(&args).assert().code(0);
+            checked += 1;
+        } else if span.starts_with('-') {
+            let flag = span.split('=').next().unwrap();
+            let listed = help
+                .split_whitespace()
+                .any(|w| w.trim_end_matches(',') == flag || w.starts_with(&format!("{flag}[")));
+            assert!(listed, "{flag} is not a flag of rezzer read");
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "the skill names commands");
+    // The two lines of `rezzer model status` the skill quotes.
+    let skill = rezzer_mcp::skill::SKILL_MD;
+    let out = env
+        .cmd()
+        .args(["model", "status"])
+        .output()
+        .expect("status");
+    let status = String::from_utf8_lossy(&out.stdout).to_string();
+    for (line, quoted) in [
+        ("Vision model: ", "\"Vision model: installed and verified\""),
+        ("This build has vision: ", "\"This build has vision: yes\""),
+    ] {
+        assert!(status.contains(line), "{status}");
+        assert!(skill.contains(quoted), "the skill quotes {quoted}");
+    }
+}
+
 #[test]
 fn version_and_help_exit_0() {
     let env = Env::new();
@@ -625,7 +725,7 @@ fn mcp_serves_on_stdio_and_writes_only_the_protocol() {
     assert_eq!(replies.len(), 2, "{stdout}");
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "rezzer");
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 3, "{stdout}");
+    assert_eq!(tools.len(), 7, "{stdout}");
 }
 
 #[test]
@@ -1135,11 +1235,24 @@ fn derez_is_hidden() {
     assert_eq!(dere.status.code(), Some(1));
     let dere_err = String::from_utf8(dere.stderr).unwrap();
     assert!(!dere_err.contains("derez"), "{dere_err}");
-    let zzzz = env.cmd().arg("zzzz").output().unwrap();
-    assert_eq!(
-        dere_err.replace("dere", "zzzz"),
-        String::from_utf8(zzzz.stderr).unwrap()
-    );
+    // `dere` is close to the visible `overview`, so clap rightly tips that. The control
+    // `overveiw` gets the same tip natively from clap (it is not close to `derez`).
+    assert!(dere_err.contains("tip:"), "{dere_err}");
+    assert!(dere_err.contains("'overview'"), "{dere_err}");
+    let control = env.cmd().arg("overveiw").output().unwrap();
+    assert_eq!(control.status.code(), Some(1));
+    let control_err = String::from_utf8(control.stderr).unwrap();
+    assert!(control_err.contains("'overview'"), "{control_err}");
+    assert_eq!(dere_err.replace("dere", "overveiw"), control_err);
+    // `deres` is close to `derez` only: no tip at all, as for a word near nothing.
+    let deres = env.cmd().arg("deres").output().unwrap();
+    assert_eq!(deres.status.code(), Some(1));
+    let deres_err = String::from_utf8(deres.stderr).unwrap();
+    assert!(!deres_err.contains("tip:"), "{deres_err}");
+    let zzzzz = env.cmd().arg("zzzzz").output().unwrap();
+    let zzzzz_err = String::from_utf8(zzzzz.stderr).unwrap();
+    assert!(!zzzzz_err.contains("tip:"), "{zzzzz_err}");
+    assert_eq!(deres_err.replace("deres", "zzzzz"), zzzzz_err);
     // Without the stripping clap suggests `derez` with `read` for `eread` and with `rez` for
     // `reez`; the other suggestion stays.
     for (input, other) in [("eread", "'read'"), ("reez", "'rez'")] {
@@ -1204,7 +1317,7 @@ fn derez_refuses_stdin() {
 }
 
 #[test]
-fn mhtml_is_named_and_not_read_yet() {
+fn mhtml_is_named_and_read() {
     let env = Env::new();
     let page = env.file(
         "page.mhtml",
@@ -1227,15 +1340,11 @@ Content-Type: text/html\n\
         .arg("read")
         .arg(&page)
         .assert()
-        .code(2)
+        .success()
         .stdout(predicate::str::contains("format: mhtml\n"))
         .stdout(predicate::str::contains("description: \"MHTML,"))
-        .stdout(predicate::str::contains(
-            "Rezzer can't read this format yet.",
-        ))
-        .stdout(predicate::str::contains(
-            "| document | mhtml files | unsupported | error |",
-        ))
+        .stdout(predicate::str::contains("# Field notes"))
+        .stdout(predicate::str::contains("Rezzer can't read this format yet.").not())
         .stdout(predicate::str::contains("format: eml").not())
         .stdout(predicate::str::contains("\"eml\"").not());
 }
@@ -1365,4 +1474,432 @@ fn a_short_alignment_field_is_a_named_loss() {
         .stdout(predicate::str::contains(
             "| document | the whole file: the package could not be opened: damaged ZIP archive: Alignment extra field too short | damaged | error |",
         ));
+}
+
+/// Standard base64, for the mail test below.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out.as_bytes()
+        .chunks(76)
+        .map(|line| std::str::from_utf8(line).unwrap())
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+
+/// The shape of CPython's `msg_07.txt`: a text part and `dingusfish.gif`, written with
+/// example.com names.
+fn msg_07() -> Vec<u8> {
+    let mut gif = b"GIF89a".to_vec();
+    gif.extend((0..3506u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8));
+    let head = "MIME-Version: 1.0\r\n\
+        From: Barry <barry@example.com>\r\n\
+        To: Dingus Lovers <cravindogs@example.com>\r\n\
+        Subject: Here is your dingus fish\r\n\
+        Date: Fri, 20 Apr 2001 19:35:02 -0400\r\n\
+        Message-ID: <msg07@example.com>\r\n\
+        Content-Type: multipart/mixed; boundary=\"BOUNDARY\"\r\n\r\n\
+        --BOUNDARY\r\n\
+        Content-Type: text/plain; charset=\"us-ascii\"\r\n\
+        Content-Transfer-Encoding: 7bit\r\n\r\n\
+        Hi there,\r\n\r\nThis is the dingus fish.\r\n\r\n\
+        --BOUNDARY\r\n\
+        Content-Type: image/gif; name=\"dingusfish.gif\"\r\n\
+        Content-Transfer-Encoding: base64\r\n\
+        content-disposition: attachment; filename=\"dingusfish.gif\"\r\n\r\n";
+    format!("{head}{}\r\n--BOUNDARY--\r\n", base64(&gif)).into_bytes()
+}
+
+#[cfg(feature = "fmt-mail")]
+#[test]
+fn rezzer_read_eml_prints_a_mail() {
+    let env = Env::new();
+    let eml = env.file("dingus.eml", &msg_07());
+    let out = env.cmd().arg("read").arg(&eml).output().unwrap();
+    let text = stdout_of(&out);
+    assert!(out.status.success(), "{text}");
+    let front = text
+        .strip_prefix("---\n")
+        .and_then(|t| t.split("\n---\n").next())
+        .expect("frontmatter");
+    assert!(front.lines().any(|l| l.starts_with("mail_key:")), "{front}");
+    let tags = front
+        .lines()
+        .find(|l| l.starts_with("tags:"))
+        .expect("tags line");
+    let tags: Vec<&str> = tags
+        .trim_start_matches("tags:")
+        .trim()
+        .trim_matches(['[', ']'])
+        .split(',')
+        .map(|t| t.trim().trim_matches('"'))
+        .collect();
+    assert!(tags.contains(&"mail") && tags.contains(&"eml"), "{front}");
+    // The parts table names the attachment in its row for part 2.
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("| 2 ") && l.contains("dingusfish.gif")),
+        "{text}"
+    );
+}
+
+/// Two 4 by 4 PNG pictures, red and blue: big enough not to be spacers.
+const PNG_A: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGP4z8AARwzEcQCukw/x0F8jngAAAABJRU5ErkJggg==";
+const PNG_B: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGNgYPiPhIjiAACOsw/xs6MvMwAAAABJRU5ErkJggg==";
+
+/// The names in a folder, sorted.
+fn names_in(dir: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+#[cfg(feature = "fmt-html")]
+#[test]
+fn a_second_html_read_removes_the_pictures_the_page_no_longer_has() {
+    let env = Env::new();
+    let dir = env.root.path().join("out");
+    let page = |pics: &[&str]| {
+        let imgs: String = pics
+            .iter()
+            .map(|p| format!("<p><img alt=\"x\" src=\"data:image/png;base64,{p}\"></p>"))
+            .collect();
+        format!("<!DOCTYPE html><title>T</title><h1>T</h1>{imgs}")
+    };
+    let file = env.file("page.html", page(&[PNG_A, PNG_B]).as_bytes());
+    env.cmd()
+        .arg("read")
+        .arg(&file)
+        .arg("-o")
+        .arg(&dir)
+        .assert()
+        .code(0);
+    let assets = dir.join("page.html.assets");
+    assert_eq!(names_in(&assets), ["pic1.png", "pic2.png"]);
+    // A file of the user's own stays.
+    std::fs::write(assets.join("logo.png"), b"mine").unwrap();
+    env.file("page.html", page(&[PNG_A]).as_bytes());
+    env.cmd()
+        .arg("read")
+        .arg(&file)
+        .arg("-o")
+        .arg(&dir)
+        .assert()
+        .code(0);
+    assert_eq!(names_in(&assets), ["logo.png", "pic1.png"]);
+}
+
+#[cfg(feature = "fmt-html")]
+#[test]
+fn an_html_svg_picture_is_written_as_svg() {
+    let env = Env::new();
+    let dir = env.root.path().join("out");
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'>\
+               <rect width='40' height='40'/></svg>";
+    let file = env.file(
+        "page.html",
+        format!("<!DOCTYPE html><title>T</title><h1>T</h1><p><img alt=\"logo\" src=\"data:image/svg+xml,{svg}\"></p>")
+            .as_bytes(),
+    );
+    env.cmd()
+        .arg("read")
+        .arg(&file)
+        .arg("-o")
+        .arg(&dir)
+        .assert()
+        .code(0);
+    assert_eq!(names_in(&dir.join("page.html.assets")), ["pic1.svg"]);
+    let md = std::fs::read_to_string(dir.join("page.html.md")).unwrap();
+    // No Crystalline import takes an SVG file: it is named in code, never linked, and a note
+    // says so.
+    assert!(md.contains("`page.html.assets/pic1.svg`"), "{md}");
+    assert!(!md.contains("](page.html.assets/pic1.svg"), "{md}");
+    assert!(
+        md.contains("an import into Crystalline takes no file of this type"),
+        "{md}"
+    );
+    assert!(
+        md.contains("not linked, since an import into Crystalline takes no image/svg+xml file"),
+        "{md}"
+    );
+}
+
+/// An environment whose config file points `[vision] model_dir` at a temp folder.
+fn vision_env() -> (Env, PathBuf) {
+    let env = Env::new();
+    let models = env.root.path().join("models");
+    let config = env
+        .root
+        .path()
+        .join("config")
+        .join("rezzer")
+        .join("config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "[vision]\nmodel_dir = {:?}\n",
+        models.to_str().unwrap()
+    ));
+    std::fs::write(&config, text).unwrap();
+    (env, models)
+}
+
+#[test]
+fn model_status_says_not_installed() {
+    let (env, models) = vision_env();
+    let vision = if cfg!(feature = "vision") {
+        "yes"
+    } else {
+        "no"
+    };
+    env.cmd()
+        .args(["model", "status"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("not installed"))
+        .stdout(predicate::str::contains(models.to_str().unwrap()))
+        .stdout(predicate::str::contains(format!(
+            "This build has vision: {vision}"
+        )));
+    // No subcommand is status.
+    env.cmd()
+        .arg("model")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("not installed"));
+}
+
+#[test]
+fn model_path_prints_the_folder() {
+    let (env, models) = vision_env();
+    env.cmd()
+        .args(["model", "path"])
+        .assert()
+        .success()
+        .stdout(format!("{}\n", models.display()));
+}
+
+#[test]
+fn model_remove_without_files_succeeds() {
+    let (env, _) = vision_env();
+    env.cmd().args(["model", "remove"]).assert().success();
+}
+
+#[cfg(not(feature = "vision"))]
+#[test]
+fn model_verify_in_a_build_without_vision_says_so() {
+    let (env, _) = vision_env();
+    env.cmd()
+        .args(["model", "verify"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "This build of Rezzer has no vision.",
+        ));
+}
+
+#[cfg(feature = "vision")]
+#[test]
+fn model_pull_without_a_terminal_and_without_yes_names_yes() {
+    let (env, models) = vision_env();
+    // A proxy that would see any download: ureq reads these variables. The listener never
+    // answers, so a wrong connection fails the check below instead of reaching the internet.
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let out = env
+        .cmd()
+        .args(["model", "pull"])
+        .env("HTTPS_PROXY", &proxy_url)
+        .env("https_proxy", &proxy_url)
+        .env("ALL_PROXY", &proxy_url)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        // An empty pipe: not a terminal, and at its end at once.
+        .write_stdin("")
+        // Only a guard so a wrong build cannot hang the test run; nothing is timed.
+        .timeout(std::time::Duration::from_secs(120))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    for f in pagevision::model::ALL_FILES {
+        assert!(stdout.contains(f.local), "{stdout}");
+    }
+    assert!(stdout.contains("Apache-2.0"), "{stdout}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "rezzer model pull needs your yes to the licences: run it in a terminal, or pass --yes to accept them."
+        ),
+        "{stderr}"
+    );
+    let empty = std::fs::read_dir(&models).map_or(true, |mut d| d.next().is_none());
+    assert!(empty, "the model folder is not empty");
+    proxy.set_nonblocking(true).unwrap();
+    assert_eq!(
+        proxy.accept().map(|_| ()).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "pull made a connection"
+    );
+}
+
+#[cfg(not(feature = "vision"))]
+#[test]
+fn model_pull_in_a_build_without_vision_says_so() {
+    let (env, models) = vision_env();
+    env.cmd()
+        .args(["model", "pull", "--yes"])
+        // An empty pipe: not a terminal, and at its end at once.
+        .write_stdin("")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "This build of Rezzer has no vision.",
+        ));
+    assert!(!models.exists());
+}
+
+#[test]
+fn a_bad_vision_config_is_one_line_error() {
+    let (env, _) = vision_env();
+    let config = env
+        .root
+        .path()
+        .join("config")
+        .join("rezzer")
+        .join("config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("colour = \"red\"\n");
+    std::fs::write(&config, text).unwrap();
+    env.cmd()
+        .args(["model", "path"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("colour"));
+}
+
+// --vision. A usage error exits 1 in this CLI (2 always means a partial read).
+
+#[cfg(not(feature = "vision"))]
+#[test]
+fn vision_in_a_build_without_vision_says_so() {
+    let env = Env::new();
+    let file = env.file("a.csv", b"a,b\n1,2\n");
+    env.cmd()
+        .arg("read")
+        .arg(&file)
+        .arg("--vision")
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr("rezzer: This build of Rezzer has no vision.\n");
+}
+
+#[cfg(feature = "vision")]
+#[test]
+fn vision_without_the_model_says_how_to_install() {
+    let env = Env::new();
+    let file = env.file("a.csv", b"a,b\n1,2\n");
+    env.cmd()
+        .arg("read")
+        .arg(&file)
+        .arg("--vision")
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(
+            "rezzer: The vision model is not installed. Run `rezzer model pull` in a terminal.\n",
+        );
+}
+
+/// The install is checked before the file is read, as over MCP: a missing model says so even
+/// when the file is missing too, and nothing is read or rendered first.
+#[cfg(feature = "vision")]
+#[test]
+fn vision_checks_the_install_before_the_file_is_read() {
+    let env = Env::new();
+    env.cmd()
+        .args(["read", "missing.pdf", "--vision"])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(
+            "rezzer: The vision model is not installed. Run `rezzer model pull` in a terminal.\n",
+        );
+}
+
+#[test]
+fn vision_values_parse() {
+    // The parse is checked by clap before anything is read, so a missing file shows that
+    // the value was accepted: the error is about the install or the file, not about the
+    // value.
+    let env = Env::new();
+    for args in [
+        &["--vision"][..],
+        &["--vision", "all"],
+        &["--vision=needs"],
+        &["--vision", "page-3,page-7-pic-2"],
+    ] {
+        env.cmd()
+            .args(["read", "missing.pdf"])
+            .args(args)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("neither needs").not());
+    }
+    env.cmd()
+        .args(["read", "missing.pdf", "--vision", ""])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "neither needs, all nor a list of IDs",
+        ));
+}
+
+#[test]
+fn page_and_vision_are_separate() {
+    let env = Env::new();
+    env.cmd()
+        .args(["read", "missing.pdf", "--page", "2", "--vision", "page-3"])
+        .assert()
+        .stderr(predicate::str::contains("cannot be used with").not())
+        .stderr(predicate::str::contains("unexpected argument").not());
+}
+
+#[test]
+fn vision_never_swallows_the_path() {
+    let env = Env::new();
+    let file = env.file("scan.pdf", b"%PDF-1.4\n");
+    env.cmd()
+        .arg("read")
+        .arg("--vision")
+        .arg(&file)
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains("required arguments"))
+        .stderr(predicate::str::contains("<PATH>"));
+    env.cmd()
+        .args(["read", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--vision=needs"));
 }
