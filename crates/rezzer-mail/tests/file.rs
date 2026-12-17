@@ -1472,6 +1472,7 @@ fn a_write_error_in_an_mbox_keeps_the_report() {
 }
 
 /// A mail of `lines` body lines, long enough to be split.
+#[cfg(unix)]
 fn long_mail(id: &str, lines: usize) -> Vec<u8> {
     let mut text = head(id, "Long", "");
     text.push_str("Content-Type: text/plain\r\n\r\n");
@@ -1752,6 +1753,7 @@ fn an_emlx_is_framed_before_the_read() {
 }
 
 /// A mail with an inline picture and a text attachment `notes.txt`.
+#[cfg(unix)]
 fn pictured_mail(id: &str) -> Vec<u8> {
     let mut text = head(id, "A chart", "");
     text.push_str(

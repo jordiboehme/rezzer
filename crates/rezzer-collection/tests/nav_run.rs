@@ -10,11 +10,15 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use common::{counting_pipeline, counting_pipeline_with, zip_of};
+#[cfg(unix)]
+use common::counting_pipeline;
+use common::{counting_pipeline_with, zip_of};
 use rezzer_collection::{
-    ConvertOptions, ConvertSource, Nav, NavError, ProgressCell, RunFile, RunReport, RunStatus,
-    STATE_DIR, Target, TestHooks, convert,
+    ConvertOptions, ConvertSource, Nav, ProgressCell, RunFile, RunReport, RunStatus, STATE_DIR,
+    TestHooks, convert,
 };
+#[cfg(unix)]
+use rezzer_collection::{NavError, Target};
 use rezzer_limits::Limits;
 use rezzer_pipeline::{Config, Folder, Pipeline, Request};
 
@@ -51,6 +55,7 @@ fn dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
 }
 
 /// The value of the `Not read` row of an overview's counts table.
+#[cfg(unix)]
 fn not_read_count(overview: &str) -> String {
     overview
         .lines()
