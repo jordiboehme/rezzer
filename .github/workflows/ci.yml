@@ -263,7 +263,7 @@ jobs:
 
       # The install-action download can fail on a bad network day. The second
       # step is the same install and runs only after the first one failed.
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         id: nextest
         continue-on-error: true
         with:
@@ -274,7 +274,7 @@ jobs:
         if: ${{ steps.nextest.outcome == 'failure' }}
         run: sleep 30
 
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         if: ${{ steps.nextest.outcome == 'failure' }}
         with:
           tool: nextest@0.9.152
@@ -372,7 +372,7 @@ jobs:
 
       # The install-action download can fail on a bad network day. The second
       # step is the same install and runs only after the first one failed.
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         id: nextest
         continue-on-error: true
         with:
@@ -383,7 +383,7 @@ jobs:
         if: ${{ steps.nextest.outcome == 'failure' }}
         run: sleep 30
 
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         if: ${{ steps.nextest.outcome == 'failure' }}
         with:
           tool: nextest@0.9.152
@@ -576,12 +576,14 @@ jobs:
       - name: Every job passed or was skipped
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
-          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        # Only `success` and `skipped` pass. GitHub has more results than
+        # `failure` and `cancelled`: a job that never got a runner is
+        # `abandoned`, and it must not pass as tested.
         run: |
           set -euo pipefail
           echo "ci-passed: job results $RESULTS"
-          if [ "$FAILED" = "true" ]; then
-            echo "::error::at least one CI job failed or was cancelled"
+          if ! jq -e 'length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" > /dev/null; then
+            echo "::error::at least one CI job did not pass"
             exit 1
           fi
 
