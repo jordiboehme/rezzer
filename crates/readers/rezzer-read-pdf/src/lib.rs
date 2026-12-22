@@ -909,6 +909,7 @@ impl RegionPictures {
                     asset: listed.id.clone(),
                     alt: Some(words),
                     anchor: Some(Anchor(format!("p{n}:m{made}"))),
+                    place: None,
                 },
             ));
             out.doc.assets.push(listed);
@@ -1741,6 +1742,7 @@ fn lay_out(
                                             asset: format!("page-{n}"),
                                             alt: None,
                                             anchor: Some(anchor),
+                                            place: None,
                                         },
                                     ));
                                     needs.push(render::Need {
@@ -1849,6 +1851,7 @@ fn lay_out(
                                         asset: m.asset,
                                         alt: m.alt,
                                         anchor: Some(anchor),
+                                        place: None,
                                     },
                                 ));
                             }
@@ -2461,6 +2464,7 @@ impl Pictures {
                     rezzer_model::CellMedia {
                         asset: out.doc.assets[asset].id.clone(),
                         alt: Some(words),
+                        place: None,
                     },
                 ));
                 continue;
@@ -2476,6 +2480,7 @@ impl Pictures {
                     asset: out.doc.assets[asset].id.clone(),
                     alt: Some(words),
                     anchor: Some(anchor),
+                    place: None,
                 },
             ));
         }

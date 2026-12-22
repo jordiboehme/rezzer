@@ -223,10 +223,7 @@ fn asset(id: &str) -> Asset {
         caption: None,
         alt: None,
         needs_vision: true,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     }
 }
 
@@ -239,6 +236,7 @@ fn page(n: u32, asset: &str) -> Block {
             asset: asset.to_string(),
             alt: None,
             anchor: Some(Anchor(format!("p{n}:m1"))),
+            place: None,
         }],
     }
 }
@@ -1008,6 +1006,7 @@ impl Reader for TwoPictures {
                 asset: "page-3-pic-1".to_string(),
                 alt: None,
                 anchor: Some(Anchor("p3:m2".to_string())),
+                place: None,
             });
         }
         document.body = vec![section];

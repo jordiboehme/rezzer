@@ -542,6 +542,7 @@ fn icon_inside_a_sentence_keeps_the_sentence_whole() {
                 asset: "pic1".into(),
                 alt: None,
                 anchor: Some(Anchor("pic1".into())),
+                place: None,
             },
         ]
     );
@@ -642,11 +643,13 @@ fn picture_alone_is_media_in_place() {
                 asset: "pic1".into(),
                 alt: None,
                 anchor: None,
+                place: None,
             },
             Block::Media {
                 asset: "pic2".into(),
                 alt: None,
                 anchor: None,
+                place: None,
             },
             Block::paragraph(vec![Inline::plain("After")]),
         ]
@@ -1020,6 +1023,7 @@ fn a_link_around_only_a_picture_keeps_text() {
                 asset: "pic1".into(),
                 alt: None,
                 anchor: Some(Anchor("pic1".into())),
+                place: None,
             },
         ]
     );

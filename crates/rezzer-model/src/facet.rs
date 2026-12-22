@@ -52,6 +52,11 @@ pub struct Facets {
     /// Facts about a file that came as a mail attachment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment: Option<AttachmentFacts>,
+    /// For each page with visible text, in page order: the share of the page its text boxes
+    /// cover, from 0 to 1. Pages without visible text have no entry, so a position here is no
+    /// page number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_cover: Vec<f32>,
 }
 
 /// One item of a document's outline.

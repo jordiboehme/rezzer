@@ -4974,7 +4974,7 @@ fn a_region_kept_as_laid_out_gets_a_picture_of_its_area() {
     assert!(
         matches!(
             &blocks[at + 1],
-            Block::Media { asset, alt: Some(a), anchor: Some(Anchor(m)) }
+            Block::Media { asset, alt: Some(a), anchor: Some(Anchor(m)), .. }
                 if asset == "page-1-region-1" && *a == alt && m == "p1:m1"
         ),
         "{:#?}",
@@ -5050,6 +5050,7 @@ fn lines_kept_as_laid_out_in_the_same_columns_are_one_aligned_block_with_one_pic
                 asset,
                 alt: Some(alt),
                 anchor: Some(Anchor(m)),
+                ..
             },
             ..,
         ] if a.len() == 1 && b.len() == 1 && asset == "page-1-region-1" && m == "p1:m1" => alt,

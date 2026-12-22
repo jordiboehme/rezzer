@@ -1,0 +1,25 @@
+[
+  {
+    "id": "page-1-pic-1",
+    "sha256": "",
+    "mime": "image/png",
+    "alt": "logo or small picture, 6 places on pages 1, 2: box 40, 770 to 140, 820 on page 1; box 455, 692 to 555, 732 on page 1; box 40, 30 to 100, 60 on page 1; box 40, 770 to 140, 820 on page 2; box 455, 692 to 555, 732 on page 2; box 40, 30 to 100, 60 on page 2",
+    "needs_vision": false,
+    "vision_note": "logo"
+  },
+  {
+    "id": "page-1-code-1",
+    "sha256": "",
+    "mime": "image/png",
+    "alt": "Code 128, box 100, 120 to 172, 140",
+    "needs_vision": false,
+    "codes": [
+      {
+        "symbology": "Code 128",
+        "text": "0000000001",
+        "bytes": 10
+      }
+    ],
+    "vision_note": "code read"
+  }
+]

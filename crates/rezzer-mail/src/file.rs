@@ -2027,6 +2027,7 @@ mod tests {
             asset: id.to_string(),
             alt: None,
             anchor: None,
+            place: None,
         };
         let mut blocks = vec![
             media("a"),
@@ -2164,6 +2165,7 @@ mod tests {
         cell.media.push(rezzer_model::CellMedia {
             asset: "pic".to_string(),
             alt: None,
+            place: None,
         });
         let mut blocks = vec![Block::Table {
             caption: None,

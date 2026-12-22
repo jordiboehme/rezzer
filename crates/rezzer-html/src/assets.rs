@@ -1065,10 +1065,7 @@ impl<'a> Pictures<'a> {
             caption: None,
             alt: None,
             needs_vision: !track,
-            codes: Vec::new(),
-            code_unread: false,
-            shows: None,
-            vision_note: None,
+            ..Asset::default()
         });
         if self.extract {
             crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
@@ -1429,10 +1426,7 @@ impl<'a> Pictures<'a> {
             caption: None,
             alt: None,
             needs_vision: false,
-            codes: Vec::new(),
-            code_unread: false,
-            shows: None,
-            vision_note: None,
+            ..Asset::default()
         });
         let i = self.assets.len() - 1;
         self.first_note.push(None);

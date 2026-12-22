@@ -1060,7 +1060,11 @@ impl<'a> Mapper<'a> {
                 let mut media = Vec::new();
                 for a in std::mem::take(&mut self.media_after) {
                     if let Some(asset) = a.asset {
-                        media.push(CellMedia { asset, alt: a.alt });
+                        media.push(CellMedia {
+                            asset,
+                            alt: a.alt,
+                            place: None,
+                        });
                     }
                     // The drawn text of a picture: on its own line in the cell.
                     if !a.text.is_empty() {
@@ -1430,6 +1434,7 @@ impl<'a> Mapper<'a> {
                     asset,
                     alt: a.alt,
                     anchor,
+                    place: None,
                 });
             }
             // The drawn text of a picture (charged when it was made).

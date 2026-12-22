@@ -13,6 +13,7 @@ use crate::format::FormatId;
 use crate::geometry::Geometry;
 use crate::inline::Anchor;
 use crate::loss::Loss;
+use crate::picture::{PictureFacts, Reason, Verdict};
 use crate::region::RegionNote;
 use crate::value::Value;
 
@@ -179,7 +180,7 @@ pub struct FoundDate {
 }
 
 /// An extracted picture or file.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct Asset {
     /// The asset's id, unique in its document. A convention of the model: an id of the shape
@@ -218,6 +219,22 @@ pub struct Asset {
     /// pages`), when `needs_vision` is false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vision_note: Option<String>,
+    /// What is known about the picture itself. Set by the reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facts: Option<PictureFacts>,
+    /// Whether the calling agent should look at the picture. Never set by a reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
+    /// Why the picture has its `verdict`. Never set by a reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Reason>,
+    /// How many places of the document show the picture; 0 when they were not counted.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub places: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The extension of a written picture or file whose bytes show no type Rezzer can tell (the

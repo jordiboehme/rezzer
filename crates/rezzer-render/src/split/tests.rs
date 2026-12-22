@@ -65,10 +65,7 @@ fn units_with_their_part_overhead_stay_within_the_part_size() {
             caption: None,
             alt: Some("p".into()),
             needs_vision: false,
-            codes: Vec::new(),
-            code_unread: false,
-            shows: None,
-            vision_note: None,
+            ..Asset::default()
         });
     }
     for c in 0..8 {
@@ -99,6 +96,7 @@ fn units_with_their_part_overhead_stay_within_the_part_size() {
                     asset: format!("p{}", (c * 6 + k / 10) % 40),
                     alt: None,
                     anchor: None,
+                    place: None,
                 });
             }
         }

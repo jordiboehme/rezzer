@@ -1268,10 +1268,7 @@ pub(crate) fn picture_asset(
         caption,
         alt: Some(alt),
         needs_vision,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     }
 }
 
