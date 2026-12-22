@@ -6,10 +6,10 @@ Status: ✅ available for XLSX and XLSM. 🟡 Partial for XLSB: values, formulas
 
 File types: `.xlsx`, `.xlsm`, `.xlsb`. Rezzer detects the format by content, not by extension.
 
-Built on (versions as checked on 2026-12-17):
+Built on (versions as checked on 2026-12-22):
 
-- [calamine](https://crates.io/crates/calamine) 0.39.0 for values, cached results, formula texts, merged cells and VBA module names
-- [formualizer-parse](https://crates.io/crates/formualizer-parse) 4.4.0, behind Rezzer's own formulakit crate, to find the cells, ranges, names and tables each formula reads
+- [calamine](https://crates.io/crates/calamine) 0.40.0 for values, cached results, formula texts, merged cells and VBA module names
+- [formualizer-parse](https://crates.io/crates/formualizer-parse) 4.4.1, behind Rezzer's own formulakit crate, to find the cells, ranges, names and tables each formula reads
 - Rezzer's own readers on [zip](https://crates.io/crates/zip) and [quick-xml](https://crates.io/crates/quick-xml) for the parts no crate exposes well (XLSX and XLSM): sheetparts for the workbook parts, zipguard to check the package before anything is unpacked
 
 ## What Rezzer reads

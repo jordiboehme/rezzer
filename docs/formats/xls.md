@@ -6,10 +6,10 @@ Status: 📝 planned. The release is not set yet. Nothing is implemented yet.
 
 File types: `.xls`. Rezzer detects the format by content, not by extension.
 
-Built on (versions as checked on 2026-12-17):
+Built on (versions as checked on 2026-12-22):
 
-- [calamine](https://crates.io/crates/calamine) 0.39.0 for values, formulas and cached results. It was the only tested crate that gives formulas for binary Excel files
-- [formualizer-parse](https://crates.io/crates/formualizer-parse) 4.4.0 to find the cells and ranges each formula reads
+- [calamine](https://crates.io/crates/calamine) 0.40.0 for values, formulas and cached results. It was the only tested crate that gives formulas for binary Excel files
+- [formualizer-parse](https://crates.io/crates/formualizer-parse) 4.4.1 to find the cells and ranges each formula reads
 - [cfb](https://crates.io/crates/cfb) for document properties
 - Rezzer's own checks for names and 3D references (see below)
 

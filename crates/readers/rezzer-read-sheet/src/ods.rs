@@ -644,7 +644,18 @@ fn read_cells(
             Data::Bool(b) => Val::Bool(*b),
             Data::DateTime(d) => Val::Num(d.as_f64()),
             Data::DateTimeIso(s) | Data::DurationIso(s) => Val::Iso(s.clone()),
-            Data::Error(e) => Val::Error(e.to_string()),
+            // ODS stores an error as the text the application showed, which can be any text, so
+            // it counts like one.
+            Data::Error(e) => {
+                let text = e.to_string();
+                if budget.charge_text(text.len()).is_err() {
+                    out.cut.0 += 1;
+                    if out.cut.1.len() < 5 {
+                        out.cut.1.push((row, col));
+                    }
+                }
+                Val::Error(grid::cut_text(text, max_text))
+            }
             Data::String(s) if budget.charge_text(s.len()).is_err() => {
                 out.cut.0 += 1;
                 if out.cut.1.len() < 5 {

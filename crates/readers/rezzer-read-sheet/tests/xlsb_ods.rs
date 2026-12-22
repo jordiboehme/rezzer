@@ -765,12 +765,13 @@ fn xlsb_package_structure_is_checked() {
         "xl/workbook.bin"
     ));
 
-    // A sheet name calamine decodes differently (a leading byte order mark).
+    // A sheet name with a leading byte order mark: calamine 0.40 keeps the mark (0.39 lost
+    // it, so the names were read two ways and the file was refused).
     let bom = xlsb(&[("\u{feff}S", sheet.clone())], &[]);
     let out = read_xlsb(bom);
-    assert_eq!(out.completeness, Completeness::Failed);
-    assert!(
-        whole_file_loss(&out, LossReason::Damaged, "sheet names"),
+    assert_eq!(
+        out.completeness,
+        Completeness::Complete,
         "{:#?}",
         out.document.losses
     );
@@ -1146,6 +1147,59 @@ fn ods_duplicate_entry_names_are_refused() {
             .losses
             .iter()
             .any(|l| l.why == LossReason::Damaged && l.location == "document"),
+        "{:#?}",
+        out.document.losses
+    );
+}
+
+/// An ODS file with `body` whose root declares the `calcext` names of LibreOffice.
+fn ods_calcext(body: &str) -> Vec<u8> {
+    let names = " xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\" xmlns:text=";
+    ods(&content(body).replacen(" xmlns:text=", names, 1))
+}
+
+/// An ODS error cell that shows `text`.
+fn ods_error(text: &str) -> String {
+    format!(
+        "<table:table-cell office:value-type=\"string\" office:string-value=\"\" calcext:value-type=\"error\"><text:p>{text}</text:p></table:table-cell>"
+    )
+}
+
+#[test]
+fn ods_error_cells_keep_their_text() {
+    // An error name in another language is shown as the file has it.
+    let body = format!(
+        "<table:table table:name=\"S\"><table:table-row>{}{}</table:table-row></table:table>",
+        ods_error("#N/A"),
+        ods_error("#WERT!")
+    );
+    let out = read_ods(ods_calcext(&body));
+    let doc = &out.document;
+    assert_eq!(cell_text(doc, "S!A1").as_deref(), Some("#N/A"));
+    assert_eq!(cell_text(doc, "S!B1").as_deref(), Some("#WERT!"));
+}
+
+#[test]
+fn ods_error_text_counts_against_the_text_limit() {
+    // Any text can stand in an error cell, so it must not go around the limit.
+    let long = "E".repeat(5_000);
+    let body = format!(
+        "<table:table table:name=\"S\"><table:table-row>{}</table:table-row></table:table>",
+        ods_error(&long)
+    );
+    let limits = Limits {
+        max_text_bytes: 1_000,
+        ..Limits::default()
+    };
+    let out = read_as(ods_calcext(&body), "book.ods", FormatId::Ods, limits);
+    assert_eq!(out.completeness, Completeness::Partial);
+    let shown = cell_text(&out.document, "S!A1").unwrap_or_default();
+    assert!(shown.len() <= 1_000, "{} bytes", shown.len());
+    assert!(
+        out.document
+            .losses
+            .iter()
+            .any(|l| l.why == LossReason::Limit),
         "{:#?}",
         out.document.losses
     );

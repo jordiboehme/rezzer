@@ -183,6 +183,14 @@ pub(crate) fn read_cells<RS: Read + Seek>(
                 }
                 Val::Text(cut_text(s, max_text))
             }
+            // The error text of a file can be any text, so it counts like one.
+            Val::Error(s) if budget.charge_text(s.len()).is_err() => {
+                out.cut.0 += 1;
+                if out.cut.1.len() < 5 {
+                    out.cut.1.push((row, col));
+                }
+                Val::Error(cut_text(s, max_text))
+            }
             other => other,
         };
         if budget.add_elements(1).is_err() {
