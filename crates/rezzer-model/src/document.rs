@@ -189,7 +189,8 @@ pub struct Asset {
     /// name and the document lists it as an `Embedded` entry of kind `attachment`. The mail
     /// writer reads such an asset as an attachment document of its own and removes it from
     /// the assets. A reader never gives a picture such an id (picture ids start with
-    /// `page-` or `mail-`, and write the dots of a part id as dashes).
+    /// `page-`, `mail-` or `pic`, or with the prefix of the mail part they come from, and write
+    /// the dots of a part id as dashes).
     pub id: String,
     /// Path inside the output bundle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
