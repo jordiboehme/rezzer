@@ -1973,7 +1973,8 @@ fn rename_marks(inlines: &mut [Inline], tag: &str) {
 }
 
 /// Puts `tag` before every asset id the blocks name (media blocks and pictures in table cells,
-/// at any depth). A walk with a stack, as in [`rename_anchors`].
+/// at any depth) and before the target a model's reading names, as the part's vision targets
+/// get it. A walk with a stack, as in [`rename_anchors`].
 fn rename_media(blocks: &mut [Block], tag: &str) {
     let mut stack: Vec<&mut Block> = blocks.iter_mut().collect();
     while let Some(block) = stack.pop() {
@@ -1981,8 +1982,11 @@ fn rename_media(blocks: &mut [Block], tag: &str) {
             Block::Media { asset, .. } => *asset = format!("{tag}{asset}"),
             Block::Section { blocks, .. }
             | Block::Quote { blocks, .. }
-            | Block::Callout { blocks, .. }
-            | Block::ModelRead { blocks, .. } => stack.extend(blocks.iter_mut()),
+            | Block::Callout { blocks, .. } => stack.extend(blocks.iter_mut()),
+            Block::ModelRead { target, blocks, .. } => {
+                *target = format!("{tag}{target}");
+                stack.extend(blocks.iter_mut());
+            }
             Block::List { items, .. } => {
                 stack.extend(items.iter_mut().flat_map(|item| item.iter_mut()));
             }
@@ -2056,7 +2060,7 @@ mod tests {
         assert_eq!(ids, vec!["att1-a", "att1-b"]);
     }
 
-    /// A picture in a model's reading gets the tag as its anchor does.
+    /// A model's reading gets the tag on the target it names and on the pictures in it.
     #[test]
     fn media_in_a_model_reading_get_the_tag() {
         let mut blocks = vec![Block::ModelRead {
@@ -2073,9 +2077,10 @@ mod tests {
             anchor: None,
         }];
         rename_media(&mut blocks, "att1-");
-        let Block::ModelRead { blocks, .. } = &blocks[0] else {
+        let Block::ModelRead { target, blocks, .. } = &blocks[0] else {
             unreachable!()
         };
+        assert_eq!(target, "att1-page-1");
         assert!(
             matches!(&blocks[0], Block::Media { asset, .. } if asset == "att1-a"),
             "{blocks:?}"
