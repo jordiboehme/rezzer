@@ -523,14 +523,14 @@ jobs:
         with:
           persist-credentials: false
 
-      # actionlint 1.7.12 (the image digest is in the action's settings.json).
+      # The actionlint release binary; its version and checksum are in the action's settings.json.
       - name: actionlint
-        uses: devops-actions/actionlint@ec02b36684b2f574f1d219ad0a43b082e46bf3e4 # v0.1.13
+        uses: devops-actions/actionlint@33c4280e46dd7578b21b0fbbfd19fe8063f68291 # v1.0.1
 
       - name: zizmor
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
-          version: 1.32.0
+          version: 1.33.1
           advanced-security: false
           annotations: true
 
