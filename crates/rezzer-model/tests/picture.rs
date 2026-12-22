@@ -10,8 +10,8 @@ use rezzer_model::{
 };
 use serde_json::json;
 
-/// Every reason with its verdict, its words and its JSON name. The match has no wildcard: a
-/// new reason does not compile until it stands here.
+/// The verdict, the words and the JSON name of a reason. The match has no wildcard: a new
+/// reason does not compile until it stands here.
 fn expected(reason: &Reason) -> (Verdict, &'static str, &'static str) {
     use Verdict::{CheckLayout, NeedsVision, NotNeeded};
     match reason {
@@ -89,14 +89,25 @@ fn expected(reason: &Reason) -> (Verdict, &'static str, &'static str) {
     }
 }
 
-/// `examples` holds each of the 19 reasons once.
+/// `examples` holds each reason once: the same kinds as the schema of [`Reason`], which is
+/// made from the variants themselves, so a reason that is missing in `examples` is noticed.
 #[test]
 fn examples_hold_every_reason_once() {
+    let schema = serde_json::to_value(schemars::schema_for!(Reason)).unwrap();
+    let mut variants: Vec<String> = schema["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            let kind = &v["properties"]["kind"]["const"];
+            kind.as_str().unwrap_or_else(|| panic!("{v}")).to_string()
+        })
+        .collect();
+    variants.sort_unstable();
+    assert_eq!(variants.len(), 19, "{variants:?}");
     let mut kinds: Vec<_> = Reason::examples().iter().map(|r| expected(r).2).collect();
-    assert_eq!(kinds.len(), 19);
     kinds.sort_unstable();
-    kinds.dedup();
-    assert_eq!(kinds.len(), 19, "a reason stands twice: {kinds:?}");
+    assert_eq!(kinds, variants);
 }
 
 #[test]
