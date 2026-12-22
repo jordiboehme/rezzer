@@ -1973,27 +1973,31 @@ fn rename_marks(inlines: &mut [Inline], tag: &str) {
 }
 
 /// Puts `tag` before every asset id the blocks name (media blocks and pictures in table cells,
-/// at any depth).
+/// at any depth). A walk with a stack, as in [`rename_anchors`].
 fn rename_media(blocks: &mut [Block], tag: &str) {
-    for block in blocks {
+    let mut stack: Vec<&mut Block> = blocks.iter_mut().collect();
+    while let Some(block) = stack.pop() {
         match block {
             Block::Media { asset, .. } => *asset = format!("{tag}{asset}"),
             Block::Section { blocks, .. }
             | Block::Quote { blocks, .. }
-            | Block::Callout { blocks, .. } => rename_media(blocks, tag),
+            | Block::Callout { blocks, .. }
+            | Block::ModelRead { blocks, .. } => stack.extend(blocks.iter_mut()),
             Block::List { items, .. } => {
-                for item in items {
-                    rename_media(item, tag);
-                }
+                stack.extend(items.iter_mut().flat_map(|item| item.iter_mut()));
             }
             Block::Table { rows, .. } => {
-                for cell in rows.iter_mut().flatten() {
-                    for media in &mut cell.media {
-                        media.asset = format!("{tag}{}", media.asset);
-                    }
+                for media in rows.iter_mut().flatten().flat_map(|c| &mut c.media) {
+                    media.asset = format!("{tag}{}", media.asset);
                 }
             }
-            _ => {}
+            Block::Heading { .. }
+            | Block::Paragraph { .. }
+            | Block::Task { .. }
+            | Block::Code { .. }
+            | Block::Spatial { .. }
+            | Block::Math { .. }
+            | Block::Rule { .. } => {}
         }
     }
 }
@@ -2050,6 +2054,32 @@ mod tests {
             .map(|s| s.split('"').next().unwrap().to_string())
             .collect();
         assert_eq!(ids, vec!["att1-a", "att1-b"]);
+    }
+
+    /// A picture in a model's reading gets the tag as its anchor does.
+    #[test]
+    fn media_in_a_model_reading_get_the_tag() {
+        let mut blocks = vec![Block::ModelRead {
+            target: "page-1".to_string(),
+            model: "m".to_string(),
+            certainty: 0.5,
+            blocks: vec![Block::Media {
+                asset: "a".to_string(),
+                alt: None,
+                anchor: None,
+                place: None,
+            }],
+            differs: Vec::new(),
+            anchor: None,
+        }];
+        rename_media(&mut blocks, "att1-");
+        let Block::ModelRead { blocks, .. } = &blocks[0] else {
+            unreachable!()
+        };
+        assert!(
+            matches!(&blocks[0], Block::Media { asset, .. } if asset == "att1-a"),
+            "{blocks:?}"
+        );
     }
 
     fn mail_pipeline() -> Pipeline {
