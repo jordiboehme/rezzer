@@ -880,6 +880,8 @@ struct Order {
     /// gutter of a lone row (a title beside the first line of a field list), a piece that
     /// went to a side with the ink of its row.
     sides: Vec<usize>,
+    /// The places where the words fit two orders (see `Cut::ties`).
+    ties: usize,
 }
 
 impl Order {
@@ -893,6 +895,7 @@ impl Order {
         let at = self.ids.len();
         self.sides.extend(other.sides.iter().map(|k| k + at));
         self.ids.extend(other.ids);
+        self.ties += other.ties;
     }
 }
 
@@ -909,7 +912,14 @@ fn reads_as_value(text: &str) -> bool {
 }
 
 /// The piece as the cut sees it.
-fn cut_piece(p: &Piece) -> cut::Piece {
+fn cut_piece(frags: &[Frag], p: &Piece) -> cut::Piece {
+    let mut end = f32::MAX;
+    let wording = cut::Wording::of(p.frags.iter().map(|&i| {
+        let f = &frags[i];
+        let apart = f.x - end > WORD_GAP * f.size;
+        end = f.end;
+        (f.text.as_str(), apart)
+    }));
     cut::Piece {
         bounds: Bounds {
             x0: p.x0,
@@ -929,6 +939,7 @@ fn cut_piece(p: &Piece) -> cut::Piece {
         value: p.value,
         date: p.date,
         number: p.number,
+        wording,
         boxed: p.stand,
         rows: p.rows,
         trail: (p.x1 - p.ink1).max(0.0),
@@ -946,7 +957,7 @@ const NO_RULES: cut::Ruled<'static> = cut::Ruled {
 /// pieces that cross the gutter (titles, notes across the columns) splitting the columns into
 /// bands. The cut itself is the engine's ([`cut::xy_cut`]).
 fn reading_order(frags: &[Frag], pieces: &[Piece], ids: &[usize], rules: &cut::Ruled<'_>) -> Order {
-    let cutting: Vec<cut::Piece> = ids.iter().map(|&i| cut_piece(&pieces[i])).collect();
+    let cutting: Vec<cut::Piece> = ids.iter().map(|&i| cut_piece(frags, &pieces[i])).collect();
     // The text pass orders a page before the layout has a budget at hand; of the limits the
     // cut reads only `max_cut_depth`, which `rezzer_layout::pdf::engine_limits` keeps at its
     // default for every budget, so the defaults are the read's limits here too.
@@ -972,6 +983,7 @@ fn reading_order(frags: &[Frag], pieces: &[Piece], ids: &[usize], rules: &cut::R
     let mut out = Order {
         ids: Vec::with_capacity(ids.len()),
         sides: Vec::new(),
+        ties: found.ties,
     };
     for (g, group) in found.groups.iter().enumerate() {
         if found.sides.binary_search(&g).is_ok() {
@@ -995,19 +1007,20 @@ fn reading_order(frags: &[Frag], pieces: &[Piece], ids: &[usize], rules: &cut::R
 /// Lines of fragments in reading order, as lists of fragment indices.
 #[cfg(test)]
 fn lines_of(frags: &[Frag], columns: bool) -> Vec<Vec<usize>> {
-    lines_in(frags, columns, &[], &NO_RULES)
+    lines_in(frags, columns, &[], &NO_RULES).0
 }
 
 /// Lines of fragments in reading order, as lists of fragment indices. A fragment tagged with
 /// one of `boxes` (in the frame of the fragments) is read with the rest of its box: the box
 /// stands as one piece among the others, ordered as they are, and its text is read whole
-/// where it stands.
+/// where it stands. With the lines comes the number of places where their words fit two
+/// orders (see `Cut::ties`).
 fn lines_in(
     frags: &[Frag],
     columns: bool,
     boxes: &[[f32; 4]],
     rules: &cut::Ruled<'_>,
-) -> Vec<Vec<usize>> {
+) -> (Vec<Vec<usize>>, usize) {
     let head = chain_heads(frags);
     let boxed = columns && frags.iter().any(|f| f.region.is_some());
     let order: Order;
@@ -1028,6 +1041,7 @@ fn lines_in(
             Order {
                 ids: o,
                 sides: Vec::new(),
+                ties: 0,
             }
         };
     } else {
@@ -1048,7 +1062,7 @@ fn lines_in(
         }
         last_row = Some(p.row);
     }
-    lines
+    (lines, order.ties)
 }
 
 /// The pieces of a page with drawn boxes, and their reading order. The pieces outside any
@@ -1234,6 +1248,7 @@ fn boxed_order(
     let mut order = Order {
         ids: Vec::with_capacity(ps.len()),
         sides: Vec::new(),
+        ties: out.ties,
     };
     for (k, &id) in out.ids.iter().enumerate() {
         if out.starts_side(k) {
@@ -1564,14 +1579,22 @@ pub(crate) fn runs_of(
     turn: Turn,
     links: &[Link],
 ) -> Vec<Run> {
-    runs_in(page, glyphs, text, turn, links, &[], &[]).0
+    runs_in(page, glyphs, text, turn, links, &[], &[]).runs
+}
+
+/// The runs of a page in reading order, with what its order says of itself.
+pub(crate) struct Ordered {
+    pub runs: Vec<Run>,
+    /// Why the drawn boxes were not used, when a bound kept them out.
+    pub boxes_unused: Option<String>,
+    /// The places of the main text where the words fit two orders (see `Cut::ties`).
+    pub ties: usize,
 }
 
 /// [`runs_of`], with the drawn boxes of the page (in the frame of the page box) as reading
-/// regions for the main text: the text of a box is read whole. Also says why the boxes were
-/// not used, when a bound kept them out. A run keeps its [`Gaps`] only where an end or side
-/// of one of the page's drawn `rules` lies inside it along the main text: only a column rule
-/// may cut a run.
+/// regions for the main text: the text of a box is read whole. A run keeps its [`Gaps`] only
+/// where an end or side of one of the page's drawn `rules` lies inside it along the main text:
+/// only a column rule may cut a run.
 pub(crate) fn runs_in(
     page: u32,
     glyphs: &[Gl],
@@ -1580,7 +1603,7 @@ pub(crate) fn runs_in(
     links: &[Link],
     boxes: &[[f32; 4]],
     rules: &[Rule],
-) -> (Vec<Run>, Option<String>) {
+) -> Ordered {
     let mut main = Vec::with_capacity(glyphs.len());
     let mut vertical = Vec::new();
     let mut others: Vec<(Turn, Vec<Gl>)> = Vec::new();
@@ -1660,7 +1683,8 @@ pub(crate) fn runs_in(
     // For each run, whether it holds a soft hyphen drawn with an advance: a line with
     // right-to-left text is no run for each fragment, and keeps its soft hyphens.
     let mut drawn: Vec<bool> = Vec::new();
-    for ids in lines_in(&frags, true, &turned, &ruled) {
+    let (lines, ties) = lines_in(&frags, true, &turned, &ruled);
+    for ids in lines {
         let ids = from_first_ink(&frags, &ids);
         let r = line_runs(page, &frags, ids, line, links);
         let rtl = ids.iter().any(|&i| frags[i].text.chars().any(is_rtl));
@@ -1693,7 +1717,7 @@ pub(crate) fn runs_in(
         // position of their first glyph in the page's frame.
         let frame = compose(turn, dir);
         let frags = fragments(&list, text, frame, turn);
-        for ids in lines_in(&frags, false, &[], &NO_RULES) {
+        for ids in lines_in(&frags, false, &[], &NO_RULES).0 {
             let ids = from_first_ink(&frags, &ids);
             let mut r = line_runs(page, &frags, ids, line, links);
             for (run, &i) in r.iter_mut().zip(ids) {
@@ -1706,7 +1730,11 @@ pub(crate) fn runs_in(
         }
     }
     runs.extend(vertical_runs(page, &vertical, text, turn, line));
-    (runs, unused)
+    Ordered {
+        runs,
+        boxes_unused: unused,
+        ties,
+    }
 }
 
 /// Fragments drawn before one that are looked at for the copy it may be of.
@@ -2402,7 +2430,7 @@ mod tests {
             frags.push(r);
         }
         frags.push(frag("A line under the boxes", 40.0, 560.0));
-        let lines = lines_in(&frags, true, &boxes, &NO_RULES);
+        let lines = lines_in(&frags, true, &boxes, &NO_RULES).0;
         let text: Vec<String> = lines
             .iter()
             .map(|l| l.iter().map(|&i| frags[i].text.clone()).collect())
@@ -2426,7 +2454,7 @@ mod tests {
         // Text beside a box of one line stays on its line.
         let mut frags = vec![frag("Total", 50.0, 700.0), frag("10.00", 300.0, 700.0)];
         frags[1].region = Some(0);
-        let lines = lines_in(&frags, true, &[[290.0, 690.0, 400.0, 715.0]], &NO_RULES);
+        let lines = lines_in(&frags, true, &[[290.0, 690.0, 400.0, 715.0]], &NO_RULES).0;
         assert_eq!(lines, [vec![0, 1]]);
     }
 
@@ -2513,7 +2541,7 @@ mod tests {
         let mut frags = title_beside(9.0, true, &[703.0, 695.0, 687.0, 679.0], 0);
         frags.iter_mut().for_each(|f| f.region = Some(0));
         frags.push(frag("Muster GmbH", 40.0, 760.0));
-        let lines = lines_in(&frags, true, &[[30.0, 670.0, 560.0, 715.0]], &NO_RULES);
+        let lines = lines_in(&frags, true, &[[30.0, 670.0, 560.0, 715.0]], &NO_RULES).0;
         let text: Vec<String> = lines
             .iter()
             .map(|l| {

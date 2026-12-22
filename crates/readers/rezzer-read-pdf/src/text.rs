@@ -158,6 +158,8 @@ pub(crate) struct PageItems {
     pub fallback: bool,
     /// Why the page's drawn boxes were not used as reading regions, while it is laid out.
     pub boxes_unused: Option<String>,
+    /// The places where the words of two columns fit two orders (see `Cut::ties`).
+    pub ties: usize,
     /// The drawn boxes the runs are read in as reading regions, in the frame of the runs:
     /// where the layout looks for labels and values. Empty when none is used.
     pub boxes: Vec<[f32; 4]>,
@@ -4934,7 +4936,9 @@ fn lay_out(
         items.links_cut = !link_glyphs(&mut visible, text, links, x0, y0);
     }
     let linked = !items.links_cut && !links.is_empty();
-    (items.runs, items.boxes_unused) = runs_in(page, &visible, text, turn, links, boxes, rules);
+    let ordered = runs_in(page, &visible, text, turn, links, boxes, rules);
+    (items.runs, items.boxes_unused) = (ordered.runs, ordered.boxes_unused);
+    items.ties = ordered.ties;
     if linked {
         for uri in unplaced_links(&visible, &items.runs, links) {
             items.notes.push(Note::Unsupported(format!(

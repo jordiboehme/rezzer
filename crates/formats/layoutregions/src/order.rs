@@ -38,8 +38,9 @@ use std::collections::HashMap;
 
 use crate::input::{PageIn, PrimId};
 use crate::limits::Limits;
+use crate::line::TOUCH;
 use crate::region::{Bounds, Certainty, Kind, Region, RegionId};
-use crate::segment::cut::SIZE_STEP;
+use crate::segment::cut::{First, Last, SIZE_STEP, Wording};
 use crate::work;
 
 /// A drawn rule across this share of a set's width or more parts the set into above and below
@@ -109,7 +110,7 @@ const NO_TEXT_EM: f32 = 1.0 / 66.0;
 /// order. A region with no usable box (a bound that is not a number) stands after the placed
 /// regions of its group, in the order it was handed over.
 pub fn order(page: &PageIn, regions: &[Region]) -> Vec<RegionId> {
-    ordered(page, regions, &[], false)
+    ordered(page, regions, &[], false).order
 }
 
 /// The regions of a page in their source order (`source`: the order the file sets them down
@@ -119,11 +120,28 @@ pub fn order(page: &PageIn, regions: &[Region]) -> Vec<RegionId> {
 /// figure or code without text) stands before the first of them that stands below it (see
 /// `Cx::by_source`).
 pub fn order_by_source(page: &PageIn, regions: &[Region], source: &[RegionId]) -> Vec<RegionId> {
+    source_order(page, regions, source).order
+}
+
+/// The regions of a page in their source order, and which of them the text reads past.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SourceOrder {
+    /// Every region once, in the order of [`order_by_source`].
+    pub order: Vec<RegionId>,
+    /// The regions, ascending, that stand between the two halves of a word on the page and are
+    /// read after the columns they part (see `Cx::past_columns`). A host that places a
+    /// picture by the text nearest to it leaves these where the order has them: nearest to
+    /// them is the inside of a sentence.
+    pub past: Vec<RegionId>,
+}
+
+/// [`order_by_source`], with the regions the text reads past.
+pub fn source_order(page: &PageIn, regions: &[Region], source: &[RegionId]) -> SourceOrder {
     ordered(page, regions, source, true)
 }
 
 /// [`order`], or [`order_by_source`] when `follow`.
-fn ordered(page: &PageIn, regions: &[Region], source: &[RegionId], follow: bool) -> Vec<RegionId> {
+fn ordered(page: &PageIn, regions: &[Region], source: &[RegionId], follow: bool) -> SourceOrder {
     work::add(1 + regions.len() as u64 + source.len() as u64);
     let em = body_em(page);
     // In the source order the file's order of its content holds, given regions too.
@@ -144,6 +162,7 @@ fn ordered(page: &PageIn, regions: &[Region], source: &[RegionId], follow: bool)
         cells: RefCell::new(vec![0; regions.len()]),
         tree: RefCell::new(vec![(0, false)]),
         follow,
+        past: RefCell::new(Vec::new()),
         source: {
             let rank: HashMap<RegionId, u32> = source
                 .iter()
@@ -196,7 +215,9 @@ fn ordered(page: &PageIn, regions: &[Region], source: &[RegionId], follow: bool)
             out.push(r.id);
         }
     }
-    out
+    let mut past: Vec<RegionId> = cx.past.take().into_iter().map(|k| regions[k].id).collect();
+    past.sort_unstable();
+    SourceOrder { order: out, past }
 }
 
 /// What the order looks at of a region.
@@ -218,6 +239,8 @@ struct Info {
     /// What all of `content` spans, for looks that can then leave the region out; `None`
     /// without content.
     span: Option<Span>,
+    /// How its text starts and ends; only in the source order, as `content`.
+    wording: Wording,
 }
 
 /// The boxes of one class of width in the content of a region (see `Info::content`): those
@@ -437,8 +460,59 @@ impl Info {
             drawn: b.is_some_and(|b| framed(page, r, b, em) || frames.frame(b)),
             given: given.get(&r.id).copied(),
             content,
+            wording: if follow {
+                wording(page, r)
+            } else {
+                Wording::default()
+            },
         }
     }
+}
+
+/// How the text of the region `r` starts and ends, by its first and its last runs with ink in
+/// the order of its primitives. Three runs hold the first or the last word of a line whose
+/// signs stand in runs of their own (the letter, the mark after it, a blank).
+fn wording(page: &PageIn, r: &Region) -> Wording {
+    const RUNS: usize = 3;
+    let texts = || {
+        r.prims
+            .iter()
+            .filter_map(|p| match p {
+                PrimId::Text(i) => page.texts.get(*i as usize),
+                _ => None,
+            })
+            .filter(|t| !t.text.trim().is_empty())
+    };
+    let read = |runs: &[&crate::TextRun]| {
+        let mut before: Option<&crate::TextRun> = None;
+        Wording::of(runs.iter().map(|t| {
+            let apart =
+                before.is_some_and(|b| b.line != t.line || t.x - (b.x + b.w) > TOUCH * t.size);
+            before = Some(t);
+            (t.text.as_str(), apart)
+        }))
+    };
+    let first: Vec<_> = texts().take(RUNS).collect();
+    let mut last: Vec<_> = texts().rev().take(RUNS).collect();
+    last.reverse();
+    Wording {
+        first: read(&first).first,
+        last: read(&last).last,
+    }
+}
+
+/// A word the source reads on past what stands between its two halves: the region before
+/// ends inside it, high on the page, and the next one goes on with it further down.
+struct Parted {
+    /// The place in the source order of the region the word goes on in.
+    at: usize,
+    /// The white space between the two regions, from its bottom to its top.
+    from: f32,
+    to: f32,
+    /// How far what stands there reaches across: the two regions, and the drawn rules and
+    /// boxes in that white space (a frame across two columns reaches over both).
+    x0: f32,
+    x1: f32,
 }
 
 /// The sourced regions of a set by their height, for the height rule of `Cx::by_source`: the
@@ -772,6 +846,8 @@ struct Cx<'a> {
     source: Vec<Option<u32>>,
     /// The source order is the reading order: no cut is made where it holds.
     follow: bool,
+    /// The regions placed after the columns they part (see [`SourceOrder::past`]).
+    past: RefCell<Vec<usize>>,
 }
 
 /// A column gutter of a set: the white space it spans.
@@ -1209,6 +1285,11 @@ impl Cx<'_> {
     /// top. Leaving it out only within the line would turn the place on a fraction of a point.
     /// At the foot of its column (nothing of its width under it) only text that starts above
     /// its top stands across it.
+    ///
+    /// Before all of this: a region that stands between the two halves of a word the source
+    /// reads on past it (see [`Parted`]) goes after the columns it parts (see
+    /// `Cx::past_columns`): it never stands inside the word, nor inside a sentence of the
+    /// column beside it.
     fn by_source(&self, set: Vec<usize>) -> Vec<usize> {
         work::add(2 * set.len() as u64);
         let (mut sourced, mut loose): (Vec<usize>, Vec<usize>) =
@@ -1258,8 +1339,22 @@ impl Cx<'_> {
         let mut parts: Vec<Option<Bounds>> = vec![None; sourced.len()];
         let mut near: Vec<usize> = Vec::new();
         let mut kept: Option<(f32, f32)> = None;
+        let parted = self.parted(&sourced);
         for &l in &loose {
             let (m, top) = (mid(l), self.b(l).y1);
+            if spent.get() <= budget && !parted.is_empty() {
+                add(parted.len() as u64);
+                let lb = self.b(l);
+                let within = parted
+                    .iter()
+                    .find(|w| m > w.from && m < w.to && lb.x0 < w.x1 && lb.x1 > w.x0);
+                if let Some(w) = within {
+                    add((sourced.len() - w.at) as u64);
+                    before[self.past_columns(&sourced, w, lb)].push(l);
+                    self.past.borrow_mut().push(l);
+                    continue;
+                }
+            }
             if spent.get() > budget {
                 work::add(1 + sourced.len().max(1).ilog2() as u64);
                 before[by_height.place(m)].push(l);
@@ -1480,6 +1575,108 @@ impl Cx<'_> {
         }
         out.append(&mut before.last_mut().map(std::mem::take).unwrap_or_default());
         out
+    }
+
+    /// The words the source order `sourced` reads on past something (see [`Parted`]): a region
+    /// ends with a hyphen after a letter, and the next one starts with a small letter under
+    /// its foot.
+    fn parted(&self, sourced: &[usize]) -> Vec<Parted> {
+        work::add(sourced.len() as u64);
+        let mut out: Vec<Parted> = Vec::new();
+        for (i, w) in sourced.windows(2).enumerate() {
+            let (over, under) = (self.b(w[0]), self.b(w[1]));
+            if self.boxes[w[0]].wording.last == Last::Hyphen
+                && self.boxes[w[1]].wording.first == First::Small
+                && over.y0 > under.y1
+                && over.x0 < under.x1
+                && over.x1 > under.x0
+            {
+                out.push(Parted {
+                    at: i + 1,
+                    from: under.y1,
+                    to: over.y0,
+                    x0: over.x0.min(under.x0),
+                    x1: over.x1.max(under.x1),
+                });
+            }
+        }
+        if out.is_empty() {
+            return out;
+        }
+        // The flat edges drawn on the page, by height: each word looks at those in its white
+        // space.
+        let mut drawn: Vec<(f32, f32, f32)> = Vec::new();
+        let edges = |b: Bounds| {
+            let b = normal(b);
+            [(b.y0, b.x0, b.x1), (b.y1, b.x0, b.x1)]
+        };
+        for r in &self.page.rules {
+            if r.rect || (r.y1 - r.y0).abs() <= FLAT * self.em {
+                drawn.extend(edges(Bounds {
+                    x0: r.x0,
+                    y0: r.y0,
+                    x1: r.x1,
+                    y1: r.y1,
+                }));
+            }
+        }
+        drawn.extend(self.page.boxes.iter().flat_map(|b| edges(b.bounds)));
+        drawn.retain(|d| d.0.is_finite() && d.1.is_finite() && d.2.is_finite());
+        drawn.sort_by(|a, b| a.0.total_cmp(&b.0));
+        work::add(2 * drawn.len() as u64);
+        // Words side by side look at the same edges again: the looks are bounded as the
+        // placing by columns is, and a word past the bound keeps the width of its regions.
+        let mut left = PLACE_WORK.saturating_mul((sourced.len() + drawn.len()) as u64);
+        for w in &mut out {
+            let from = drawn.partition_point(|d| d.0 <= w.from);
+            let to = drawn.partition_point(|d| d.0 < w.to).max(from);
+            let n = (to - from) as u64;
+            if n > left {
+                break;
+            }
+            left -= n;
+            work::add(n);
+            for d in &drawn[from..to] {
+                (w.x0, w.x1) = (w.x0.min(d.1), w.x1.max(d.2));
+            }
+        }
+        out
+    }
+
+    /// The place in the source order `sourced` after the columns that a region with the box
+    /// `lb` between the two halves of the word `w` parts: after the region the word goes on
+    /// in, and after each column beside it that the source reads past the same height later
+    /// on (a region over the middle of `lb`, then one under it, or one that holds both, in the
+    /// width of `lb` or of what is drawn around it), down to the end of that column.
+    fn past_columns(&self, sourced: &[usize], w: &Parted, lb: Bounds) -> usize {
+        let (x0, x1) = (w.x0.min(lb.x0), w.x1.max(lb.x1));
+        let m = 0.5 * (lb.y0 + lb.y1);
+        let reaches = |b: Bounds| b.x0 < x1 && b.x1 > x0;
+        let first = self.b(sourced[w.at]);
+        let mut end = w.at;
+        // Whether the source has gone back up over the thing since `end`, and whether it reads
+        // down the column of `end`.
+        let (mut over, mut down) = (false, false);
+        for (i, &k) in sourced.iter().enumerate().skip(w.at + 1) {
+            let b = self.b(k);
+            if !reaches(b) {
+                down = false;
+            } else if b.y0 >= m {
+                (over, down) = (true, false);
+            } else if b.y1 > m || over {
+                // The column goes on under the thing, or the region reaches past it.
+                (end, over, down) = (i, false, true);
+            } else if down {
+                // The next region of the column: under the one before it, in its width and
+                // clear of the column the word stands in.
+                let last = self.b(sourced[end]);
+                down = shares(b, last) && b.y1 <= last.y1 && b.x0 >= first.x1;
+                if down {
+                    end = i;
+                }
+            }
+        }
+        end + 1
     }
 
     /// The set parted at its widest band of white space across: the regions above it and

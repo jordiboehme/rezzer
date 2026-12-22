@@ -69,6 +69,7 @@ Regions:
 Reading order:
 
 - Columns are read one after the other, each from top to bottom. A title, a picture or a table across the columns parts them into bands
+- A drawn frame or a line across two columns parts them into bands too: the text over it is read first, then the text under it. When the last word over it in the left column is cut by a hyphen, goes on under it in the same column and the right column cannot go on with that word, Rezzer reads each column past the frame, and what stands in the frame comes after both columns. When the word can go on in both places, the bands stay and a note says that the order is unsure
 - Sections side by side are read one after the other, not line by line across both
 - A label stays with its value. Rezzer pairs them in drawn boxes, in rows of fields between rules, on `Label: value` lines, for a label over its value and for a row of labels over the row of their values. The pairs become a table of label and value pairs
 - A label without a colon that stands far to the left of its box, or to the right of it, names the box only when the page backs it up: at least two rows share the column of the labels and the column of the boxes, and their labels stand alike against their boxes. A single row like this stays unpaired. A heading or a line across the page ends such a column. The same text repeated right of the boxes, like a unit (`kg` or `EUR`), names no box. A single letter, a bold title and the lines of a paragraph beside a column of fields are never such labels

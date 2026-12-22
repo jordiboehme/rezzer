@@ -1279,7 +1279,7 @@ fn lay_out(
                             Severity::Warning,
                         );
                     }
-                    notes(n, &items, out);
+                    notes(n, &items, tree.is_some(), out);
                     links.free(items.kept);
                     let height = frame_height(info, Some(&items));
                     read_pages.insert(n);
@@ -1592,19 +1592,23 @@ fn lay_out(
                     let mut page_media: Option<Anchor> = None;
                     // Where the region engine reads each picture and code of a figure or code region:
                     // before the block of the page written after it, and the blocks of the regions
-                    // read beside it (see `layout::MediaAt`).
+                    // read beside it (see `layout::MediaAt`), and whether the text reads past it.
                     let base = blocks.len();
                     let engine_spots: HashMap<
                         layoutregions::PrimId,
-                        (usize, std::ops::Range<usize>),
+                        (usize, std::ops::Range<usize>, bool),
                     > = laid
                         .media_at
                         .iter()
                         .map(|m| {
                             let at = |b: usize| base + b.min(laid_blocks);
-                            (m.prim, (at(m.at), at(m.near.start)..at(m.near.end)))
+                            (m.prim, (at(m.at), at(m.near.start)..at(m.near.end), m.past))
                         })
                         .collect();
+                    // The one picture of a page shown whole stands for all of its pictures: when the
+                    // text reads past one of them inside a word, it stands after the columns that
+                    // one parts too.
+                    let whole_past = engine_spots.values().filter(|s| s.2).map(|s| s.0).max();
                     // The table cell of each picture that stands in one.
                     let cell_spots: CellSpots = laid
                         .in_cells
@@ -1693,13 +1697,16 @@ fn lay_out(
                                         .is_some_and(|(low, high)| high > h.1 && low < h.0)
                                 });
                             match (engine_spot(k), by_run) {
+                                // It stands inside a word of the text around it: after the
+                                // columns it parts, whatever run is nearest.
+                                (Some((at, _, true)), _) => *at,
                                 (Some(_), Some((p, true))) => p,
-                                (Some((_, near)), Some((p, _)))
+                                (Some((_, near, _)), Some((p, _)))
                                     if !column_text && near.start < p && p <= near.end =>
                                 {
                                     p
                                 }
-                                (Some((at, _)), _) => *at,
+                                (Some((at, ..)), _) => *at,
                                 (None, p) => p.map_or(blocks.len(), |p| p.0),
                             }
                         })
@@ -1723,7 +1730,9 @@ fn lay_out(
                             // as page text at the picture.
                             let caption = here.first().map(|f| f.alt.clone());
                             let regions = std::mem::take(&mut v.regions);
-                            let spot = spots.first().copied().unwrap_or(blocks.len());
+                            let spot = whole_past
+                                .or(spots.first().copied())
+                                .unwrap_or(blocks.len());
                             unmatched.extend(here.iter().skip(1).map(|f| (spot, f.alt.clone())));
                             let charged = budget.add_elements(1).and_then(|()| {
                                 budget.charge_text(
@@ -1736,7 +1745,7 @@ fn lay_out(
                                     let anchor = Anchor(format!("p{n}:m1"));
                                     page_media = Some(anchor.clone());
                                     media.push((
-                                        spots.first().copied().unwrap_or(blocks.len()),
+                                        spot,
                                         Block::Media {
                                             asset: format!("page-{n}"),
                                             alt: None,
@@ -2055,7 +2064,7 @@ fn lay_out(
                 plain = true;
                 plain_written += 1;
                 if !tried {
-                    notes(n, &items, out);
+                    notes(n, &items, tree.is_some(), out);
                     links.free(items.kept);
                     symbols += items.symbol;
                     // The quotes of the page's annotations are taken as on a page laid out:
@@ -2752,8 +2761,22 @@ fn failures(failed: &[Failure], out: &mut Out) {
     }
 }
 
-/// What the text parser could not read on a page, and the glyphs without a Unicode mapping.
-fn notes(page: u32, items: &PageItems, out: &mut Out) {
+/// What the text parser could not read on a page, where the order of two columns is unsure
+/// (not in a tagged file: its tags give the order), and the glyphs without a Unicode mapping.
+fn notes(page: u32, items: &PageItems, tagged: bool, out: &mut Out) {
+    if items.ties > 0 && !tagged {
+        out.loss(
+            format!("p{page}"),
+            format!(
+                "the order of two columns on page {page} is unsure at a drawn frame or rule \
+                 across them: a word is parted at the end of the left column over it, and the \
+                 text beside it and the text under it can both go on from there; the text over it \
+                 is read first"
+            ),
+            LossReason::Uncertain,
+            Severity::Info,
+        );
+    }
     for note in &items.notes {
         let (what, why, severity) = match note {
             Note::Limit(what) => (what, LossReason::Limit, Severity::Warning),

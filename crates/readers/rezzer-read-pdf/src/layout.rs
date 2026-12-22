@@ -642,6 +642,9 @@ pub(crate) struct MediaAt {
     /// blocks, the block of the run nearest to it may say a place among them, after the first
     /// of them and up to past the last.
     pub near: Range<usize>,
+    /// It stands between the two halves of a word on the page, and `at` is after the columns
+    /// it parts: the run nearest to it says no other place, it is inside a sentence.
+    pub past: bool,
 }
 
 /// A run of the engine's input as the file facts are learned from it: the reader's own runs
@@ -1170,6 +1173,10 @@ impl Flow {
 /// last, as the text pass reads it. A run's place is the rank of the part of the run that
 /// began the flow at its place, then that place. Every part of the page (text, tables, text
 /// kept as laid out, the running header, pictures) stands at such a place.
+///
+/// Where a picture stands on the page between the two halves of a word (`parted`, see
+/// [`parted_at`]), a part ends there too, and at each column that starts after it: the engine
+/// then sees the columns that go on past the picture, and reads the picture after them.
 struct Places {
     /// The rank of the part of each run of the page, by its id.
     rank: Vec<u32>,
@@ -1181,6 +1188,9 @@ struct Places {
     decision_of: Vec<usize>,
     /// The part of each run, by its id.
     part_of: Vec<usize>,
+    /// The decisions, ascending, that stand between the two halves of a word and are read
+    /// after the columns they part (see [`layoutregions::SourceOrder::past`]).
+    past: Vec<usize>,
     /// The places of the page's flow: a place in reading order is `rank * width + place`.
     width: usize,
 }
@@ -1210,6 +1220,10 @@ impl Places {
         let mut decision_of: Vec<usize> = Vec::new();
         // The parts of text set across the page's direction of reading.
         let mut across: Vec<usize> = Vec::new();
+        // The runs that go on with a word past a picture. None on most pages.
+        let parted = parted_at(page, decided);
+        // The baseline of the last run with ink.
+        let mut height = f32::MIN;
         // The decision, box and direction of the last run with ink.
         let mut last: Option<(u32, Option<u32>, bool)> = None;
         let mut current: Option<usize> = None;
@@ -1221,7 +1235,10 @@ impl Places {
                 let b = box_of.get(&u32::try_from(id).unwrap_or(u32::MAX)).copied();
                 let off = page.texts[id].off_axis;
                 let key = (d, b, off);
-                if last != Some(key) {
+                let (y, size) = (page.texts[id].y, page.texts[id].size);
+                let column = parted.first().is_some_and(|&first| id > first) && y > height + size;
+                height = y;
+                if last != Some(key) || column || parted.binary_search(&id).is_ok() {
                     decision_of.push(d as usize);
                     current = Some(decision_of.len() - 1);
                     if off {
@@ -1306,8 +1323,8 @@ impl Places {
             .collect();
         // Text set across the page's direction of reading (a note up the margin) reads last, as
         // the text pass reads it after the page's main text: the order takes the other parts.
-        let mut order = if across.is_empty() {
-            layoutregions::order_by_source(page, &regions, &source)
+        let layoutregions::SourceOrder { mut order, past } = if across.is_empty() {
+            layoutregions::source_order(page, &regions, &source)
         } else {
             let along: Vec<layoutregions::Region> = regions
                 .iter()
@@ -1315,7 +1332,7 @@ impl Places {
                 .filter(|(p, _)| across.binary_search(p).is_err())
                 .map(|(_, r)| r.clone())
                 .collect();
-            layoutregions::order_by_source(page, &along, &source)
+            layoutregions::source_order(page, &along, &source)
         };
         order.extend(
             across
@@ -1337,6 +1354,12 @@ impl Places {
             rank: part_of.iter().map(|&p| rank_of_part[p]).collect(),
             of_decision,
             by_rank: order.iter().map(|id| id.0 as usize).collect(),
+            past: {
+                let mut past: Vec<usize> =
+                    past.iter().map(|id| decision_of[id.0 as usize]).collect();
+                past.sort_unstable();
+                past
+            },
             decision_of,
             part_of,
         }
@@ -1440,10 +1463,64 @@ impl Places {
                     prim,
                     at,
                     near: before..after,
+                    past: self.past.binary_search(&d).is_ok(),
                 }
             })
             .collect()
     }
+}
+
+/// The runs of the page, by id and ascending, that go on with a word past a picture: the line
+/// before one in the page's flow ends with a hyphen after a letter, the run starts its own
+/// line with a small letter further down, and a decision without text (a picture, a code)
+/// has its middle between the two lines. Such a picture is read inside the word if its place
+/// is asked of the runs nearest to it.
+fn parted_at(page: &layoutregions::PageIn, decided: &decide::Decided) -> Vec<usize> {
+    use layoutregions::segment::cut::{First, Last, Wording};
+    let inked = |id: usize| !page.texts[id].text.trim().is_empty();
+    let mut texted = vec![false; decided.decisions.len()];
+    for (id, &d) in decided.of_run.iter().enumerate() {
+        if let Some(t) = texted.get_mut(d as usize) {
+            *t |= id < page.texts.len() && inked(id);
+        }
+    }
+    let mut mids: Vec<f32> = (0..texted.len())
+        .filter(|&d| !texted[d])
+        .filter_map(|d| decided.bounds(d))
+        .map(|b| 0.5 * (b.y0 + b.y1))
+        .filter(|m| m.is_finite())
+        .collect();
+    crate::work::add((page.texts.len() + texted.len()) as u64);
+    if mids.is_empty() {
+        return Vec::new();
+    }
+    mids.sort_by(f32::total_cmp);
+    let mut out = Vec::new();
+    // The last two runs with ink: a hyphen may stand in a run of its own.
+    let mut before: [Option<usize>; 2] = [None; 2];
+    for id in (0..page.texts.len()).filter(|&id| inked(id)) {
+        let t = &page.texts[id];
+        if let Some(last) = before[1] {
+            let l = &page.texts[last];
+            let k = mids.partition_point(|m| *m <= t.y + t.size);
+            if l.line != t.line && mids.get(k).is_some_and(|m| *m < l.y) {
+                let word = before.iter().flatten().map(|&i| &page.texts[i]);
+                let mut end = f32::MAX;
+                let ends = Wording::of(word.filter(|r| r.line == l.line).map(|r| {
+                    let apart = r.x - end > layoutregions::line::TOUCH * r.size;
+                    end = r.x + r.w;
+                    (r.text.as_str(), apart)
+                }));
+                if ends.last == Last::Hyphen
+                    && Wording::of([(t.text.as_str(), false)]).first == First::Small
+                {
+                    out.push(id);
+                }
+            }
+        }
+        before = [before[1], Some(id)];
+    }
+    out
 }
 
 /// The line numbers of the running headers and footers of the page of `runs`, a page of

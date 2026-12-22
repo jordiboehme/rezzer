@@ -1035,6 +1035,75 @@ fn a_loose_figure_at_the_top_or_foot_of_its_column() {
     assert_eq!(got, [l1, l2, l3, r1, r2, figure]);
 }
 
+/// A figure in a frame across two columns that the source reads past it, the left one inside a
+/// word (`Bran-`, `dle`): it stands after both columns, before what stands under them, also
+/// where it is narrower than its frame and stands in the width of one column only. Without a
+/// frame around it, it stands after the column it is in the width of. Without the parted word
+/// it stands where it did.
+#[test]
+fn a_loose_figure_never_stands_inside_a_word_of_the_columns_it_parts() {
+    let ask = |frame: bool, hyphen: bool, x0: f32, x1: f32| {
+        let mut p = Page::new();
+        let l1 = p.para(50.0, 760.0, 4, 44);
+        let l2 = p.para(50.0, 580.0, 4, 44);
+        let r1 = p.para(320.0, 760.0, 4, 44);
+        let r2 = p.para(320.0, 580.0, 4, 44);
+        let r3 = p.para(320.0, 510.0, 2, 44);
+        let prims = p.lines(50.0, 440.0, 1, 98, BODY);
+        let note = p.region(Kind::Paragraph, prims);
+        let end = if hyphen { "Bran-" } else { "Bran." };
+        p.page.texts[3].text = format!("{}{end}", "x".repeat(39));
+        if frame {
+            p.rule(50.0, 540.0, 700.0);
+            p.rule(50.0, 540.0, 610.0);
+        }
+        let pic = p.picture(x0, 620.0, x1, 690.0);
+        let figure = p.region(Kind::Figure, vec![pic]);
+        let regions = p.scrambled();
+        let got = order_by_source(&p.page, &regions, &[l1, l2, r1, r2, r3, note]);
+        assert_once(&regions, &got);
+        let place = |id: RegionId| got.iter().position(|g| *g == id).unwrap();
+        assert!(place(l1) < place(l2) && place(l2) < place(r1) && place(r3) < place(note));
+        place(figure)
+    };
+    // Across both columns, and in the width of the left one only.
+    assert_eq!(ask(true, true, 150.0, 450.0), 5);
+    assert_eq!(ask(true, true, 60.0, 260.0), 5);
+    assert_eq!(ask(false, true, 150.0, 450.0), 5);
+    assert_eq!(ask(false, true, 60.0, 260.0), 2);
+    // No word is parted: before the text under it in its column, as before.
+    assert_eq!(ask(true, false, 60.0, 260.0), 1);
+}
+
+/// The same with the right column as one region over and under the figure: the figure stands
+/// after it. [`source_order`] names the figure as one the text reads past, and only where a
+/// word is parted.
+#[test]
+fn a_loose_figure_stands_after_a_column_that_is_one_region() {
+    for hyphen in [true, false] {
+        let mut p = Page::new();
+        let l1 = p.para(50.0, 760.0, 4, 44);
+        let l2 = p.para(50.0, 580.0, 4, 44);
+        let mut prims = p.lines(320.0, 760.0, 4, 44, BODY);
+        prims.extend(p.lines(320.0, 580.0, 4, 44, BODY));
+        let r = p.region(Kind::Paragraph, prims);
+        if hyphen {
+            p.page.texts[3].text = format!("{}Bran-", "x".repeat(39));
+        }
+        let pic = p.picture(150.0, 620.0, 450.0, 690.0);
+        let figure = p.region(Kind::Figure, vec![pic]);
+        let regions = p.scrambled();
+        let got = source_order(&p.page, &regions, &[l1, l2, r]);
+        assert_once(&regions, &got.order);
+        if hyphen {
+            assert_eq!(got.order, [l1, l2, r, figure]);
+            assert_eq!(got.past, [figure]);
+        } else {
+            assert_eq!(got.past, []);
+        }
+    }
+}
+
 /// A figure at the top of the right column under a title across both
 /// columns stands before the right column's text: the title over it is no reading of its
 /// column, and the source reads the left column, which stands across the figure's top, first.
