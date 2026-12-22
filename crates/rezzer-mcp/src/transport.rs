@@ -4,9 +4,9 @@
 
 //! The stdio transport: one JSON-RPC message per line, with a bound on the size of a line.
 //!
-//! rmcp's line transport drops a line over its bound and only logs it, so the client would
-//! wait for an answer that never comes. Rezzer's bound follows the file size it advertises,
-//! and a line over it gets an error answer.
+//! rmcp's line transport answers a line over its bound with a bare "Invalid request", and only
+//! when the `id` stands near the start of the line. Rezzer's bound follows the file size it
+//! advertises, and every line over it gets one error answer that says what to do instead.
 
 use std::io;
 use std::pin::Pin;
@@ -44,6 +44,11 @@ const CHUNK: usize = 64 * 1024;
 /// The longest `id` value that is kept to answer a line that is too long.
 const MAX_ID_BYTES: usize = 256;
 
+/// The byte put after a line that was cut. A control character is not allowed anywhere in
+/// JSON, so the line cannot be read as a message, not even when nothing but its line end was
+/// over the bound. rmcp ignores a line that is no JSON without an answer.
+const CUT_MARK: u8 = 0x01;
+
 /// A line that was too long: the `id` of its request, when one was found.
 struct TooLong {
     id: Option<RequestId>,
@@ -73,9 +78,11 @@ where
 {
     pub fn new(read: R, write: W, max: usize) -> Self {
         let (guard, too_long) = Guard::new(read, max);
-        // The guard passes at most `max` bytes of a line and its line end, so rmcp drops
-        // every line the guard reports, and reads every other line.
-        let inner = AsyncRwTransport::new_server(guard, write).with_max_line_length(max);
+        // The guard passes at most `max` bytes of a line, its mark and its line end, so no
+        // line is over rmcp's own bound and rmcp never answers one itself. It ignores the
+        // marked lines, which are no JSON, and reads every other line.
+        let inner =
+            AsyncRwTransport::new_server(guard, write).with_max_line_length(max.saturating_add(2));
         LineTransport {
             inner,
             too_long,
@@ -169,9 +176,9 @@ fn too_long_message(max: usize) -> String {
     )
 }
 
-/// Passes the input on and cuts every line after `max` bytes. It keeps the line end, so the
-/// reader behind it sees a line of `max + 1` bytes and drops it. The `id` of such a line is
-/// sent to the transport when its line end comes.
+/// Passes the input on and cuts every line after `max` bytes. A cut line gets [`CUT_MARK`] and
+/// keeps its line end, so the reader behind it finds no JSON and ignores it. The `id` of such
+/// a line is sent to the transport when its line end comes.
 struct Guard<R> {
     inner: R,
     chunk: Box<[u8]>,
@@ -179,6 +186,8 @@ struct Guard<R> {
     filled: usize,
     /// Bytes of the current line so far, its line end included.
     line: usize,
+    /// The current line has its [`CUT_MARK`] and only its line end is left to pass.
+    marked: bool,
     /// The next line end in the chunk at or after `pos` (`filled` when there is none), so a
     /// chunk is searched once even when the reader takes it in small pieces.
     next_end: Option<usize>,
@@ -196,6 +205,7 @@ impl<R> Guard<R> {
             pos: 0,
             filled: 0,
             line: 0,
+            marked: false,
             next_end: None,
             max,
             scan: IdScan::default(),
@@ -256,6 +266,14 @@ impl<R: AsyncRead + Unpin> AsyncRead for Guard<R> {
                 this.pos += take;
                 this.line = this.line.saturating_add(take);
                 if take == run && end.is_some() && out.remaining() > 0 {
+                    // With its line end the line is over the bound.
+                    if this.line >= this.max && !this.marked {
+                        out.put_slice(&[CUT_MARK]);
+                        this.marked = true;
+                        if out.remaining() == 0 {
+                            continue;
+                        }
+                    }
                     this.pos += 1;
                     this.line = this.line.saturating_add(1);
                     out.put_slice(b"\n");
@@ -264,6 +282,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for Guard<R> {
                         let _ = this.too_long.send(TooLong { id: this.scan.id() });
                     }
                     this.line = 0;
+                    this.marked = false;
                     this.scan = IdScan::default();
                 }
             }
@@ -407,8 +426,8 @@ mod tests {
     }
 
     /// What the guard must give for `input`: every line as it is, but cut after `max` bytes
-    /// with its line end kept, and a report for each line whose length with the line end is
-    /// over `max`, as rmcp counts it.
+    /// with the mark and its line end behind it, and a report for each line whose length with
+    /// the line end is over `max`.
     fn expected(input: &[u8], max: usize) -> (Vec<u8>, usize) {
         let mut out = Vec::new();
         let mut reports = 0;
@@ -419,10 +438,11 @@ mod tests {
             };
             out.extend_from_slice(&content[..content.len().min(max)]);
             if end {
-                out.push(b'\n');
                 if line.len() > max {
+                    out.push(CUT_MARK);
                     reports += 1;
                 }
+                out.push(b'\n');
             }
         }
         (out, reports)
@@ -501,7 +521,8 @@ mod tests {
         line.extend_from_slice(br#""},"id":"late"}"#);
         line.push(b'\n');
         let (out, ids) = guarded(&line, 64, 3, 10).await;
-        assert_eq!(out.len(), 65);
+        // 64 bytes, the mark and the line end.
+        assert_eq!(out.len(), 66);
         assert_eq!(ids, [Some(RequestId::String("late".into()))]);
     }
 
@@ -515,7 +536,8 @@ mod tests {
         line
     }
 
-    /// The ids of the error answers written to `out`, read until `n` came.
+    /// The ids of the error answers written to `out`, read until `n` came. An id that is
+    /// answered twice fails.
     async fn answers<R: AsyncRead + Unpin>(out: R, n: usize) -> BTreeSet<u64> {
         let mut lines = BufReader::new(out).lines();
         let mut ids = BTreeSet::new();
@@ -527,7 +549,12 @@ mod tests {
                 .expect("a line");
             let v: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert_eq!(v["error"]["code"], -32600, "{line}");
-            ids.insert(v["id"].as_u64().expect("an id"));
+            assert!(
+                v["error"]["message"].as_str().unwrap().contains("by path"),
+                "{line}"
+            );
+            let id = v["id"].as_u64().expect("an id");
+            assert!(ids.insert(id), "two answers for {id}");
         }
         ids
     }

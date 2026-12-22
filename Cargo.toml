@@ -51,9 +51,9 @@ repository = "https://github.com/jordiboehme/rezzer"
 rust-version = "1.99.1"
 
 [workspace.dependencies]
-rmcp = { version = "=3.11.0", default-features = false }
+rmcp = { version = "=3.14.0", default-features = false }
 clap = "=4.6.10"
-serde = "=1.0.229"
+serde = "=1.0.230"
 serde_json = "=1.0.157"
 thiserror = "=2.0.21"
 sha2 = "=0.11.3"
@@ -63,7 +63,7 @@ encoding_rs = "=0.8.44"
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 csv = "=1.4.0"
 whatlang = "=0.18.0"
-tokio = "=1.54.1"
+tokio = "=1.54.2"
 schemars = "=1.2.3"
 toml = "=1.2.3"
 saphyr-parser = "=0.4.1"
@@ -73,12 +73,12 @@ tempfile = "=3.27.0"
 assert_cmd = "=2.2.2"
 predicates = "=3.1.4"
 zip = { version = "=9.9.0", default-features = false }
-cfb = "=0.16.0"
+cfb = "=0.17.0"
 libc = "=0.2.191"
 # Writes and removals relative to an open folder, without following a symlink (Unix only).
 rustix = { version = "=1.1.6", default-features = false, features = ["fs", "std"] }
 # The file identity (volume serial number and file id) of an open handle (Windows only).
-windows-sys = { version = "=0.61.2", default-features = false }
+windows-sys = { version = "=0.101.0", default-features = false }
 flate2 = { version = "=1.1.11", default-features = false }
 base64 = "=0.23.1"
 percent-encoding = "=2.3.2"
@@ -86,10 +86,10 @@ percent-encoding = "=2.3.2"
 unicode-normalization = "=0.1.26"
 # Grapheme clusters (UAX #29) for the cut of a mail title; already in the tree through
 # convert_case, rxing and others.
-unicode-segmentation = "=1.13.3"
-formualizer-parse = { version = "=4.4.0", default-features = false }
+unicode-segmentation = "=1.14.0"
+formualizer-parse = { version = "=4.4.1", default-features = false }
 quick-xml = "=0.42.0"
-calamine = { version = "=0.39.0", default-features = false }
+calamine = { version = "=0.40.0", default-features = false }
 lopdf = { version = "=0.48.0", default-features = false }
 weezl = "=0.2.1"
 # The Adler-32 of zlib streams; already in the tree through miniz_oxide.

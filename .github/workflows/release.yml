@@ -517,7 +517,7 @@ jobs:
         id: auditable
         continue-on-error: true
         with:
-          tool: cargo-auditable@0.7.7
+          tool: cargo-auditable@0.7.8
           fallback: none
 
       - name: Wait before the second try
@@ -527,7 +527,7 @@ jobs:
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         if: ${{ steps.auditable.outcome == 'failure' }}
         with:
-          tool: cargo-auditable@0.7.7
+          tool: cargo-auditable@0.7.8
           fallback: none
 
       # The registry fetch is its own step so it can retry. --locked: a
