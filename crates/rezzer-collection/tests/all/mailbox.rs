@@ -2608,10 +2608,16 @@ fn many_mbox_files_hold_few_handles() {
     // The feeder's handle and one per job in the pool (running, queued, waiting), plus the
     // files a read and the journal have open meanwhile.
     let bound = 2 * workers + 2 + 16;
-    assert!(
-        most <= base + bound,
-        "{most} descriptors open, {base} before the run"
-    );
+    // Under cargo test the other tests of this program open files at the same time, so the
+    // descriptors of the process say nothing about this run.
+    if std::env::var_os("NEXTEST").is_some() {
+        assert!(
+            most <= base + bound,
+            "{most} descriptors open, {base} before the run"
+        );
+    } else {
+        eprintln!("descriptors not checked, the test needs nextest (one process per test)");
+    }
     // The mbox handles themselves: the feeder's and one per job in the pool (running, queued,
     // waiting), with no slack.
     if let Some(handles) = rezzer_collection::mbox_handles_most() {
