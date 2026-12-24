@@ -3,6 +3,17 @@ import re
 STATUS = re.compile(r"^\s*(?:TRY \d+ )?(PASS|FAIL|TIMEOUT|TMT|SIGSEGV|SIGABRT|SIGKILL|ABORT|LEAK|FLAKY|SKIP)\b.*?\] \(\s*\d+/\s*\d+\) (\S+) (\S+)\s*$")
 PANIC = re.compile(r"^\s*thread '([^']*)' (?:\(\d+\) )?panicked at ([^:]+):(\d+)(?::\d+)?:\s*$")
 
+def test_key(binary, name):
+    """(binary, test) of a status line, as short names. The unit tests are "lib". A test file that
+    is a module of the program tests/all counts as the binary it was before, so the rules on test
+    names see the same names for commits before and after the move into tests/all."""
+    if binary == "rezzer-read-pdf":
+        return "lib", name
+    binary = binary.split("::", 1)[-1]
+    if binary == "all" and "::" in name:
+        binary, name = name.split("::", 1)
+    return binary, name
+
 def parse(path):
     lines = open(path, errors="replace").read().splitlines()
     last = {}
@@ -16,11 +27,7 @@ def parse(path):
         m = STATUS.match(l)
         if m:
             st, binary, name = m.groups()
-            if binary == "rezzer-read-pdf":
-                binary = "lib"
-            else:
-                binary = binary.split("::", 1)[-1]
-            key = (binary, name)
+            key = test_key(binary, name)
             if key not in last:
                 order.append(key)
             last[key] = st
