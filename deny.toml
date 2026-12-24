@@ -65,11 +65,11 @@ skip = [
 # v2.1.2 runs cargo-deny 0.21.0, which still reports them all. "all" makes both versions check the
 # same and keeps transitive unmaintained crates visible.
 unmaintained = "all"
-# chrono comes through rmcp, schemars (rmcp turns on its chrono04 feature), rxing and
-# formualizer-common; Rezzer does not use it directly. Remove this ignore when all of them drop
-# chrono.
+# chrono comes through rxing and formualizer-common, which need it in every build (in rmcp
+# and schemars it is a feature that nothing here turns on). Rezzer does not use it directly.
+# Remove this ignore when both drop chrono.
 ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "2026-11-17: chrono is unmaintained (no vulnerability); Rezzer does not use it, rmcp, schemars, rxing and formualizer-common bring it; remove this entry when they drop chrono" },
+    { id = "RUSTSEC-2026-0543", reason = "2026-11-17: chrono is unmaintained (no vulnerability); Rezzer does not use it, rxing and formualizer-common bring it; remove this entry when they drop chrono" },
     # paste comes only through candle-core (gemm, pulp and tokenizers) for the pagevision detect
     # feature. Approved by Jordi on 2026-11-19 as a single ignore; remove it when candle-core's
     # dependencies drop paste.
