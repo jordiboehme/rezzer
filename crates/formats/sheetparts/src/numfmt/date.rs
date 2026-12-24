@@ -69,6 +69,33 @@ fn from_unix(days: i64) -> (i64, u32, u32, usize) {
     (if m <= 2 { y + 1 } else { y }, m, d, weekday)
 }
 
+/// How many places the fraction of the seconds at `at` has: zeros after a point, a comma or a
+/// colon, also when that mark is quoted or escaped. At most 3, a time is read to the millisecond.
+fn fraction_places(toks: &[Tok], at: usize) -> usize {
+    let mark = match toks.get(at + 1) {
+        Some(Tok::Point | Tok::Comma) => true,
+        Some(Tok::Lit(s, _)) => matches!(s.as_str(), "." | "," | ":"),
+        _ => false,
+    };
+    if !mark {
+        return 0;
+    }
+    toks[at + 2..]
+        .iter()
+        .take_while(|t| matches!(t, Tok::Digit('0')))
+        .count()
+        .min(3)
+}
+
+/// The mark before the fraction as the code writes it.
+fn fraction_mark(tok: &Tok) -> &str {
+    match tok {
+        Tok::Comma => ",",
+        Tok::Lit(s, _) => s,
+        _ => ".",
+    }
+}
+
 pub(super) fn render_date(section: &Section, value: f64, system: DateSystem) -> Formatted {
     let toks = &section.toks;
     if value < 0.0 {
@@ -77,17 +104,10 @@ pub(super) fn render_date(section: &Section, value: f64, system: DateSystem) -> 
     let has_ampm = toks.iter().any(|t| matches!(t, Tok::AmPm { .. }));
     let elapsed_h = toks.iter().any(|t| matches!(t, Tok::Elapsed('h', _)));
     let elapsed_m = toks.iter().any(|t| matches!(t, Tok::Elapsed('m', _)));
-    // Fractional seconds: a point and zeros right after the seconds.
     let mut frac_digits = 0usize;
     for (i, t) in toks.iter().enumerate() {
-        if matches!(t, Tok::Date('s', _) | Tok::Elapsed('s', _))
-            && matches!(toks.get(i + 1), Some(Tok::Point))
-        {
-            let n = toks[i + 2..]
-                .iter()
-                .take_while(|t| matches!(t, Tok::Digit('0')))
-                .count();
-            frac_digits = frac_digits.max(n.min(3));
+        if matches!(t, Tok::Date('s', _) | Tok::Elapsed('s', _)) {
+            frac_digits = frac_digits.max(fraction_places(toks, i));
         }
     }
     let unit_ms = 10i64.pow(3 - frac_digits as u32);
@@ -134,7 +154,7 @@ pub(super) fn render_date(section: &Section, value: f64, system: DateSystem) -> 
         )
     };
 
-    // A month token next to hours or seconds is minutes.
+    // One or two `m` next to hours or seconds are minutes. Three or more are always the month.
     let significant = |range: &mut dyn Iterator<Item = usize>| -> Option<&Tok> {
         range.map(|i| &toks[i]).find(|t| !matches!(t, Tok::Lit(..)))
     };
@@ -153,15 +173,26 @@ pub(super) fn render_date(section: &Section, value: f64, system: DateSystem) -> 
             continue;
         }
         match t {
-            Tok::Date('y', n) => {
+            Tok::Date(c @ ('y' | 'e'), n) => {
                 has_date = true;
+                if *c == 'y' && *n <= 2 {
+                    text.push_str(&format!("{:02}", year.rem_euclid(100)));
+                } else {
+                    text.push_str(&format!("{year:04}"));
+                }
+            }
+            Tok::Date('b', n) => {
+                has_date = true;
+                // The Buddhist era starts 543 years before the common era.
+                let year = year + 543;
                 if *n <= 2 {
                     text.push_str(&format!("{:02}", year.rem_euclid(100)));
                 } else {
                     text.push_str(&format!("{year:04}"));
                 }
             }
-            Tok::Date('m', n) if is_minute(i) => {
+            Tok::Date('g', _) => has_date = true,
+            Tok::Date('m', n) if *n <= 2 && is_minute(i) => {
                 if *n == 1 {
                     text.push_str(&minutes.to_string());
                 } else {
@@ -188,6 +219,11 @@ pub(super) fn render_date(section: &Section, value: f64, system: DateSystem) -> 
                     _ => text.push_str(DAYS[weekday]),
                 }
             }
+            Tok::Date('a', n) => {
+                has_date = true;
+                let name = DAYS[weekday];
+                text.push_str(if *n == 3 { &name[..3] } else { name });
+            }
             Tok::Date('h', n) => {
                 let h = if has_ampm {
                     match hours % 12 {
@@ -209,11 +245,12 @@ pub(super) fn render_date(section: &Section, value: f64, system: DateSystem) -> 
                 } else {
                     text.push_str(&format!("{seconds:02}"));
                 }
-                if frac_digits > 0 && matches!(toks.get(i + 1), Some(Tok::Point)) {
+                let places = fraction_places(toks, i);
+                if places > 0 {
                     let ms = format!("{millis:03}");
-                    text.push('.');
-                    text.push_str(&ms[..frac_digits]);
-                    skip_to = i + 2 + frac_digits;
+                    text.push_str(fraction_mark(&toks[i + 1]));
+                    text.push_str(&ms[..places]);
+                    skip_to = i + 2 + places;
                 }
             }
             Tok::Elapsed(c, n) => {
@@ -223,11 +260,12 @@ pub(super) fn render_date(section: &Section, value: f64, system: DateSystem) -> 
                     _ => seconds,
                 };
                 text.push_str(&format!("{v:0width$}", width = *n));
-                if *c == 's' && frac_digits > 0 && matches!(toks.get(i + 1), Some(Tok::Point)) {
+                let places = fraction_places(toks, i);
+                if *c == 's' && places > 0 {
                     let ms = format!("{millis:03}");
-                    text.push('.');
-                    text.push_str(&ms[..frac_digits]);
-                    skip_to = i + 2 + frac_digits;
+                    text.push_str(fraction_mark(&toks[i + 1]));
+                    text.push_str(&ms[..places]);
+                    skip_to = i + 2 + places;
                 }
             }
             Tok::AmPm { short, lower } => {

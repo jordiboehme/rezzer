@@ -374,7 +374,7 @@ source: crates/rezzer/tests/corpus.rs
     "name": "3094f0a1af5353464d7de414",
     "reader": {
       "id": "mail",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "sha256": "e25ebb5c13ab9a8ccaea6a5a0a6c6f5c54ce11070b0fe15ea9605716cb1a01e7",
     "size": 727

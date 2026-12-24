@@ -31,7 +31,7 @@ One Rust binary. It runs locally as an MCP server and a CLI on macOS, Linux and 
 
 ## Status
 
-Early. The foundation is in: the pipeline, the document model, the renderer, the CLI and the MCP server. Rezzer 0.2.0 reads plain text in any encoding, Markdown, CSV, spreadsheets (XLSX, XLSM, XLSB and ODS), PDF, HTML pages and mail. For spreadsheets you get the values and the logic behind them: formulas, inputs, results, names and dependencies. Rezzer finds the tables, headers and titles inside a sheet, can write each row as a record and can read only the sheets you pick. For PDF you get the text in reading order with its tables, the outline, annotations at their passage, form fields with their calculations, scripts, signatures and revisions. For HTML you get the main content without menus and footers. For mail Rezzer reads single mails, mbox files, Maildir folders and Apple Mail mailboxes, with threads and attachments. Rezzer also reads whole folders and ZIP archives. PDF reading is better than in 0.1.0. If you turn it on, a local vision model reads scanned pages and pictures in PDF files, also in the PDF attachments of a mail (see [Local vision](#local-vision)). Release 0.3.0 improves the PDF reading further. After that come PowerPoint, Word and EPUB, and dates and titles in more languages. Star the repo if you want to see it rez.
+Early. The foundation is in: the pipeline, the document model, the renderer, the CLI and the MCP server. Rezzer 0.2.1 reads plain text in any encoding, Markdown, CSV, spreadsheets (XLSX, XLSM, XLSB and ODS), PDF, HTML pages and mail. For spreadsheets you get the values and the logic behind them: formulas, inputs, results, names and dependencies. Rezzer finds the tables, headers and titles inside a sheet, can write each row as a record and can read only the sheets you pick. For PDF you get the text in reading order with its tables, the outline, annotations at their passage, form fields with their calculations, scripts, signatures and revisions. For HTML you get the main content without menus and footers. For mail Rezzer reads single mails, mbox files, Maildir folders and Apple Mail mailboxes, with threads and attachments. Rezzer also reads whole folders and ZIP archives. PDF reading is better than in 0.1.0. If you turn it on, a local vision model reads scanned pages and pictures in PDF files, also in the PDF attachments of a mail (see [Local vision](#local-vision)). Release 0.2.2 improves the PDF reading further. After that come PowerPoint, Word and EPUB, and dates and titles in more languages. Star the repo if you want to see it rez.
 
 ## Try it
 
@@ -216,7 +216,7 @@ title: "tunnel_design_calculations.xlsx"
 description: "XLSX, 4 sheets, 2026-08-24. 4 tables, 86 formulas."
 resource: "/home/me/projects/tunnel/tunnel_design_calculations.xlsx"
 tags: ["rezzer", "xlsx"]
-generated: { by: rezzer/0.2.0, at: 2026-10-26T14:04:36Z }
+generated: { by: rezzer/0.2.1, at: 2026-10-26T14:04:36Z }
 source_date: 2026-08-24
 temporal_confidence: explicit
 status: stable
@@ -226,7 +226,7 @@ file_created: 2026-10-22T14:15:20Z
 file_modified: 2026-10-22T14:15:20Z
 format: xlsx
 detected_by: "zip with [Content_Types].xml main part spreadsheetml"
-reader: "sheet/0.2.0"
+reader: "sheet/0.2.1"
 completeness: complete
 losses: 0
 authors: ["openpyxl"]

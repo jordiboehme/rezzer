@@ -576,3 +576,23 @@ fn sixty_four_nested_functions_parse_on_a_small_stack() {
         .expect("thread starts");
     assert_eq!(worker.join().expect("no stack overflow"), (true, true));
 }
+
+/// A `!` in a column name of a table is a letter of the name. It does not split off a sheet.
+#[test]
+fn an_exclamation_mark_in_a_column_name_is_no_sheet() {
+    let a = excel("=B2*Table1[[#This Row],[!0-year T.Bonds]]");
+    let columns: Vec<_> = a
+        .refs
+        .iter()
+        .filter_map(|r| match r {
+            Ref::Table { name, column, .. } => Some((name.as_str(), column.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        columns,
+        [("Table1", Some("!0-year T.Bonds"))],
+        "{:?}",
+        a.refs
+    );
+}

@@ -32,6 +32,7 @@ pub mod logic;
 mod openformula;
 mod pattern;
 mod refs;
+mod shift;
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -43,6 +44,7 @@ pub use latex::{latex, worth_math};
 pub use refs::{
     CellPos, MAX_COL, MAX_ROW, Ref, SheetSpan, TableRows, Whole, anchor_of, quote_sheet,
 };
+pub use shift::shift;
 
 /// The syntax a formula is written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

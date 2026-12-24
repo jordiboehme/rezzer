@@ -1363,7 +1363,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/html/mdn-details-element.html",
     "reader": {
       "id": "html",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "sha256": "e988e9856eb8e0c8e2fc47e13126bf532b4ddc79d75c3167a63b9c7b38052e9f",
     "size": 197645

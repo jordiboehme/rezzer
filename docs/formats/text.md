@@ -43,7 +43,7 @@ title: "text-cp1252-derived-gutenberg-alice.txt"
 description: "Text, 877 paragraphs."
 resource: "/path/to/tests/corpus/web-text/text-cp1252-derived-gutenberg-alice.txt"
 tags: ["rezzer", "text"]
-generated: { by: rezzer/0.2.0, at: 2026-10-26T08:17:44Z }
+generated: { by: rezzer/0.2.1, at: 2026-10-26T08:17:44Z }
 source_date: 2026-10-22
 temporal_confidence: inferred
 status: stable
@@ -54,7 +54,7 @@ file_modified: 2026-10-22T14:15:20Z
 format: text
 detected_by: "text (windows-1252)"
 encoding: "windows-1252"
-reader: "text/0.2.0"
+reader: "text/0.2.1"
 completeness: complete
 losses: 0
 language: "en"

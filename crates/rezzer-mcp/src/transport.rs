@@ -59,9 +59,9 @@ struct TooLong {
 /// (a notification, or an `id` the scan cannot read) the answer has no `id`, as rmcp writes
 /// an error without one.
 ///
-/// Memory: rmcp keeps the buffer of the longest line it has read for the rest of the
-/// connection, so after one line near `max` the server holds about `max` bytes. While such a
-/// message is read, the parsed `file` text and the decoded file come on top.
+/// Memory: while a line near `max` is read, the server holds about `max` bytes for it, and the
+/// parsed `file` text and the decoded file come on top. rmcp shrinks its read buffer to 64 KiB
+/// when the line is taken and its write buffer when an answer is sent.
 pub struct LineTransport<R: AsyncRead + Unpin, W: AsyncWrite> {
     inner: AsyncRwTransport<RoleServer, Guard<R>, W>,
     too_long: mpsc::UnboundedReceiver<TooLong>,

@@ -4,7 +4,7 @@
 # test's output. Prints a TSV (bucket, test, binary, classes) and a summary per bucket.
 import re, sys, collections
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
-from p6x_parse import STATUS
+from p6x_parse import STATUS, test_key
 log, tsv = sys.argv[1], sys.argv[2]
 P6X = ["wrong pair", "lost pair or named loss", "glued or mixed cell", "dropped text",
        "lost header row or table", "dates and facts"]
@@ -19,8 +19,7 @@ for l in open(log, errors="replace"):
     m = STATUS.match(l)
     if m:
         st, binary, name = m.groups()
-        binary = "lib" if binary == "rezzer-read-pdf" else binary.split("::", 1)[-1]
-        cur = (binary, name)
+        cur = test_key(binary, name)
         continue
     if cur and "TODAY " in l:
         mm = re.search(r"TODAY p\d+ (table (\S+)|title (\w+)|refused (\w+)|unsure (\w+)|note (\w+))", l)

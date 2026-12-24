@@ -168,7 +168,7 @@ source: crates/rezzer/tests/corpus.rs
     "name": "a20f1bedfbb587301cc8c2b3",
     "reader": {
       "id": "mail",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "sha256": "0611f9d46017253a795aa39250418a0a7b9278b9e96d33d0843ddb39b8332141",
     "size": 317

@@ -1336,3 +1336,130 @@ fn reader_claims_all_four_formats() {
         ]
     );
 }
+
+/// `xl/styles.bin` with these custom formats (id, code) and the number format id of each cell
+/// format.
+fn styles_bin(formats: &[(u16, &str)], xfs: &[u16]) -> Vec<u8> {
+    let mut out = rec(0x0116, &[]); // BrtBeginStyleSheet
+    out.extend(rec(0x0267, &(formats.len() as u32).to_le_bytes())); // BrtBeginFmts
+    for (id, code) in formats {
+        let mut p = id.to_le_bytes().to_vec();
+        p.extend(wide(code));
+        out.extend(rec(0x002C, &p)); // BrtFmt
+    }
+    out.extend(rec(0x0268, &[])); // BrtEndFmts
+    out.extend(rec(0x0269, &(xfs.len() as u32).to_le_bytes())); // BrtBeginCellXFs
+    for id in xfs {
+        let mut p = vec![0u8; 2];
+        p.extend(id.to_le_bytes());
+        p.extend([0u8; 12]);
+        out.extend(rec(0x002F, &p)); // BrtXF
+    }
+    out.extend(rec(0x026A, &[])); // BrtEndCellXFs
+    out.extend(rec(0x0117, &[])); // BrtEndStyleSheet
+    out
+}
+
+/// A workbook with these styles and one sheet `S` that has the cell records `row` in row 1.
+fn styled_xlsb(styles: Vec<u8>, row: Vec<u8>) -> Vec<u8> {
+    let mut sheet = sheet_bin(&[(0, Vec::new())]);
+    let end = sheet.len() - rec(0x0092, &[]).len() - rec(0x0082, &[]).len();
+    sheet.splice(end..end, row);
+    zip_of(&[
+        ("_rels/.rels", rels(&[("rId1", BIN_DOC, "xl/workbook.bin")])),
+        ("xl/workbook.bin", workbook_bin(&[("S", "rId1")], &[])),
+        (
+            "xl/_rels/workbook.bin.rels",
+            rels(&[("rId1", BIN_SHEET, "worksheets/sheet1.bin")]),
+        ),
+        ("xl/worksheets/sheet1.bin", sheet),
+        ("xl/styles.bin", styles),
+    ])
+}
+
+#[test]
+fn xlsb_date_with_digit_places_in_its_code_stays_a_date() {
+    let codes = [
+        r"yyyy\-mm\-dd\ hh:mm:ss\.000",
+        "yyyy-mm-dd hh:mm:ss\".\"000",
+        "yyyy-mm-dd 00:00:00",
+        "dd/mm/yyyy 00:00",
+        "yyyy-mm-dd General",
+    ];
+    let formats: Vec<(u16, &str)> = (164..).zip(codes).collect();
+    let xfs: Vec<u16> = formats.iter().map(|(id, _)| *id).collect();
+    let mut row = Vec::new();
+    for i in 0..codes.len() as u32 {
+        let mut p = i.to_le_bytes().to_vec();
+        p.extend(i.to_le_bytes());
+        p.extend(45_000f64.to_le_bytes());
+        row.extend(rec(0x0005, &p)); // BrtCellReal
+    }
+    let out = read_xlsb(styled_xlsb(styles_bin(&formats, &xfs), row));
+    for (cell, code) in ["A1", "B1", "C1", "D1", "E1"].iter().zip(codes) {
+        let text = cell_text(&out.document, &format!("S!{cell}"));
+        assert_eq!(text.as_deref(), Some("2023-03-15"), "{code}");
+    }
+}
+
+#[test]
+fn xlsb_number_with_an_unquoted_currency_code_is_no_date() {
+    // Cell formats: 0 General, 1 a currency code without quotes, 2 a date, 3 the built-in
+    // date 14, 4 the locale-dependent built-in date 27, whose code Rezzer does not know, 5 a
+    // word that is a weekday in a date.
+    let styles = styles_bin(
+        &[
+            (164, "EUR #,##0.00"),
+            (165, "dd\\.mm\\.yyyy"),
+            (166, "AAA 0.0"),
+        ],
+        &[0, 164, 165, 14, 27, 166],
+    );
+    // BrtCellReal, BrtCellRk (an integer), then the short forms without a column.
+    let cell = |kind: u16, col: Option<u32>, style: u32, value: &[u8]| {
+        let mut p = col.map(|c| c.to_le_bytes().to_vec()).unwrap_or_default();
+        p.extend(style.to_le_bytes());
+        p.extend(value);
+        rec(kind, &p)
+    };
+    let real = 45_000f64.to_le_bytes();
+    let rk = ((45_000u32 << 2) | 2).to_le_bytes();
+    let mut row = Vec::new();
+    row.extend(cell(0x0005, Some(0), 1, &real));
+    row.extend(cell(0x0002, Some(1), 1, &rk));
+    row.extend(cell(0x000D, None, 1, &rk)); // BrtShortRk
+    row.extend(cell(0x0010, None, 1, &real)); // BrtShortReal
+    row.extend(cell(0x0005, Some(4), 2, &real));
+    row.extend(cell(0x0005, Some(5), 3, &real));
+    row.extend(cell(0x0005, Some(6), 4, &real));
+    row.extend(cell(0x0010, None, 2, &real));
+    row.extend(cell(0x0005, Some(8), 5, &real));
+    let out = read_xlsb(styled_xlsb(styles, row));
+    let doc = &out.document;
+    for cell in ["A1", "B1", "C1", "D1", "I1"] {
+        let text = cell_text(doc, &format!("S!{cell}"));
+        assert_eq!(text.as_deref(), Some("45000"), "{cell}: {:#?}", doc.losses);
+    }
+    for cell in ["E1", "F1", "G1", "H1"] {
+        let text = cell_text(doc, &format!("S!{cell}"));
+        assert_eq!(text.as_deref(), Some("2023-03-15"), "{cell}");
+    }
+}
+
+#[test]
+fn ods_text_with_cdata_or_a_comment_is_read_whole() {
+    let out = read_ods(ods(&content(
+        "<table:table table:name=\"S\"><table:table-row>\
+         <table:table-cell office:value-type=\"string\"><text:p>a<![CDATA[ & <b>]]></text:p></table:table-cell>\
+         <table:table-cell office:value-type=\"string\"><text:p>c<!-- no -->d</text:p></table:table-cell>\
+         </table:table-row></table:table>",
+    )));
+    let doc = &out.document;
+    assert_eq!(
+        cell_text(doc, "S!A1").as_deref(),
+        Some("a & <b>"),
+        "{:#?}",
+        doc.losses
+    );
+    assert_eq!(cell_text(doc, "S!B1").as_deref(), Some("cd"));
+}

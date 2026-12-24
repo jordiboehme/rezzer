@@ -7,13 +7,13 @@ title: "会議の資料"
 description: "Mail from sender1@example.org to 1 recipient, 2025-12-01T09:00:00+00:00"
 resource: "mid:cjk-iso-2022-jp@example.org"
 tags: ["rezzer", "mail", "eml"]
-generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.1, at: 2026-01-01T00:00:00Z }
 status: stable
 source_sha256: "ff90a3ad35a87d2258b05c400c4d11d70c76c35ed2b163f6125cd841837ee73a"
 source_size: 367
 format: eml
 detected_by: "mail header block with From, Date, Subject"
-reader: "mail/0.2.0"
+reader: "mail/0.2.1"
 completeness: complete
 losses: 0
 mail_id: "cjk-iso-2022-jp@example.org"

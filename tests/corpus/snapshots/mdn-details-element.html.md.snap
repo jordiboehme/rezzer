@@ -7,7 +7,7 @@ title: "<details> HTML details disclosure element - HTML | MDN"
 description: "The <details> HTML element creates a disclosure widget in which information is visible only when the widget is toggled into an open state. A summary or label must be provided using the <summary> element."
 resource: "<corpus>/html/mdn-details-element.html"
 tags: ["rezzer", "html", "form"]
-generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.1, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: inferred
 status: stable
@@ -18,7 +18,7 @@ canonical_url: "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elem
 format: html
 detected_by: "html doctype"
 encoding: "UTF-8"
-reader: "html/0.2.0"
+reader: "html/0.2.1"
 completeness: complete
 losses: 10
 language: "en-US"

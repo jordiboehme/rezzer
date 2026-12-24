@@ -7,7 +7,7 @@
 //!
 //! The walk follows the same rules as Rezzer's detection (`rezzer-detect`, the prolog walk
 //! of call 2), so that a page detected as HTML by its doctype or root element is the page
-//! this module calls HTML; `crates/rezzer/tests/prolog_agreement.rs` runs the detection cases
+//! this module calls HTML; `crates/rezzer/tests/all/prolog_agreement.rs` runs the detection cases
 //! through both. Unlike detection it goes on after an `html` doctype to the root element,
 //! because the parser choice needs the root's namespace.
 
