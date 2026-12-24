@@ -100,8 +100,9 @@ brotli-decompressor = "=6.4.2"
 # Held at 0.8.0 (2026-11-15): 0.9.0 drops `OutlineGlyph::font_cache_key`, the key of the font
 # dictionary that the text device files every font fact under (style, monospaced flag, embedded
 # program, bar fonts). 0.9.0 gives a glyph only the key of its font data, which is missing for
-# Type1 and shared by fonts with one stand-in program. Moving needs the text device to learn the
-# font of a glyph another way first.
+# Type1 and shared by fonts with one stand-in program. 0.10.0 (2026-12-07) and hayro main give no
+# font dictionary key either. Moving needs the text device to learn the font of a glyph another
+# way first.
 hayro = "=0.8.0"
 hayro-interpret = "=0.8.0"
 hayro-syntax = "=0.8.0"
@@ -150,8 +151,9 @@ zune-jpeg = "=0.5.19"
 # brings webpki-root-certs (CDLA-Permissive-2.0) for wasm32.
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider"] }
 # The TLS stack under ureq, with ring as its crypto provider (aws-lc-rs would add a large C
-# library). Jordi, 2026-12-04: ring stays the provider. Held at 0.23.46: 0.23.47 is inside the
-# 7-day cooldown and 0.23.48 deprecates the ring provider. Look again when rustls drops ring.
+# library). Jordi, 2026-12-04: ring stays the provider. Held at 0.23.46: 0.23.48
+# deprecates the ring provider. rustls main removed it on 2026-12-07, so 0.24 needs another
+# provider: choose one before that move.
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 # The root certificates of the operating system: the keychain on macOS, the certificate store on
 # Windows, the CA files (SSL_CERT_FILE, SSL_CERT_DIR, /etc/ssl) on Linux.

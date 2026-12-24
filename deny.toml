@@ -62,8 +62,7 @@ skip = [
 [advisories]
 # cargo-deny 0.22.0 changed the default of `unmaintained` from "all" to "workspace", so it stopped
 # reporting unmaintained crates that only come in through other crates. CI's cargo-deny-action
-# v2.1.2 runs cargo-deny 0.21.0, which still reports them all. "all" makes both versions check the
-# same and keeps transitive unmaintained crates visible.
+# v2.1.5 runs cargo-deny 0.22.2, so "all" is needed to keep transitive unmaintained crates visible.
 unmaintained = "all"
 # chrono comes through rxing and formualizer-common, which need it in every build (in rmcp
 # and schemars it is a feature that nothing here turns on). Rezzer does not use it directly.
