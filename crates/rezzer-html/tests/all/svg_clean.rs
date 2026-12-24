@@ -691,6 +691,25 @@ fn a_box_format_file_is_no_icon_whatever_its_first_box_size() {
     box_sizes(256);
 }
 
+/// 60 bytes start as `<` in UTF-32 does (0, 0, 0, 0x3c).
+#[test]
+fn a_box_format_file_is_no_utf32_text_whatever_its_first_box_size() {
+    box_sizes(60);
+}
+
+/// An SVG in UTF-32 without a byte order mark starts with the same 4 bytes and stays text: it
+/// is no picture and no media file.
+#[test]
+fn an_svg_in_utf32_without_a_mark_is_no_asset() {
+    let svg: Vec<u8> = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+        .chars()
+        .flat_map(|c| u32::from(c).to_be_bytes())
+        .collect();
+    let url = format!("data:;base64,{}", b64(&svg));
+    let b = read(&format!("<img src=\"{url}\"><video src=\"{url}\"></video>"));
+    assert!(b.assets.is_empty() && b.blobs.is_empty(), "{:?}", b.assets);
+}
+
 fn box_sizes(size: u32) {
     let asset = |tag: &str, brand: &[u8; 4]| {
         let html = format!(

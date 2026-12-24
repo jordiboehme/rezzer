@@ -18,8 +18,10 @@ pub(crate) fn wide_text(b: &[u8]) -> bool {
     if at(&[0xff, 0xfe]) || at(&[0xfe, 0xff]) || at(&[0, 0, 0xfe, 0xff]) {
         return true;
     }
-    // No mark: `<` as the first code unit of UTF-16 or UTF-32, either byte order.
-    at(b"<\0") || at(b"\0<") || at(b"\0\0\0<")
+    // No mark: `<` as the first code unit of UTF-16 or UTF-32, either byte order. A first
+    // `ftyp` box of 60 bytes starts with the same 4 bytes, but `ftyp` read as one UTF-32 unit
+    // is above U+10FFFF, so such a file is no text.
+    at(b"<\0") || at(b"\0<") || (at(b"\0\0\0<") && ftyp_brand(b).is_none())
 }
 
 /// An MPEG audio frame header at the start of `b`: its length in bytes and what the next

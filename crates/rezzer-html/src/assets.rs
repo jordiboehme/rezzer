@@ -96,13 +96,10 @@ const BMP_HEAD: usize = 14;
 
 /// The picture type of the bytes, by their own signature ([`pictureinfo::sniff`]); `None` for
 /// anything else. Bytes an SVG reader accepts are SVG and never another picture, so they
-/// always go through the cleaner.
+/// always go through the cleaner. Text in UTF-16 or UTF-32, which an SVG reader may read as SVG,
+/// carries no picture signature (`no_picture_signature_is_wide_text`).
 pub(crate) fn picture_type(b: &[u8]) -> Option<Kind> {
     let kind = pictureinfo::sniff(b)?;
-    // Text in UTF-16 or UTF-32 is never a picture: an SVG reader may read it as SVG.
-    if kind != Kind::Svg && crate::sniff::wide_text(b) {
-        return None;
-    }
     (kind != Kind::Bmp || b.len() >= BMP_HEAD).then_some(kind)
 }
 
@@ -1953,19 +1950,56 @@ mod tests {
 
     #[test]
     fn the_three_picture_checks_agree_on_each_kind() {
-        let cases: [(&[u8], Kind); 9] = [
-            (b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0", Kind::Png),
-            (&[0xff, 0xd8, 0xff, 0xe0, 0, 2], Kind::Jpeg),
-            (b"GIF89a\x04\0\x04\0\0\0\0;", Kind::Gif),
-            (b"RIFF\x10\0\0\0WEBPVP8 \0\0", Kind::WebP),
-            (b"\0\0\0\x14ftypavif\0\0\0\0mif1", Kind::Avif),
-            (&[0xff, 0x0a, 0, 0], Kind::JpegXl),
-            (b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0", Kind::Bmp),
-            (&[0, 0, 1, 0, 1, 0], Kind::Ico),
-            (b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>", Kind::Svg),
-        ];
-        for (bytes, kind) in cases {
+        for (bytes, kind) in SIGNATURES {
             assert_eq!(agree("built", bytes), Some(kind));
+        }
+    }
+
+    /// One signature for each kind.
+    const SIGNATURES: [(&[u8], Kind); 9] = [
+        (b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0", Kind::Png),
+        (&[0xff, 0xd8, 0xff, 0xe0, 0, 2], Kind::Jpeg),
+        (b"GIF89a\x04\0\x04\0\0\0\0;", Kind::Gif),
+        (b"RIFF\x10\0\0\0WEBPVP8 \0\0", Kind::WebP),
+        (b"\0\0\0\x14ftypavif\0\0\0\0mif1", Kind::Avif),
+        (&[0xff, 0x0a, 0, 0], Kind::JpegXl),
+        (b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0", Kind::Bmp),
+        (&[0, 0, 1, 0, 1, 0], Kind::Ico),
+        (b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>", Kind::Svg),
+    ];
+
+    /// Bytes an SVG reader may read as UTF-16 or UTF-32 must never become a picture, as they
+    /// would be written uncleaned. No signature starts as such text does, so `picture_type`
+    /// needs no check of its own: every start of wide text is laid over every signature.
+    #[test]
+    fn no_picture_signature_is_wide_text() {
+        use crate::sniff::wide_text;
+        let mut signatures: Vec<Vec<u8>> = SIGNATURES.iter().map(|(b, _)| b.to_vec()).collect();
+        // A first box of 60 bytes, whose size starts as wide text does.
+        signatures.push(b"\0\0\0\x3cftypavif\0\0\0\0mif1".to_vec());
+        for b in &signatures {
+            assert!(!wide_text(b), "{b:?}");
+        }
+        let marks: [&[u8]; 6] = [
+            &[0xff, 0xfe],
+            &[0xfe, 0xff],
+            &[0, 0, 0xfe, 0xff],
+            b"<\0",
+            b"\0<",
+            b"\0\0\0<",
+        ];
+        for mark in marks {
+            assert!(wide_text(mark));
+            for signature in &signatures {
+                let mut b = signature.clone();
+                b[..mark.len()].copy_from_slice(mark);
+                // The bytes up to the fourth in every combination.
+                let free = 4 - mark.len();
+                for n in 0..1u32 << (8 * free) {
+                    b[mark.len()..4].copy_from_slice(&n.to_le_bytes()[..free]);
+                    assert!(!wide_text(&b) || picture_type(&b).is_none(), "{b:?}");
+                }
+            }
         }
     }
 
