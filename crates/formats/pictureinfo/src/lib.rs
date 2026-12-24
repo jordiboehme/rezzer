@@ -170,11 +170,10 @@ fn doctype_len(s: &[u8]) -> Option<usize> {
 }
 
 /// Whether the bytes start (after a byte order mark, white space, an XML declaration or
-/// processing instructions, comments and a doctype) with an `svg` element, within
-/// [`SVG_PROBE`] bytes.
-fn is_svg(b: &[u8]) -> bool {
-    let whole = b.len() <= SVG_PROBE;
-    let b = &b[..b.len().min(SVG_PROBE)];
+/// processing instructions, comments and a doctype) with an `svg` element whose name ends
+/// within [`SVG_PROBE`] bytes.
+fn is_svg(file: &[u8]) -> bool {
+    let b = &file[..file.len().min(SVG_PROBE)];
     let mut s = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b);
     loop {
         s = s.trim_ascii_start();
@@ -186,11 +185,11 @@ fn is_svg(b: &[u8]) -> bool {
             doctype_len(s)
         } else {
             return s.starts_with(b"<svg")
-                && match s.get(4) {
-                    Some(c) => c.is_ascii_whitespace() || matches!(c, b'>' | b'/'),
-                    // The name may go on behind the probe, unless the file ends here.
-                    None => whole,
-                };
+                // A name that ends with the probe is told from a longer one by the one byte
+                // behind it; there is none where the file ends.
+                && s.get(4)
+                    .or_else(|| file.get(SVG_PROBE))
+                    .is_none_or(|c| c.is_ascii_whitespace() || matches!(c, b'>' | b'/'));
         };
         match next {
             Some(n) => s = &s[n..],

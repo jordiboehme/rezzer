@@ -1955,18 +1955,29 @@ mod tests {
         }
     }
 
-    /// One signature for each kind.
-    const SIGNATURES: [(&[u8], Kind); 9] = [
+    /// Every form of a signature, at least one for each kind
+    /// ([`the_signatures_name_every_kind`]).
+    const SIGNATURES: [(&[u8], Kind); 12] = [
         (b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0", Kind::Png),
         (&[0xff, 0xd8, 0xff, 0xe0, 0, 2], Kind::Jpeg),
         (b"GIF89a\x04\0\x04\0\0\0\0;", Kind::Gif),
+        (b"GIF87a\x04\0\x04\0\0\0\0;", Kind::Gif),
         (b"RIFF\x10\0\0\0WEBPVP8 \0\0", Kind::WebP),
         (b"\0\0\0\x14ftypavif\0\0\0\0mif1", Kind::Avif),
+        (b"\0\0\0\x14ftypavis\0\0\0\0msf1", Kind::Avif),
         (&[0xff, 0x0a, 0, 0], Kind::JpegXl),
+        (b"\0\0\0\x0cJXL \r\n\x87\n", Kind::JpegXl),
         (b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0", Kind::Bmp),
         (&[0, 0, 1, 0, 1, 0], Kind::Ico),
         (b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>", Kind::Svg),
     ];
+
+    #[test]
+    fn the_signatures_name_every_kind() {
+        for kind in Kind::ALL {
+            assert!(SIGNATURES.iter().any(|&(_, k)| k == kind), "{kind:?}");
+        }
+    }
 
     /// Bytes an SVG reader may read as UTF-16 or UTF-32 must never become a picture, as they
     /// would be written uncleaned. No signature starts as such text does, so `picture_type`

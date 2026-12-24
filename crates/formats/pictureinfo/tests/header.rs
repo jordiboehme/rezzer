@@ -178,7 +178,7 @@ fn sniffs_each_kind() {
 
 #[test]
 fn other_bytes_are_no_picture() {
-    let cases: [&[u8]; 16] = [
+    let cases: [&[u8]; 17] = [
         b"",
         b"hello",
         b"\x89PNG\r\n\x1a",
@@ -196,6 +196,8 @@ fn other_bytes_are_no_picture() {
         b"<!-- never closed <svg/>",
         // Video in the box format of AVIF.
         &ftyp(20, b"isom"),
+        // A box of 256 bytes starts as an icon file does (0, 0, 1, 0).
+        &ftyp(256, b"isom"),
         // TIFF in both byte orders.
         b"II*\0\x08\0\0\0",
         b"MM\0*\0\0\0\x08",
@@ -225,14 +227,35 @@ fn the_ftyp_box_size_moves_both_ways() {
 
 #[test]
 fn the_svg_probe_moves_both_ways() {
-    // The byte after the name of the root element stands at the end of the probe, then one
-    // byte past it, where nobody sees whether the name goes on.
+    // The name of the root element ends one byte before the end of the probe, at its end and
+    // one byte behind it. At its end the one byte after the name is looked at in the file, so
+    // a root is neither lost nor guessed.
     let with = |spaces: usize, root: &[u8]| [&vec![b' '; spaces], root].concat();
-    assert_eq!(sniff(&with(4096 - 5, b"<svg>")), Some(Kind::Svg));
-    assert_eq!(sniff(&with(4096 - 4, b"<svg>")), None);
-    assert_eq!(sniff(&with(4096 - 4, b"<svgx>")), None);
-    // The file itself ends there.
-    assert_eq!(sniff(&with(4096 - 4, b"<svg")), Some(Kind::Svg));
+    for (spaces, found) in [(4096 - 5, true), (4096 - 4, true), (4096 - 3, false)] {
+        for root in [
+            &b"<svg>"[..],
+            b"<svg/>",
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+            b"<svg\n>",
+            // The file itself ends there.
+            b"<svg",
+        ] {
+            let want = found.then_some(Kind::Svg);
+            assert_eq!(sniff(&with(spaces, root)), want, "{spaces} {root:?}");
+        }
+        for other in [&b"<svgx>"[..], b"<svg:svg>", b"<svg-x/>"] {
+            assert_eq!(sniff(&with(spaces, other)), None, "{spaces} {other:?}");
+        }
+    }
+    // The same edge behind a comment, and with a byte order mark, which counts as probed.
+    let comment = |n: usize| [b"<!--", &vec![b'c'; n - 7][..], b"-->"].concat();
+    let root = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect/></svg>";
+    let after = |lead: Vec<u8>| sniff(&[&lead[..], root].concat());
+    assert_eq!(after(comment(4092)), Some(Kind::Svg));
+    assert_eq!(after(comment(4093)), None);
+    let bom = |n: usize| [b"\xef\xbb\xbf", &comment(n)[..]].concat();
+    assert_eq!(after(bom(4089)), Some(Kind::Svg));
+    assert_eq!(after(bom(4090)), None);
 }
 
 #[test]
@@ -520,6 +543,12 @@ fn gif_first_frame_widens_the_screen() {
         assert_eq!((h.width, h.height), want);
         assert_eq!((h.bit_depth, h.colour), (None, Some(Colour::Indexed)));
     }
+    // Without a colour table the first frame stands right behind the screen.
+    let mut b = gif((1, 1), (200, 100));
+    b[10] = 0;
+    b.drain(13..13 + 6);
+    let h = header(&b, Kind::Gif).unwrap();
+    assert_eq!((h.width, h.height), (200, 100));
     // No frame before the trailer: the screen alone is no evidence.
     let mut b = gif((30, 20), (30, 20));
     b.truncate(13 + 6 + 8);
