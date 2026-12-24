@@ -7,13 +7,13 @@ title: "季度报告"
 description: "Mail from sender2@example.org to 1 recipient, 2025-12-02T09:00:00+00:00"
 resource: "mid:cjk-gb18030@example.org"
 tags: ["rezzer", "mail", "eml"]
-generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.1, at: 2026-01-01T00:00:00Z }
 status: stable
 source_sha256: "0611f9d46017253a795aa39250418a0a7b9278b9e96d33d0843ddb39b8332141"
 source_size: 317
 format: eml
 detected_by: "mail header block with From, Date, Subject"
-reader: "mail/0.2.0"
+reader: "mail/0.2.1"
 completeness: complete
 losses: 0
 mail_id: "cjk-gb18030@example.org"

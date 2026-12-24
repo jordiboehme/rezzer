@@ -469,7 +469,6 @@ fn unsafe_names_are_reported_per_entry() {
         ("../evil.txt", b"1", CompressionMethod::Stored),
         ("/etc/x", b"2", CompressionMethod::Stored),
         ("C:\\x", b"3", CompressionMethod::Stored),
-        ("a\0b", b"4", CompressionMethod::Stored),
         ("ok.txt", b"5", CompressionMethod::Stored),
         ("dir\\sub/./x.txt", b"6", CompressionMethod::Stored),
         ("d:x", b"7", CompressionMethod::Stored),
@@ -484,11 +483,10 @@ fn unsafe_names_are_reported_per_entry() {
     assert_eq!(parts[0], Err("climbs out with .."));
     assert_eq!(parts[1], Err("is an absolute path"));
     assert_eq!(parts[2], Err("is an absolute path"));
-    assert_eq!(parts[3], Err("contains a NUL byte"));
-    assert_eq!(parts[4], Ok(vec!["ok.txt".to_string()]));
+    assert_eq!(parts[3], Ok(vec!["ok.txt".to_string()]));
     // `\` is a separator on every platform, and `.` parts are left out.
     assert_eq!(
-        parts[5],
+        parts[4],
         Ok(vec![
             "dir".to_string(),
             "sub".to_string(),
@@ -496,15 +494,28 @@ fn unsafe_names_are_reported_per_entry() {
         ])
     );
     // A drive letter is absolute also without a separator after it.
+    assert_eq!(parts[5], Err("is an absolute path"));
     assert_eq!(parts[6], Err("is an absolute path"));
-    assert_eq!(parts[7], Err("is an absolute path"));
-    assert_eq!(parts[8], Ok(vec!["a..b".to_string(), "c.txt".to_string()]));
+    assert_eq!(parts[7], Ok(vec!["a..b".to_string(), "c.txt".to_string()]));
     assert_eq!(archive.entries()[0].name, "../evil.txt");
-    assert_eq!(archive.entries()[3].name, "a\0b");
     // The safe entry reads.
     let mut out = Vec::new();
-    assert_eq!(archive.copy_to(4, &mut out, GENEROUS), Ok(1));
+    assert_eq!(archive.copy_to(3, &mut out, GENEROUS), Ok(1));
     assert_eq!(out, b"5");
+}
+
+/// A NUL byte in a name hides the rest of the name from many programs. The archive is refused
+/// with that reason.
+#[test]
+fn a_nul_byte_in_a_name_refuses_the_archive() {
+    let bytes = build(&[
+        ("ok.txt", b"1", CompressionMethod::Stored),
+        ("a\0b", b"2", CompressionMethod::Stored),
+    ]);
+    match SeekArchive::open(Cursor::new(bytes), 100) {
+        Err(ZipError::Damaged(why)) => assert!(why.contains("null byte"), "{why}"),
+        other => panic!("not refused: {:?}", other.map(|a| a.entries().len())),
+    }
 }
 
 #[test]
@@ -1407,4 +1418,140 @@ fn listable_members_total_is_sticky() {
     assert!(got[1].1.is_some(), "{got:?}");
     // c.txt would fit in the 40 bytes left, but the archive is cut at b.txt.
     assert!(got[2].1.is_some(), "{got:?}");
+}
+
+#[test]
+fn entries_can_be_rewritten() {
+    let text = "hello ".repeat(500);
+    let bytes = build(&[
+        ("a.txt", b"stored", CompressionMethod::Stored),
+        ("dir/", b"", CompressionMethod::Stored),
+        ("dir/b.txt", text.as_bytes(), CompressionMethod::Deflated),
+        ("c.txt", b"last", CompressionMethod::Stored),
+    ]);
+    let mut archive = Archive::open(&bytes, Limits::default()).unwrap();
+    let mut seen = Vec::new();
+    let new = archive
+        .rewrite(&["a.txt", "c.txt", "nope"].into(), &mut |name, old| {
+            seen.push((name.to_string(), old));
+            (name == "a.txt").then(|| text.clone().into_bytes())
+        })
+        .unwrap();
+    assert_eq!(
+        seen,
+        [
+            ("a.txt".to_string(), b"stored".to_vec()),
+            ("c.txt".to_string(), b"last".to_vec())
+        ]
+    );
+    let mut copy = Archive::open(&new, Limits::default()).unwrap();
+    assert_eq!(copy.names(), archive.names());
+    assert_eq!(copy.read("a.txt").unwrap(), text.as_bytes());
+    assert_eq!(copy.read("dir/b.txt").unwrap(), text.as_bytes());
+    assert_eq!(copy.read("c.txt").unwrap(), b"last");
+}
+
+#[test]
+fn rewritten_content_keeps_the_entry_limit() {
+    let bytes = build(&[("a.txt", b"stored", CompressionMethod::Stored)]);
+    let limits = Limits {
+        max_entry_bytes: 10,
+        ..Limits::default()
+    };
+    for (size, fits) in [(10, true), (11, false)] {
+        let mut archive = Archive::open(&bytes, limits).unwrap();
+        let new = archive.rewrite(&["a.txt"].into(), &mut |_, _| Some(vec![b'x'; size]));
+        match new {
+            Ok(_) => assert!(fits, "{size}"),
+            Err(e) => assert!(!fits && matches!(e, ZipError::Limit { .. }), "{size}: {e}"),
+        }
+    }
+}
+
+#[test]
+fn measuring_shows_every_byte_once() {
+    let data: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+    let bytes = build(&[("a", &data, CompressionMethod::Stored)]);
+    let mut archive = Archive::open(&bytes, Limits::default()).unwrap();
+    let mut seen = Vec::new();
+    let n = archive
+        .measure_with("a", &mut |chunk| seen.extend_from_slice(chunk))
+        .unwrap();
+    assert_eq!(n, data.len() as u64);
+    assert_eq!(seen, data);
+}
+
+/// An extended timestamp field (0x5455) with room for all three times and fewer flags, as some
+/// writers leave it, is no damage. zip 9.9.0 refused the whole archive for it.
+#[test]
+fn a_timestamp_field_longer_than_its_flags_opens() {
+    for flags in [0u8, 1, 3, 7] {
+        let mut field = vec![flags];
+        for _ in 0..3 {
+            field.extend(1_700_000_000u32.to_le_bytes());
+        }
+        let bytes = hand_built(&[("a.txt", b"some text", 0x5455, &field)]);
+        let mut archive = Archive::open(&bytes, Limits::default())
+            .unwrap_or_else(|e| panic!("flags {flags}: {e}"));
+        assert_eq!(archive.read("a.txt").unwrap(), b"some text");
+        let archive = SeekArchive::open(Cursor::new(bytes), 10)
+            .unwrap_or_else(|e| panic!("flags {flags}: {e}"));
+        assert_eq!(archive.entries().len(), 1);
+    }
+}
+
+/// Other lengths that do not fit the flags are damage, also in 9.10.1.
+#[test]
+fn a_timestamp_field_with_a_wrong_length_is_refused() {
+    let time = 1_700_000_000u32.to_le_bytes();
+    let two_times = [&[1u8][..], &time, &time].concat();
+    let mut cut = vec![7u8];
+    cut.extend([time; 3].concat());
+    // The field says 13 bytes, the extra field ends after 12.
+    let mut cut_archive = hand_built(&[("a.txt", b"some text", 0x5455, &cut[..12])]);
+    let at = 30 + "a.txt".len() + 2;
+    assert_eq!(cut_archive[at], 12);
+    cut_archive[at] = 13;
+    for (what, bytes) in [
+        (
+            "9 bytes with one flag",
+            hand_built(&[("a.txt", b"some text", 0x5455, &two_times)]),
+        ),
+        ("cut", cut_archive),
+    ] {
+        let got = SeekArchive::open(Cursor::new(bytes), 10).map(|_| ());
+        assert!(matches!(got, Err(ZipError::Damaged(_))), "{what}: {got:?}");
+    }
+}
+
+/// An entry with a local header that the central directory does not list: another reader, one
+/// that goes from header to header, would show a file this one does not.
+#[test]
+fn an_entry_missing_from_the_directory_refuses_the_archive() {
+    let field: &[u8] = &[];
+    let all = [
+        ("a.txt", &b"one"[..], 0x7777, field),
+        ("b.txt", b"two", 0x7777, field),
+        ("c.txt", b"three", 0x7777, field),
+    ];
+    let bytes = hand_built(&all);
+    assert_eq!(seek_open(&bytes, 10).unwrap().entries().len(), 3);
+
+    let end = bytes.len() - 22;
+    let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let (size, start) = (u32_at(end + 12), u32_at(end + 16));
+    let header = size / 3;
+    for hidden in 0..3 {
+        let mut cut = bytes.clone();
+        cut[end + 8..end + 10].copy_from_slice(&2u16.to_le_bytes());
+        cut[end + 10..end + 12].copy_from_slice(&2u16.to_le_bytes());
+        cut[end + 12..end + 16].copy_from_slice(&((size - header) as u32).to_le_bytes());
+        let at = start + hidden * header;
+        cut.drain(at..at + header);
+        let got = seek_open(&cut, 10).map(|a| a.entries().len());
+        assert!(
+            matches!(&got, Err(ZipError::Damaged(why)) if why.contains("missing from central directory")),
+            "{hidden}: {got:?}"
+        );
+    }
 }

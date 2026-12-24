@@ -1424,7 +1424,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/html/wikipedia-pythagorean-theorem.html",
     "reader": {
       "id": "html",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "sha256": "faf7af101c1b905fe31c09e532ffefc989aa5a0f10a23a2d54b28e954af54f38",
     "size": 967924

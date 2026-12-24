@@ -7,13 +7,13 @@ title: "Banned file: auto__mail.python.bat in mail from you"
 description: "Mail from MAILER DAEMON <> to 1 recipient, 2004-11-26T19:41:44-08:00"
 resource: "mid:edab.7804f5cb8070@python.org"
 tags: ["rezzer", "mail", "mbox"]
-generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.1, at: 2026-01-01T00:00:00Z }
 status: stable
 source_sha256: "90bff1442ca0045563bce995406404e942f783a627a219593237ed6b5729d9a6"
 source_size: 9083
 format: eml
 detected_by: "mail header block with From, Date, Subject"
-reader: "mail/0.2.0"
+reader: "mail/0.2.1"
 completeness: partial
 losses: 4
 mail_id: "edab.7804f5cb8070@python.org"

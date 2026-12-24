@@ -25,6 +25,8 @@ cargo deny --all-features --locked check
 
 A new feature comes with tests for it, and a bug fix comes with a test that fails without the fix. A wrong read of a real file gets a test with the same shape as that file, so the fix is proven on the path that failed.
 
+In a crate with a `tests/all/` folder a new test file goes there, with a `mod` line in its `main.rs`. A file directly in `tests/` builds as a program of its own, which is slow. That is only for a test with its own `#[global_allocator]`.
+
 ## Pull requests
 
 - Keep a pull request to one topic.

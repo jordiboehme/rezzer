@@ -7,13 +7,13 @@ title: "Saying Hello"
 description: "Mail from jdoe@machine.example to 1 recipient, 1997-11-21T09:55:06-06:00"
 resource: "content:45b24f811f552145df0fd0aa"
 tags: ["rezzer", "mail", "eml"]
-generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.1, at: 2026-01-01T00:00:00Z }
 status: stable
 source_sha256: "54fb64e154c098decb6f16d2cf1dafad0c3f52a9e89e74146d14da4f82be6b1d"
 source_size: 826
 format: eml
 detected_by: "mail header block with From, Date, Subject"
-reader: "mail/0.2.0"
+reader: "mail/0.2.1"
 completeness: complete
 losses: 7
 mail_key: "45b24f811f552145df0fd0aa"

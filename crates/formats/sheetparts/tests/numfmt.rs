@@ -2,7 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use sheetparts::numfmt::{DateSystem, NumKind, builtin, format, format_with, kind_of};
+use sheetparts::numfmt::{
+    DateSystem, NumKind, builtin, format, format_with, kind_of, writes_number,
+};
 
 fn text(code: &str, value: f64) -> String {
     format(code, value).text
@@ -237,4 +239,328 @@ fn more_cases_checked_by_hand() {
     assert_eq!(text("#,##0.0,,\"M\"", 12_345_678.0), "12.3M");
     assert_eq!(text("00.00", 5.5), "05.50");
     assert_eq!(format("\"x\"0", 3.0).unit.as_deref(), Some("x"));
+}
+
+#[test]
+fn letters_next_to_digit_places_are_text_not_a_date() {
+    // Writers other than Excel leave a currency code or a unit unquoted. Its E, D, S, H, M or
+    // Y is no date part: a date has no digit places.
+    for (code, want, unit) in [
+        ("EUR #,##0.00", "EUR 1,234.50", "EUR"),
+        ("#,##0.00 USD", "1,234.50 USD", "USD"),
+        ("CHF #,##0.00", "CHF 1,234.50", "CHF"),
+        ("GBP 0.0", "GBP 1234.5", "GBP"),
+        ("0.0 dB", "1234.5 dB", "dB"),
+        ("0.0 m/s", "1234.5 m/s", "m/s"),
+        ("0 kg", "1235 kg", "kg"),
+        ("0 g", "1235 g", "g"),
+    ] {
+        let f = format(code, 1234.5);
+        assert_eq!(f.text, want, "{code}");
+        assert_eq!(f.kind, NumKind::Number, "{code}");
+        assert_eq!(f.unit.as_deref(), Some(unit), "{code}");
+    }
+    let general = format("EUR General", 1234.5);
+    assert_eq!(general.text, "EUR 1234.5");
+    assert_eq!(general.kind, NumKind::General);
+    // Each section stands for itself.
+    assert_eq!(text("EUR 0.00;-EUR 0.00", -2.0), "-EUR 2.00");
+    // An exponent stays an exponent.
+    let exp = format("EUR 0.0E+00", 1234.5);
+    assert_eq!(exp.text, "EUR 1.2E+03");
+    assert_eq!(exp.kind, NumKind::Scientific);
+}
+
+#[test]
+fn fractions_of_a_second_keep_a_time_a_time() {
+    for code in [
+        "mm:ss.0",
+        "h:mm:ss.000",
+        "[s].00",
+        "mmss.0",
+        "h:mm:ss,00",
+        "ss.0#",
+    ] {
+        assert_eq!(format(code, 0.5).kind, NumKind::Time, "{code}");
+    }
+    assert_eq!(kind_of("yyyy-mm-dd hh:mm:ss.000"), NumKind::Date);
+    // Digit places anywhere else are places of a number.
+    assert_eq!(kind_of("s 0.00"), NumKind::Number);
+}
+
+#[test]
+fn weekday_and_buddhist_year() {
+    assert_eq!(text("aaa", 45000.0), "Wed");
+    assert_eq!(text("yyyy-mm-dd aaaa", 45000.0), "2023-03-15 Wednesday");
+    assert_eq!(text("d/m/bbbb", 45000.0), "15/3/2566");
+    assert_eq!(text("bb", 45000.0), "66");
+    assert_eq!(text("B1yyyy-mm-dd", 45000.0), "2023-03-15");
+    assert_eq!(kind_of("bbbb"), NumKind::Date);
+}
+
+#[test]
+fn a_code_writes_a_number_or_not() {
+    for code in [
+        "0",
+        "EUR #,##0.00",
+        "General",
+        "0.0 \"m\"",
+        "0%",
+        "EUR 0;yyyy",
+    ] {
+        assert!(writes_number(code), "{code}");
+    }
+    for code in [
+        "yyyy-mm-dd",
+        "ss.000",
+        "[h]:mm",
+        "aaa",
+        "bbbb",
+        "ggge",
+        "@",
+        "",
+        "\"x\"",
+    ] {
+        assert!(!writes_number(code), "{code}");
+    }
+}
+
+/// Codes with digit places and unquoted date letters that are dates, with 45000.5 as they show it.
+const DATES_WITH_DIGIT_PLACES: &[(&str, &str)] = &[
+    (r"yyyy\-mm\-dd\ hh:mm:ss\.000", "2023-03-15 12:00:00.000"),
+    ("yyyy-mm-dd hh:mm:ss\".\"000", "2023-03-15 12:00:00.000"),
+    ("yyyy-mm-dd hh:mm:ss.000", "2023-03-15 12:00:00.000"),
+    ("yyyy-mm-dd hh:mm:ss 000", "2023-03-15 12:00:00 000"),
+    ("dd/mm/yyyy hh:mm:ss,000", "15/03/2023 12:00:00,000"),
+    ("hh:mm:ss:000", "12:00:00:000"),
+    (r"hh:mm:ss\.000", "12:00:00.000"),
+    ("hh:mm:00", "12:00:00"),
+    ("yyyy-mm-dd hh:mm:00", "2023-03-15 12:00:00"),
+    ("yyyy-mm-dd 00:00:00", "2023-03-15 00:00:00"),
+    ("dd/mm/yyyy 00:00", "15/03/2023 00:00"),
+    ("dd.mm.yyyy hh:00", "15.03.2023 12:00"),
+    ("yyyy-mm-dd General", "2023-03-15 "),
+    ("yyyymmddhhmmss000", "20230315120000000"),
+    ("yyyy-mm-ddThh:mm:ss.000Z", "2023-03-15T12:00:00.000Z"),
+    ("mm/yyyy 0", "03/2023 0"),
+    ("yyyy\"-Q\"0", "2023-Q0"),
+    ("yyyy.0", "2023.0"),
+    ("d\"d\" h\"h\" 0\"m\"", "15d 12h 0m"),
+    ("dd hh:mm:ss.0", "15 12:00:00.0"),
+    ("hh:00", "12:00"),
+    ("h\"h\"00", "12h00"),
+    ("hh.00", "12.00"),
+    ("ss.00", "00.00"),
+];
+
+#[test]
+fn whole_date_parts_next_to_digit_places_stay_a_date() {
+    for (code, want) in DATES_WITH_DIGIT_PLACES {
+        let f = format(code, 45000.5);
+        assert_eq!(f.text, *want, "{code}");
+        assert!(matches!(f.kind, NumKind::Date | NumKind::Time), "{code}");
+        assert!(!writes_number(code), "{code}");
+    }
+}
+
+/// The digits after the seconds are the fraction, whatever mark the code has before them.
+#[test]
+fn a_fraction_of_a_second_after_any_mark_is_read() {
+    let value = 45000.0 + 3661.234 / 86400.0;
+    assert_eq!(text(r"hh:mm:ss\.000", value), "01:01:01.234");
+    assert_eq!(text("hh:mm:ss\".\"000", value), "01:01:01.234");
+    assert_eq!(text("hh:mm:ss:000", value), "01:01:01:234");
+    assert_eq!(text("hh:mm:ss,000", value), "01:01:01,234");
+    assert_eq!(text(r"[ss]\.00", 1.5 / 86400.0), "01.50");
+}
+
+#[test]
+fn a_lone_date_letter_next_to_digit_places_is_a_unit() {
+    for (code, want) in [
+        ("0 h", "45001 h"),
+        ("0.0 m", "45000.5 m"),
+        ("m/s 0.0", "m/s 45000.5"),
+        ("0.0 m/s", "45000.5 m/s"),
+        ("0 mm", "45001 mm"),
+        ("0.0 ms", "45000.5 ms"),
+        ("DM 0.00", "DM 45000.50"),
+        ("DEM 0.00", "DEM 45000.50"),
+        ("0 h 00 m", "450 h 01 m"),
+        ("0 Std", "45001 Std"),
+        ("YTD 0.0", "YTD 45000.5"),
+        ("SEK-0.00", "SEK-45000.50"),
+        ("0 GB", "45001 GB"),
+    ] {
+        assert_eq!(text(code, 45000.5), want, "{code}");
+        assert!(writes_number(code), "{code}");
+    }
+}
+
+#[test]
+fn a_point_in_a_unit_is_not_the_decimal_point() {
+    for (code, want) in [
+        ("Rs. #,##0.00", "Rs. 45,000.50"),
+        ("Rs.#,##0.00", "Rs.45,000.50"),
+        ("Rs.#,##0", "Rs.45,001"),
+        ("\"Rs\".0.00", "Rs.45000.50"),
+        ("S/. #,##0.00", "S/. 45,000.50"),
+        ("Fr. 0.00", "Fr. 45000.50"),
+        ("Kr. 0.00", "Kr. 45000.50"),
+        ("kr. #,##0.00", "kr. 45,000.50"),
+        ("Nr. 0", "Nr. 45001"),
+        ("Std. 0", "Std. 45001"),
+        ("ca. 0.0 h", "ca. 45000.5 h"),
+        ("approx. 0.0 m", "approx. 45000.5 m"),
+        ("inkl. MwSt. 0.00", "inkl. MwSt. 45000.50"),
+        ("0.0 Std.", "45000.5 Std."),
+        ("#,##0 Mio. EUR", "45,001 Mio. EUR"),
+        ("0.00 EUR/St.", "45000.50 EUR/St."),
+    ] {
+        assert_eq!(text(code, 45000.5), want, "{code}");
+    }
+    // A point between date parts is one of their separators: these are minutes, not the month.
+    assert_eq!(text("dd.mm.yyyy hh.mm", 45000.5), "15.03.2023 12.00");
+    // A point that touches a digit place is the decimal point.
+    assert_eq!(text("0.", 5.0), "5.");
+    assert_eq!(text(".00", 0.5), ".50");
+    assert_eq!(text(".00", 12.5), "12.50");
+    assert_eq!(text("#.#", 12.5), "12.5");
+    assert_eq!(text("0. 00", 12.5), "12. 50");
+}
+
+#[test]
+fn a_comma_in_a_unit_neither_scales_nor_groups() {
+    assert_eq!(text("USD, 0.00", 45000.5), "USD, 45000.50");
+    assert_eq!(text("0.00 EUR, net", 45000.5), "45000.50 EUR, net");
+    assert_eq!(text("0 St., 00", 1234.0), "12 St., 34");
+    // After the digit places it scales.
+    assert_eq!(text("TEUR #,##0.0,", 45000.5), "TEUR 45.0");
+    assert_eq!(text("0.0,,", 2_500_000.0), "2.5");
+}
+
+#[test]
+fn an_exponent_needs_a_digit_place_before_it() {
+    assert_eq!(text("CHE-0.00", 45000.5), "CHE-45000.50");
+    assert_eq!(text("Price-0.00", 45000.5), "Price-45000.50");
+    assert_eq!(kind_of("CHE-0.00"), NumKind::Number);
+    assert_eq!(text("0.00E+00", 45000.5), "4.50E+04");
+    assert_eq!(text("0.E+00", 45000.5), "5.E+04");
+    assert_eq!(text("0E-0", 0.02), "2E-2");
+}
+
+#[test]
+fn a_number_written_into_a_code_is_no_digit_place() {
+    assert_eq!(text("0.0 l/100km", 1234.56), "1234.6 l/100km");
+    assert_eq!(text("0.0 l/100km", 45000.5), "45000.5 l/100km");
+    assert_eq!(text("0 PM10", 45000.5), "45001 PM10");
+    assert_eq!(text("# ?/100", 1.25), "1 25/100");
+    assert_eq!(text("# ??/100", 1.25), "1 25/100");
+    assert_eq!(text("# ?/10", 1.5), "1 5/10");
+    assert_eq!(text("0/100", 0.25), "25/100");
+}
+
+/// After a blank, a hyphen or other text a `0` is a digit place, also behind a digit 1 to 9.
+#[test]
+fn a_zero_in_a_group_of_digits_is_a_digit_place() {
+    for (code, value, want) in [
+        ("0 800 000", 45000.5, "0 845 001"),
+        ("000-10-0000", 45000.5, "000-14-5001"),
+        ("000 100 000", 45000.5, "000 145 001"),
+        ("00-10-00", 1234.56, "01-12-35"),
+        ("0 10", 45000.5, "4500 11"),
+        ("0 x 10", 45000.5, "4500 x 11"),
+        ("0\"x\"10", 45000.5, "4500x11"),
+    ] {
+        assert_eq!(text(code, value), want, "{code}");
+        assert!(writes_number(code), "{code}");
+    }
+}
+
+/// `aaa` is the weekday and `bbbb` the Buddhist year of some locales. Both are ratings and
+/// units too.
+#[test]
+fn aaa_and_bbbb_next_to_digit_places_are_text_without_a_date() {
+    for (code, want) in [
+        ("AAA 0.00%", "AAA 4500050.00%"),
+        ("0 AAA", "45001 AAA"),
+        ("AAA+ 0.0%", "AAA+ 4500050.0%"),
+        ("AAA 0.0", "AAA 45000.5"),
+        ("AAAA 0", "AAAA 45001"),
+        ("0 bbbb", "45001 bbbb"),
+        ("BBBB 0.00", "BBBB 45000.50"),
+    ] {
+        assert_eq!(text(code, 45000.5), want, "{code}");
+        assert!(writes_number(code), "{code}");
+    }
+    for (code, want) in [
+        ("aaa", "Wed"),
+        ("aaaa", "Wednesday"),
+        ("yyyy-mm-dd aaa", "2023-03-15 Wed"),
+        ("aaa yyyy-mm-dd 00:00", "Wed 2023-03-15 00:00"),
+        ("yyyy/m/d(aaa)", "2023/3/15(Wed)"),
+        ("bbbb", "2566"),
+        ("dd/mm/bbbb 00:00", "15/03/2566 00:00"),
+    ] {
+        assert_eq!(text(code, 45000.5), want, "{code}");
+        assert!(!writes_number(code), "{code}");
+    }
+}
+
+#[test]
+fn three_or_more_m_are_the_month_also_next_to_a_time() {
+    for (code, want) in [
+        ("hh, mmm d", "02, Mar 15"),
+        ("hh. mmmm yyyy", "02. March 2023"),
+        ("h. mmm", "2. Mar"),
+        ("mmm. ss", "Mar. 47"),
+        ("hh mmm", "02 Mar"),
+        ("hh:mmm", "02:Mar"),
+        // One or two are the minutes.
+        ("hh, mm", "02, 57"),
+        ("h.m", "2.57"),
+        ("mm. ss", "57. 47"),
+    ] {
+        assert_eq!(text(code, 45000.123456), want, "{code}");
+        assert!(!writes_number(code), "{code}");
+    }
+}
+
+#[test]
+fn full_hours_without_a_colon_stay_a_time() {
+    for (code, want) in [
+        ("h.0", "12.0"),
+        ("h.00", "12.00"),
+        ("h.000", "12.000"),
+        ("hh.00", "12.00"),
+        ("hh00", "1200"),
+        ("hh 00", "12 00"),
+    ] {
+        assert_eq!(text(code, 45000.5), want, "{code}");
+        assert!(!writes_number(code), "{code}");
+    }
+}
+
+/// Codes that 0.2.0 read as dates and that are numbers with a unit now: decided, since the same
+/// codes are written for units and nothing in them tells the two apart.
+#[test]
+fn a_lone_part_before_other_digit_places_is_a_unit_by_decision() {
+    for (code, want) in [
+        ("ss 000", "ss 45001"),
+        ("ss 00", "ss 45001"),
+        ("m.00", "m45000.50"),
+        ("mm.00", "mm45000.50"),
+        ("dd00", "dd45001"),
+        ("mm00", "mm45001"),
+        ("ss00", "ss45001"),
+        ("h 00", "h 45001"),
+        ("hh 0", "hh 45001"),
+        ("hh 000", "hh 45001"),
+        ("hh 00.0", "hh 45000.5"),
+        ("hh ##", "hh 45001"),
+        ("h.##", "h45000.5"),
+        ("d. 0", "d. 45001"),
+    ] {
+        assert_eq!(text(code, 45000.5), want, "{code}");
+        assert!(writes_number(code), "{code}");
+    }
 }

@@ -14,7 +14,7 @@ One page per format: what Rezzer gets out of it, which crates it builds on, how 
 
 📝 Planned and 🔭 Later both have no release yet. A 🔭 format comes after the 📝 formats.
 
-Release 0.2.0 adds HTML and mail (EML, Apple Mail, mbox and Maildir). It also reads whole folders and ZIP archives, and it reads PDF better. Release 0.3.0 improves the PDF reading further. After that come PowerPoint, Word and EPUB, and dates and titles in more languages.
+Release 0.2.0 adds HTML and mail (EML, Apple Mail, mbox and Maildir). It also reads whole folders and ZIP archives, and it reads PDF better. Release 0.2.2 improves the PDF reading further. After that come PowerPoint, Word and EPUB, and dates and titles in more languages.
 
 ## All formats
 

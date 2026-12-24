@@ -462,17 +462,9 @@ fn record_tokens(kind: u16, body: &[u8]) -> Option<&[u8]> {
     body.get(at + 4..(at + 4).checked_add(len)?)
 }
 
-/// Walks a sheet part the way calamine's cell reader does. An error means a record runs
-/// past the end of the part or the part ends before its cells. After the cells the walk goes
-/// on to `BrtEndSheet` for the merged cells, at most `max_merges` of them; calamine reads
-/// none of those records.
-pub(crate) fn scan_sheet(
-    bytes: &[u8],
-    widths: Widths,
-    max_merges: u64,
-) -> Result<SheetScan, String> {
-    let mut out = SheetScan::default();
-    let mut r = Records::new(bytes);
+/// Walks from the start of a sheet part to its first cell record (after
+/// `BrtBeginSheetData`).
+fn to_cells(r: &mut Records) -> Result<(), String> {
     let early = || "the part ends before its cells".to_string();
     // BrtWsDim, then BrtBeginSheetData with the blocks calamine skips on the way.
     loop {
@@ -497,6 +489,93 @@ pub(crate) fn scan_sheet(
             }
         }
     }
+    Ok(())
+}
+
+/// The cell formats of a workbook (`xl/styles.bin`) with a custom format code that writes a
+/// number, by the index calamine counts them with. calamine takes every code with an unquoted
+/// date letter for a date, also `EUR #,##0.00`. `writes_number` reads a format code.
+pub(crate) fn number_styles(bytes: &[u8], writes_number: &dyn Fn(&str) -> bool) -> HashSet<u32> {
+    let mut numbers: HashSet<u16> = HashSet::new();
+    let mut out = HashSet::new();
+    let mut in_cell_xfs = false;
+    let mut index = 0u32;
+    // calamine opened the workbook, so it could read the records up to the cell formats.
+    let mut r = Records::new(bytes);
+    while let Some(Ok((kind, body))) = r.next() {
+        match kind {
+            0x002C if !in_cell_xfs => {
+                // BrtFmt: ifmt, stFmtCode. The last code of an id counts.
+                if let (Some(id), Some((code, _))) = (u16_at(body, 0), wide(body, 2)) {
+                    // Without a letter calamine sees no date either.
+                    if code.contains(|c: char| c.is_ascii_alphabetic()) && writes_number(&code) {
+                        numbers.insert(id);
+                    } else {
+                        numbers.remove(&id);
+                    }
+                }
+            }
+            0x0269 => in_cell_xfs = true, // BrtBeginCellXFs
+            0x026A => break,              // BrtEndCellXFs
+            0x002F if in_cell_xfs => {
+                // BrtXF: ixfeParent, iFmt.
+                if u16_at(body, 2).is_some_and(|id| numbers.contains(&id)) {
+                    out.insert(index);
+                }
+                index += 1;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The cells of a sheet part whose cell format is one of `styles`. The part passed
+/// [`scan_sheet`].
+pub(crate) fn cells_with_style(bytes: &[u8], styles: &HashSet<u32>) -> HashSet<(u32, u32)> {
+    let mut out = HashSet::new();
+    let mut r = Records::new(bytes);
+    if to_cells(&mut r).is_err() {
+        return out;
+    }
+    let mut row = 0u32;
+    let mut last_col: Option<u32> = None;
+    while let Some(Ok((kind, body))) = r.next() {
+        // The short cell records (MS-XLSB BrtShortBlank to BrtShortIsst) have no column: the
+        // cell stands after the one before it.
+        let (col, style_at) = match kind {
+            0x0000 => {
+                row = u32_at(body, 0).unwrap_or(0);
+                last_col = None;
+                continue;
+            }
+            0x0092 => break,
+            0x0001..=0x000B => (u32_at(body, 0), 4),
+            0x000C..=0x0012 => (Some(last_col.map_or(0, |c| c.saturating_add(1))), 0),
+            _ => continue,
+        };
+        let Some(col) = col else { continue };
+        last_col = Some(col);
+        // The style index has 24 bits; the fourth byte holds a flag.
+        if u32_at(body, style_at).is_some_and(|s| styles.contains(&(s & 0x00FF_FFFF))) {
+            out.insert((row, col));
+        }
+    }
+    out
+}
+
+/// Walks a sheet part the way calamine's cell reader does. An error means a record runs
+/// past the end of the part or the part ends before its cells. After the cells the walk goes
+/// on to `BrtEndSheet` for the merged cells, at most `max_merges` of them; calamine reads
+/// none of those records.
+pub(crate) fn scan_sheet(
+    bytes: &[u8],
+    widths: Widths,
+    max_merges: u64,
+) -> Result<SheetScan, String> {
+    let mut out = SheetScan::default();
+    let mut r = Records::new(bytes);
+    to_cells(&mut r)?;
     let mut row = 0u32;
     let mut past_rows = false;
     while let Some(rec) = r.next() {

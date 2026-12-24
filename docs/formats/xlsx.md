@@ -162,6 +162,7 @@ Parameters in INPUTS:
 - Rezzer does not calculate. It shows the cached results stored in the file. When a value is missing, the output says "not calculated in file"
 - XLSB is a binary format, so Rezzer's XML readers don't apply to it. For XLSB Rezzer gets values, cached results, formulas, defined names, document properties and VBA module names. It does not read validation, conditional formats, notes and threads, names with scope, calculation settings, data tables, number formats beyond dates, styles, hidden rows and columns, Excel tables, pivot tables, charts and external links. The output lists this under "Not read"
 - User functions from VBA or add-ins can't be evaluated. The output names them and says where they come from
+- Dates with a Hijri or era format are shown in the Gregorian calendar, without the name of the era. A format like `ggge.m.d` gives `2023.3.15`
 - Copies of a formula fold only when they have the same form relative to their cell. A copied formula that reads a fixed cell without `$` gets one row per cell
 - A formula that fails to parse is shown as text, with a note
 - Encrypted workbooks are reported as encrypted and not read

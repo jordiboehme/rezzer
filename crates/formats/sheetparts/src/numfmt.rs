@@ -20,8 +20,10 @@
 
 mod date;
 mod render;
+mod words;
 
 use render::{choose, general, render};
+use words::letters_are_text;
 
 /// What a formatted value is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +107,17 @@ pub fn kind_of(code: &str) -> NumKind {
     format(code, 1.0).kind
 }
 
+/// Whether a format code writes a number: its first section has digit places or `General` and
+/// is no date. `EUR #,##0.00` does, whatever its letters say.
+pub fn writes_number(code: &str) -> bool {
+    let section = parse_section(split_sections(code).first().copied().unwrap_or(""));
+    section.class() != Class::Date
+        && section
+            .toks
+            .iter()
+            .any(|t| matches!(t, Tok::Digit(_) | Tok::General))
+}
+
 /// Formats `value` with `code` using the 1900 date system.
 pub fn format(code: &str, value: f64) -> Formatted {
     format_with(code, value, DateSystem::Date1900)
@@ -160,6 +173,9 @@ enum Tok {
     Slash,
     At,
     General,
+    /// A part of a date by its lower-case letter and the length of its run: `y`, `m`, `d`, `h`,
+    /// `s`, `a` (the weekday, `aaa` or `aaaa`), `e` (the year of the era, written as the year),
+    /// `b` (the Buddhist year) or `g` (the name of the era, which is not written).
     Date(char, usize),
     AmPm {
         short: bool,
@@ -294,8 +310,83 @@ fn parse_cond(text: &str) -> Option<(Cmp, f64)> {
 }
 
 fn parse_section(src: &str) -> Section {
+    let section = tokens(src, false);
+    if letters_are_text(&section) {
+        tokens(src, true)
+    } else {
+        section
+    }
+}
+
+fn is_place(c: Option<&char>) -> bool {
+    matches!(c, Some('0' | '#' | '?'))
+}
+
+/// Whether the point at `at` is the decimal point: it touches a digit place. A point anywhere
+/// else belongs to a word, like the one in `Rs. 0.00`. In `Fr.0.00` the first point touches a
+/// place too, but none stands before it and the next point is the decimal one.
+fn is_decimal_point(chars: &[char], at: usize) -> bool {
+    let after_place = |i: usize| i.checked_sub(1).is_some_and(|b| is_place(chars.get(b)));
+    let touches = |i: usize| after_place(i) || is_place(chars.get(i + 1));
+    let another = || (at + 1..chars.len()).any(|i| chars[i] == '.' && touches(i));
+    // `Rs.#,##0`: digits are grouped before the decimal point, never after it.
+    let grouped = || {
+        let end = (at + 1..chars.len())
+            .find(|&i| chars[i] != ',' && !is_place(chars.get(i)))
+            .unwrap_or(chars.len());
+        (at + 1..end).any(|i| chars[i] == ',' && is_place(chars.get(i + 1)))
+    };
+    after_place(at) || (touches(at) && !another() && !grouped())
+}
+
+/// Whether the mark at `at` stands right after a word without quotes, or after the point that
+/// ends one: the comma in `0.00 EUR, net` neither groups digits nor scales the number.
+fn ends_a_word(chars: &[char], at: usize) -> bool {
+    let mut before = at;
+    if before > 0 && chars[before - 1] == '.' {
+        before -= 1;
+    }
+    before > 0
+        && words::is_letter(chars[before - 1])
+        // An escaped letter (`\m`) or a filled one (`_m`) is no word.
+        && !(before > 1 && matches!(chars[before - 2], '\\' | '_' | '*'))
+}
+
+/// Whether the digit at `at`, 1 to 9, starts a number written into the code whose zeros are no
+/// digit places. That is so only for a number that hangs on a word without quotes (`PM10`,
+/// `l/100km`) and for the denominator of a fraction (`# ?/100`). Anywhere else a `0` is a digit
+/// place, as in `0 800 000`.
+fn starts_plain_number(chars: &[char], at: usize) -> bool {
+    let after_word = |i: usize| i > 0 && chars[i - 1] != '.' && ends_a_word(chars, i);
+    let after_slash =
+        || at > 1 && chars[at - 1] == '/' && (is_place(chars.get(at - 2)) || after_word(at - 1));
+    matches!(chars[at], '1'..='9') && (after_word(at) || after_slash())
+}
+
+/// Whether the `E` at `at` starts an exponent: a sign and a digit place follow, and a digit
+/// place or the point after one stands before it. `CHE-0.00` and `Price-0.00` have none.
+fn is_exponent(chars: &[char], at: usize) -> bool {
+    let mut before = chars[..at]
+        .iter()
+        .rev()
+        .skip_while(|c| **c == ' ')
+        .peekable();
+    let point = before.next_if(|c| **c == '.').is_some();
+    matches!(chars.get(at + 1), Some('+' | '-'))
+        && is_place(chars.get(at + 2))
+        && is_place(before.next())
+        // `0 .E+00` is no way to write a point.
+        && !(point && at > 0 && chars[at - 1] == ' ')
+}
+
+/// The tokens of one section. With `letters_as_text` a letter is text, except in an exponent,
+/// `General` and `AM/PM`; so is a `/` next to a letter.
+fn tokens(src: &str, letters_as_text: bool) -> Section {
     let chars: Vec<char> = src.chars().collect();
     let mut section = Section::default();
+    // Whether a digit place was seen, and where the number written into the code goes on.
+    let mut places = false;
+    let mut plain_number = None;
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -354,13 +445,29 @@ fn parse_section(src: &str) -> Section {
                 }
                 continue;
             }
-            '0' | '#' | '?' => section.toks.push(Tok::Digit(c)),
-            '.' => section.toks.push(Tok::Point),
-            ',' => section.toks.push(Tok::Comma),
+            '0'..='9' if plain_number == Some(i) || (places && starts_plain_number(&chars, i)) => {
+                section.toks.push(Tok::Lit(c.to_string(), false));
+                plain_number = Some(i + 1);
+            }
+            '0' | '#' | '?' => {
+                section.toks.push(Tok::Digit(c));
+                places = true;
+            }
+            '.' if is_decimal_point(&chars, i) => section.toks.push(Tok::Point),
+            ',' if !ends_a_word(&chars, i) => section.toks.push(Tok::Comma),
+            '.' | ',' => section.toks.push(Tok::Lit(c.to_string(), false)),
             '%' => section.toks.push(Tok::Percent),
+            '/' if letters_as_text
+                && [i.checked_sub(1), Some(i + 1)]
+                    .into_iter()
+                    .flatten()
+                    .any(|n| chars.get(n).is_some_and(|c| c.is_alphabetic())) =>
+            {
+                section.toks.push(Tok::Lit(c.to_string(), true));
+            }
             '/' => section.toks.push(Tok::Slash),
             '@' => section.toks.push(Tok::At),
-            'e' | 'E' if matches!(chars.get(i + 1), Some('+' | '-')) => {
+            'e' | 'E' if is_exponent(&chars, i) => {
                 section.toks.push(Tok::Exp(chars[i + 1] == '+'));
                 i += 2;
                 continue;
@@ -386,7 +493,29 @@ fn parse_section(src: &str) -> Section {
                 i += 3;
                 continue;
             }
-            'y' | 'Y' | 'm' | 'M' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' | 'e' | 'E' => {
+            // Marked as unit text, so `EUR` or `m/s` becomes the unit of the number.
+            _ if letters_as_text && c.is_alphabetic() => {
+                section.toks.push(Tok::Lit(c.to_string(), true));
+            }
+            // `aaa` and `aaaa` are the day of the week, like `ddd` and `dddd`.
+            'a' | 'A' if starts_with_ci(&chars, i, "aaa") => {
+                let n = if starts_with_ci(&chars, i, "aaaa") {
+                    4
+                } else {
+                    3
+                };
+                section.toks.push(Tok::Date('a', n));
+                i += n;
+                continue;
+            }
+            // `B1` and `B2` choose the Gregorian or the Hijri calendar. Every date is written in
+            // the Gregorian one, so the mark itself is no part of the text.
+            'b' | 'B' if matches!(chars.get(i + 1), Some('1' | '2')) => {
+                i += 2;
+                continue;
+            }
+            'y' | 'Y' | 'm' | 'M' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' | 'e' | 'E' | 'b' | 'B'
+            | 'g' | 'G' => {
                 let lower = c.to_ascii_lowercase();
                 let mut n = 1;
                 while chars
@@ -395,14 +524,10 @@ fn parse_section(src: &str) -> Section {
                 {
                     n += 1;
                 }
-                section.toks.push(Tok::Date(
-                    if lower == 'e' { 'y' } else { lower },
-                    if lower == 'e' { 4 } else { n },
-                ));
+                section.toks.push(Tok::Date(lower, n));
                 i += n;
                 continue;
             }
-            'b' | 'B' | 'g' | 'G' => {}
             other => section
                 .toks
                 .push(Tok::Lit(other.to_string(), is_currency_symbol(other))),

@@ -92,9 +92,10 @@ pub(crate) fn read(bytes: &[u8], budget: &Budget, mut out: Out) -> ReadOutcome {
     };
     // The preflight measures every entry once and charges it to the budget; later reads of
     // a part are not charged again.
-    if let Err(refusal) = Package::preflight(&mut zip, budget) {
-        return refuse(out, refusal);
-    }
+    let pkg = match Package::preflight(&mut zip, budget) {
+        Ok(p) => p,
+        Err(refusal) => return refuse(out, refusal),
+    };
     let damaged = |what: String| (LossReason::Damaged, what);
 
     // The parts calamine opens by these exact names; case variants were refused above.
@@ -165,7 +166,12 @@ pub(crate) fn read(bytes: &[u8], budget: &Budget, mut out: Out) -> ReadOutcome {
     let parts = odf::read(&mut zip, &part_limits, &stop);
     issues_to_losses(&mut out, &parts.issues);
 
-    let mut cal = match contain(AssertUnwindSafe(|| Ods::new(Cursor::new(bytes)))) {
+    let rewritten = match pkg.with_whole_texts(&mut zip, &[CONTENT]) {
+        Ok(r) => r,
+        Err(refusal) => return refuse(out, refusal),
+    };
+    let for_calamine = rewritten.as_deref().unwrap_or(bytes);
+    let mut cal = match contain(AssertUnwindSafe(|| Ods::new(Cursor::new(for_calamine)))) {
         Ok(Ok(c)) => c,
         Ok(Err(OdsError::Password)) => {
             out.loss(

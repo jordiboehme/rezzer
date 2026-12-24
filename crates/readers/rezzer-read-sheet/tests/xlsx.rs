@@ -1383,3 +1383,235 @@ fn control_characters_in_a_sheet_name_are_refused() {
         out.document.losses
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// Shared formulas
+// ---------------------------------------------------------------------------------------
+
+/// A sheet `Total` with the shared formula `master` in B2 over B2:B5, and the sheet `Q1`.
+fn shared_book(master: &str) -> Book {
+    let mut rows = format!(
+        "<row r=\"2\"><c r=\"B2\"><f t=\"shared\" ref=\"B2:B5\" si=\"0\">{master}</f><v>40</v></c></row>"
+    );
+    for r in 3..=5 {
+        rows.push_str(&format!(
+            "<row r=\"{r}\"><c r=\"B{r}\"><f t=\"shared\" si=\"0\"/><v>{}</v></c></row>",
+            r * 20
+        ));
+    }
+    let q1 = "<row r=\"2\"><c r=\"B2\"><v>20</v></c></row>";
+    Book::default()
+        .sheet("Total", &ws("", &rows, ""))
+        .sheet("Q1", &ws("", q1, ""))
+}
+
+#[test]
+fn shared_formula_keeps_a_sheet_name_that_looks_like_a_cell() {
+    for (master, last) in [
+        ("'Q1'!B2*2", "='Q1'!B5*2"),
+        ("Q1!B2*2", "=Q1!B5*2"),
+        ("SUM('Q1:Q4'!B2)", "=SUM('Q1:Q4'!B5)"),
+        ("'[1]Q1'!B2", "='[1]Q1'!B5"),
+        ("LOG10(A2)&amp;\"A2\"", "=LOG10(A5)&\"A2\""),
+        ("SUM($A$1:A2)+SUM(3:4)", "=SUM($A$1:A5)+SUM(6:7)"),
+    ] {
+        let out = read(&shared_book(master));
+        let f = formula(&out.document, "Total!B5");
+        assert_eq!(f.expression, last, "{master}");
+        assert_eq!(f.kind, Some(FormulaKind::Shared));
+    }
+    let out = read(&shared_book("'Q1'!B2*2"));
+    assert_eq!(refs(formula(&out.document, "Total!B5")), ["'Q1'!B5"]);
+}
+
+#[test]
+fn shared_formula_text_belongs_to_the_cell_that_holds_it() {
+    // Excel keeps the area after its first cell got another formula: the text stands in B3
+    // and is the formula of B3 (tests/corpus/office/XLOOKUP.xlsx has such areas).
+    let master = "<row r=\"3\"><c r=\"B3\"><f t=\"shared\" ref=\"B2:B5\" si=\"0\">A3*2</f><v>1</v></c></row>";
+    let copy = "<row r=\"4\"><c r=\"B4\"><f t=\"shared\" si=\"0\"/><v>1</v></c></row>";
+    let out = read(&Book::default().sheet("S", &ws("", &format!("{master}{copy}"), "")));
+    assert_eq!(formula(&out.document, "S!B3").expression, "=A3*2");
+    assert_eq!(formula(&out.document, "S!B4").expression, "=A4*2");
+
+    let out = corpus("XLOOKUP.xlsx");
+    let e21 = &formula(&out.document, "ReturnSmaller!E21").expression;
+    assert!(e21.starts_with("=XLOOKUP(D21,"), "{e21}");
+}
+
+#[test]
+fn shared_formula_before_its_master_keeps_the_sheet_name() {
+    let early = "<row r=\"2\"><c r=\"B2\"><f t=\"shared\" si=\"0\"/><v>1</v></c></row>";
+    let master = "<row r=\"3\"><c r=\"B3\"><f t=\"shared\" ref=\"B2:B3\" si=\"0\">'Q5'!B3</f><v>1</v></c></row>";
+    let book = Book::default()
+        .sheet("S", &ws("", &format!("{early}{master}"), ""))
+        .sheet("Q5", &ws("", "", ""));
+    let out = read(&book);
+    assert_eq!(formula(&out.document, "S!B2").expression, "='Q5'!B2");
+}
+
+#[test]
+fn shared_formula_that_leaves_the_sheet_is_an_error_reference() {
+    let master = "<row r=\"2\"><c r=\"B2\"><f t=\"shared\" ref=\"B1:B2\" si=\"0\">A1+1</f><v>1</v></c></row>";
+    let early = "<row r=\"1\"><c r=\"B1\"><f t=\"shared\" si=\"0\"/><v>1</v></c></row>";
+    let out = read(&Book::default().sheet("S", &ws("", &format!("{early}{master}"), "")));
+    assert_eq!(formula(&out.document, "S!B1").expression, "=#REF!+1");
+}
+
+#[test]
+fn copies_of_a_shared_formula_that_is_not_readable_are_a_loss() {
+    let out = read(&shared_book("Table1[A2"));
+    assert!(
+        has_loss(
+            &out.document,
+            LossReason::Damaged,
+            "Total",
+            "3 cells of a shared formula"
+        ),
+        "{:#?}",
+        out.document.losses
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// Values and formulas in pieces
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn value_and_formula_with_cdata_or_a_comment_are_read_whole() {
+    let rows = "<row r=\"1\"><c r=\"A1\"><v>4<![CDATA[2]]></v></c>\
+         <c r=\"B1\"><v><![CDATA[17]]></v></c>\
+         <c r=\"C1\"><f>A1<![CDATA[&B1&\"<x>\"]]></f><v>1</v></c>\
+         <c r=\"D1\" t=\"str\"><v>a<![CDATA[ & b]]></v></c>\
+         <c r=\"E1\"><v>5<!-- <v>9</v> -->6</v></c>\
+         <c r=\"F1\"><v>7<?x y?>8</v></c>\
+         <c r=\"G1\" t=\"inlineStr\"><is><t><![CDATA[<b>]]></t></is></c></row>";
+    let out = read(&Book::default().sheet("S", &ws("", rows, "")));
+    let doc = &out.document;
+    for (cell, want) in [
+        ("A1", "42"),
+        ("B1", "17"),
+        ("D1", "a & b"),
+        ("E1", "56"),
+        ("F1", "78"),
+        ("G1", "<b>"),
+    ] {
+        assert_eq!(
+            cell_text(doc, &format!("S!{cell}")).as_deref(),
+            Some(want),
+            "{cell}: {:#?}",
+            doc.losses
+        );
+    }
+    assert_eq!(formula(doc, "S!C1").expression, "=A1&B1&\"<x>\"");
+}
+
+#[test]
+fn a_value_with_character_references_is_read_whole() {
+    let sst = format!(
+        "<sst xmlns=\"{MAIN}\">{}</sst>",
+        (0..12)
+            .map(|i| format!("<si><t>s{i}</t></si>"))
+            .collect::<String>()
+    );
+    let rows = "<row r=\"1\"><c r=\"A1\"><v>4&#50;</v></c>\
+         <c r=\"B1\"><v>&#52;2</v></c>\
+         <c r=\"C1\"><v>&#x34;&#x32;</v></c>\
+         <c r=\"D1\" t=\"s\"><v>1&#48;</v></c>\
+         <c r=\"E1\" t=\"b\"><v>&#49;</v></c>\
+         <c r=\"F1\" t=\"str\"><v>a&#98;c &#60;&#228;</v></c></row>";
+    let book = Book::default()
+        .sheet("S", &ws("", rows, ""))
+        .entry("xl/sharedStrings.xml", sst);
+    let doc = read(&book).document;
+    for (cell, want) in [
+        ("A1", "42"),
+        ("B1", "42"),
+        ("C1", "42"),
+        ("D1", "s10"),
+        ("E1", "TRUE"),
+        ("F1", "abc <\u{e4}"),
+    ] {
+        assert_eq!(
+            cell_text(&doc, &format!("S!{cell}")).as_deref(),
+            Some(want),
+            "{cell}: {:#?}",
+            doc.losses
+        );
+    }
+}
+
+#[test]
+fn unquoted_currency_code_is_no_date() {
+    let styles = "<numFmts count=\"1\"><numFmt numFmtId=\"164\" formatCode=\"EUR #,##0.00\"/></numFmts><cellXfs count=\"2\"><xf numFmtId=\"0\"/><xf numFmtId=\"164\"/></cellXfs>";
+    let rows = "<row r=\"1\"><c r=\"A1\" s=\"1\"><v>45000</v></c></row>";
+    let out = read(&Book::default().styles(styles).sheet("S", &ws("", rows, "")));
+    assert_eq!(
+        cell_text(&out.document, "S!A1").as_deref(),
+        Some("EUR 45,000.00")
+    );
+}
+
+#[test]
+fn a_date_with_digit_places_in_its_code_stays_a_date() {
+    let codes = [
+        (r"yyyy\-mm\-dd\ hh:mm:ss\.000", "2023-03-15 12:00:00.000"),
+        (
+            "yyyy-mm-dd hh:mm:ss&quot;.&quot;000",
+            "2023-03-15 12:00:00.000",
+        ),
+        ("hh:mm:ss:000", "12:00:00:000"),
+        ("hh:mm:00", "12:00:00"),
+        ("yyyy-mm-dd 00:00:00", "2023-03-15 00:00:00"),
+        ("dd/mm/yyyy 00:00", "15/03/2023 00:00"),
+        ("Rs. #,##0.00", "Rs. 45,000.50"),
+    ];
+    let (mut formats, mut xfs, mut cells) = (String::new(), String::new(), String::new());
+    for (i, (code, _)) in codes.iter().enumerate() {
+        let id = 164 + i;
+        formats.push_str(&format!(
+            "<numFmt numFmtId=\"{id}\" formatCode=\"{code}\"/>"
+        ));
+        xfs.push_str(&format!("<xf numFmtId=\"{id}\"/>"));
+        let row = i + 1;
+        cells.push_str(&format!(
+            "<row r=\"{row}\"><c r=\"A{row}\" s=\"{row}\"><v>45000.5</v></c></row>"
+        ));
+    }
+    let styles = format!(
+        "<numFmts count=\"{n}\">{formats}</numFmts><cellXfs count=\"{}\"><xf numFmtId=\"0\"/>{xfs}</cellXfs>",
+        codes.len() + 1,
+        n = codes.len()
+    );
+    let out = read(
+        &Book::default()
+            .styles(&styles)
+            .sheet("S", &ws("", &cells, "")),
+    );
+    for (i, (code, want)) in codes.iter().enumerate() {
+        assert_eq!(
+            cell_text(&out.document, &format!("S!A{}", i + 1)).as_deref(),
+            Some(*want),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn a_timestamp_field_longer_than_its_flags_is_no_damage() {
+    // The extended timestamp field (0x5455) with room for three times and a flag for one of
+    // them, as some writers leave it in the local header.
+    let mut field = vec![0x55, 0x54, 13, 0, 1];
+    for _ in 0..3 {
+        field.extend(1_700_000_000u32.to_le_bytes());
+    }
+    let rows = "<row r=\"1\"><c r=\"A1\"><v>42</v></c></row>";
+    let book = Book::default().sheet("S", &ws("", rows, ""));
+    let out = read_with(with_local_field(&book.bytes(), &field), Limits::default());
+    assert_eq!(
+        cell_text(&out.document, "S!A1").as_deref(),
+        Some("42"),
+        "{:#?}",
+        out.document.losses
+    );
+}

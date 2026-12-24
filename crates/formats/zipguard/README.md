@@ -30,7 +30,9 @@ The archive stays in memory as a byte slice. Nothing is written to disk and no e
 `SeekArchive` reads an archive through `Read + Seek`, for example a file. It is for archives that are input of their own, like a ZIP in a folder.
 
 - `entries()` lists facts for every entry from the central directory: name, path parts, directory, symbolic link, encrypted, sizes and CRC-32. Nothing is unpacked for that
-- An unsafe name does not fail the archive. The entry says why it is unsafe: `..`, an absolute path or drive letter, a NUL byte or bytes that are not UTF-8 in a name marked as UTF-8
+- An unsafe name does not fail the archive. The entry says why it is unsafe: `..`, an absolute path or drive letter, or bytes that are not UTF-8 in a name marked as UTF-8
+- A NUL byte in a name fails the whole archive
+- An entry that the central directory does not list fails the archive
 - A name without the UTF-8 mark is read as code page 437, the ZIP default, unless it is valid UTF-8
 - A file and a directory with the same path fail the archive, like two files with one name
 - A file next to an entry below a folder of the same name, like `a` and `a/b`, fails the archive too

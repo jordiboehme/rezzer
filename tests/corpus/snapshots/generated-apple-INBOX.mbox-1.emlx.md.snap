@@ -7,13 +7,13 @@ title: "Re: Saying Hello"
 description: "Mail from mary@example.net to 1 recipient, 1997-11-21T10:01:10-06:00"
 resource: "INBOX#mid:3456@example.net"
 tags: ["rezzer", "mail", "emlx", "received", "folder-inbox"]
-generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.1, at: 2026-01-01T00:00:00Z }
 status: stable
 source_sha256: "d91d2a59c9f73ceea26dae52a3769536bcedd5066c37386160e76e74cb0ec824"
 source_size: 344
 format: emlx
 detected_by: "byte count line followed by a mail header block"
-reader: "mail/0.2.0"
+reader: "mail/0.2.1"
 completeness: complete
 losses: 0
 mail_id: "3456@example.net"

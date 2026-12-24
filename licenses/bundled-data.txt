@@ -7,13 +7,13 @@ license, so it does not show these. Their notices follow, copied
 unchanged from the crate sources. Each block names the crate, its
 version and the file inside the crate.
 
-- hayro-cmap 0.1.0 embeds the predefined CMaps from Adobe (BSD-3-Clause).
+- hayro-cmap 0.1.2 embeds the predefined CMaps from Adobe (BSD-3-Clause).
 - hayro-interpret 0.8.0 embeds the standard 14 font substitutes from
   PDFium, originally from Foxit Software (BSD-3-Clause), and a CMYK ICC
   profile from Compact-ICC-Profiles (CC0-1.0).
 
 ------------------------------------------------------------------------
-hayro-cmap 0.1.0, file assets/LICENSE.txt (Adobe CMaps)
+hayro-cmap 0.1.2, file assets/LICENSE.txt (Adobe CMaps)
 ------------------------------------------------------------------------
 
 Copyright 1990-2023 Adobe. All rights reserved.
@@ -46,7 +46,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-hayro-cmap 0.1.0, file assets/README.md
+hayro-cmap 0.1.2, file assets/README.md
 ------------------------------------------------------------------------
 
 See https://github.com/LaurenzV/cmap-resources/tree/hayro for information on how this blob was generated and how

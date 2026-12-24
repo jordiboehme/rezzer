@@ -21,9 +21,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 
-use zip::ZipArchive;
 use zip::read::{ArchiveOffset, Config};
 use zip::result::ZipError as RawError;
+use zip::write::{SimpleFileOptions, ZipWriter};
+use zip::{CompressionMethod, ZipArchive};
 
 /// Bounds for one archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +82,10 @@ impl fmt::Display for ZipError {
 }
 
 impl std::error::Error for ZipError {}
+
+/// What [`Archive::rewrite`] asks for each entry: name and content to the new content, or `None`
+/// to keep the entry.
+pub type Edit<'e> = dyn FnMut(&str, Vec<u8>) -> Option<Vec<u8>> + 'e;
 
 /// A ZIP archive held in memory, read within limits.
 pub struct Archive<'a> {
@@ -153,13 +158,71 @@ impl<'a> Archive<'a> {
     /// Unpacks one entry into memory.
     pub fn read(&mut self, name: &str) -> Result<Vec<u8>, ZipError> {
         let mut out = Vec::new();
-        self.pump(name, Some(&mut out))?;
+        self.pump(name, &mut |chunk| out.extend_from_slice(chunk))?;
         Ok(out)
     }
 
     /// Unpacks one entry into a counter and returns its real size.
     pub fn measure(&mut self, name: &str) -> Result<u64, ZipError> {
-        self.pump(name, None)
+        self.pump(name, &mut |_| {})
+    }
+
+    /// Like [`Archive::measure`], and shows `look` the unpacked bytes piece by piece. The
+    /// pieces have no fixed size.
+    pub fn measure_with(
+        &mut self,
+        name: &str,
+        look: &mut dyn FnMut(&[u8]),
+    ) -> Result<u64, ZipError> {
+        self.pump(name, look)
+    }
+
+    /// A new archive with the same entries in the same order. `edit` gets the name and the
+    /// content of each entry in `names`, one after the other, and returns the new content or
+    /// `None` to keep the entry. New content above `max_entry_bytes` is an error, as for an
+    /// entry that is read. The other entries are copied as they are packed.
+    pub fn rewrite(
+        &mut self,
+        names: &HashSet<&str>,
+        edit: &mut Edit<'_>,
+    ) -> Result<Vec<u8>, ZipError> {
+        let failed = |e: RawError| ZipError::Write(e.to_string());
+        let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+        for index in 0..self.names.len() {
+            let name = self.names[index].clone();
+            let new = if names.contains(name.as_str()) {
+                let old = self.read(&name)?;
+                edit(&name, old)
+            } else {
+                None
+            };
+            if let Some(content) = new {
+                let max = self.limits.max_entry_bytes;
+                if content.len() as u64 > max {
+                    return Err(ZipError::Limit {
+                        what: format!(
+                            "the new content of {name} has {} bytes, the limit is {max}",
+                            content.len()
+                        ),
+                    });
+                }
+                // The archive stays in this process, so it is packed for speed.
+                let options = SimpleFileOptions::default()
+                    .compression_method(CompressionMethod::Deflated)
+                    .compression_level(Some(1))
+                    .large_file(content.len() as u64 >= u64::from(u32::MAX));
+                out.start_file(name.as_str(), options).map_err(failed)?;
+                out.write_all(&content)
+                    .map_err(|e| ZipError::Write(e.to_string()))?;
+            } else {
+                let entry = self
+                    .zip
+                    .by_index_raw(index)
+                    .map_err(|e| entry_error(&name, e))?;
+                out.raw_copy_file(entry).map_err(failed)?;
+            }
+        }
+        Ok(out.finish().map_err(failed)?.into_inner())
     }
 
     /// Bytes unpacked so far by `read` and `measure`, each entry counted once: a second
@@ -168,7 +231,7 @@ impl<'a> Archive<'a> {
         self.unpacked
     }
 
-    fn pump(&mut self, name: &str, mut sink: Option<&mut Vec<u8>>) -> Result<u64, ZipError> {
+    fn pump(&mut self, name: &str, sink: &mut dyn FnMut(&[u8])) -> Result<u64, ZipError> {
         if !self.contains(name) {
             return Err(ZipError::Missing(name.to_string()));
         }
@@ -192,9 +255,7 @@ impl<'a> Archive<'a> {
             remaining,
         );
         let (count, failure) = copy_capped(&mut file, name, caps, &mut |chunk| {
-            if let Some(out) = sink.as_deref_mut() {
-                out.extend_from_slice(chunk);
-            }
+            sink(chunk);
             Ok(())
         });
         if count > before {
@@ -278,8 +339,8 @@ pub struct EntryInfo {
     /// are not UTF-8 is shown with U+FFFD for the bad bytes.
     pub name: String,
     /// The path parts of the name (`\` is a separator as `/` is; empty and `.` parts are left
-    /// out), or why the name is not safe to use as a path: a NUL byte, an absolute path or a
-    /// drive letter, a `..` part, bytes that are not UTF-8 although the name is flagged as
+    /// out), or why the name is not safe to use as a path: an absolute path or a drive letter,
+    /// a `..` part, bytes that are not UTF-8 although the name is flagged as
     /// UTF-8, or no parts at all.
     pub parts: Result<Vec<String>, &'static str>,
     /// Whether the name was read as code page 437: its bytes are not UTF-8 and the UTF-8 flag
@@ -314,7 +375,7 @@ pub struct Caps {
 
 /// Bytes at the end of an archive searched for end of central directory records before the
 /// directory is read. A record is 22 bytes and its comment at most 65535, so every record a
-/// ZIP reader may take starts in the last 65557 bytes (zip 9.6.1 searches the last
+/// ZIP reader may take starts in the last 65557 bytes (zip 9.10.1 searches the last
 /// 65572). The window is twice that, so it holds them all with room to spare, and it is a
 /// fixed size: reading it costs the same for every archive.
 const END_RECORD_WINDOW: u64 = 1 << 17;
@@ -322,10 +383,11 @@ const END_RECORD_WINDOW: u64 = 1 << 17;
 /// A ZIP archive read through `Read + Seek`, for example a file on disk, within limits.
 ///
 /// [`SeekArchive::open`] fails the whole archive when it can be read two ways (two entries
-/// with one path, a local header naming another entry than the central directory, entries
-/// that overlap) or when it lists more entries than allowed. An unsafe entry name does not
-/// fail it: [`EntryInfo::parts`] says why that entry is not safe, so the caller can name it
-/// and go on with the others.
+/// with one path, a local header naming another entry than the central directory, an entry the
+/// directory does not list, entries that overlap), when a name holds a NUL byte or when it lists
+/// more entries than allowed. Any other unsafe entry name does not fail it:
+/// [`EntryInfo::parts`] says why that entry is not safe, so the caller can name it and go on
+/// with the others.
 pub struct SeekArchive<R: Read + Seek> {
     zip: ZipArchive<R>,
     entries: Vec<EntryInfo>,
@@ -358,6 +420,8 @@ impl<R: Read + Seek> SeekArchive<R> {
                 what: format!("{} entries, the limit is {max_entries}", zip.len()),
             });
         }
+        // Also refuses the whole archive for a NUL byte in a name. Checking only the other entries
+        // would drop the search for files the directory does not list, so it stays that way.
         zip.validate_header_consistency()
             .map_err(|e| ZipError::Damaged(e.to_string()))?;
         let mut entries: Vec<EntryInfo> = Vec::with_capacity(zip.len());
