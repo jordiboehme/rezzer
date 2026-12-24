@@ -84,7 +84,7 @@ impl Kind {
     pub fn signs(self, b: &[u8]) -> bool {
         let at = |i: usize, sig: &[u8]| b.get(i..i + sig.len()) == Some(sig);
         match self {
-            Kind::Svg => is_svg(b),
+            Kind::Svg => svg_start(b).is_some(),
             Kind::Png => at(0, b"\x89PNG\r\n\x1a\n"),
             Kind::Jpeg => at(0, &[0xff, 0xd8, 0xff]),
             Kind::Gif => at(0, b"GIF87a") || at(0, b"GIF89a"),
@@ -143,12 +143,13 @@ fn skip_to(s: &[u8], end: &[u8]) -> Option<usize> {
         .map(|p| p + end.len())
 }
 
-/// The length of the doctype `s` starts with. A `>` ends it only outside its quoted strings and
+/// The length of the doctype `s` starts with, and whether it has an internal subset. A `>` ends it only outside its quoted strings and
 /// outside its internal subset (`[` to `]`), where declarations, comments and instructions
 /// stand (XML 1.0, 2.8). One pass; `None` when any of these is left open.
-fn doctype_len(s: &[u8]) -> Option<usize> {
+fn doctype(s: &[u8]) -> Option<(usize, bool)> {
     let mut at = 0;
     let mut subset = false;
+    let mut seen = false;
     loop {
         let rest = &s[at..];
         at += match *rest.first()? {
@@ -157,43 +158,54 @@ fn doctype_len(s: &[u8]) -> Option<usize> {
             b'<' if subset && rest.starts_with(b"<?") => skip_to(rest, b"?>")?,
             b'[' => {
                 subset = true;
+                seen = true;
                 1
             }
             b']' => {
                 subset = false;
                 1
             }
-            b'>' if !subset => return Some(at + 1),
+            b'>' if !subset => return Some((at + 1, seen)),
             _ => 1,
         };
     }
 }
 
+/// Whether `b` is an SVG file ([`Kind::Svg`] signs it) whose doctype has an internal subset
+/// (`<!DOCTYPE svg [ ... ]>`), where a file declares entities of its own. Some XML parsers do
+/// not read one, so a caller can tell such a file from a damaged one. A bracket in a comment or
+/// in an identifier of the doctype is no subset.
+pub fn svg_has_internal_subset(b: &[u8]) -> bool {
+    svg_start(b) == Some(true)
+}
+
 /// Whether the bytes start (after a byte order mark, white space, an XML declaration or
 /// processing instructions, comments and a doctype) with an `svg` element whose name ends
-/// within [`SVG_PROBE`] bytes.
-fn is_svg(file: &[u8]) -> bool {
+/// within [`SVG_PROBE`] bytes: `None` when they do not, else whether a doctype before it has an
+/// internal subset.
+fn svg_start(file: &[u8]) -> Option<bool> {
     let b = &file[..file.len().min(SVG_PROBE)];
     let mut s = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b);
+    let mut subset = false;
     loop {
         s = s.trim_ascii_start();
         let next = if s.starts_with(b"<?") {
-            skip_to(s, b"?>")
+            skip_to(s, b"?>")?
         } else if s.starts_with(b"<!--") {
-            skip_to(s, b"-->")
+            skip_to(s, b"-->")?
         } else if s.starts_with(b"<!") {
-            doctype_len(s)
+            let (len, seen) = doctype(s)?;
+            subset |= seen;
+            len
         } else {
-            return s.starts_with(b"<svg")
+            let svg = s.starts_with(b"<svg")
                 // A name that ends with the probe is told from a longer one by the one byte
                 // behind it; there is none where the file ends.
                 && s.get(4)
                     .or_else(|| file.get(SVG_PROBE))
                     .is_none_or(|c| c.is_ascii_whitespace() || matches!(c, b'>' | b'/'));
+            return svg.then_some(subset);
         };
-        match next {
-            Some(n) => s = &s[n..],
-            None => return false,
-        }
+        s = &s[next..];
     }
 }

@@ -4,7 +4,9 @@
 
 //! Picture types and headers, on pictures built byte by byte here.
 
-use pictureinfo::{Colour, Header, Kind, ftyp_brand, header, sniff, work_steps};
+use pictureinfo::{
+    Colour, Header, Kind, ftyp_brand, header, sniff, svg_has_internal_subset, work_steps,
+};
 
 /// A PNG up to the end of its first chunk.
 fn png(width: u32, height: u32, depth: u8, colour: u8) -> Vec<u8> {
@@ -256,6 +258,31 @@ fn the_svg_probe_moves_both_ways() {
     let bom = |n: usize| [b"\xef\xbb\xbf", &comment(n)[..]].concat();
     assert_eq!(after(bom(4089)), Some(Kind::Svg));
     assert_eq!(after(bom(4090)), None);
+}
+
+#[test]
+fn an_internal_subset_is_told_from_other_brackets() {
+    let cases: [(&[u8], bool); 11] = [
+        (b"<!DOCTYPE svg [<!ENTITY a \"b\">]><svg/>", true),
+        (
+            b"\xef\xbb\xbf<?xml version=\"1.0\"?><!DOCTYPE svg[]><svg/>",
+            true,
+        ),
+        (b"<!DOCTYPE svg SYSTEM \"a\" [ ]><!-- c --><svg/>", true),
+        (b"<svg/>", false),
+        (b"<!DOCTYPE svg><svg/>", false),
+        (b"<!DOCTYPE svg SYSTEM \"a[b]\"><svg/>", false),
+        (b"<!-- [ ] --><!DOCTYPE svg><?x [ ] ?><svg/>", false),
+        (b"<!DOCTYPE svg ]><svg/>", false),
+        (b"<!DOCTYPE svg><svg><!DOCTYPE svg [ ]></svg>", false),
+        // No SVG file.
+        (b"<!DOCTYPE html [ ]><html/>", false),
+        (b"<!DOCTYPE svg [ <svg/>", false),
+    ];
+    for (b, want) in cases {
+        let text = String::from_utf8_lossy(b);
+        assert_eq!(svg_has_internal_subset(b), want, "{text}");
+    }
 }
 
 #[test]

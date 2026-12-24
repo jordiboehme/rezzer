@@ -365,6 +365,9 @@ pub(crate) enum Outcome {
     Broken,
     /// SVG bytes that do not parse as an SVG file: never written, as they may hold a script.
     SvgUnreadable,
+    /// SVG bytes whose doctype has an internal subset, which the XML parser does not read yet:
+    /// the reading ends there, so nothing is known of what stands behind it.
+    SvgSubset,
     /// SVG bytes that draw nothing once cleaned.
     SvgEmpty,
     /// SVG bytes whose written file would pass `Caps::max_svg_bytes`.
@@ -383,7 +386,7 @@ pub(crate) enum Unresolved {
 }
 
 /// The kinds of losses located at their first picture.
-const LOSS_KINDS: usize = 10;
+const LOSS_KINDS: usize = 11;
 
 /// The index of an outcome's loss in [`Pictures::first_place`]; `None` for an outcome that
 /// gives no loss of its own.
@@ -399,6 +402,7 @@ fn loss_kind(o: Outcome) -> Option<usize> {
         Outcome::Local => 7,
         Outcome::SvgUnreadable => 8,
         Outcome::Contradicted => 9,
+        Outcome::SvgSubset => 10,
         Outcome::Asset(_)
         | Outcome::SvgEmpty
         | Outcome::SvgOverTotal
@@ -587,9 +591,10 @@ pub(crate) struct Pictures<'a> {
     unusable: u32,
     /// Pictures whose header gives a size of 0.
     broken: u32,
-    /// SVG files the page carries: those that do not parse and those that draw nothing, and
-    /// what the cleaning left out of the others (as for inline SVG).
+    /// SVG files the page carries: those that do not parse, those with an internal subset and
+    /// those that draw nothing, and what the cleaning left out of the others (as for inline SVG).
     svg_unreadable: u32,
+    svg_subset: u32,
     svg_empty: u32,
     /// SVG files over `Caps::max_svg_bytes` once written, and those a parse cap cut (with the
     /// names of the caps).
@@ -664,6 +669,7 @@ impl<'a> Pictures<'a> {
             unusable: 0,
             broken: 0,
             svg_unreadable: 0,
+            svg_subset: 0,
             svg_empty: 0,
             svg_over_total: 0,
             svg_capped: 0,
@@ -1030,6 +1036,7 @@ impl<'a> Pictures<'a> {
             Outcome::Unusable => &mut self.unusable,
             Outcome::Broken => &mut self.broken,
             Outcome::SvgUnreadable => &mut self.svg_unreadable,
+            Outcome::SvgSubset => &mut self.svg_subset,
             Outcome::SvgEmpty => &mut self.svg_empty,
             Outcome::SvgOverTotal => &mut self.svg_over_total,
             Outcome::SvgCapped => &mut self.svg_capped,
@@ -1238,6 +1245,11 @@ impl<'a> Pictures<'a> {
             return Err(Outcome::SvgOverTotal);
         }
         if file.unreadable {
+            // The parser checks the encoding first and then ends at the subset, so a file with
+            // both a subset and wrong bytes is damaged, and any other is only not read.
+            if pictureinfo::svg_has_internal_subset(bytes) && std::str::from_utf8(bytes).is_ok() {
+                return Err(Outcome::SvgSubset);
+            }
             return Err(Outcome::SvgUnreadable);
         }
         match file.markup {
@@ -1685,6 +1697,20 @@ impl<'a> Pictures<'a> {
                     its(self.svg_unreadable)
                 ),
                 LossReason::Damaged,
+            );
+        }
+        if self.svg_subset > 0 {
+            l.info(
+                &self.place(10),
+                format!(
+                    "{} a doctype with an internal subset (declarations in square brackets), \
+                     which Rezzer does not read yet; {} not extracted, as an SVG file is written \
+                     only once it is cleaned of scripts; {} alt text is kept",
+                    count(self.svg_subset, "SVG picture has", "SVG pictures have"),
+                    pick(self.svg_subset, "it was", "they were"),
+                    its(self.svg_subset)
+                ),
+                LossReason::Unsupported,
             );
         }
         if self.svg_over_total > 0 {

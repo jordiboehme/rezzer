@@ -7,6 +7,7 @@ What it does:
 - `sniff` names the type by the signature in the first bytes: PNG, JPEG, GIF, WebP, AVIF, JPEG XL, BMP, ICO or SVG. The file name and a declared type play no part
 - `header` reads width, height, bit depth and colour from the header of a PNG, JPEG, GIF, WebP or BMP. What the header does not say is `None`
 - `ftyp_brand` gives the brand of a file in the ISO box format, which AVIF shares with MP4 and QuickTime
+- `svg_has_internal_subset` says whether the doctype of an SVG file declares entities of its own. Some XML parsers do not read such a file
 
 ```rust
 use pictureinfo::{Kind, header, sniff};

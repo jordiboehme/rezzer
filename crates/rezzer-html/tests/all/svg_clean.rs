@@ -1173,9 +1173,25 @@ fn no_accepted_media_file_starts_with_white_space_or_a_tag() {
     }
 }
 
+/// What the losses say of an SVG file with an internal subset and of one that does not parse.
+const SUBSET: &str = "an internal subset";
+const NO_PARSE: &str = "not parse as an SVG file";
+
+/// A page with these SVG files as `data:` pictures.
+fn page_of(files: &[&[u8]]) -> Body {
+    let mut html = String::from("<p>");
+    for f in files {
+        html.push_str(&format!(
+            "<img alt=\"a\" src=\"data:image/svg+xml;base64,{}\">",
+            b64(f)
+        ));
+    }
+    read(&(html + "</p>"))
+}
+
 /// An SVG file with a doctype whose internal subset names entities, as drawing programs write
-/// it, is known as SVG. The XML parser does not read such a subset, so the loss says that the
-/// file does not parse, not that the bytes are no picture, and nothing is written uncleaned.
+/// it, is a sound file. The XML parser does not read such a subset yet, so the loss says that
+/// and not that the file is damaged, and nothing is written uncleaned.
 #[test]
 fn an_svg_with_an_internal_subset_is_named_as_svg_in_its_loss() {
     for xmlns in ["http://www.w3.org/2000/svg", "&ns_svg;"] {
@@ -1184,11 +1200,57 @@ fn an_svg_with_an_internal_subset_is_named_as_svg_in_its_loss() {
              \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [ <!ENTITY ns_svg \
              \"http://www.w3.org/2000/svg\"> ]><svg xmlns=\"{xmlns}\"><rect width=\"1\"/></svg>"
         );
-        let b = read(&format!(
-            "<p><img alt=\"a\" src=\"data:image/svg+xml;base64,{}\"></p>",
-            b64(svg.as_bytes())
-        ));
+        let b = page_of(&[svg.as_bytes()]);
         assert!(b.assets.is_empty() && b.blobs.is_empty());
-        one_loss(&b, "does not parse as an SVG file", LossReason::Damaged);
+        let l = one_loss(&b, SUBSET, LossReason::Unsupported);
+        assert!(l.what.starts_with("1 SVG picture has "), "{}", l.what);
+        assert!(losses_with(&b, NO_PARSE).is_empty(), "{:?}", b.losses);
     }
+}
+
+/// The reading ends at the subset, so a file that is broken behind it is reported by the subset
+/// alone. What was checked and failed is said: bytes that are not UTF-8, and a file without a
+/// subset (a bracket in an identifier or a comment is none).
+#[test]
+fn only_an_unread_subset_is_reported_as_one() {
+    const NS: &str = "xmlns=\"http://www.w3.org/2000/svg\"";
+    let behind = format!("<!DOCTYPE svg [<!ENTITY a \"b\">]><svg {NS}><rect></svg>");
+    let b = page_of(&[behind.as_bytes()]);
+    one_loss(&b, SUBSET, LossReason::Unsupported);
+    assert!(losses_with(&b, NO_PARSE).is_empty(), "{:?}", b.losses);
+
+    let mut latin1 = format!("<!DOCTYPE svg [<!ENTITY a \"b\">]><svg {NS}>").into_bytes();
+    latin1.extend(b"<text>\xe9</text></svg>");
+    for bytes in [
+        latin1,
+        format!("<svg {NS}><rect></svg>").into_bytes(),
+        format!("<!DOCTYPE svg><svg {NS}><rect></svg>").into_bytes(),
+        format!("<!DOCTYPE svg SYSTEM \"a[b]\"><svg {NS}><rect></svg>").into_bytes(),
+        format!("<!-- [x] --><!DOCTYPE svg><svg {NS}><rect></svg>").into_bytes(),
+    ] {
+        let b = page_of(&[&bytes]);
+        one_loss(&b, NO_PARSE, LossReason::Damaged);
+        assert!(losses_with(&b, SUBSET).is_empty(), "{:?}", b.losses);
+    }
+}
+
+/// Files of both kinds on one page are counted apart, each loss at its own first picture.
+#[test]
+fn unread_subsets_and_broken_svgs_are_counted_apart() {
+    const NS: &str = "xmlns=\"http://www.w3.org/2000/svg\"";
+    let subset = |n: u32| format!("<!DOCTYPE svg [<!ENTITY a \"{n}\">]><svg {NS}/>");
+    let broken = |n: u32| format!("<svg {NS}><rect width=\"{n}\"></svg>");
+    let files = [broken(1), subset(1), subset(2), broken(2), subset(3)];
+    let b = page_of(&files.each_ref().map(|f| f.as_bytes()));
+    assert!(b.assets.is_empty() && b.blobs.is_empty());
+    let subsets = one_loss(&b, SUBSET, LossReason::Unsupported);
+    let damaged = one_loss(&b, NO_PARSE, LossReason::Damaged);
+    assert!(
+        subsets.what.starts_with("3 SVG pictures have "),
+        "{subsets:?}"
+    );
+    assert!(
+        damaged.what.starts_with("2 SVG pictures do "),
+        "{damaged:?}"
+    );
 }
