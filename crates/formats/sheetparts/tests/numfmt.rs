@@ -484,3 +484,22 @@ fn aaa_and_bbbb_next_to_digit_places_are_text_without_a_date() {
         assert!(!writes_number(code), "{code}");
     }
 }
+
+#[test]
+fn three_or_more_m_are_the_month_also_next_to_a_time() {
+    for (code, want) in [
+        ("hh, mmm d", "02, Mar 15"),
+        ("hh. mmmm yyyy", "02. March 2023"),
+        ("h. mmm", "2. Mar"),
+        ("mmm. ss", "Mar. 47"),
+        ("hh mmm", "02 Mar"),
+        ("hh:mmm", "02:Mar"),
+        // One or two are the minutes.
+        ("hh, mm", "02, 57"),
+        ("h.m", "2.57"),
+        ("mm. ss", "57. 47"),
+    ] {
+        assert_eq!(text(code, 45000.123456), want, "{code}");
+        assert!(!writes_number(code), "{code}");
+    }
+}

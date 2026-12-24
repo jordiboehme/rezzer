@@ -154,7 +154,7 @@ pub(super) fn render_date(section: &Section, value: f64, system: DateSystem) -> 
         )
     };
 
-    // A month token next to hours or seconds is minutes.
+    // One or two `m` next to hours or seconds are minutes. Three or more are always the month.
     let significant = |range: &mut dyn Iterator<Item = usize>| -> Option<&Tok> {
         range.map(|i| &toks[i]).find(|t| !matches!(t, Tok::Lit(..)))
     };
@@ -192,7 +192,7 @@ pub(super) fn render_date(section: &Section, value: f64, system: DateSystem) -> 
                 }
             }
             Tok::Date('g', _) => has_date = true,
-            Tok::Date('m', n) if is_minute(i) => {
+            Tok::Date('m', n) if *n <= 2 && is_minute(i) => {
                 if *n == 1 {
                     text.push_str(&minutes.to_string());
                 } else {
