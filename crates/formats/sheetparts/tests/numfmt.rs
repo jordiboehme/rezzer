@@ -524,3 +524,43 @@ fn three_or_more_m_are_the_month_also_next_to_a_time() {
         assert!(!writes_number(code), "{code}");
     }
 }
+
+#[test]
+fn full_hours_without_a_colon_stay_a_time() {
+    for (code, want) in [
+        ("h.0", "12.0"),
+        ("h.00", "12.00"),
+        ("h.000", "12.000"),
+        ("hh.00", "12.00"),
+        ("hh00", "1200"),
+        ("hh 00", "12 00"),
+    ] {
+        assert_eq!(text(code, 45000.5), want, "{code}");
+        assert!(!writes_number(code), "{code}");
+    }
+}
+
+/// Codes that 0.2.0 read as dates and that are numbers with a unit now: decided, since the same
+/// codes are written for units and nothing in them tells the two apart.
+#[test]
+fn a_lone_part_before_other_digit_places_is_a_unit_by_decision() {
+    for (code, want) in [
+        ("ss 000", "ss 45001"),
+        ("ss 00", "ss 45001"),
+        ("m.00", "m45000.50"),
+        ("mm.00", "mm45000.50"),
+        ("dd00", "dd45001"),
+        ("mm00", "mm45001"),
+        ("ss00", "ss45001"),
+        ("h 00", "h 45001"),
+        ("hh 0", "hh 45001"),
+        ("hh 000", "hh 45001"),
+        ("hh 00.0", "hh 45000.5"),
+        ("hh ##", "hh 45001"),
+        ("h.##", "h45000.5"),
+        ("d. 0", "d. 45001"),
+    ] {
+        assert_eq!(text(code, 45000.5), want, "{code}");
+        assert!(writes_number(code), "{code}");
+    }
+}

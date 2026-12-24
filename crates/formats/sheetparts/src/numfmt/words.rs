@@ -23,7 +23,9 @@ enum Item {
     Run(char, usize),
     /// Any other letter without quotes.
     Letter(char),
-    /// A digit place or `General`.
+    /// The digit place `0`.
+    Zero,
+    /// Any other digit place or `General`.
     Number,
     /// Text between date parts: punctuation, blanks, quoted text.
     Sep(String),
@@ -36,6 +38,7 @@ fn items(section: &Section) -> Vec<Item> {
     for t in &section.toks {
         let item = match t {
             Tok::Date(c, n) => Item::Run(*c, *n),
+            Tok::Digit('0') => Item::Zero,
             Tok::Digit(_) | Tok::General => Item::Number,
             Tok::Point => Item::Sep(".".into()),
             Tok::Comma => Item::Sep(",".into()),
@@ -134,7 +137,8 @@ pub(super) fn letters_are_text(section: &Section) -> bool {
         return false;
     }
     let items = items(section);
-    if !items.contains(&Item::Number) {
+    let number = |i: usize| matches!(items.get(i), Some(Item::Zero | Item::Number));
+    if !(0..items.len()).any(number) {
         return false;
     }
     let whole = date_runs(&items);
@@ -146,7 +150,14 @@ pub(super) fn letters_are_text(section: &Section) -> bool {
         Some(Item::Sep(s)) => Some(s.as_str()),
         _ => None,
     };
-    let number = |i: usize| items.get(i) == Some(&Item::Number);
+    let zero = |i: usize| items.get(i) == Some(&Item::Zero);
+    // Exactly `00`, with no decimals after it.
+    let two_zeros = |i: usize| {
+        zero(i)
+            && zero(i + 1)
+            && !number(i + 2)
+            && !(matches!(sep(i + 2), Some("." | ",")) && number(i + 3))
+    };
     // Zeros in the place of a time: `0:00`, `00:00`.
     let clock = (0..items.len()).any(|i| number(i) && sep(i + 1) == Some(":") && number(i + 2));
     let shows_a_date = (0..items.len()).any(|i| {
@@ -160,6 +171,7 @@ pub(super) fn letters_are_text(section: &Section) -> bool {
         let paired = next.is_some_and(|n| {
             is_pair(part, n, between) || (clock && matches!((part.0, n.0), ('d', 'm') | ('m', 'd')))
         });
+        // Not `aaa` and `bbbb`: ratings and units are written like these.
         let alone = match part {
             ('y', n) => n >= 2,
             ('m' | 'd' | 'g', n) => n >= 3,
@@ -168,14 +180,13 @@ pub(super) fn letters_are_text(section: &Section) -> bool {
         let at_a_clock = matches!(part.0, 'h' | 'm' | 's')
             && (sep(i + 1) == Some(":") && number(i + 2)
                 || i >= 2 && sep(i - 1) == Some(":") && number(i - 2));
-        // Full hours: `hh"h"00`, `hh.00`.
-        let full_hours = number(i + 2)
-        // Not `aaa` and `bbbb`: ratings and units are written like these.
-            && match (part, sep(i + 1)) {
-                (('h', _), Some("h")) => true,
-                (('h', n), Some(".")) => n >= 2,
-                _ => false,
-            };
+        // Full hours: `hh"h"00`, `h.00`, `hh00`, `hh 00`.
+        let full_hours = match (part, sep(i + 1)) {
+            (('h', _), Some("h" | ".")) => zero(i + 2),
+            (('h', 2), Some(" ")) => two_zeros(i + 2),
+            (('h', 2), None) => two_zeros(i + 1),
+            _ => false,
+        };
         let with_fraction = part.0 == 's' && matches!(sep(i + 1), Some("." | ",")) && number(i + 2);
         paired || alone || at_a_clock || full_hours || with_fraction
     });
