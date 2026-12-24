@@ -43,6 +43,7 @@ use values::*;
 const WORKBOOK: &str = "xl/workbook.bin";
 const WORKBOOK_RELS: &str = "xl/_rels/workbook.bin.rels";
 const VBA_PART: &str = "xl/vbaProject.bin";
+const STYLES: &str = "xl/styles.bin";
 
 /// What is not read from an XLSB workbook, said once per file.
 const NOT_READ: &str = "not read for XLSB: validation, conditional formats, notes and threads, names with scope, calc settings, data tables, number formats beyond dates; also hidden rows and columns, Excel tables, pivot tables, charts and external links";
@@ -433,6 +434,12 @@ pub(crate) fn read(bytes: &[u8], budget: &Budget, mut out: Out) -> ReadOutcome {
         })
         .collect();
     let mut formulas = Formulas::new(&names, lim.max_text_bytes);
+    // The cell formats that write a number: calamine takes some of them for dates.
+    let number_styles = match zip.read(STYLES) {
+        Ok(b) => biff12::number_styles(&b, &numfmt::writes_number),
+        // A workbook without styles has no custom format; calamine reads it the same way.
+        Err(_) => HashSet::new(),
+    };
     // Merged areas listed per sheet, at most a fifth of the item total (the share ODS
     // gives them per file); the walk is also bounded by the bytes of the part.
     let max_merges = lim.max_elements / 10 * 2;
@@ -478,11 +485,17 @@ pub(crate) fn read(bytes: &[u8], budget: &Budget, mut out: Out) -> ReadOutcome {
             continue;
         }
         // The walk over the records reads the part through zipguard.
+        let mut numbers: HashSet<(u32, u32)> = HashSet::new();
         let scan = zip
             .read(&entry.part)
             .map_err(|e| (zip_reason(&e), e.to_string()))
             .and_then(|b| {
-                biff12::scan_sheet(&b, widths, max_merges).map_err(|e| (LossReason::Damaged, e))
+                let scan = biff12::scan_sheet(&b, widths, max_merges)
+                    .map_err(|e| (LossReason::Damaged, e))?;
+                if !number_styles.is_empty() {
+                    numbers = biff12::cells_with_style(&b, &number_styles);
+                }
+                Ok(scan)
             });
         let scan = match scan {
             Ok(s) => s,
@@ -508,7 +521,7 @@ pub(crate) fn read(bytes: &[u8], budget: &Budget, mut out: Out) -> ReadOutcome {
         // Values: calamine unpacks the sheet once for them.
         let mut dates: HashMap<(u32, u32), u32> = HashMap::new();
         let read = contain(AssertUnwindSafe(|| {
-            read_values(&mut cal, &entry.name, budget, &mut dates)
+            read_values(&mut cal, &entry.name, budget, &numbers, &mut dates)
         }));
         let mut cells = match read {
             Ok(c) => c,

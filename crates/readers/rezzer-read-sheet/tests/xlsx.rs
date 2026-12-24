@@ -1472,3 +1472,14 @@ fn copies_of_a_shared_formula_that_is_not_readable_are_a_loss() {
         out.document.losses
     );
 }
+
+#[test]
+fn unquoted_currency_code_is_no_date() {
+    let styles = "<numFmts count=\"1\"><numFmt numFmtId=\"164\" formatCode=\"EUR #,##0.00\"/></numFmts><cellXfs count=\"2\"><xf numFmtId=\"0\"/><xf numFmtId=\"164\"/></cellXfs>";
+    let rows = "<row r=\"1\"><c r=\"A1\" s=\"1\"><v>45000</v></c></row>";
+    let out = read(&Book::default().styles(styles).sheet("S", &ws("", rows, "")));
+    assert_eq!(
+        cell_text(&out.document, "S!A1").as_deref(),
+        Some("EUR 45,000.00")
+    );
+}

@@ -105,6 +105,17 @@ pub fn kind_of(code: &str) -> NumKind {
     format(code, 1.0).kind
 }
 
+/// Whether a format code writes a number: its first section has digit places or `General` and
+/// is no date. `EUR #,##0.00` does, whatever its letters say.
+pub fn writes_number(code: &str) -> bool {
+    let section = parse_section(split_sections(code).first().copied().unwrap_or(""));
+    section.class() != Class::Date
+        && section
+            .toks
+            .iter()
+            .any(|t| matches!(t, Tok::Digit(_) | Tok::General))
+}
+
 /// Formats `value` with `code` using the 1900 date system.
 pub fn format(code: &str, value: f64) -> Formatted {
     format_with(code, value, DateSystem::Date1900)
@@ -160,6 +171,8 @@ enum Tok {
     Slash,
     At,
     General,
+    /// A part of a date by its lower-case letter and the length of its run: `y`, `m`, `d`, `h`,
+    /// `s`, `b` (the Buddhist year) or `g` (the name of the era, which is not written).
     Date(char, usize),
     AmPm {
         short: bool,
@@ -293,7 +306,46 @@ fn parse_cond(text: &str) -> Option<(Cmp, f64)> {
         .map(|n| (op, n))
 }
 
+/// A date has digit places only for the fraction of its seconds (`ss.000`). Letters of a date
+/// next to digit places anywhere else, or next to `General`, are text a writer left unquoted:
+/// `EUR #,##0.00`, `0.0 dB`. Excel refuses such a code.
+fn letters_are_text(section: &Section) -> bool {
+    let toks = &section.toks;
+    if !toks.iter().any(|t| matches!(t, Tok::Date(..)))
+        || toks
+            .iter()
+            .any(|t| matches!(t, Tok::AmPm { .. } | Tok::Elapsed(..)))
+    {
+        return false;
+    }
+    let mut before: Option<&Tok> = None;
+    let mut fraction = false;
+    for t in toks {
+        match t {
+            Tok::General => return true,
+            Tok::Digit(_) if !fraction => return true,
+            Tok::Digit(_) => {}
+            // Some locales write the fraction after a comma.
+            Tok::Point | Tok::Comma => fraction = matches!(before, Some(Tok::Date('s', _))),
+            _ => fraction = false,
+        }
+        before = Some(t);
+    }
+    false
+}
+
 fn parse_section(src: &str) -> Section {
+    let section = tokens(src, false);
+    if letters_are_text(&section) {
+        tokens(src, true)
+    } else {
+        section
+    }
+}
+
+/// The tokens of one section. With `letters_as_text` a letter is text, except in an exponent,
+/// `General` and `AM/PM`; so is a `/` next to a letter.
+fn tokens(src: &str, letters_as_text: bool) -> Section {
     let chars: Vec<char> = src.chars().collect();
     let mut section = Section::default();
     let mut i = 0;
@@ -358,6 +410,14 @@ fn parse_section(src: &str) -> Section {
             '.' => section.toks.push(Tok::Point),
             ',' => section.toks.push(Tok::Comma),
             '%' => section.toks.push(Tok::Percent),
+            '/' if letters_as_text
+                && [i.checked_sub(1), Some(i + 1)]
+                    .into_iter()
+                    .flatten()
+                    .any(|n| chars.get(n).is_some_and(|c| c.is_alphabetic())) =>
+            {
+                section.toks.push(Tok::Lit(c.to_string(), true));
+            }
             '/' => section.toks.push(Tok::Slash),
             '@' => section.toks.push(Tok::At),
             'e' | 'E' if matches!(chars.get(i + 1), Some('+' | '-')) => {
@@ -386,7 +446,29 @@ fn parse_section(src: &str) -> Section {
                 i += 3;
                 continue;
             }
-            'y' | 'Y' | 'm' | 'M' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' | 'e' | 'E' => {
+            // Marked as unit text, so `EUR` or `m/s` becomes the unit of the number.
+            _ if letters_as_text && c.is_alphabetic() => {
+                section.toks.push(Tok::Lit(c.to_string(), true));
+            }
+            // `aaa` and `aaaa` are the day of the week, like `ddd` and `dddd`.
+            'a' | 'A' if starts_with_ci(&chars, i, "aaa") => {
+                let n = if starts_with_ci(&chars, i, "aaaa") {
+                    4
+                } else {
+                    3
+                };
+                section.toks.push(Tok::Date('d', n));
+                i += n;
+                continue;
+            }
+            // `B1` and `B2` choose the Gregorian or the Hijri calendar. Every date is written in
+            // the Gregorian one, so the mark itself is no part of the text.
+            'b' | 'B' if matches!(chars.get(i + 1), Some('1' | '2')) => {
+                i += 2;
+                continue;
+            }
+            'y' | 'Y' | 'm' | 'M' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' | 'e' | 'E' | 'b' | 'B'
+            | 'g' | 'G' => {
                 let lower = c.to_ascii_lowercase();
                 let mut n = 1;
                 while chars
@@ -402,7 +484,6 @@ fn parse_section(src: &str) -> Section {
                 i += n;
                 continue;
             }
-            'b' | 'B' | 'g' | 'G' => {}
             other => section
                 .toks
                 .push(Tok::Lit(other.to_string(), is_currency_symbol(other))),

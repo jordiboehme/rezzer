@@ -2,7 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use sheetparts::numfmt::{DateSystem, NumKind, builtin, format, format_with, kind_of};
+use sheetparts::numfmt::{
+    DateSystem, NumKind, builtin, format, format_with, kind_of, writes_number,
+};
 
 fn text(code: &str, value: f64) -> String {
     format(code, value).text
@@ -237,4 +239,88 @@ fn more_cases_checked_by_hand() {
     assert_eq!(text("#,##0.0,,\"M\"", 12_345_678.0), "12.3M");
     assert_eq!(text("00.00", 5.5), "05.50");
     assert_eq!(format("\"x\"0", 3.0).unit.as_deref(), Some("x"));
+}
+
+#[test]
+fn letters_next_to_digit_places_are_text_not_a_date() {
+    // Writers other than Excel leave a currency code or a unit unquoted. Its E, D, S, H, M or
+    // Y is no date part: a date has no digit places.
+    for (code, want, unit) in [
+        ("EUR #,##0.00", "EUR 1,234.50", "EUR"),
+        ("#,##0.00 USD", "1,234.50 USD", "USD"),
+        ("CHF #,##0.00", "CHF 1,234.50", "CHF"),
+        ("GBP 0.0", "GBP 1234.5", "GBP"),
+        ("0.0 dB", "1234.5 dB", "dB"),
+        ("0.0 m/s", "1234.5 m/s", "m/s"),
+        ("0 kg", "1235 kg", "kg"),
+        ("0 g", "1235 g", "g"),
+    ] {
+        let f = format(code, 1234.5);
+        assert_eq!(f.text, want, "{code}");
+        assert_eq!(f.kind, NumKind::Number, "{code}");
+        assert_eq!(f.unit.as_deref(), Some(unit), "{code}");
+    }
+    let general = format("EUR General", 1234.5);
+    assert_eq!(general.text, "EUR 1234.5");
+    assert_eq!(general.kind, NumKind::General);
+    // Each section stands for itself.
+    assert_eq!(text("EUR 0.00;-EUR 0.00", -2.0), "-EUR 2.00");
+    // An exponent stays an exponent.
+    let exp = format("EUR 0.0E+00", 1234.5);
+    assert_eq!(exp.text, "EUR 1.2E+03");
+    assert_eq!(exp.kind, NumKind::Scientific);
+}
+
+#[test]
+fn fractions_of_a_second_keep_a_time_a_time() {
+    for code in [
+        "mm:ss.0",
+        "h:mm:ss.000",
+        "[s].00",
+        "mmss.0",
+        "h:mm:ss,00",
+        "ss.0#",
+    ] {
+        assert_eq!(format(code, 0.5).kind, NumKind::Time, "{code}");
+    }
+    assert_eq!(kind_of("yyyy-mm-dd hh:mm:ss.000"), NumKind::Date);
+    // Digit places anywhere else are places of a number.
+    assert_eq!(kind_of("s 0.00"), NumKind::Number);
+}
+
+#[test]
+fn weekday_and_buddhist_year() {
+    assert_eq!(text("aaa", 45000.0), "Wed");
+    assert_eq!(text("yyyy-mm-dd aaaa", 45000.0), "2023-03-15 Wednesday");
+    assert_eq!(text("d/m/bbbb", 45000.0), "15/3/2566");
+    assert_eq!(text("bb", 45000.0), "66");
+    assert_eq!(text("B1yyyy-mm-dd", 45000.0), "2023-03-15");
+    assert_eq!(kind_of("bbbb"), NumKind::Date);
+}
+
+#[test]
+fn a_code_writes_a_number_or_not() {
+    for code in [
+        "0",
+        "EUR #,##0.00",
+        "General",
+        "0.0 \"m\"",
+        "0%",
+        "EUR 0;yyyy",
+    ] {
+        assert!(writes_number(code), "{code}");
+    }
+    for code in [
+        "yyyy-mm-dd",
+        "ss.000",
+        "[h]:mm",
+        "aaa",
+        "bbbb",
+        "ggge",
+        "@",
+        "",
+        "\"x\"",
+    ] {
+        assert!(!writes_number(code), "{code}");
+    }
 }

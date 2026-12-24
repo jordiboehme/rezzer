@@ -119,11 +119,13 @@ fn date_key(d: &calamine::ExcelDateTime) -> u32 {
     }
 }
 
-/// Reads the values of a sheet with calamine's cell reader. Dates get a format key.
+/// Reads the values of a sheet with calamine's cell reader. Dates get a format key; the cells
+/// in `numbers` are none, whatever calamine says.
 pub(super) fn read_values(
     cal: &mut Xlsb<Cursor<&[u8]>>,
     sheet: &str,
     budget: &Budget,
+    numbers: &HashSet<(u32, u32)>,
     dates: &mut HashMap<(u32, u32), u32>,
 ) -> SheetCells {
     let mut out = SheetCells::default();
@@ -157,7 +159,9 @@ pub(super) fn read_values(
             DataRef::Float(f) => Val::Num(*f),
             DataRef::Bool(b) => Val::Bool(*b),
             DataRef::DateTime(d) => {
-                dates.insert((row, col), date_key(d));
+                if !numbers.contains(&(row, col)) {
+                    dates.insert((row, col), date_key(d));
+                }
                 Val::Num(d.as_f64())
             }
             DataRef::DateTimeIso(s) | DataRef::DurationIso(s) => Val::Iso(s.clone()),

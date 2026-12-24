@@ -161,6 +161,17 @@ pub(super) fn render_date(section: &Section, value: f64, system: DateSystem) -> 
                     text.push_str(&format!("{year:04}"));
                 }
             }
+            Tok::Date('b', n) => {
+                has_date = true;
+                // The Buddhist era starts 543 years before the common era.
+                let year = year + 543;
+                if *n <= 2 {
+                    text.push_str(&format!("{:02}", year.rem_euclid(100)));
+                } else {
+                    text.push_str(&format!("{year:04}"));
+                }
+            }
+            Tok::Date('g', _) => has_date = true,
             Tok::Date('m', n) if is_minute(i) => {
                 if *n == 1 {
                     text.push_str(&minutes.to_string());
