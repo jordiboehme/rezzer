@@ -5,12 +5,10 @@
 //! XML text in one piece. A text can be written with CDATA sections, comments, processing
 //! instructions or character references in it (`<v>4<![CDATA[2]]></v>` and `<v>4&#50;</v>` are
 //! 42). calamine 0.40 reads only the plain text around them, or only the first piece: a wrong
-//! value. So it gets such a part rewritten with
-//! every text in one piece.
+//! value. So it gets such a part rewritten with every text in one piece.
 
 /// Looks for markup that can cut a text in pieces: `<!`, `&#` or a `<?` that is not at the
-/// start.
-/// The bytes come in any number of chunks.
+/// start. The bytes come in any number of chunks.
 #[derive(Debug, Default)]
 pub(crate) struct PieceFinder {
     before: u8,
@@ -44,8 +42,8 @@ impl PieceFinder {
 }
 
 /// `xml` without comments and processing instructions, with CDATA sections as escaped text and
-/// with references to plain ASCII characters as these characters. `None` when the markup is broken or has a DOCTYPE: the readers then see it as it is
-/// and say so.
+/// with references to plain ASCII characters as these characters. `None` when the markup is
+/// broken or has a DOCTYPE: the readers then see it as it is and say so.
 pub(crate) fn whole_text(xml: &str) -> Option<String> {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
