@@ -63,7 +63,7 @@ encoding_rs = "=0.8.44"
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 csv = "=1.4.0"
 whatlang = "=0.18.0"
-tokio = "=1.54.2"
+tokio = "=1.55.0"
 schemars = "=1.2.3"
 toml = "=1.2.3"
 saphyr-parser = "=0.4.1"
