@@ -270,12 +270,12 @@ fn traversal_absolute_and_drive_names_are_losses_not_files() {
 fn a_nul_byte_in_a_name_is_a_loss_for_the_archive() {
     let (_dir, src, out) = dirs();
     let zip = zip_stored(&[("ok.txt", b"1"), ("a\0b", b"2")]);
-    std::fs::write(src.join("nul.zip"), zip).unwrap();
+    std::fs::write(src.join("zero.zip"), zip).unwrap();
     let (p, _) = counting_pipeline("1");
     let r = run(&p, &opts(&src, &out));
     let lines = not_read(&r.run_dir);
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(lines[0].0, "src//nul.zip");
+    assert_eq!(lines[0].0, "src//zero.zip");
     assert!(
         lines[0].1.contains("filename contains null byte"),
         "{lines:?}"
