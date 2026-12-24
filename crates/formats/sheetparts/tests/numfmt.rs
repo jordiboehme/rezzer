@@ -439,6 +439,16 @@ fn a_comma_in_a_unit_neither_scales_nor_groups() {
 }
 
 #[test]
+fn an_exponent_needs_a_digit_place_before_it() {
+    assert_eq!(text("CHE-0.00", 45000.5), "CHE-45000.50");
+    assert_eq!(text("Price-0.00", 45000.5), "Price-45000.50");
+    assert_eq!(kind_of("CHE-0.00"), NumKind::Number);
+    assert_eq!(text("0.00E+00", 45000.5), "4.50E+04");
+    assert_eq!(text("0.E+00", 45000.5), "5.E+04");
+    assert_eq!(text("0E-0", 0.02), "2E-2");
+}
+
+#[test]
 fn a_number_written_into_a_code_is_no_digit_place() {
     assert_eq!(text("0.0 l/100km", 1234.56), "1234.6 l/100km");
     assert_eq!(text("0 x 10", 1234.0), "1234 x 10");

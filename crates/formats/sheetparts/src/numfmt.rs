@@ -364,6 +364,22 @@ fn starts_plain_number(chars: &[char], at: usize) -> bool {
         )
 }
 
+/// Whether the `E` at `at` starts an exponent: a sign and a digit place follow, and a digit
+/// place or the point after one stands before it. `CHE-0.00` and `Price-0.00` have none.
+fn is_exponent(chars: &[char], at: usize) -> bool {
+    let mut before = chars[..at]
+        .iter()
+        .rev()
+        .skip_while(|c| **c == ' ')
+        .peekable();
+    let point = before.next_if(|c| **c == '.').is_some();
+    matches!(chars.get(at + 1), Some('+' | '-'))
+        && is_place(chars.get(at + 2))
+        && is_place(before.next())
+        // `0 .E+00` is no way to write a point.
+        && !(point && at > 0 && chars[at - 1] == ' ')
+}
+
 /// The tokens of one section. With `letters_as_text` a letter is text, except in an exponent,
 /// `General` and `AM/PM`; so is a `/` next to a letter.
 fn tokens(src: &str, letters_as_text: bool) -> Section {
@@ -452,7 +468,7 @@ fn tokens(src: &str, letters_as_text: bool) -> Section {
             }
             '/' => section.toks.push(Tok::Slash),
             '@' => section.toks.push(Tok::At),
-            'e' | 'E' if matches!(chars.get(i + 1), Some('+' | '-')) => {
+            'e' | 'E' if is_exponent(&chars, i) => {
                 section.toks.push(Tok::Exp(chars[i + 1] == '+'));
                 i += 2;
                 continue;
