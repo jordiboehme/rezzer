@@ -7,7 +7,7 @@ title: "On Liberty"
 description: "HTML, 206 paragraphs, \"On Liberty\". 16 headings, 1 picture that needs vision, 2 parts not read."
 resource: "<corpus>/html/standardebooks-on-liberty.html"
 tags: ["rezzer", "html"]
-generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.1, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: inferred
 status: stable
@@ -18,7 +18,7 @@ canonical_url: "https://standardebooks.org/ebooks/john-stuart-mill/on-liberty/te
 format: html
 detected_by: "html doctype"
 encoding: "UTF-8"
-reader: "html/0.2.0"
+reader: "html/0.2.1"
 completeness: complete
 losses: 5
 language: "en-GB"

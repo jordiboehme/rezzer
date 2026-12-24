@@ -7,7 +7,7 @@ title: "The Highway Code - Guidance - GOV.UK"
 description: "The Highway Code is essential reading for all road users, including pedestrians, mobility scooter users, cyclists, horse riders, drivers and motorcyclists."
 resource: "<corpus>/html/govuk-highway-code.html"
 tags: ["rezzer", "html", "form"]
-generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.1, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: explicit
 status: stable
@@ -18,7 +18,7 @@ canonical_url: "https://www.gov.uk/guidance/the-highway-code"
 format: html
 detected_by: "html doctype"
 encoding: "UTF-8"
-reader: "html/0.2.0"
+reader: "html/0.2.1"
 completeness: complete
 losses: 7
 authors: ["Department for Transport"]

@@ -7,13 +7,13 @@ title: "Re: Saying Hello"
 description: "Mail from jdoe@machine.example to 1 recipient, 1997-11-21T11:00:00-06:00"
 resource: "Sent Messages#mid:abcd.1234@local.machine.test"
 tags: ["rezzer", "mail", "emlx", "sent", "folder-sent-messages"]
-generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.1, at: 2026-01-01T00:00:00Z }
 status: stable
 source_sha256: "fd09fb85f34728dfc7a82962e120cab0b15e2f69178936830e89359cf013e281"
 source_size: 325
 format: emlx
 detected_by: "byte count line followed by a mail header block"
-reader: "mail/0.2.0"
+reader: "mail/0.2.1"
 completeness: complete
 losses: 0
 mail_id: "abcd.1234@local.machine.test"

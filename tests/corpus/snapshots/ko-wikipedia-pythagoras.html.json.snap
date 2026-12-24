@@ -1434,7 +1434,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/html/ko-wikipedia-pythagoras.html",
     "reader": {
       "id": "html",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "sha256": "48bc7f16e71ac9ad82175e22c16ee9e003582ae7d985a7e9e84e81af5f087fd8",
     "size": 309793

@@ -7,13 +7,13 @@ title: "whatever"
 description: "Mail from Whomever to 1 recipient, Whenever"
 resource: "content:ab0c7eb8f6960e49a089266c"
 tags: ["rezzer", "mail", "eml"]
-generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.1, at: 2026-01-01T00:00:00Z }
 status: stable
 source_sha256: "4fe82ffcdc87f10d262a93ebef7ba1f17e844c23dcaff24060c62c051a60c6b3"
 source_size: 626
 format: eml
 detected_by: "mail header block with From, Date, Subject"
-reader: "mail/0.2.0"
+reader: "mail/0.2.1"
 completeness: complete
 losses: 10
 mail_key: "ab0c7eb8f6960e49a089266c"

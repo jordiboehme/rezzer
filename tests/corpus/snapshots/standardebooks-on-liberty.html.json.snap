@@ -791,7 +791,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/html/standardebooks-on-liberty.html",
     "reader": {
       "id": "html",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "sha256": "c41bdfa5e8e4d9640e8fbadc74aa38333c6ebe2340c48effbd60d55d22896569",
     "size": 394502

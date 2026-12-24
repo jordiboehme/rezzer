@@ -1621,7 +1621,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/html/govuk-highway-code.html",
     "reader": {
       "id": "html",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "sha256": "90880b520ca1d9b6152e40e23c34fc3163c39b60d17cc106b795fedd7012c138",
     "size": 81978
