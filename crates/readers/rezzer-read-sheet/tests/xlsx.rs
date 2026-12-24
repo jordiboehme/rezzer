@@ -1507,6 +1507,41 @@ fn value_and_formula_with_cdata_or_a_comment_are_read_whole() {
 }
 
 #[test]
+fn a_value_with_character_references_is_read_whole() {
+    let sst = format!(
+        "<sst xmlns=\"{MAIN}\">{}</sst>",
+        (0..12)
+            .map(|i| format!("<si><t>s{i}</t></si>"))
+            .collect::<String>()
+    );
+    let rows = "<row r=\"1\"><c r=\"A1\"><v>4&#50;</v></c>\
+         <c r=\"B1\"><v>&#52;2</v></c>\
+         <c r=\"C1\"><v>&#x34;&#x32;</v></c>\
+         <c r=\"D1\" t=\"s\"><v>1&#48;</v></c>\
+         <c r=\"E1\" t=\"b\"><v>&#49;</v></c>\
+         <c r=\"F1\" t=\"str\"><v>a&#98;c &#60;&#228;</v></c></row>";
+    let book = Book::default()
+        .sheet("S", &ws("", rows, ""))
+        .entry("xl/sharedStrings.xml", sst);
+    let doc = read(&book).document;
+    for (cell, want) in [
+        ("A1", "42"),
+        ("B1", "42"),
+        ("C1", "42"),
+        ("D1", "s10"),
+        ("E1", "TRUE"),
+        ("F1", "abc <\u{e4}"),
+    ] {
+        assert_eq!(
+            cell_text(&doc, &format!("S!{cell}")).as_deref(),
+            Some(want),
+            "{cell}: {:#?}",
+            doc.losses
+        );
+    }
+}
+
+#[test]
 fn unquoted_currency_code_is_no_date() {
     let styles = "<numFmts count=\"1\"><numFmt numFmtId=\"164\" formatCode=\"EUR #,##0.00\"/></numFmts><cellXfs count=\"2\"><xf numFmtId=\"0\"/><xf numFmtId=\"164\"/></cellXfs>";
     let rows = "<row r=\"1\"><c r=\"A1\" s=\"1\"><v>45000</v></c></row>";
