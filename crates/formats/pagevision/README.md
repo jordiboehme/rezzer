@@ -84,6 +84,10 @@ Model downloads are explicit. The crate never fetches a file on its own; the cal
 folder that holds the model files, and a missing file is an error (`PageError::ModelMissing`). The
 expected file names, sizes and SHA-256 values are in `model::QWEN35_4B`.
 
+`PageVision::load` refuses a file that does not have the expected size, because the download was
+probably cut off. When a person chooses their own model or mmproj file, use `PageVision::load_with`
+and name it in `model::OwnFiles`. Then this file may have any size.
+
 `model::ALL_FILES` lists the four files a caller downloads, each pinned to a Hugging Face revision
 (`model::hub_url`), with its local file name, size, SHA-256 and licence:
 
