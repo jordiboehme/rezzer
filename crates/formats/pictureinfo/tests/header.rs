@@ -101,6 +101,7 @@ fn bmp(width: i32, height: i32, bits: u16) -> Vec<u8> {
     v.extend(height.to_le_bytes());
     v.extend(1u16.to_le_bytes());
     v.extend(bits.to_le_bytes());
+    v.extend(0u32.to_le_bytes());
     v
 }
 
@@ -224,10 +225,14 @@ fn the_ftyp_box_size_moves_both_ways() {
 
 #[test]
 fn the_svg_probe_moves_both_ways() {
-    // The root element name ends exactly at the bound, then one byte past it.
-    let with = |spaces: usize| [vec![b' '; spaces], b"<svg>".to_vec()].concat();
-    assert_eq!(sniff(&with(4096 - 4)), Some(Kind::Svg));
-    assert_eq!(sniff(&with(4096 - 3)), None);
+    // The byte after the name of the root element stands at the end of the probe, then one
+    // byte past it, where nobody sees whether the name goes on.
+    let with = |spaces: usize, root: &[u8]| [&vec![b' '; spaces], root].concat();
+    assert_eq!(sniff(&with(4096 - 5, b"<svg>")), Some(Kind::Svg));
+    assert_eq!(sniff(&with(4096 - 4, b"<svg>")), None);
+    assert_eq!(sniff(&with(4096 - 4, b"<svgx>")), None);
+    // The file itself ends there.
+    assert_eq!(sniff(&with(4096 - 4, b"<svg")), Some(Kind::Svg));
 }
 
 #[test]
@@ -251,12 +256,42 @@ fn png_header_gives_depth_and_colour() {
         assert_eq!((h.width, h.height), (5, 7));
         assert_eq!((h.bit_depth, h.colour), (Some(depth), Some(colour)));
     }
-    // Values PNG does not have are not passed on; the size still is.
-    let h = header(&png(5, 7, 3, 1), Kind::Png).unwrap();
-    assert_eq!(
-        (h.width, h.height, h.bit_depth, h.colour),
-        (5, 7, None, None)
-    );
+}
+
+#[test]
+fn png_passes_on_only_the_pairs_png_allows() {
+    // Colour type and its bit depths (ISO/IEC 15948, table 11.1).
+    let allowed: [(u8, Colour, &[u8]); 5] = [
+        (0, Colour::Gray, &[1, 2, 4, 8, 16]),
+        (2, Colour::Rgb, &[8, 16]),
+        (3, Colour::Indexed, &[1, 2, 4, 8]),
+        (4, Colour::GrayAlpha, &[8, 16]),
+        (6, Colour::Rgba, &[8, 16]),
+    ];
+    for code in 0..=8 {
+        for depth in 0..=17 {
+            let h = header(&png(5, 7, depth, code), Kind::Png).unwrap();
+            // The size stands whatever comes after it.
+            assert_eq!((h.width, h.height), (5, 7));
+            let want = allowed
+                .iter()
+                .find(|(c, _, depths)| *c == code && depths.contains(&depth));
+            let want = (want.map(|_| depth), want.map(|(_, colour, _)| *colour));
+            assert_eq!((h.bit_depth, h.colour), want, "type {code} depth {depth}");
+        }
+    }
+    // Cut between the two: a depth without its colour type is half a pair.
+    let h = header(&png(5, 7, 8, 2)[..25], Kind::Png).unwrap();
+    assert_eq!((h.bit_depth, h.colour), (None, None));
+}
+
+#[test]
+fn a_png_whose_first_chunk_is_another_one_gives_none() {
+    // Apple's own variant puts a CgBI chunk first.
+    let mut b = png(30, 20, 8, 6);
+    b[12..16].copy_from_slice(b"CgBI");
+    assert_eq!(sniff(&b), Some(Kind::Png));
+    assert_eq!(header(&b, Kind::Png), None);
 }
 
 #[test]
@@ -301,6 +336,62 @@ fn jpeg_reads_every_frame_marker_and_no_other() {
 }
 
 #[test]
+fn a_jpeg_frame_header_needs_its_own_length() {
+    // 8 bytes and 3 for each component (ITU T.81, B.2.2).
+    let with_len = |len: u16, components: u8| {
+        let mut b = jpeg(&[sof(0xc0, 8, 30, 20, components)]);
+        b[4..6].copy_from_slice(&len.to_be_bytes());
+        b
+    };
+    for components in 1..=4 {
+        let right = 8 + 3 * u16::from(components);
+        for len in [0, 2, 7, 8, right - 1, right, right + 1, right + 3] {
+            assert_eq!(
+                dims(&with_len(len, components), Kind::Jpeg),
+                (len == right).then_some((30, 20)),
+                "{components} components, length {len}"
+            );
+        }
+    }
+    // No component at all.
+    assert_eq!(header(&with_len(8, 0), Kind::Jpeg), None);
+    // Cut before the count of components: the length has to hold at least the fixed fields.
+    assert_eq!(dims(&with_len(8, 3)[..11], Kind::Jpeg), Some((30, 20)));
+    assert_eq!(header(&with_len(7, 3)[..11], Kind::Jpeg), None);
+    // An empty segment under a frame marker, then a real frame: the size is not read from
+    // the bytes of the next marker.
+    let b = jpeg(&[vec![0xff, 0xc0, 0, 2], sof(0xc0, 8, 30, 20, 3)]);
+    assert_eq!(header(&b, Kind::Jpeg), None);
+}
+
+#[test]
+fn jpeg_precision_moves_both_ways() {
+    for (precision, want) in [(1, None), (2, Some(2)), (16, Some(16)), (17, None)] {
+        let h = header(&jpeg(&[sof(0xc3, precision, 30, 20, 1)]), Kind::Jpeg).unwrap();
+        assert_eq!((h.width, h.height, h.bit_depth), (30, 20, want));
+    }
+}
+
+#[test]
+fn a_hierarchical_jpeg_gives_no_size() {
+    // DHP states the full size; the first frame is a smaller version of the picture.
+    let b = jpeg(&[sof(0xde, 8, 60, 40, 3), sof(0xc0, 8, 30, 20, 3)]);
+    assert_eq!(header(&b, Kind::Jpeg), None);
+}
+
+#[test]
+fn jpeg_stops_at_a_marker_that_ends_the_headers() {
+    // Each followed by an empty length, so a walk that took it for a segment would reach the
+    // frame behind it.
+    for marker in 0xd0..=0xda {
+        let b = jpeg(&[vec![0xff, marker, 0, 2], sof(0xc0, 8, 30, 20, 3)]);
+        assert_eq!(header(&b, Kind::Jpeg), None, "{marker:x}");
+    }
+    let b = jpeg(&[vec![0xff, 0xdb, 0, 2], sof(0xc0, 8, 30, 20, 3)]);
+    assert_eq!(dims(&b, Kind::Jpeg), Some((30, 20)));
+}
+
+#[test]
 fn jpeg_fill_bytes_and_tem_are_skipped() {
     let b = jpeg(&[vec![0xff; 3], vec![0xff, 0x01], sof(0xc0, 8, 30, 20, 1)]);
     assert_eq!(dims(&b, Kind::Jpeg), Some((30, 20)));
@@ -311,12 +402,7 @@ fn jpeg_without_sof_gives_none() {
     let frame = sof(0xc0, 8, 30, 20, 3);
     for (what, b) in [
         ("nothing after a segment", jpeg(&[segment(0xe0, b"JFIF\0")])),
-        (
-            "a scan before any frame",
-            jpeg(&[segment(0xda, &[1, 1, 0, 0, 63, 0]), frame.clone()]),
-        ),
-        ("the end", jpeg(&[vec![0xff, 0xd9], frame.clone()])),
-        ("no marker", jpeg(&[vec![0xff, 0x00], frame.clone()])),
+        ("no marker", jpeg(&[vec![0xff, 0x00, 0, 2], frame.clone()])),
         (
             "bytes between segments",
             jpeg(&[segment(0xe0, b"JFIF\0"), vec![0, 0], frame.clone()]),
@@ -400,6 +486,38 @@ fn gif_first_frame_widens_the_screen() {
 }
 
 #[test]
+fn a_gif_colour_table_is_skipped_by_its_size() {
+    // 8 entries of 3 bytes, each byte an image descriptor to a walk that lands in it.
+    let mut b = gif((1, 1), (30, 20));
+    b[10] = 0x82;
+    b.splice(13..19, vec![0x2c; 24]);
+    assert_eq!(dims(&b, Kind::Gif), Some((30, 20)));
+}
+
+#[test]
+fn webp_needs_its_start_code_and_signature() {
+    for i in 23..26 {
+        let mut b = webp_lossy(30, 20);
+        b[i] ^= 1;
+        assert_eq!(header(&b, Kind::WebP), None, "start code byte {i}");
+    }
+    let mut b = webp_lossless(30, 20);
+    b[20] = 0x2e;
+    assert_eq!(header(&b, Kind::WebP), None);
+}
+
+#[test]
+fn webp_sizes_leave_out_the_bits_beside_them() {
+    // Lossy: two bits of upscaling above each 14-bit size.
+    let b = webp_lossy(30 | 0x4000, 20 | 0xc000);
+    assert_eq!(dims(&b, Kind::WebP), Some((30, 20)));
+    // Lossless: the alpha bit and three version bits above the height.
+    let mut b = webp_lossless(30, 20);
+    b[24] |= 0xf0;
+    assert_eq!(dims(&b, Kind::WebP), Some((30, 20)));
+}
+
+#[test]
 fn bmp_top_down_height_is_positive() {
     assert_eq!(
         header(&bmp(30, -20, 24), Kind::Bmp),
@@ -416,26 +534,57 @@ fn bmp_top_down_height_is_positive() {
 
 #[test]
 fn bmp_bit_count_gives_depth_and_colour() {
-    for (bits, depth, colour) in [
-        (1, Some(1), Some(Colour::Indexed)),
-        (4, Some(4), Some(Colour::Indexed)),
-        (8, Some(8), Some(Colour::Indexed)),
-        (16, None, Some(Colour::Rgb)),
-        (24, Some(8), Some(Colour::Rgb)),
-        (32, Some(8), Some(Colour::Rgb)),
+    const INDEXED: Option<Colour> = Some(Colour::Indexed);
+    const RGB: Option<Colour> = Some(Colour::Rgb);
+    // Bit count, then what the info header and the core header say with it.
+    for (bits, info, core) in [
+        (1, (Some(1), INDEXED), (Some(1), INDEXED)),
+        // The core header knows 1, 4, 8 and 24 bits only.
+        (2, (Some(2), INDEXED), (None, None)),
+        (4, (Some(4), INDEXED), (Some(4), INDEXED)),
+        (8, (Some(8), INDEXED), (Some(8), INDEXED)),
+        (16, (Some(5), RGB), (None, None)),
+        (24, (Some(8), RGB), (Some(8), RGB)),
+        (32, (Some(8), RGB), (None, None)),
         // 0: the pixels are a JPEG or PNG of their own.
-        (0, None, None),
+        (0, (None, None), (None, None)),
     ] {
-        for b in [bmp(30, 20, bits), bmp_core(30, 20, bits)] {
+        for (b, want) in [(bmp(30, 20, bits), info), (bmp_core(30, 20, bits), core)] {
             let h = header(&b, Kind::Bmp).unwrap();
             assert_eq!((h.width, h.height), (30, 20), "{bits}");
-            assert_eq!((h.bit_depth, h.colour), (depth, colour), "{bits}");
+            assert_eq!((h.bit_depth, h.colour), want, "{bits}");
         }
     }
     // A header size between the two forms is not read.
     let mut b = bmp(30, 20, 24);
     b[14] = 39;
     assert_eq!(header(&b, Kind::Bmp), None);
+}
+
+#[test]
+fn bmp_compression_decides_what_the_bit_count_means() {
+    let with = |bits: u16, compression: u8| {
+        let mut b = bmp(30, 20, bits);
+        b[30] = compression;
+        b
+    };
+    // Plain pixels at every bit count, and run lengths of 8-bit and 4-bit palette indexes.
+    let known =
+        |bits, compression| compression == 0 || matches!((bits, compression), (8, 1) | (4, 2));
+    for bits in [1, 2, 4, 8, 16, 24, 32] {
+        // 3 and 6: masks give the bits of each channel, an alpha channel among them.
+        for compression in 0..=6 {
+            let h = header(&with(bits, compression), Kind::Bmp).unwrap();
+            assert_eq!((h.width, h.height), (30, 20));
+            let want = known(bits, compression);
+            assert_eq!(h.bit_depth.is_some(), want, "{bits} bits, {compression}");
+            assert_eq!(h.colour.is_some(), want, "{bits} bits, {compression}");
+        }
+        // Cut inside the compression field: the size stands, the rest is not known.
+        let h = header(&with(bits, 0)[..33], Kind::Bmp).unwrap();
+        assert_eq!((h.width, h.height), (30, 20));
+        assert_eq!((h.bit_depth, h.colour), (None, None), "{bits} bits, cut");
+    }
 }
 
 #[test]

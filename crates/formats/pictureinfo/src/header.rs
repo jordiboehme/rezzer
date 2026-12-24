@@ -8,7 +8,8 @@ use crate::Kind;
 use crate::work;
 
 /// What the header of a picture says. A width or height of 0 is given as written: such a
-/// picture cannot be drawn.
+/// picture cannot be drawn. Both are the stored ones: an EXIF orientation that turns the
+/// picture is not applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
     pub width: u64,
@@ -43,7 +44,8 @@ pub enum Colour {
 /// - JPEG: the first frame header (SOF), found by the lengths of the segments before it
 /// - GIF: the logical screen, made larger by a larger first frame, as browsers draw it
 /// - WebP: the first chunk, `VP8 `, `VP8L` or `VP8X`; the size only
-/// - BMP: the old core header and the info headers
+/// - BMP: the old core header and the info headers; bit depth and colour only for plain pixels
+///   and run lengths, not for channels given by masks
 pub fn header(b: &[u8], kind: Kind) -> Option<Header> {
     if !kind.signs(b) {
         return None;
@@ -105,21 +107,20 @@ fn png(b: &[u8]) -> Option<Header> {
     if b.get(12..16) != Some(b"IHDR") {
         return None;
     }
+    // Bit depth and colour type count only as a pair PNG allows (ISO/IEC 15948, table 11.1).
+    let pair = match b.get(24..26) {
+        Some(&[depth @ (1 | 2 | 4 | 8 | 16), 0]) => Some((depth, Colour::Gray)),
+        Some(&[depth @ (8 | 16), 2]) => Some((depth, Colour::Rgb)),
+        Some(&[depth @ (1 | 2 | 4 | 8), 3]) => Some((depth, Colour::Indexed)),
+        Some(&[depth @ (8 | 16), 4]) => Some((depth, Colour::GrayAlpha)),
+        Some(&[depth @ (8 | 16), 6]) => Some((depth, Colour::Rgba)),
+        _ => None,
+    };
     Some(Header {
         width: u32be(b, 16)?,
         height: u32be(b, 20)?,
-        bit_depth: b
-            .get(24)
-            .copied()
-            .filter(|d| matches!(d, 1 | 2 | 4 | 8 | 16)),
-        colour: match b.get(25) {
-            Some(0) => Some(Colour::Gray),
-            Some(2) => Some(Colour::Rgb),
-            Some(3) => Some(Colour::Indexed),
-            Some(4) => Some(Colour::GrayAlpha),
-            Some(6) => Some(Colour::Rgba),
-            _ => None,
-        },
+        bit_depth: pair.map(|(depth, _)| depth),
+        colour: pair.map(|(_, colour)| colour),
     })
 }
 
@@ -142,6 +143,17 @@ fn jpeg(b: &[u8]) -> Option<Header> {
             // SOF0 to SOF15; C4 (DHT), C8 (JPG) and CC (DAC) are other segments.
             0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
                 // Length, precision, height, width, number of components.
+                let length = u16be(b, at + 2)?;
+                let components = b.get(at + 9).copied();
+                // 8 bytes and 3 for each component (ITU T.81, B.2.2). With another length
+                // these are not the fields of a frame header.
+                let whole = match components {
+                    Some(n) => n > 0 && length == 8 + 3 * u64::from(n),
+                    None => length >= 8,
+                };
+                if !whole {
+                    return None;
+                }
                 let height = u16be(b, at + 5)?;
                 let width = u16be(b, at + 7)?;
                 // A height of 0 is not the height: a DNL segment behind the first scan gives
@@ -154,7 +166,7 @@ fn jpeg(b: &[u8]) -> Option<Header> {
                     height,
                     // Precisions the processes allow (ITU T.81, table B.2).
                     bit_depth: b.get(at + 4).copied().filter(|d| (2..=16).contains(d)),
-                    colour: match b.get(at + 9) {
+                    colour: match components {
                         Some(1) => Some(Colour::Gray),
                         Some(3) => Some(Colour::Rgb),
                         Some(4) => Some(Colour::Cmyk),
@@ -162,6 +174,9 @@ fn jpeg(b: &[u8]) -> Option<Header> {
                     },
                 });
             }
+            // DHP: a hierarchical JPEG. Its first frame is a smaller version of the picture
+            // (ITU T.81, annex J).
+            0xde => return None,
             // A stuffed zero is no marker; a restart, a start, the end or a scan before any
             // frame header leaves none to find.
             0x00 | 0xd0..=0xda => return None,
@@ -235,24 +250,38 @@ fn webp(b: &[u8]) -> Option<Header> {
 }
 
 fn bmp(b: &[u8]) -> Option<Header> {
-    let (width, height, bits) = match u32le(b, 14)? {
-        // The old core header: 16-bit width and height.
-        12 => (u16le(b, 18)?, u16le(b, 20)?, u16le(b, 24)),
+    let (width, height, bits, compression) = match u32le(b, 14)? {
+        // The old core header: 16-bit width and height, always plain pixels of 1, 4, 8 or 24
+        // bits.
+        12 => (
+            u16le(b, 18)?,
+            u16le(b, 20)?,
+            u16le(b, 24).filter(|bits| matches!(bits, 1 | 4 | 8 | 24)),
+            Some(0),
+        ),
         // The info headers, 40 bytes and more: a signed width and height (a negative height is
         // top-down).
-        40.. => (i32le_abs(b, 18)?, i32le_abs(b, 22)?, u16le(b, 28)),
+        40.. => (
+            i32le_abs(b, 18)?,
+            i32le_abs(b, 22)?,
+            u16le(b, 28),
+            u32le(b, 30),
+        ),
         _ => return None,
     };
-    // The header counts the bits of a whole pixel.
-    let (bit_depth, colour) = match bits {
-        Some(1) => (Some(1), Some(Colour::Indexed)),
-        Some(2) => (Some(2), Some(Colour::Indexed)),
-        Some(4) => (Some(4), Some(Colour::Indexed)),
-        Some(8) => (Some(8), Some(Colour::Indexed)),
-        // 5 bits a channel, or 5, 6 and 5.
-        Some(16) => (None, Some(Colour::Rgb)),
-        // The fourth byte of 32 bits is unused unless a mask says otherwise.
-        Some(24 | 32) => (Some(8), Some(Colour::Rgb)),
+    // The header counts the bits of a whole pixel. What they mean depends on the compression:
+    // with masks (3 and 6) each channel has its own bits and there may be an alpha channel,
+    // and a picture of its own (4 JPEG, 5 PNG) has its own header.
+    let (bit_depth, colour) = match (bits, compression) {
+        // Plain pixels, or run lengths of palette indexes.
+        (Some(1), Some(0)) => (Some(1), Some(Colour::Indexed)),
+        (Some(2), Some(0)) => (Some(2), Some(Colour::Indexed)),
+        (Some(4), Some(0 | 2)) => (Some(4), Some(Colour::Indexed)),
+        (Some(8), Some(0 | 1)) => (Some(8), Some(Colour::Indexed)),
+        // 5 bits a channel, the highest bit unused.
+        (Some(16), Some(0)) => (Some(5), Some(Colour::Rgb)),
+        // The fourth byte of 32 bits is unused.
+        (Some(24 | 32), Some(0)) => (Some(8), Some(Colour::Rgb)),
         _ => (None, None),
     };
     Some(Header {

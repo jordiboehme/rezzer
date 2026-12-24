@@ -20,6 +20,7 @@ assert_eq!((h.width, h.height), (32, 16));
 Limits:
 
 - `sniff` checks the signature only. A text that starts with `GIF89a` is a GIF to it. Check more of the file when that matters
+- Width and height are the stored ones. An EXIF orientation is not applied
 - An SVG root element is looked for in the first 4 KiB
 - AVIF, JPEG XL, ICO and SVG give a type and no header
 - The bytes are not trusted. A header is read in one pass, without allocating and without a panic
