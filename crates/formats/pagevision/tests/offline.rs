@@ -80,11 +80,9 @@ fn an_own_file_may_have_any_size() {
 }
 
 #[test]
-#[cfg(unix)] // sparse files at the pinned sizes; Windows would allocate them
 fn an_own_file_must_exist() {
     let dir = tempfile::tempdir().unwrap();
-    let files = sparse_files(dir.path(), 0);
-    std::fs::remove_file(&files.model).unwrap();
+    let files = ModelFiles::in_dir(dir.path());
     let own = OwnFiles {
         model: true,
         mmproj: false,
