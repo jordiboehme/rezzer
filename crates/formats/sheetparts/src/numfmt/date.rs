@@ -219,6 +219,11 @@ pub(super) fn render_date(section: &Section, value: f64, system: DateSystem) -> 
                     _ => text.push_str(DAYS[weekday]),
                 }
             }
+            Tok::Date('a', n) => {
+                has_date = true;
+                let name = DAYS[weekday];
+                text.push_str(if *n == 3 { &name[..3] } else { name });
+            }
             Tok::Date('h', n) => {
                 let h = if has_ampm {
                     match hours % 12 {

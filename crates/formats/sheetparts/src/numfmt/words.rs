@@ -163,7 +163,6 @@ pub(super) fn letters_are_text(section: &Section) -> bool {
         let alone = match part {
             ('y', n) => n >= 2,
             ('m' | 'd' | 'g', n) => n >= 3,
-            ('b', n) => n >= 4,
             _ => false,
         };
         let at_a_clock = matches!(part.0, 'h' | 'm' | 's')
@@ -171,6 +170,7 @@ pub(super) fn letters_are_text(section: &Section) -> bool {
                 || i >= 2 && sep(i - 1) == Some(":") && number(i - 2));
         // Full hours: `hh"h"00`, `hh.00`.
         let full_hours = number(i + 2)
+        // Not `aaa` and `bbbb`: ratings and units are written like these.
             && match (part, sep(i + 1)) {
                 (('h', _), Some("h")) => true,
                 (('h', n), Some(".")) => n >= 2,

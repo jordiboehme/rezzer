@@ -174,8 +174,8 @@ enum Tok {
     At,
     General,
     /// A part of a date by its lower-case letter and the length of its run: `y`, `m`, `d`, `h`,
-    /// `s`, `e` (the year of the era, written as the year), `b` (the Buddhist year) or `g` (the
-    /// name of the era, which is not written).
+    /// `s`, `a` (the weekday, `aaa` or `aaaa`), `e` (the year of the era, written as the year),
+    /// `b` (the Buddhist year) or `g` (the name of the era, which is not written).
     Date(char, usize),
     AmPm {
         short: bool,
@@ -505,7 +505,7 @@ fn tokens(src: &str, letters_as_text: bool) -> Section {
                 } else {
                     3
                 };
-                section.toks.push(Tok::Date('d', n));
+                section.toks.push(Tok::Date('a', n));
                 i += n;
                 continue;
             }

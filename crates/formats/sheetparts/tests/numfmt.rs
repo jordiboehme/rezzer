@@ -454,3 +454,33 @@ fn a_number_written_into_a_code_is_no_digit_place() {
     assert_eq!(text("0 x 10", 1234.0), "1234 x 10");
     assert_eq!(text("# ?/100", 1.25), "1 25/100");
 }
+
+/// `aaa` is the weekday and `bbbb` the Buddhist year of some locales. Both are ratings and
+/// units too.
+#[test]
+fn aaa_and_bbbb_next_to_digit_places_are_text_without_a_date() {
+    for (code, want) in [
+        ("AAA 0.00%", "AAA 4500050.00%"),
+        ("0 AAA", "45001 AAA"),
+        ("AAA+ 0.0%", "AAA+ 4500050.0%"),
+        ("AAA 0.0", "AAA 45000.5"),
+        ("AAAA 0", "AAAA 45001"),
+        ("0 bbbb", "45001 bbbb"),
+        ("BBBB 0.00", "BBBB 45000.50"),
+    ] {
+        assert_eq!(text(code, 45000.5), want, "{code}");
+        assert!(writes_number(code), "{code}");
+    }
+    for (code, want) in [
+        ("aaa", "Wed"),
+        ("aaaa", "Wednesday"),
+        ("yyyy-mm-dd aaa", "2023-03-15 Wed"),
+        ("aaa yyyy-mm-dd 00:00", "Wed 2023-03-15 00:00"),
+        ("yyyy/m/d(aaa)", "2023/3/15(Wed)"),
+        ("bbbb", "2566"),
+        ("dd/mm/bbbb 00:00", "15/03/2566 00:00"),
+    ] {
+        assert_eq!(text(code, 45000.5), want, "{code}");
+        assert!(!writes_number(code), "{code}");
+    }
+}

@@ -1405,10 +1405,15 @@ fn xlsb_date_with_digit_places_in_its_code_stays_a_date() {
 #[test]
 fn xlsb_number_with_an_unquoted_currency_code_is_no_date() {
     // Cell formats: 0 General, 1 a currency code without quotes, 2 a date, 3 the built-in
-    // date 14, 4 the locale-dependent built-in date 27, whose code Rezzer does not know.
+    // date 14, 4 the locale-dependent built-in date 27, whose code Rezzer does not know, 5 a
+    // word that is a weekday in a date.
     let styles = styles_bin(
-        &[(164, "EUR #,##0.00"), (165, "dd\\.mm\\.yyyy")],
-        &[0, 164, 165, 14, 27],
+        &[
+            (164, "EUR #,##0.00"),
+            (165, "dd\\.mm\\.yyyy"),
+            (166, "AAA 0.0"),
+        ],
+        &[0, 164, 165, 14, 27, 166],
     );
     // BrtCellReal, BrtCellRk (an integer), then the short forms without a column.
     let cell = |kind: u16, col: Option<u32>, style: u32, value: &[u8]| {
@@ -1428,9 +1433,10 @@ fn xlsb_number_with_an_unquoted_currency_code_is_no_date() {
     row.extend(cell(0x0005, Some(5), 3, &real));
     row.extend(cell(0x0005, Some(6), 4, &real));
     row.extend(cell(0x0010, None, 2, &real));
+    row.extend(cell(0x0005, Some(8), 5, &real));
     let out = read_xlsb(styled_xlsb(styles, row));
     let doc = &out.document;
-    for cell in ["A1", "B1", "C1", "D1"] {
+    for cell in ["A1", "B1", "C1", "D1", "I1"] {
         let text = cell_text(doc, &format!("S!{cell}"));
         assert_eq!(text.as_deref(), Some("45000"), "{cell}: {:#?}", doc.losses);
     }
