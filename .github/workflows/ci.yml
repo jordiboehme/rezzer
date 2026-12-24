@@ -439,8 +439,9 @@ jobs:
 
       - name: run tests (without vision)
         if: ${{ runner.os == 'Windows' }}
-        # The tests write many small files, each with a disk flush, and a flush on the
-        # system drive is slow. RUNNER_TEMP is on the faster work drive.
+        # The tests write many small files, each with a disk flush. With the temp folder on
+        # the work drive (RUNNER_TEMP) the mail_run tests of rezzer-collection took 543 s of
+        # test time together, before that 1024 and 1100 s (one run against two).
         run: |
           export TMP="$RUNNER_TEMP" TEMP="$RUNNER_TEMP"
           echo "temp folder: $TEMP"
