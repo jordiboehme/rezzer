@@ -1253,4 +1253,6 @@ fn unread_subsets_and_broken_svgs_are_counted_apart() {
         damaged.what.starts_with("2 SVG pictures do "),
         "{damaged:?}"
     );
+    assert_eq!(damaged.location, "picture 1");
+    assert_eq!(subsets.location, "picture 2");
 }
