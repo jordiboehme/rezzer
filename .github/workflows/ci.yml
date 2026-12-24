@@ -448,10 +448,13 @@ jobs:
       # The feature-gated tests of rezzer-vision on their own: the scripted engine (fake) and
       # `rezzer model pull` against a local server (pull). The workspace run gets these
       # features only through feature unification (rezzer-mcp's dev-dependency and rezzer's
-      # `vision`); this run does not rely on it. No real model and no network. Not on
-      # Windows, which has no vision.
+      # `vision`); this run does not rely on it. No real model and no network. On Linux only:
+      # the workspace run on macOS passes the same tests, and cargo unifies features from the
+      # same manifests on both, so one system is enough to prove it. The other features make
+      # cargo build about 100 crates again, which took more than 5 minutes on macOS for
+      # seconds of tests. Windows has no vision.
       - name: run tests (vision features)
-        if: ${{ matrix.libc != 'musl' && runner.os != 'Windows' }}
+        if: ${{ matrix.libc != 'musl' && runner.os == 'Linux' }}
         run: cargo nextest run -p rezzer-vision --features fake,pull --locked --no-tests=warn --no-fail-fast
 
       # --show-output keeps the printed figures in the log. Under cargo test the memory
