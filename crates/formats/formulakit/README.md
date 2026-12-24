@@ -33,6 +33,8 @@ Ranges are not expanded cell by cell, so `A:A` costs what the sheet holds. Table
 
 `latex` writes a formula as LaTeX math that KaTeX can show (`=B2*C2/1000` becomes `\frac{\mathrm{B2} \cdot \mathrm{C2}}{1000}`). `worth_math` tells if a formula is more than a sum or a single reference. Text from the file is escaped, so it never becomes a TeX command.
 
+`shift` moves a formula text to another cell, the way a copy or a shared formula does: relative references move, absolute ones stay, and sheet names, table columns and names that look like a cell are left alone.
+
 A formula that cannot be read gives a `ParseError` with a short reason. `analyze` does not panic on any input. Very long or deeply nested formulas are refused by the parser limits.
 
 formulakit does not calculate anything and never opens another workbook.

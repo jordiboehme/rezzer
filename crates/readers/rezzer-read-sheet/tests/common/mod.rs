@@ -386,3 +386,36 @@ pub fn content_styled(styles: &str, body: &str) -> String {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" office:version=\"1.2\"><office:automatic-styles>{styles}</office:automatic-styles><office:body><office:spreadsheet>{body}</office:spreadsheet></office:body></office:document-content>"
     )
 }
+
+/// `zip` (without a ZIP comment) with `field` added to the extra data of every local header;
+/// the central directory stays without it.
+pub fn with_local_field(zip: &[u8], field: &[u8]) -> Vec<u8> {
+    let u16_at = |at: usize| usize::from(u16::from_le_bytes([zip[at], zip[at + 1]]));
+    let u32_at = |at: usize| u32::from_le_bytes(zip[at..at + 4].try_into().unwrap()) as usize;
+    let end = zip.len() - 22;
+    let directory = u32_at(end + 16);
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    let mut at = directory;
+    for _ in 0..u16_at(end + 10) {
+        let len = 46 + u16_at(at + 28) + u16_at(at + 30) + u16_at(at + 32);
+        let local = u32_at(at + 42);
+        let extra_len = u16_at(local + 28);
+        let data = local + 30 + u16_at(local + 26) + extra_len;
+        central.extend_from_slice(&zip[at..at + 42]);
+        central.extend((out.len() as u32).to_le_bytes());
+        central.extend_from_slice(&zip[at + 46..at + len]);
+        out.extend_from_slice(&zip[local..local + 28]);
+        out.extend(((extra_len + field.len()) as u16).to_le_bytes());
+        out.extend_from_slice(&zip[local + 30..data]);
+        out.extend_from_slice(field);
+        out.extend_from_slice(&zip[data..data + u32_at(at + 20)]);
+        at += len;
+    }
+    let start = out.len() as u32;
+    out.extend(central);
+    out.extend_from_slice(&zip[end..end + 16]);
+    out.extend(start.to_le_bytes());
+    out.extend([0, 0]);
+    out
+}

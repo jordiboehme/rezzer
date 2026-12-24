@@ -43,7 +43,7 @@ notes="release-notes/v$version.md"
 if [ ! -s "$root/$notes" ]; then
   echo "::error file=$notes::$notes is missing or empty. The workspace version is $version, and the release workflow publishes this file as the release page. Add it in this pull request, because merging a new version releases it." >&2
   bad=1
-elif ! head -n1 "$root/$notes" | grep -qE '^# .*[^[:space:]]'; then
+elif ! grep -qE '^# .*[^[:space:]]' <<< "$(head -n1 "$root/$notes")"; then
   echo "::error file=$notes::$notes must open with a level-one heading ('# ' and the release motto)." >&2
   bad=1
 fi

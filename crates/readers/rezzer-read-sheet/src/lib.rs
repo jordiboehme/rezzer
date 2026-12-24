@@ -21,6 +21,7 @@ mod ods;
 mod odscan;
 mod package;
 mod units;
+mod whole_text;
 mod xlsb;
 mod xlsx;
 

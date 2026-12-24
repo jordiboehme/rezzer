@@ -7,13 +7,13 @@ title: "A multipart example"
 description: "Mail from nsb@nsb.fv.com to 1 recipient, 1994-10-07T16:15:05-07:00"
 resource: "content:9611bb406603eff7d7c23686"
 tags: ["rezzer", "mail", "eml"]
-generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.1, at: 2026-01-01T00:00:00Z }
 status: stable
 source_sha256: "c2584d07757b16b4f7d035dcc57d8d65f11e9e55ae43a868df3428415c4a5f7f"
 source_size: 1853
 format: eml
 detected_by: "mail header block with From, Date, Subject"
-reader: "mail/0.2.0"
+reader: "mail/0.2.1"
 completeness: complete
 losses: 8
 mail_key: "9611bb406603eff7d7c23686"

@@ -160,24 +160,40 @@ impl ModelFiles {
     }
 }
 
+/// The Qwen files that a person chose themselves in place of the pinned ones.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OwnFiles {
+    pub model: bool,
+    pub mmproj: bool,
+}
+
 impl ModelFiles {
     /// Checks that the four files exist (`ModelMissing`, first missing one) and have the pinned
     /// sizes (`ModelSize`). A cheap guard against a partial download; no SHA-256 here.
     pub fn check_sizes(&self) -> Result<(), PageError> {
+        self.check_sizes_with(OwnFiles::default())
+    }
+
+    /// [`check_sizes`](Self::check_sizes), but a file named in `own` may have any size: the pinned
+    /// size says nothing about it. It still has to exist.
+    pub fn check_sizes_with(&self, own: OwnFiles) -> Result<(), PageError> {
         let checks = [
-            (&self.model, QWEN35_4B.model.size),
-            (&self.mmproj, QWEN35_4B.mmproj.size),
-            (&self.layout, LAYOUT_V3.size),
-            (&self.text_det, TEXT_DET_V6.size),
+            (&self.model, QWEN35_4B.model.size, own.model),
+            (&self.mmproj, QWEN35_4B.mmproj.size, own.mmproj),
+            (&self.layout, LAYOUT_V3.size, false),
+            (&self.text_det, TEXT_DET_V6.size, false),
         ];
-        for (path, _) in &checks {
+        for (path, ..) in &checks {
             if !path.is_file() {
                 return Err(PageError::ModelMissing {
                     path: (*path).clone(),
                 });
             }
         }
-        for (path, expected) in checks {
+        for (path, expected, any_size) in checks {
+            if any_size {
+                continue;
+            }
             let actual = std::fs::metadata(path)?.len();
             if actual != expected {
                 return Err(PageError::ModelSize {

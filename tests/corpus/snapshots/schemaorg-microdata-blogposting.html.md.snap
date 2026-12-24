@@ -7,7 +7,7 @@ title: "Library Metadata Evolution: The Final Mile"
 description: "HTML, 3100 bytes, \"Library Metadata Evolution: The Final Mile\", 2023-03-01. 4 headings, 1 part not read."
 resource: "<corpus>/html/schemaorg-microdata-blogposting.html"
 tags: ["rezzer", "html"]
-generated: { by: rezzer/0.2.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.2.1, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: explicit
 status: stable
@@ -17,7 +17,7 @@ file_modified: <modified>
 format: html
 detected_by: "html doctype"
 encoding: "UTF-8"
-reader: "html/0.2.0"
+reader: "html/0.2.1"
 completeness: complete
 losses: 1
 authors: ["Richard Wallis"]

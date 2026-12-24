@@ -509,7 +509,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/html/aozora-botchan.html",
     "reader": {
       "id": "html",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "sha256": "b30b6f1cb8c8ab8ec71b4b37488ccc8450402d09090943500d121499b9a1eaa1",
     "size": 364145

@@ -38,7 +38,8 @@ pub(crate) struct RawCell {
     pub formula: Option<String>,
     /// The cell belongs to a shared formula group.
     pub shared: bool,
-    /// A shared formula cell whose master cell was not seen first, so its text is unknown.
+    /// A shared formula cell whose text is unknown: its master cell was not seen first, or the
+    /// master's text cannot be moved to it.
     pub shared_unknown: bool,
     /// The formula text was not kept: the workbook's formula text limit was reached.
     pub text_dropped: bool,
@@ -81,8 +82,8 @@ pub(crate) fn read_cells<RS: Read + Seek>(
         }
     };
     let max_text = usize::try_from(budget.limits().max_text_bytes).unwrap_or(usize::MAX);
-    // Shared formula masters: index to (text, master position).
-    let mut shared: HashMap<usize, (String, (u32, u32))> = HashMap::new();
+    // Shared formula masters by their index.
+    let mut shared: HashMap<usize, Master<String>> = HashMap::new();
     let mut seen: u64 = 0;
     loop {
         seen += 1;
@@ -113,50 +114,33 @@ pub(crate) fn read_cells<RS: Read + Seek>(
             }
             Some(XlsxFormulaMetadata::Shared {
                 shared_index,
-                range,
                 formula: f,
+                ..
             }) => {
                 is_shared = true;
-                let start = range.map_or((row, col), |r| r.start);
-                // The text applies to the master cell itself relative to the range start.
-                if meter.fits(f.len()) {
-                    formula = if start == (row, col) {
-                        Some(f.clone())
-                    } else {
-                        calamine::expand_shared_formula(&f, start, (row, col)).ok()
-                    };
-                    unknown = formula.is_none();
+                // The text is the formula of the cell that holds it. That is not always the
+                // first cell of the shared range: Excel keeps the range when its first cell
+                // gets another formula.
+                if meter.take(f.len()) {
+                    formula = Some(f.clone());
                 } else {
                     dropped = true;
                 }
-                shared.insert(shared_index, (f, start));
+                shared.insert(shared_index, Master::new(f, (row, col)));
             }
             Some(XlsxFormulaMetadata::SharedDerived { shared_index }) => {
                 is_shared = true;
-                match shared.get(&shared_index) {
-                    // A copy is about as long as the master: check before expanding, charge
-                    // the real length after.
-                    Some((f, _)) if !meter.fits(f.len()) => dropped = true,
-                    Some((f, start)) => {
-                        match calamine::expand_shared_formula(f, *start, (row, col)) {
-                            Ok(text) => formula = Some(text),
-                            Err(_) => unknown = true,
-                        }
-                    }
-                    None => unknown = true,
+                match shared
+                    .get_mut(&shared_index)
+                    .map(|m| m.copy_to((row, col), meter))
+                {
+                    Some(Copied::Text(f)) => formula = Some(f),
+                    Some(Copied::NoRoom) => dropped = true,
+                    Some(Copied::Unknown) | None => unknown = true,
                 }
             }
             Some(_) => {}
             None => {}
-        }
-        if is_shared && !dropped && !unknown {
-            match &formula {
-                Some(f) if !meter.take(f.len()) => {
-                    formula = None;
-                    dropped = true;
-                }
-                _ => {}
-            }
         }
         // Data table masters and the inner cells of an array come back with empty text;
         // their meaning comes from the formula attributes.
@@ -213,6 +197,72 @@ pub(crate) fn read_cells<RS: Read + Seek>(
     out.cells.dedup_by_key(|c| (c.row, c.col));
     out.duplicates = (before - out.cells.len()) as u64;
     out
+}
+
+/// The text of a shared formula and the cell that holds it (0-based row and column).
+///
+/// Whether a text can be moved at all depends on the text alone (a quote or a bracket that is
+/// not closed), not on the cell it goes to. So a failure is found once and remembered: a file
+/// can have a million cells that share one broken text.
+pub(crate) struct Master<T> {
+    text: T,
+    from: (u32, u32),
+    fixed: bool,
+    /// Bytes of formula text read for all copies so far.
+    #[cfg(test)]
+    scanned: usize,
+}
+
+/// What a cell of a shared formula gets.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Copied {
+    Text(String),
+    /// The text cannot be moved to another cell.
+    Unknown,
+    /// The limit for formula text is reached.
+    NoRoom,
+}
+
+impl<T: AsRef<str>> Master<T> {
+    pub fn new(text: T, from: (u32, u32)) -> Master<T> {
+        Master {
+            text,
+            from,
+            fixed: false,
+            #[cfg(test)]
+            scanned: 0,
+        }
+    }
+
+    /// The formula text of the cell `to`, charged to `meter`. A copy is about as long as the
+    /// master: that is checked before the copy is made, its real length is charged after. A
+    /// failed copy is charged with the length read.
+    ///
+    /// Not calamine's `expand_shared_formula`: it also moves sheet names and table columns that
+    /// look like a cell (`'Q1'!B2`).
+    pub fn copy_to(&mut self, to: (u32, u32), meter: &mut TextMeter) -> Copied {
+        if self.fixed {
+            return Copied::Unknown;
+        }
+        let text = self.text.as_ref();
+        if !meter.fits(text.len()) {
+            return Copied::NoRoom;
+        }
+        #[cfg(test)]
+        {
+            self.scanned += text.len();
+        }
+        let pos = |(row, col)| formulakit::CellPos { row, col };
+        match formulakit::shift(text, pos(self.from), pos(to)) {
+            Some(copy) if meter.take(copy.len()) => Copied::Text(copy),
+            Some(_) => Copied::NoRoom,
+            None => {
+                meter.take(text.len());
+                self.fixed = true;
+                Copied::Unknown
+            }
+        }
+    }
 }
 
 /// `text` cut to at most `max` bytes at a char boundary.
@@ -291,4 +341,40 @@ pub(crate) fn span_list(spans: &[sheetparts::RowSpan], letters: bool) -> String 
 /// A paragraph of plain text.
 pub(crate) fn note(text: impl Into<String>) -> Block {
     Block::paragraph(vec![Inline::plain(text)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_master_that_cannot_be_moved_is_read_once() {
+        let text = format!("{}C1[", "B1+".repeat(1_000));
+        let mut meter = TextMeter::new(1 << 30);
+        let mut master = Master::new(text.as_str(), (0, 0));
+        for row in 1..5_000 {
+            assert_eq!(master.copy_to((row, 0), &mut meter), Copied::Unknown);
+        }
+        assert_eq!(master.scanned, text.len());
+        // What was read is charged: the same length fits only once more.
+        let mut meter = TextMeter::new(2 * text.len() as u64 - 1);
+        let mut master = Master::new(text.as_str(), (0, 0));
+        assert_eq!(master.copy_to((1, 0), &mut meter), Copied::Unknown);
+        assert!(!meter.fits(text.len()));
+    }
+
+    #[test]
+    fn a_master_that_can_be_moved_is_read_up_to_the_text_limit() {
+        // Every copy is 5 bytes: 20 of them fit.
+        let mut meter = TextMeter::new(100);
+        let mut master = Master::new("A1+B1", (0, 0));
+        let mut texts = 0;
+        for row in 1..=5_000 {
+            match master.copy_to((row % 8, 0), &mut meter) {
+                Copied::Text(_) => texts += 1,
+                other => assert_eq!(other, Copied::NoRoom),
+            }
+        }
+        assert_eq!((texts, master.scanned), (20, 100));
+    }
 }

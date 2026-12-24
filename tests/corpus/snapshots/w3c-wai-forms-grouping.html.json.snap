@@ -1053,7 +1053,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/html/w3c-wai-forms-grouping.html",
     "reader": {
       "id": "html",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     "sha256": "2e88fa1e4bc3dc17891628fd3bc8ab54d469812262e2b44316f219aa39aa73c6",
     "size": 60544
