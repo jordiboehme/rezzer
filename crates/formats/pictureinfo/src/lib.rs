@@ -94,8 +94,13 @@ impl Kind {
             Kind::JpegXl => at(0, &[0xff, 0x0a]) || at(0, b"\0\0\0\x0cJXL \r\n\x87\n"),
             // "BM" alone is too weak: after the file size stand two reserved fields of zero.
             Kind::Bmp => at(0, b"BM") && at(6, &[0, 0, 0, 0]),
-            // An icon directory: reserved 0, type 1, at least one picture.
-            Kind::Ico => at(0, &[0, 0, 1, 0]) && b.get(4..6).is_some_and(|n| n != [0, 0]),
+            // An icon directory: reserved 0, type 1, at least one picture. A box-format file
+            // whose first box is 256 bytes starts with the same 4 bytes.
+            Kind::Ico => {
+                at(0, &[0, 0, 1, 0])
+                    && b.get(4..6).is_some_and(|n| n != [0, 0])
+                    && ftyp_brand(b).is_none()
+            }
         }
     }
 }

@@ -3020,10 +3020,25 @@ fn a_declared_picture_type_asks_for_its_own_signature() {
     let bmp = b"BM\x3a\0\0\0\0\0\0\0";
     assert!(confirms_media_type("image/bmp", bmp));
     assert!(!confirms_media_type("image/bmp", &bmp[..9]));
-    // A first box of 256 bytes reads as an icon directory too: 0, 0, 1, 0.
-    let both = b"\0\0\x01\0ftypavif";
-    assert!(confirms_media_type("image/avif", both));
-    assert!(confirms_media_type("image/x-icon", both));
+}
+
+/// A first box of 256 bytes starts as an icon directory does: 0, 0, 1, 0.
+#[test]
+fn a_box_format_file_is_no_icon() {
+    use rezzer_detect::confirms_media_type;
+    for (brand, own) in [
+        (b"avif", "image/avif"),
+        (b"isom", "video/mp4"),
+        (b"qt  ", "video/quicktime"),
+    ] {
+        let mut b = b"\0\0\x01\0ftyp".to_vec();
+        b.extend(brand);
+        b.resize(256, 0);
+        assert!(confirms_media_type(own, &b), "{own}");
+        assert!(!confirms_media_type("image/x-icon", &b), "{own}");
+    }
+    // An icon directory of that many pictures as `ft` reads as a number, without the box name.
+    assert!(confirms_media_type("image/x-icon", b"\0\0\x01\0ft\x10\x10"));
 }
 
 /// An SVG file with a doctype whose internal subset names entities is still SVG.

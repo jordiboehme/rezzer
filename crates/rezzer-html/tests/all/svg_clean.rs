@@ -684,6 +684,28 @@ fn a_box_format_file_needs_a_sane_first_ftyp_box_both_ways() {
     assert!(vid(&ftyp(4100, b"isom")).assets.is_empty());
 }
 
+/// The size of the first box must not turn a box-format file into something else. 256 bytes
+/// start as an icon directory does (0, 0, 1, 0).
+#[test]
+fn a_box_format_file_is_no_icon_whatever_its_first_box_size() {
+    box_sizes(256);
+}
+
+fn box_sizes(size: u32) {
+    let asset = |tag: &str, brand: &[u8; 4]| {
+        let html = format!(
+            "<{tag} src=\"data:;base64,{}\"></{tag}>",
+            b64(&ftyp(size, brand))
+        );
+        read(&html).assets.first().map(|a| a.mime.clone())
+    };
+    assert_eq!(asset("img", b"avif").as_deref(), Some("image/avif"));
+    assert_eq!(asset("img", b"isom"), None);
+    assert_eq!(asset("img", b"qt  "), None);
+    assert_eq!(asset("video", b"isom").as_deref(), Some("video/mp4"));
+    assert_eq!(asset("video", b"qt  ").as_deref(), Some("video/quicktime"));
+}
+
 /// One drawing with `attr="value"` on a rect: the value's token gone and counted.
 fn value_left_out(attr: &str, value: &str, tok: &str) {
     let b = read(&format!(
