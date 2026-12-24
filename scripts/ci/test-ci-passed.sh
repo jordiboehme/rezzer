@@ -103,6 +103,13 @@ wanted="$(ruby -ryaml -e '
   end
   forgotten = jobs.keys - needs - %w[ci-passed release-check release]
   abort "ci-passed does not need #{forgotten.join(", ")}" unless forgotten.empty?
+  gate = jobs["ci-passed"]
+  # Without always() a failed job skips the gate, and GitHub counts a skipped check as passed.
+  abort "ci-passed must run with always()" unless gate["if"] == "${{ always() }}"
+  abort "ci-passed has continue-on-error" if gate["continue-on-error"]
+  abort "a step of ci-passed has if: or continue-on-error" if gate["steps"].any? { |s| s["if"] || s["continue-on-error"] }
+  given = gate["steps"].map { |s| s.dig("env", "NEEDS") }.compact
+  abort "ci-passed must get NEEDS from toJSON(needs)" unless given == ["${{ toJSON(needs) }}"]
   puts "always #{always.sort.join(" ")}", "rust_only #{rust.sort.join(" ")}"
 ' "$workflow")"
 ruby_rc=$?

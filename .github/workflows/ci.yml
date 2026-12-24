@@ -571,7 +571,7 @@ jobs:
   # without Cargo.toml). Every other result fails it. A new job goes into
   # `needs` here and into a list in the script; its test compares the two. A
   # job `if` without always() would skip this job when a need is skipped, and
-  # a skipped required check is not a reliable signal.
+  # GitHub counts a skipped required check as passed.
   ci-passed:
     name: ci-passed
     timeout-minutes: 5
