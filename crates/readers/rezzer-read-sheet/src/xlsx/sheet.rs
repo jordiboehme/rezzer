@@ -227,12 +227,12 @@ pub(super) fn sheet_formulas(
         if text.is_none()
             && c.shared_unknown
             && let Some(AttrKind::Shared { index }) = attr.map(|a| &a.kind)
-            && let Some((t, start)) = masters.get(index)
+            && let Some((t, from)) = masters.get(index)
         {
             // The same meter as every other formula text: checked before the copy is made,
             // charged with its real length after.
             let copy = if formulas.meter.fits(t.len()) {
-                calamine::expand_shared_formula(t, *start, pos).ok()
+                grid::copied_formula(t, *from, pos)
             } else {
                 None
             };
@@ -335,7 +335,7 @@ pub(super) fn sheet_formulas(
         out.loss(
             q.as_str(),
             format!(
-                "{} cells of a shared formula whose master cell is missing; their formula text is not known (first {})",
+                "{} cells of a shared formula whose master cell is missing or not readable; their formula text is not known (first {})",
                 lost_shared.len(),
                 first.join(", ")
             ),

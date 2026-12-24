@@ -7025,7 +7025,7 @@
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D19}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(D19,$A$19:$A$23,$B$19:$B$23,,-1,2)",
       "pattern": "p12",
-      "range": "ReturnSmaller!E19:E22",
+      "range": "ReturnSmaller!E19:E28",
       "references": [
         "ReturnSmaller!D19",
         "ReturnSmaller!A19:A23",
@@ -7065,7 +7065,7 @@
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D20}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(D20,$A$19:$A$23,$B$19:$B$23,,-1,2)",
       "pattern": "p12",
-      "range": "ReturnSmaller!E19:E22",
+      "range": "ReturnSmaller!E19:E28",
       "references": [
         "ReturnSmaller!D20",
         "ReturnSmaller!A19:A23",
@@ -7118,14 +7118,14 @@
         "value": "c"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D22,$A$19:$A$23,$B$19:$B$23,,-1,2)",
+      "expression": "=XLOOKUP(D21,$A$19:$A$23,$B$19:$B$23,,-1,2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D22}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
-      "original": "=_xlfn.XLOOKUP(D22,$A$19:$A$23,$B$19:$B$23,,-1,2)",
-      "pattern": "p14",
-      "range": "ReturnSmaller!E21:E28",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D21}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
+      "original": "=_xlfn.XLOOKUP(D21,$A$19:$A$23,$B$19:$B$23,,-1,2)",
+      "pattern": "p12",
+      "range": "ReturnSmaller!E19:E28",
       "references": [
-        "ReturnSmaller!D22",
+        "ReturnSmaller!D21",
         "ReturnSmaller!A19:A23",
         "ReturnSmaller!B19:B23"
       ],
@@ -7163,7 +7163,7 @@
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D22}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(D22,$A$19:$A$23,$B$19:$B$23,,-1,2)",
       "pattern": "p12",
-      "range": "ReturnSmaller!E19:E22",
+      "range": "ReturnSmaller!E19:E28",
       "references": [
         "ReturnSmaller!D22",
         "ReturnSmaller!A19:A23",
@@ -7198,14 +7198,14 @@
         "value": "d"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D24,$A$19:$A$23,$B$19:$B$23,,-1,2)",
+      "expression": "=XLOOKUP(D23,$A$19:$A$23,$B$19:$B$23,,-1,2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D24}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
-      "original": "=_xlfn.XLOOKUP(D24,$A$19:$A$23,$B$19:$B$23,,-1,2)",
-      "pattern": "p14",
-      "range": "ReturnSmaller!E21:E28",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D23}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
+      "original": "=_xlfn.XLOOKUP(D23,$A$19:$A$23,$B$19:$B$23,,-1,2)",
+      "pattern": "p12",
+      "range": "ReturnSmaller!E19:E28",
       "references": [
-        "ReturnSmaller!D24",
+        "ReturnSmaller!D23",
         "ReturnSmaller!A19:A23",
         "ReturnSmaller!B19:B23"
       ],
@@ -7238,14 +7238,14 @@
         "value": "e"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D25,$A$19:$A$23,$B$19:$B$23,,-1,2)",
+      "expression": "=XLOOKUP(D24,$A$19:$A$23,$B$19:$B$23,,-1,2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D25}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
-      "original": "=_xlfn.XLOOKUP(D25,$A$19:$A$23,$B$19:$B$23,,-1,2)",
-      "pattern": "p14",
-      "range": "ReturnSmaller!E21:E28",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D24}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
+      "original": "=_xlfn.XLOOKUP(D24,$A$19:$A$23,$B$19:$B$23,,-1,2)",
+      "pattern": "p12",
+      "range": "ReturnSmaller!E19:E28",
       "references": [
-        "ReturnSmaller!D25",
+        "ReturnSmaller!D24",
         "ReturnSmaller!A19:A23",
         "ReturnSmaller!B19:B23"
       ],
@@ -7296,14 +7296,14 @@
         "value": "#N/A"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D26,$A$19:$A$23,$B$19:$B$23,,-1,2)",
+      "expression": "=XLOOKUP(D25,$A$19:$A$23,$B$19:$B$23,,-1,2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D26}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
-      "original": "=_xlfn.XLOOKUP(D26,$A$19:$A$23,$B$19:$B$23,,-1,2)",
-      "pattern": "p14",
-      "range": "ReturnSmaller!E21:E28",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D25}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
+      "original": "=_xlfn.XLOOKUP(D25,$A$19:$A$23,$B$19:$B$23,,-1,2)",
+      "pattern": "p12",
+      "range": "ReturnSmaller!E19:E28",
       "references": [
-        "ReturnSmaller!D26",
+        "ReturnSmaller!D25",
         "ReturnSmaller!A19:A23",
         "ReturnSmaller!B19:B23"
       ],
@@ -7336,14 +7336,14 @@
         "value": "e"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D27,$A$19:$A$23,$B$19:$B$23,,-1,2)",
+      "expression": "=XLOOKUP(D26,$A$19:$A$23,$B$19:$B$23,,-1,2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D27}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
-      "original": "=_xlfn.XLOOKUP(D27,$A$19:$A$23,$B$19:$B$23,,-1,2)",
-      "pattern": "p14",
-      "range": "ReturnSmaller!E21:E28",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D26}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
+      "original": "=_xlfn.XLOOKUP(D26,$A$19:$A$23,$B$19:$B$23,,-1,2)",
+      "pattern": "p12",
+      "range": "ReturnSmaller!E19:E28",
       "references": [
-        "ReturnSmaller!D27",
+        "ReturnSmaller!D26",
         "ReturnSmaller!A19:A23",
         "ReturnSmaller!B19:B23"
       ],
@@ -7376,14 +7376,14 @@
         "value": "e"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D28,$A$19:$A$23,$B$19:$B$23,,-1,2)",
+      "expression": "=XLOOKUP(D27,$A$19:$A$23,$B$19:$B$23,,-1,2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D28}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
-      "original": "=_xlfn.XLOOKUP(D28,$A$19:$A$23,$B$19:$B$23,,-1,2)",
-      "pattern": "p14",
-      "range": "ReturnSmaller!E21:E28",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D27}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
+      "original": "=_xlfn.XLOOKUP(D27,$A$19:$A$23,$B$19:$B$23,,-1,2)",
+      "pattern": "p12",
+      "range": "ReturnSmaller!E19:E28",
       "references": [
-        "ReturnSmaller!D28",
+        "ReturnSmaller!D27",
         "ReturnSmaller!A19:A23",
         "ReturnSmaller!B19:B23"
       ],
@@ -7416,14 +7416,14 @@
         "value": "e"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D29,$A$19:$A$23,$B$19:$B$23,,-1,2)",
+      "expression": "=XLOOKUP(D28,$A$19:$A$23,$B$19:$B$23,,-1,2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D29}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
-      "original": "=_xlfn.XLOOKUP(D29,$A$19:$A$23,$B$19:$B$23,,-1,2)",
-      "pattern": "p14",
-      "range": "ReturnSmaller!E21:E28",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D28}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , -1, 2)",
+      "original": "=_xlfn.XLOOKUP(D28,$A$19:$A$23,$B$19:$B$23,,-1,2)",
+      "pattern": "p12",
+      "range": "ReturnSmaller!E19:E28",
       "references": [
-        "ReturnSmaller!D29",
+        "ReturnSmaller!D28",
         "ReturnSmaller!A19:A23",
         "ReturnSmaller!B19:B23"
       ],
@@ -7460,8 +7460,8 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D34}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(D34,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
-      "pattern": "p15",
-      "range": "ReturnSmaller!E34:E35",
+      "pattern": "p14",
+      "range": "ReturnSmaller!E34:E43",
       "references": [
         "ReturnSmaller!D34",
         "ReturnSmaller!A34:A38",
@@ -7480,7 +7480,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H34}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(H34,$B$34:$B$38,$A$34:$A$38,,-1,-2)",
-      "pattern": "p16",
+      "pattern": "p15",
       "range": "ReturnSmaller!I34:I43",
       "references": [
         "ReturnSmaller!H34",
@@ -7500,8 +7500,8 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D35}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(D35,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
-      "pattern": "p15",
-      "range": "ReturnSmaller!E34:E35",
+      "pattern": "p14",
+      "range": "ReturnSmaller!E34:E43",
       "references": [
         "ReturnSmaller!D35",
         "ReturnSmaller!A34:A38",
@@ -7538,7 +7538,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H35}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(H35,$B$34:$B$38,$A$34:$A$38,,-1,-2)",
-      "pattern": "p16",
+      "pattern": "p15",
       "range": "ReturnSmaller!I34:I43",
       "references": [
         "ReturnSmaller!H35",
@@ -7554,14 +7554,14 @@
         "value": "c"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D37,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "expression": "=XLOOKUP(D36,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D37}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
-      "original": "=_xlfn.XLOOKUP(D37,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
-      "pattern": "p17",
-      "range": "ReturnSmaller!E36:E43",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D36}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
+      "original": "=_xlfn.XLOOKUP(D36,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "pattern": "p14",
+      "range": "ReturnSmaller!E34:E43",
       "references": [
-        "ReturnSmaller!D37",
+        "ReturnSmaller!D36",
         "ReturnSmaller!A34:A38",
         "ReturnSmaller!B34:B38"
       ],
@@ -7578,7 +7578,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H36}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(H36,$B$34:$B$38,$A$34:$A$38,,-1,-2)",
-      "pattern": "p16",
+      "pattern": "p15",
       "range": "ReturnSmaller!I34:I43",
       "references": [
         "ReturnSmaller!H36",
@@ -7594,14 +7594,14 @@
         "value": "d"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D38,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "expression": "=XLOOKUP(D37,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D38}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
-      "original": "=_xlfn.XLOOKUP(D38,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
-      "pattern": "p17",
-      "range": "ReturnSmaller!E36:E43",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D37}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
+      "original": "=_xlfn.XLOOKUP(D37,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "pattern": "p14",
+      "range": "ReturnSmaller!E34:E43",
       "references": [
-        "ReturnSmaller!D38",
+        "ReturnSmaller!D37",
         "ReturnSmaller!A34:A38",
         "ReturnSmaller!B34:B38"
       ],
@@ -7618,7 +7618,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H37}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(H37,$B$34:$B$38,$A$34:$A$38,,-1,-2)",
-      "pattern": "p16",
+      "pattern": "p15",
       "range": "ReturnSmaller!I34:I43",
       "references": [
         "ReturnSmaller!H37",
@@ -7634,14 +7634,14 @@
         "value": "d"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D39,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "expression": "=XLOOKUP(D38,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D39}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
-      "original": "=_xlfn.XLOOKUP(D39,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
-      "pattern": "p17",
-      "range": "ReturnSmaller!E36:E43",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D38}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
+      "original": "=_xlfn.XLOOKUP(D38,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "pattern": "p14",
+      "range": "ReturnSmaller!E34:E43",
       "references": [
-        "ReturnSmaller!D39",
+        "ReturnSmaller!D38",
         "ReturnSmaller!A34:A38",
         "ReturnSmaller!B34:B38"
       ],
@@ -7658,7 +7658,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H38}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(H38,$B$34:$B$38,$A$34:$A$38,,-1,-2)",
-      "pattern": "p16",
+      "pattern": "p15",
       "range": "ReturnSmaller!I34:I43",
       "references": [
         "ReturnSmaller!H38",
@@ -7674,14 +7674,14 @@
         "value": "e"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D40,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "expression": "=XLOOKUP(D39,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D40}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
-      "original": "=_xlfn.XLOOKUP(D40,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
-      "pattern": "p17",
-      "range": "ReturnSmaller!E36:E43",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D39}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
+      "original": "=_xlfn.XLOOKUP(D39,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "pattern": "p14",
+      "range": "ReturnSmaller!E34:E43",
       "references": [
-        "ReturnSmaller!D40",
+        "ReturnSmaller!D39",
         "ReturnSmaller!A34:A38",
         "ReturnSmaller!B34:B38"
       ],
@@ -7698,7 +7698,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H39}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(H39,$B$34:$B$38,$A$34:$A$38,,-1,-2)",
-      "pattern": "p16",
+      "pattern": "p15",
       "range": "ReturnSmaller!I34:I43",
       "references": [
         "ReturnSmaller!H39",
@@ -7732,14 +7732,14 @@
         "value": "#N/A"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D41,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "expression": "=XLOOKUP(D40,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D41}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
-      "original": "=_xlfn.XLOOKUP(D41,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
-      "pattern": "p17",
-      "range": "ReturnSmaller!E36:E43",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D40}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
+      "original": "=_xlfn.XLOOKUP(D40,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "pattern": "p14",
+      "range": "ReturnSmaller!E34:E43",
       "references": [
-        "ReturnSmaller!D41",
+        "ReturnSmaller!D40",
         "ReturnSmaller!A34:A38",
         "ReturnSmaller!B34:B38"
       ],
@@ -7756,7 +7756,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H40}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(H40,$B$34:$B$38,$A$34:$A$38,,-1,-2)",
-      "pattern": "p16",
+      "pattern": "p15",
       "range": "ReturnSmaller!I34:I43",
       "references": [
         "ReturnSmaller!H40",
@@ -7772,14 +7772,14 @@
         "value": "e"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D42,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "expression": "=XLOOKUP(D41,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D42}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
-      "original": "=_xlfn.XLOOKUP(D42,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
-      "pattern": "p17",
-      "range": "ReturnSmaller!E36:E43",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D41}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
+      "original": "=_xlfn.XLOOKUP(D41,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "pattern": "p14",
+      "range": "ReturnSmaller!E34:E43",
       "references": [
-        "ReturnSmaller!D42",
+        "ReturnSmaller!D41",
         "ReturnSmaller!A34:A38",
         "ReturnSmaller!B34:B38"
       ],
@@ -7796,7 +7796,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H41}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(H41,$B$34:$B$38,$A$34:$A$38,,-1,-2)",
-      "pattern": "p16",
+      "pattern": "p15",
       "range": "ReturnSmaller!I34:I43",
       "references": [
         "ReturnSmaller!H41",
@@ -7812,14 +7812,14 @@
         "value": "e"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D43,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "expression": "=XLOOKUP(D42,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D43}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
-      "original": "=_xlfn.XLOOKUP(D43,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
-      "pattern": "p17",
-      "range": "ReturnSmaller!E36:E43",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D42}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
+      "original": "=_xlfn.XLOOKUP(D42,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "pattern": "p14",
+      "range": "ReturnSmaller!E34:E43",
       "references": [
-        "ReturnSmaller!D43",
+        "ReturnSmaller!D42",
         "ReturnSmaller!A34:A38",
         "ReturnSmaller!B34:B38"
       ],
@@ -7836,7 +7836,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H42}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(H42,$B$34:$B$38,$A$34:$A$38,,-1,-2)",
-      "pattern": "p16",
+      "pattern": "p15",
       "range": "ReturnSmaller!I34:I43",
       "references": [
         "ReturnSmaller!H42",
@@ -7852,14 +7852,14 @@
         "value": "e"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D44,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "expression": "=XLOOKUP(D43,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D44}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
-      "original": "=_xlfn.XLOOKUP(D44,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
-      "pattern": "p17",
-      "range": "ReturnSmaller!E36:E43",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D43}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , -1, -2)",
+      "original": "=_xlfn.XLOOKUP(D43,$A$34:$A$38,$B$34:$B$38,,-1,-2)",
+      "pattern": "p14",
+      "range": "ReturnSmaller!E34:E43",
       "references": [
-        "ReturnSmaller!D44",
+        "ReturnSmaller!D43",
         "ReturnSmaller!A34:A38",
         "ReturnSmaller!B34:B38"
       ],
@@ -7876,7 +7876,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H43}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(H43,$B$34:$B$38,$A$34:$A$38,,-1,-2)",
-      "pattern": "p16",
+      "pattern": "p15",
       "range": "ReturnSmaller!I34:I43",
       "references": [
         "ReturnSmaller!H43",
@@ -7896,7 +7896,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D4}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1)",
       "original": "=_xlfn.XLOOKUP(D4,$A$4:$A$10,$B$4:$B$10,,1)",
-      "pattern": "p18",
+      "pattern": "p16",
       "range": "ReturnLarger!E4:E13",
       "references": [
         "ReturnLarger!D4",
@@ -7916,7 +7916,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D4}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1, -1)",
       "original": "=_xlfn.XLOOKUP(D4,$A$4:$A$10,$B$4:$B$10,,1,-1)",
-      "pattern": "p19",
+      "pattern": "p17",
       "range": "ReturnLarger!F4:F13",
       "references": [
         "ReturnLarger!D4",
@@ -7936,7 +7936,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D4}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, \\text{\"Not found\"}, 1)",
       "original": "=_xlfn.XLOOKUP(D4,$A$4:$A$10,$B$4:$B$10, \"Not found\", 1)",
-      "pattern": "p20",
+      "pattern": "p18",
       "range": "ReturnLarger!G4:G13",
       "references": [
         "ReturnLarger!D4",
@@ -7956,7 +7956,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D5}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1)",
       "original": "=_xlfn.XLOOKUP(D5,$A$4:$A$10,$B$4:$B$10,,1)",
-      "pattern": "p18",
+      "pattern": "p16",
       "range": "ReturnLarger!E4:E13",
       "references": [
         "ReturnLarger!D5",
@@ -7976,7 +7976,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D5}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1, -1)",
       "original": "=_xlfn.XLOOKUP(D5,$A$4:$A$10,$B$4:$B$10,,1,-1)",
-      "pattern": "p19",
+      "pattern": "p17",
       "range": "ReturnLarger!F4:F13",
       "references": [
         "ReturnLarger!D5",
@@ -7996,7 +7996,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D5}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, \\text{\"Not found\"}, 1)",
       "original": "=_xlfn.XLOOKUP(D5,$A$4:$A$10,$B$4:$B$10, \"Not found\", 1)",
-      "pattern": "p20",
+      "pattern": "p18",
       "range": "ReturnLarger!G4:G13",
       "references": [
         "ReturnLarger!D5",
@@ -8016,7 +8016,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D6}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1)",
       "original": "=_xlfn.XLOOKUP(D6,$A$4:$A$10,$B$4:$B$10,,1)",
-      "pattern": "p18",
+      "pattern": "p16",
       "range": "ReturnLarger!E4:E13",
       "references": [
         "ReturnLarger!D6",
@@ -8036,7 +8036,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D6}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1, -1)",
       "original": "=_xlfn.XLOOKUP(D6,$A$4:$A$10,$B$4:$B$10,,1,-1)",
-      "pattern": "p19",
+      "pattern": "p17",
       "range": "ReturnLarger!F4:F13",
       "references": [
         "ReturnLarger!D6",
@@ -8056,7 +8056,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D6}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, \\text{\"Not found\"}, 1)",
       "original": "=_xlfn.XLOOKUP(D6,$A$4:$A$10,$B$4:$B$10, \"Not found\", 1)",
-      "pattern": "p20",
+      "pattern": "p18",
       "range": "ReturnLarger!G4:G13",
       "references": [
         "ReturnLarger!D6",
@@ -8076,7 +8076,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D7}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1)",
       "original": "=_xlfn.XLOOKUP(D7,$A$4:$A$10,$B$4:$B$10,,1)",
-      "pattern": "p18",
+      "pattern": "p16",
       "range": "ReturnLarger!E4:E13",
       "references": [
         "ReturnLarger!D7",
@@ -8096,7 +8096,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D7}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1, -1)",
       "original": "=_xlfn.XLOOKUP(D7,$A$4:$A$10,$B$4:$B$10,,1,-1)",
-      "pattern": "p19",
+      "pattern": "p17",
       "range": "ReturnLarger!F4:F13",
       "references": [
         "ReturnLarger!D7",
@@ -8116,7 +8116,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D7}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, \\text{\"Not found\"}, 1)",
       "original": "=_xlfn.XLOOKUP(D7,$A$4:$A$10,$B$4:$B$10, \"Not found\", 1)",
-      "pattern": "p20",
+      "pattern": "p18",
       "range": "ReturnLarger!G4:G13",
       "references": [
         "ReturnLarger!D7",
@@ -8136,7 +8136,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D8}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1)",
       "original": "=_xlfn.XLOOKUP(D8,$A$4:$A$10,$B$4:$B$10,,1)",
-      "pattern": "p18",
+      "pattern": "p16",
       "range": "ReturnLarger!E4:E13",
       "references": [
         "ReturnLarger!D8",
@@ -8156,7 +8156,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D8}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1, -1)",
       "original": "=_xlfn.XLOOKUP(D8,$A$4:$A$10,$B$4:$B$10,,1,-1)",
-      "pattern": "p19",
+      "pattern": "p17",
       "range": "ReturnLarger!F4:F13",
       "references": [
         "ReturnLarger!D8",
@@ -8176,7 +8176,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D8}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, \\text{\"Not found\"}, 1)",
       "original": "=_xlfn.XLOOKUP(D8,$A$4:$A$10,$B$4:$B$10, \"Not found\", 1)",
-      "pattern": "p20",
+      "pattern": "p18",
       "range": "ReturnLarger!G4:G13",
       "references": [
         "ReturnLarger!D8",
@@ -8196,7 +8196,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D9}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1)",
       "original": "=_xlfn.XLOOKUP(D9,$A$4:$A$10,$B$4:$B$10,,1)",
-      "pattern": "p18",
+      "pattern": "p16",
       "range": "ReturnLarger!E4:E13",
       "references": [
         "ReturnLarger!D9",
@@ -8216,7 +8216,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D9}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1, -1)",
       "original": "=_xlfn.XLOOKUP(D9,$A$4:$A$10,$B$4:$B$10,,1,-1)",
-      "pattern": "p19",
+      "pattern": "p17",
       "range": "ReturnLarger!F4:F13",
       "references": [
         "ReturnLarger!D9",
@@ -8236,7 +8236,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D9}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, \\text{\"Not found\"}, 1)",
       "original": "=_xlfn.XLOOKUP(D9,$A$4:$A$10,$B$4:$B$10, \"Not found\", 1)",
-      "pattern": "p20",
+      "pattern": "p18",
       "range": "ReturnLarger!G4:G13",
       "references": [
         "ReturnLarger!D9",
@@ -8268,7 +8268,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D10}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1)",
       "original": "=_xlfn.XLOOKUP(D10,$A$4:$A$10,$B$4:$B$10,,1)",
-      "pattern": "p18",
+      "pattern": "p16",
       "range": "ReturnLarger!E4:E13",
       "references": [
         "ReturnLarger!D10",
@@ -8288,7 +8288,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D10}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1, -1)",
       "original": "=_xlfn.XLOOKUP(D10,$A$4:$A$10,$B$4:$B$10,,1,-1)",
-      "pattern": "p19",
+      "pattern": "p17",
       "range": "ReturnLarger!F4:F13",
       "references": [
         "ReturnLarger!D10",
@@ -8308,7 +8308,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D10}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, \\text{\"Not found\"}, 1)",
       "original": "=_xlfn.XLOOKUP(D10,$A$4:$A$10,$B$4:$B$10, \"Not found\", 1)",
-      "pattern": "p20",
+      "pattern": "p18",
       "range": "ReturnLarger!G4:G13",
       "references": [
         "ReturnLarger!D10",
@@ -8328,7 +8328,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D11}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1)",
       "original": "=_xlfn.XLOOKUP(D11,$A$4:$A$10,$B$4:$B$10,,1)",
-      "pattern": "p18",
+      "pattern": "p16",
       "range": "ReturnLarger!E4:E13",
       "references": [
         "ReturnLarger!D11",
@@ -8348,7 +8348,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D11}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1, -1)",
       "original": "=_xlfn.XLOOKUP(D11,$A$4:$A$10,$B$4:$B$10,,1,-1)",
-      "pattern": "p19",
+      "pattern": "p17",
       "range": "ReturnLarger!F4:F13",
       "references": [
         "ReturnLarger!D11",
@@ -8368,7 +8368,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D11}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, \\text{\"Not found\"}, 1)",
       "original": "=_xlfn.XLOOKUP(D11,$A$4:$A$10,$B$4:$B$10, \"Not found\", 1)",
-      "pattern": "p20",
+      "pattern": "p18",
       "range": "ReturnLarger!G4:G13",
       "references": [
         "ReturnLarger!D11",
@@ -8388,7 +8388,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D12}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1)",
       "original": "=_xlfn.XLOOKUP(D12,$A$4:$A$10,$B$4:$B$10,,1)",
-      "pattern": "p18",
+      "pattern": "p16",
       "range": "ReturnLarger!E4:E13",
       "references": [
         "ReturnLarger!D12",
@@ -8408,7 +8408,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D12}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1, -1)",
       "original": "=_xlfn.XLOOKUP(D12,$A$4:$A$10,$B$4:$B$10,,1,-1)",
-      "pattern": "p19",
+      "pattern": "p17",
       "range": "ReturnLarger!F4:F13",
       "references": [
         "ReturnLarger!D12",
@@ -8428,7 +8428,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D12}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, \\text{\"Not found\"}, 1)",
       "original": "=_xlfn.XLOOKUP(D12,$A$4:$A$10,$B$4:$B$10, \"Not found\", 1)",
-      "pattern": "p20",
+      "pattern": "p18",
       "range": "ReturnLarger!G4:G13",
       "references": [
         "ReturnLarger!D12",
@@ -8448,7 +8448,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D13}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1)",
       "original": "=_xlfn.XLOOKUP(D13,$A$4:$A$10,$B$4:$B$10,,1)",
-      "pattern": "p18",
+      "pattern": "p16",
       "range": "ReturnLarger!E4:E13",
       "references": [
         "ReturnLarger!D13",
@@ -8468,7 +8468,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D13}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, , 1, -1)",
       "original": "=_xlfn.XLOOKUP(D13,$A$4:$A$10,$B$4:$B$10,,1,-1)",
-      "pattern": "p19",
+      "pattern": "p17",
       "range": "ReturnLarger!F4:F13",
       "references": [
         "ReturnLarger!D13",
@@ -8488,7 +8488,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D13}, \\mathrm{A4{:}A10}, \\mathrm{B4{:}B10}, \\text{\"Not found\"}, 1)",
       "original": "=_xlfn.XLOOKUP(D13,$A$4:$A$10,$B$4:$B$10, \"Not found\", 1)",
-      "pattern": "p20",
+      "pattern": "p18",
       "range": "ReturnLarger!G4:G13",
       "references": [
         "ReturnLarger!D13",
@@ -8508,7 +8508,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D19}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D19,$A$19:$A$23,$B$19:$B$23,,1,2)",
-      "pattern": "p21",
+      "pattern": "p19",
       "range": "ReturnLarger!E19:E28",
       "references": [
         "ReturnLarger!D19",
@@ -8528,7 +8528,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H19}, \\mathrm{B19{:}B23}, \\mathrm{A19{:}A23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(H19,$B$19:$B$23,$A$19:$A$23,,1,2)",
-      "pattern": "p22",
+      "pattern": "p20",
       "range": "ReturnLarger!I19:I28",
       "references": [
         "ReturnLarger!H19",
@@ -8548,7 +8548,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D20}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D20,$A$19:$A$23,$B$19:$B$23,,1,2)",
-      "pattern": "p21",
+      "pattern": "p19",
       "range": "ReturnLarger!E19:E28",
       "references": [
         "ReturnLarger!D20",
@@ -8568,7 +8568,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H20}, \\mathrm{B19{:}B23}, \\mathrm{A19{:}A23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(H20,$B$19:$B$23,$A$19:$A$23,,1,2)",
-      "pattern": "p22",
+      "pattern": "p20",
       "range": "ReturnLarger!I19:I28",
       "references": [
         "ReturnLarger!H20",
@@ -8588,7 +8588,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D21}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D21,$A$19:$A$23,$B$19:$B$23,,1,2)",
-      "pattern": "p21",
+      "pattern": "p19",
       "range": "ReturnLarger!E19:E28",
       "references": [
         "ReturnLarger!D21",
@@ -8608,7 +8608,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H21}, \\mathrm{B19{:}B23}, \\mathrm{A19{:}A23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(H21,$B$19:$B$23,$A$19:$A$23,,1,2)",
-      "pattern": "p22",
+      "pattern": "p20",
       "range": "ReturnLarger!I19:I28",
       "references": [
         "ReturnLarger!H21",
@@ -8628,7 +8628,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D22}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D22,$A$19:$A$23,$B$19:$B$23,,1,2)",
-      "pattern": "p21",
+      "pattern": "p19",
       "range": "ReturnLarger!E19:E28",
       "references": [
         "ReturnLarger!D22",
@@ -8648,7 +8648,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H22}, \\mathrm{B19{:}B23}, \\mathrm{A19{:}A23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(H22,$B$19:$B$23,$A$19:$A$23,,1,2)",
-      "pattern": "p22",
+      "pattern": "p20",
       "range": "ReturnLarger!I19:I28",
       "references": [
         "ReturnLarger!H22",
@@ -8668,7 +8668,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D23}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D23,$A$19:$A$23,$B$19:$B$23,,1,2)",
-      "pattern": "p21",
+      "pattern": "p19",
       "range": "ReturnLarger!E19:E28",
       "references": [
         "ReturnLarger!D23",
@@ -8688,7 +8688,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H23}, \\mathrm{B19{:}B23}, \\mathrm{A19{:}A23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(H23,$B$19:$B$23,$A$19:$A$23,,1,2)",
-      "pattern": "p22",
+      "pattern": "p20",
       "range": "ReturnLarger!I19:I28",
       "references": [
         "ReturnLarger!H23",
@@ -8708,7 +8708,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D24}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D24,$A$19:$A$23,$B$19:$B$23,,1,2)",
-      "pattern": "p21",
+      "pattern": "p19",
       "range": "ReturnLarger!E19:E28",
       "references": [
         "ReturnLarger!D24",
@@ -8746,7 +8746,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H24}, \\mathrm{B19{:}B23}, \\mathrm{A19{:}A23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(H24,$B$19:$B$23,$A$19:$A$23,,1,2)",
-      "pattern": "p22",
+      "pattern": "p20",
       "range": "ReturnLarger!I19:I28",
       "references": [
         "ReturnLarger!H24",
@@ -8766,7 +8766,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D25}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D25,$A$19:$A$23,$B$19:$B$23,,1,2)",
-      "pattern": "p21",
+      "pattern": "p19",
       "range": "ReturnLarger!E19:E28",
       "references": [
         "ReturnLarger!D25",
@@ -8786,7 +8786,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H25}, \\mathrm{B19{:}B23}, \\mathrm{A19{:}A23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(H25,$B$19:$B$23,$A$19:$A$23,,1,2)",
-      "pattern": "p22",
+      "pattern": "p20",
       "range": "ReturnLarger!I19:I28",
       "references": [
         "ReturnLarger!H25",
@@ -8824,7 +8824,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D26}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D26,$A$19:$A$23,$B$19:$B$23,,1,2)",
-      "pattern": "p21",
+      "pattern": "p19",
       "range": "ReturnLarger!E19:E28",
       "references": [
         "ReturnLarger!D26",
@@ -8844,7 +8844,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H26}, \\mathrm{B19{:}B23}, \\mathrm{A19{:}A23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(H26,$B$19:$B$23,$A$19:$A$23,,1,2)",
-      "pattern": "p22",
+      "pattern": "p20",
       "range": "ReturnLarger!I19:I28",
       "references": [
         "ReturnLarger!H26",
@@ -8864,7 +8864,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D27}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D27,$A$19:$A$23,$B$19:$B$23,,1,2)",
-      "pattern": "p21",
+      "pattern": "p19",
       "range": "ReturnLarger!E19:E28",
       "references": [
         "ReturnLarger!D27",
@@ -8884,7 +8884,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H27}, \\mathrm{B19{:}B23}, \\mathrm{A19{:}A23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(H27,$B$19:$B$23,$A$19:$A$23,,1,2)",
-      "pattern": "p22",
+      "pattern": "p20",
       "range": "ReturnLarger!I19:I28",
       "references": [
         "ReturnLarger!H27",
@@ -8904,7 +8904,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D28}, \\mathrm{A19{:}A23}, \\mathrm{B19{:}B23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D28,$A$19:$A$23,$B$19:$B$23,,1,2)",
-      "pattern": "p21",
+      "pattern": "p19",
       "range": "ReturnLarger!E19:E28",
       "references": [
         "ReturnLarger!D28",
@@ -8924,7 +8924,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H28}, \\mathrm{B19{:}B23}, \\mathrm{A19{:}A23}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(H28,$B$19:$B$23,$A$19:$A$23,,1,2)",
-      "pattern": "p22",
+      "pattern": "p20",
       "range": "ReturnLarger!I19:I28",
       "references": [
         "ReturnLarger!H28",
@@ -8944,7 +8944,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D34}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(D34,$A$34:$A$38,$B$34:$B$38,,1,-2)",
-      "pattern": "p23",
+      "pattern": "p21",
       "range": "ReturnLarger!E34:E43",
       "references": [
         "ReturnLarger!D34",
@@ -8964,7 +8964,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H34}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(H34,$B$34:$B$38,$A$34:$A$38,,1,-2)",
-      "pattern": "p24",
+      "pattern": "p22",
       "range": "ReturnLarger!I34:I43",
       "references": [
         "ReturnLarger!H34",
@@ -8984,7 +8984,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D35}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(D35,$A$34:$A$38,$B$34:$B$38,,1,-2)",
-      "pattern": "p23",
+      "pattern": "p21",
       "range": "ReturnLarger!E34:E43",
       "references": [
         "ReturnLarger!D35",
@@ -9004,7 +9004,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H35}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(H35,$B$34:$B$38,$A$34:$A$38,,1,-2)",
-      "pattern": "p24",
+      "pattern": "p22",
       "range": "ReturnLarger!I34:I43",
       "references": [
         "ReturnLarger!H35",
@@ -9024,7 +9024,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D36}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(D36,$A$34:$A$38,$B$34:$B$38,,1,-2)",
-      "pattern": "p23",
+      "pattern": "p21",
       "range": "ReturnLarger!E34:E43",
       "references": [
         "ReturnLarger!D36",
@@ -9044,7 +9044,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H36}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(H36,$B$34:$B$38,$A$34:$A$38,,1,-2)",
-      "pattern": "p24",
+      "pattern": "p22",
       "range": "ReturnLarger!I34:I43",
       "references": [
         "ReturnLarger!H36",
@@ -9064,7 +9064,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D37}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(D37,$A$34:$A$38,$B$34:$B$38,,1,-2)",
-      "pattern": "p23",
+      "pattern": "p21",
       "range": "ReturnLarger!E34:E43",
       "references": [
         "ReturnLarger!D37",
@@ -9084,7 +9084,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H37}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(H37,$B$34:$B$38,$A$34:$A$38,,1,-2)",
-      "pattern": "p24",
+      "pattern": "p22",
       "range": "ReturnLarger!I34:I43",
       "references": [
         "ReturnLarger!H37",
@@ -9104,7 +9104,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D38}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(D38,$A$34:$A$38,$B$34:$B$38,,1,-2)",
-      "pattern": "p23",
+      "pattern": "p21",
       "range": "ReturnLarger!E34:E43",
       "references": [
         "ReturnLarger!D38",
@@ -9124,7 +9124,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H38}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(H38,$B$34:$B$38,$A$34:$A$38,,1,-2)",
-      "pattern": "p24",
+      "pattern": "p22",
       "range": "ReturnLarger!I34:I43",
       "references": [
         "ReturnLarger!H38",
@@ -9144,7 +9144,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D39}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(D39,$A$34:$A$38,$B$34:$B$38,,1,-2)",
-      "pattern": "p23",
+      "pattern": "p21",
       "range": "ReturnLarger!E34:E43",
       "references": [
         "ReturnLarger!D39",
@@ -9182,7 +9182,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H39}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(H39,$B$34:$B$38,$A$34:$A$38,,1,-2)",
-      "pattern": "p24",
+      "pattern": "p22",
       "range": "ReturnLarger!I34:I43",
       "references": [
         "ReturnLarger!H39",
@@ -9202,7 +9202,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D40}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(D40,$A$34:$A$38,$B$34:$B$38,,1,-2)",
-      "pattern": "p23",
+      "pattern": "p21",
       "range": "ReturnLarger!E34:E43",
       "references": [
         "ReturnLarger!D40",
@@ -9222,7 +9222,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H40}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(H40,$B$34:$B$38,$A$34:$A$38,,1,-2)",
-      "pattern": "p24",
+      "pattern": "p22",
       "range": "ReturnLarger!I34:I43",
       "references": [
         "ReturnLarger!H40",
@@ -9260,7 +9260,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D41}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(D41,$A$34:$A$38,$B$34:$B$38,,1,-2)",
-      "pattern": "p23",
+      "pattern": "p21",
       "range": "ReturnLarger!E34:E43",
       "references": [
         "ReturnLarger!D41",
@@ -9280,7 +9280,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H41}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(H41,$B$34:$B$38,$A$34:$A$38,,1,-2)",
-      "pattern": "p24",
+      "pattern": "p22",
       "range": "ReturnLarger!I34:I43",
       "references": [
         "ReturnLarger!H41",
@@ -9300,7 +9300,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D42}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(D42,$A$34:$A$38,$B$34:$B$38,,1,-2)",
-      "pattern": "p23",
+      "pattern": "p21",
       "range": "ReturnLarger!E34:E43",
       "references": [
         "ReturnLarger!D42",
@@ -9320,7 +9320,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H42}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(H42,$B$34:$B$38,$A$34:$A$38,,1,-2)",
-      "pattern": "p24",
+      "pattern": "p22",
       "range": "ReturnLarger!I34:I43",
       "references": [
         "ReturnLarger!H42",
@@ -9340,7 +9340,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D43}, \\mathrm{A34{:}A38}, \\mathrm{B34{:}B38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(D43,$A$34:$A$38,$B$34:$B$38,,1,-2)",
-      "pattern": "p23",
+      "pattern": "p21",
       "range": "ReturnLarger!E34:E43",
       "references": [
         "ReturnLarger!D43",
@@ -9360,7 +9360,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H43}, \\mathrm{B34{:}B38}, \\mathrm{A34{:}A38}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(H43,$B$34:$B$38,$A$34:$A$38,,1,-2)",
-      "pattern": "p24",
+      "pattern": "p22",
       "range": "ReturnLarger!I34:I43",
       "references": [
         "ReturnLarger!H43",
@@ -9380,7 +9380,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D2}, \\mathrm{A2{:}A10}, \\mathrm{B2{:}B10}, , 2)",
       "original": "=_xlfn.XLOOKUP(D2,$A$2:$A$10,$B$2:$B$10,,2)",
-      "pattern": "p25",
+      "pattern": "p23",
       "range": "Wildcards!E2:E7",
       "references": [
         "Wildcards!D2",
@@ -9400,7 +9400,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D2}, \\mathrm{A2{:}A10}, \\mathrm{B2{:}B10}, , 2, -1)",
       "original": "=_xlfn.XLOOKUP(D2,$A$2:$A$10,$B$2:$B$10,,2, -1)",
-      "pattern": "p26",
+      "pattern": "p24",
       "range": "Wildcards!F2:F7",
       "references": [
         "Wildcards!D2",
@@ -9420,7 +9420,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D3}, \\mathrm{A2{:}A10}, \\mathrm{B2{:}B10}, , 2)",
       "original": "=_xlfn.XLOOKUP(D3,$A$2:$A$10,$B$2:$B$10,,2)",
-      "pattern": "p25",
+      "pattern": "p23",
       "range": "Wildcards!E2:E7",
       "references": [
         "Wildcards!D3",
@@ -9440,7 +9440,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D3}, \\mathrm{A2{:}A10}, \\mathrm{B2{:}B10}, , 2, -1)",
       "original": "=_xlfn.XLOOKUP(D3,$A$2:$A$10,$B$2:$B$10,,2, -1)",
-      "pattern": "p26",
+      "pattern": "p24",
       "range": "Wildcards!F2:F7",
       "references": [
         "Wildcards!D3",
@@ -9460,7 +9460,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D4}, \\mathrm{A2{:}A10}, \\mathrm{B2{:}B10}, , 2)",
       "original": "=_xlfn.XLOOKUP(D4,$A$2:$A$10,$B$2:$B$10,,2)",
-      "pattern": "p25",
+      "pattern": "p23",
       "range": "Wildcards!E2:E7",
       "references": [
         "Wildcards!D4",
@@ -9480,7 +9480,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D4}, \\mathrm{A2{:}A10}, \\mathrm{B2{:}B10}, , 2, -1)",
       "original": "=_xlfn.XLOOKUP(D4,$A$2:$A$10,$B$2:$B$10,,2, -1)",
-      "pattern": "p26",
+      "pattern": "p24",
       "range": "Wildcards!F2:F7",
       "references": [
         "Wildcards!D4",
@@ -9500,7 +9500,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D5}, \\mathrm{A2{:}A10}, \\mathrm{B2{:}B10}, , 2)",
       "original": "=_xlfn.XLOOKUP(D5,$A$2:$A$10,$B$2:$B$10,,2)",
-      "pattern": "p25",
+      "pattern": "p23",
       "range": "Wildcards!E2:E7",
       "references": [
         "Wildcards!D5",
@@ -9520,7 +9520,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D5}, \\mathrm{A2{:}A10}, \\mathrm{B2{:}B10}, , 2, -1)",
       "original": "=_xlfn.XLOOKUP(D5,$A$2:$A$10,$B$2:$B$10,,2, -1)",
-      "pattern": "p26",
+      "pattern": "p24",
       "range": "Wildcards!F2:F7",
       "references": [
         "Wildcards!D5",
@@ -9540,7 +9540,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D6}, \\mathrm{A2{:}A10}, \\mathrm{B2{:}B10}, , 2)",
       "original": "=_xlfn.XLOOKUP(D6,$A$2:$A$10,$B$2:$B$10,,2)",
-      "pattern": "p25",
+      "pattern": "p23",
       "range": "Wildcards!E2:E7",
       "references": [
         "Wildcards!D6",
@@ -9560,7 +9560,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D6}, \\mathrm{A2{:}A10}, \\mathrm{B2{:}B10}, , 2, -1)",
       "original": "=_xlfn.XLOOKUP(D6,$A$2:$A$10,$B$2:$B$10,,2, -1)",
-      "pattern": "p26",
+      "pattern": "p24",
       "range": "Wildcards!F2:F7",
       "references": [
         "Wildcards!D6",
@@ -9580,7 +9580,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D7}, \\mathrm{A2{:}A10}, \\mathrm{B2{:}B10}, , 2)",
       "original": "=_xlfn.XLOOKUP(D7,$A$2:$A$10,$B$2:$B$10,,2)",
-      "pattern": "p25",
+      "pattern": "p23",
       "range": "Wildcards!E2:E7",
       "references": [
         "Wildcards!D7",
@@ -9600,7 +9600,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D7}, \\mathrm{A2{:}A10}, \\mathrm{B2{:}B10}, , 2, -1)",
       "original": "=_xlfn.XLOOKUP(D7,$A$2:$A$10,$B$2:$B$10,,2, -1)",
-      "pattern": "p26",
+      "pattern": "p24",
       "range": "Wildcards!F2:F7",
       "references": [
         "Wildcards!D7",
@@ -9656,7 +9656,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2})",
       "original": "=_xlfn.XLOOKUP(D4,$D$1:$H$1,$D$2:$H$2)",
-      "pattern": "p27",
+      "pattern": "p25",
       "range": "RowArray!D5:K5",
       "references": [
         "RowArray!D4",
@@ -9676,7 +9676,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{E4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2})",
       "original": "=_xlfn.XLOOKUP(E4,$D$1:$H$1,$D$2:$H$2)",
-      "pattern": "p27",
+      "pattern": "p25",
       "range": "RowArray!D5:K5",
       "references": [
         "RowArray!E4",
@@ -9696,7 +9696,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{F4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2})",
       "original": "=_xlfn.XLOOKUP(F4,$D$1:$H$1,$D$2:$H$2)",
-      "pattern": "p27",
+      "pattern": "p25",
       "range": "RowArray!D5:K5",
       "references": [
         "RowArray!F4",
@@ -9716,7 +9716,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{G4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2})",
       "original": "=_xlfn.XLOOKUP(G4,$D$1:$H$1,$D$2:$H$2)",
-      "pattern": "p27",
+      "pattern": "p25",
       "range": "RowArray!D5:K5",
       "references": [
         "RowArray!G4",
@@ -9736,7 +9736,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2})",
       "original": "=_xlfn.XLOOKUP(H4,$D$1:$H$1,$D$2:$H$2)",
-      "pattern": "p27",
+      "pattern": "p25",
       "range": "RowArray!D5:K5",
       "references": [
         "RowArray!H4",
@@ -9756,7 +9756,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{I4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2})",
       "original": "=_xlfn.XLOOKUP(I4,$D$1:$H$1,$D$2:$H$2)",
-      "pattern": "p27",
+      "pattern": "p25",
       "range": "RowArray!D5:K5",
       "references": [
         "RowArray!I4",
@@ -9776,7 +9776,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{J4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2})",
       "original": "=_xlfn.XLOOKUP(J4,$D$1:$H$1,$D$2:$H$2)",
-      "pattern": "p27",
+      "pattern": "p25",
       "range": "RowArray!D5:K5",
       "references": [
         "RowArray!J4",
@@ -9796,7 +9796,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{K4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2})",
       "original": "=_xlfn.XLOOKUP(K4,$D$1:$H$1,$D$2:$H$2)",
-      "pattern": "p27",
+      "pattern": "p25",
       "range": "RowArray!D5:K5",
       "references": [
         "RowArray!K4",
@@ -9816,7 +9816,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , , -1)",
       "original": "=_xlfn.XLOOKUP(D4,$D$1:$H$1,$D$2:$H$2,,,-1)",
-      "pattern": "p28",
+      "pattern": "p26",
       "range": "RowArray!D6:K6",
       "references": [
         "RowArray!D4",
@@ -9836,7 +9836,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{E4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , , -1)",
       "original": "=_xlfn.XLOOKUP(E4,$D$1:$H$1,$D$2:$H$2,,,-1)",
-      "pattern": "p28",
+      "pattern": "p26",
       "range": "RowArray!D6:K6",
       "references": [
         "RowArray!E4",
@@ -9856,7 +9856,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{F4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , , -1)",
       "original": "=_xlfn.XLOOKUP(F4,$D$1:$H$1,$D$2:$H$2,,,-1)",
-      "pattern": "p28",
+      "pattern": "p26",
       "range": "RowArray!D6:K6",
       "references": [
         "RowArray!F4",
@@ -9876,7 +9876,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{G4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , , -1)",
       "original": "=_xlfn.XLOOKUP(G4,$D$1:$H$1,$D$2:$H$2,,,-1)",
-      "pattern": "p28",
+      "pattern": "p26",
       "range": "RowArray!D6:K6",
       "references": [
         "RowArray!G4",
@@ -9896,7 +9896,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , , -1)",
       "original": "=_xlfn.XLOOKUP(H4,$D$1:$H$1,$D$2:$H$2,,,-1)",
-      "pattern": "p28",
+      "pattern": "p26",
       "range": "RowArray!D6:K6",
       "references": [
         "RowArray!H4",
@@ -9916,7 +9916,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{I4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , , -1)",
       "original": "=_xlfn.XLOOKUP(I4,$D$1:$H$1,$D$2:$H$2,,,-1)",
-      "pattern": "p28",
+      "pattern": "p26",
       "range": "RowArray!D6:K6",
       "references": [
         "RowArray!I4",
@@ -9936,7 +9936,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{J4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , , -1)",
       "original": "=_xlfn.XLOOKUP(J4,$D$1:$H$1,$D$2:$H$2,,,-1)",
-      "pattern": "p28",
+      "pattern": "p26",
       "range": "RowArray!D6:K6",
       "references": [
         "RowArray!J4",
@@ -9956,7 +9956,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{K4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , , -1)",
       "original": "=_xlfn.XLOOKUP(K4,$D$1:$H$1,$D$2:$H$2,,,-1)",
-      "pattern": "p28",
+      "pattern": "p26",
       "range": "RowArray!D6:K6",
       "references": [
         "RowArray!K4",
@@ -9976,7 +9976,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, \\text{\"Not found\"})",
       "original": "=_xlfn.XLOOKUP(D4,$D$1:$H$1,$D$2:$H$2, \"Not found\")",
-      "pattern": "p29",
+      "pattern": "p27",
       "range": "RowArray!D7:K7",
       "references": [
         "RowArray!D4",
@@ -9996,7 +9996,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{E4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, \\text{\"Not found\"})",
       "original": "=_xlfn.XLOOKUP(E4,$D$1:$H$1,$D$2:$H$2, \"Not found\")",
-      "pattern": "p29",
+      "pattern": "p27",
       "range": "RowArray!D7:K7",
       "references": [
         "RowArray!E4",
@@ -10016,7 +10016,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{F4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, \\text{\"Not found\"})",
       "original": "=_xlfn.XLOOKUP(F4,$D$1:$H$1,$D$2:$H$2, \"Not found\")",
-      "pattern": "p29",
+      "pattern": "p27",
       "range": "RowArray!D7:K7",
       "references": [
         "RowArray!F4",
@@ -10036,7 +10036,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{G4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, \\text{\"Not found\"})",
       "original": "=_xlfn.XLOOKUP(G4,$D$1:$H$1,$D$2:$H$2, \"Not found\")",
-      "pattern": "p29",
+      "pattern": "p27",
       "range": "RowArray!D7:K7",
       "references": [
         "RowArray!G4",
@@ -10056,7 +10056,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, \\text{\"Not found\"})",
       "original": "=_xlfn.XLOOKUP(H4,$D$1:$H$1,$D$2:$H$2, \"Not found\")",
-      "pattern": "p29",
+      "pattern": "p27",
       "range": "RowArray!D7:K7",
       "references": [
         "RowArray!H4",
@@ -10076,7 +10076,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{I4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, \\text{\"Not found\"})",
       "original": "=_xlfn.XLOOKUP(I4,$D$1:$H$1,$D$2:$H$2, \"Not found\")",
-      "pattern": "p29",
+      "pattern": "p27",
       "range": "RowArray!D7:K7",
       "references": [
         "RowArray!I4",
@@ -10096,7 +10096,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{J4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, \\text{\"Not found\"})",
       "original": "=_xlfn.XLOOKUP(J4,$D$1:$H$1,$D$2:$H$2, \"Not found\")",
-      "pattern": "p29",
+      "pattern": "p27",
       "range": "RowArray!D7:K7",
       "references": [
         "RowArray!J4",
@@ -10116,7 +10116,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{K4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, \\text{\"Not found\"})",
       "original": "=_xlfn.XLOOKUP(K4,$D$1:$H$1,$D$2:$H$2, \"Not found\")",
-      "pattern": "p29",
+      "pattern": "p27",
       "range": "RowArray!D7:K7",
       "references": [
         "RowArray!K4",
@@ -10136,7 +10136,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(D17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p30",
+      "pattern": "p28",
       "range": "RowArray!D18:L18",
       "references": [
         "RowArray!D17",
@@ -10156,7 +10156,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{E17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(E17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p30",
+      "pattern": "p28",
       "range": "RowArray!D18:L18",
       "references": [
         "RowArray!E17",
@@ -10176,7 +10176,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{F17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(F17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p30",
+      "pattern": "p28",
       "range": "RowArray!D18:L18",
       "references": [
         "RowArray!F17",
@@ -10196,7 +10196,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{G17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(G17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p30",
+      "pattern": "p28",
       "range": "RowArray!D18:L18",
       "references": [
         "RowArray!G17",
@@ -10216,7 +10216,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(H17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p30",
+      "pattern": "p28",
       "range": "RowArray!D18:L18",
       "references": [
         "RowArray!H17",
@@ -10236,7 +10236,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{I17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(I17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p30",
+      "pattern": "p28",
       "range": "RowArray!D18:L18",
       "references": [
         "RowArray!I17",
@@ -10256,7 +10256,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{J17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(J17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p30",
+      "pattern": "p28",
       "range": "RowArray!D18:L18",
       "references": [
         "RowArray!J17",
@@ -10276,7 +10276,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{K17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(K17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p30",
+      "pattern": "p28",
       "range": "RowArray!D18:L18",
       "references": [
         "RowArray!K17",
@@ -10296,7 +10296,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(L17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p30",
+      "pattern": "p28",
       "range": "RowArray!D18:L18",
       "references": [
         "RowArray!L17",
@@ -10316,7 +10316,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(D17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p31",
+      "pattern": "p29",
       "range": "RowArray!D19:L19",
       "references": [
         "RowArray!D17",
@@ -10336,7 +10336,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{E17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(E17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p31",
+      "pattern": "p29",
       "range": "RowArray!D19:L19",
       "references": [
         "RowArray!E17",
@@ -10356,7 +10356,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{F17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(F17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p31",
+      "pattern": "p29",
       "range": "RowArray!D19:L19",
       "references": [
         "RowArray!F17",
@@ -10376,7 +10376,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{G17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(G17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p31",
+      "pattern": "p29",
       "range": "RowArray!D19:L19",
       "references": [
         "RowArray!G17",
@@ -10396,7 +10396,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(H17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p31",
+      "pattern": "p29",
       "range": "RowArray!D19:L19",
       "references": [
         "RowArray!H17",
@@ -10416,7 +10416,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{I17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(I17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p31",
+      "pattern": "p29",
       "range": "RowArray!D19:L19",
       "references": [
         "RowArray!I17",
@@ -10436,7 +10436,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{J17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(J17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p31",
+      "pattern": "p29",
       "range": "RowArray!D19:L19",
       "references": [
         "RowArray!J17",
@@ -10456,7 +10456,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{K17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(K17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p31",
+      "pattern": "p29",
       "range": "RowArray!D19:L19",
       "references": [
         "RowArray!K17",
@@ -10476,7 +10476,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L17}, \\mathrm{D14{:}H14}, \\mathrm{D15{:}H15}, , , 2)",
       "original": "=_xlfn.XLOOKUP(L17,$D$14:$H$14,$D$15:$H$15,,,2)",
-      "pattern": "p31",
+      "pattern": "p29",
       "range": "RowArray!D19:L19",
       "references": [
         "RowArray!L17",
@@ -10496,7 +10496,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(D4,$D$1:$H$1,$D$2:$H$2,,-1,2)",
-      "pattern": "p32",
+      "pattern": "p30",
       "range": "SmallerRow!D5:M5",
       "references": [
         "SmallerRow!D4",
@@ -10516,7 +10516,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{E4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(E4,$D$1:$H$1,$D$2:$H$2,,-1,2)",
-      "pattern": "p32",
+      "pattern": "p30",
       "range": "SmallerRow!D5:M5",
       "references": [
         "SmallerRow!E4",
@@ -10536,7 +10536,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{F4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(F4,$D$1:$H$1,$D$2:$H$2,,-1,2)",
-      "pattern": "p32",
+      "pattern": "p30",
       "range": "SmallerRow!D5:M5",
       "references": [
         "SmallerRow!F4",
@@ -10556,7 +10556,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{G4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(G4,$D$1:$H$1,$D$2:$H$2,,-1,2)",
-      "pattern": "p32",
+      "pattern": "p30",
       "range": "SmallerRow!D5:M5",
       "references": [
         "SmallerRow!G4",
@@ -10576,7 +10576,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(H4,$D$1:$H$1,$D$2:$H$2,,-1,2)",
-      "pattern": "p32",
+      "pattern": "p30",
       "range": "SmallerRow!D5:M5",
       "references": [
         "SmallerRow!H4",
@@ -10596,7 +10596,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{I4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(I4,$D$1:$H$1,$D$2:$H$2,,-1,2)",
-      "pattern": "p32",
+      "pattern": "p30",
       "range": "SmallerRow!D5:M5",
       "references": [
         "SmallerRow!I4",
@@ -10616,7 +10616,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{J4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(J4,$D$1:$H$1,$D$2:$H$2,,-1,2)",
-      "pattern": "p32",
+      "pattern": "p30",
       "range": "SmallerRow!D5:M5",
       "references": [
         "SmallerRow!J4",
@@ -10636,7 +10636,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{K4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(K4,$D$1:$H$1,$D$2:$H$2,,-1,2)",
-      "pattern": "p32",
+      "pattern": "p30",
       "range": "SmallerRow!D5:M5",
       "references": [
         "SmallerRow!K4",
@@ -10656,7 +10656,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(L4,$D$1:$H$1,$D$2:$H$2,,-1,2)",
-      "pattern": "p32",
+      "pattern": "p30",
       "range": "SmallerRow!D5:M5",
       "references": [
         "SmallerRow!L4",
@@ -10676,7 +10676,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{M4}, \\mathrm{D1{:}H1}, \\mathrm{D2{:}H2}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(M4,$D$1:$H$1,$D$2:$H$2,,-1,2)",
-      "pattern": "p32",
+      "pattern": "p30",
       "range": "SmallerRow!D5:M5",
       "references": [
         "SmallerRow!M4",
@@ -10696,7 +10696,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{S4}, \\mathrm{S1{:}W1}, \\mathrm{S2{:}W2}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(S4,$S$1:$W$1,$S$2:$W$2,,-1,-2)",
-      "pattern": "p33",
+      "pattern": "p31",
       "range": "SmallerRow!S5:AB5",
       "references": [
         "SmallerRow!S4",
@@ -10716,7 +10716,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{T4}, \\mathrm{S1{:}W1}, \\mathrm{S2{:}W2}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(T4,$S$1:$W$1,$S$2:$W$2,,-1,-2)",
-      "pattern": "p33",
+      "pattern": "p31",
       "range": "SmallerRow!S5:AB5",
       "references": [
         "SmallerRow!T4",
@@ -10736,7 +10736,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{U4}, \\mathrm{S1{:}W1}, \\mathrm{S2{:}W2}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(U4,$S$1:$W$1,$S$2:$W$2,,-1,-2)",
-      "pattern": "p33",
+      "pattern": "p31",
       "range": "SmallerRow!S5:AB5",
       "references": [
         "SmallerRow!U4",
@@ -10756,7 +10756,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{V4}, \\mathrm{S1{:}W1}, \\mathrm{S2{:}W2}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(V4,$S$1:$W$1,$S$2:$W$2,,-1,-2)",
-      "pattern": "p33",
+      "pattern": "p31",
       "range": "SmallerRow!S5:AB5",
       "references": [
         "SmallerRow!V4",
@@ -10776,7 +10776,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{W4}, \\mathrm{S1{:}W1}, \\mathrm{S2{:}W2}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(W4,$S$1:$W$1,$S$2:$W$2,,-1,-2)",
-      "pattern": "p33",
+      "pattern": "p31",
       "range": "SmallerRow!S5:AB5",
       "references": [
         "SmallerRow!W4",
@@ -10796,7 +10796,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{X4}, \\mathrm{S1{:}W1}, \\mathrm{S2{:}W2}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(X4,$S$1:$W$1,$S$2:$W$2,,-1,-2)",
-      "pattern": "p33",
+      "pattern": "p31",
       "range": "SmallerRow!S5:AB5",
       "references": [
         "SmallerRow!X4",
@@ -10816,7 +10816,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{Y4}, \\mathrm{S1{:}W1}, \\mathrm{S2{:}W2}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(Y4,$S$1:$W$1,$S$2:$W$2,,-1,-2)",
-      "pattern": "p33",
+      "pattern": "p31",
       "range": "SmallerRow!S5:AB5",
       "references": [
         "SmallerRow!Y4",
@@ -10836,7 +10836,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{Z4}, \\mathrm{S1{:}W1}, \\mathrm{S2{:}W2}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(Z4,$S$1:$W$1,$S$2:$W$2,,-1,-2)",
-      "pattern": "p33",
+      "pattern": "p31",
       "range": "SmallerRow!S5:AB5",
       "references": [
         "SmallerRow!Z4",
@@ -10856,7 +10856,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{AA4}, \\mathrm{S1{:}W1}, \\mathrm{S2{:}W2}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(AA4,$S$1:$W$1,$S$2:$W$2,,-1,-2)",
-      "pattern": "p33",
+      "pattern": "p31",
       "range": "SmallerRow!S5:AB5",
       "references": [
         "SmallerRow!AA4",
@@ -10876,7 +10876,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{AB4}, \\mathrm{S1{:}W1}, \\mathrm{S2{:}W2}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(AB4,$S$1:$W$1,$S$2:$W$2,,-1,-2)",
-      "pattern": "p33",
+      "pattern": "p31",
       "range": "SmallerRow!S5:AB5",
       "references": [
         "SmallerRow!AB4",
@@ -10896,7 +10896,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D8}, \\mathrm{D2{:}H2}, \\mathrm{D1{:}H1}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(D8,$D$2:$H$2,$D$1:$H$1,,-1,2)",
-      "pattern": "p34",
+      "pattern": "p32",
       "range": "SmallerRow!D9:M9",
       "references": [
         "SmallerRow!D8",
@@ -10916,7 +10916,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{E8}, \\mathrm{D2{:}H2}, \\mathrm{D1{:}H1}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(E8,$D$2:$H$2,$D$1:$H$1,,-1,2)",
-      "pattern": "p34",
+      "pattern": "p32",
       "range": "SmallerRow!D9:M9",
       "references": [
         "SmallerRow!E8",
@@ -10936,7 +10936,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{F8}, \\mathrm{D2{:}H2}, \\mathrm{D1{:}H1}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(F8,$D$2:$H$2,$D$1:$H$1,,-1,2)",
-      "pattern": "p34",
+      "pattern": "p32",
       "range": "SmallerRow!D9:M9",
       "references": [
         "SmallerRow!F8",
@@ -10956,7 +10956,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{G8}, \\mathrm{D2{:}H2}, \\mathrm{D1{:}H1}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(G8,$D$2:$H$2,$D$1:$H$1,,-1,2)",
-      "pattern": "p34",
+      "pattern": "p32",
       "range": "SmallerRow!D9:M9",
       "references": [
         "SmallerRow!G8",
@@ -10976,7 +10976,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H8}, \\mathrm{D2{:}H2}, \\mathrm{D1{:}H1}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(H8,$D$2:$H$2,$D$1:$H$1,,-1,2)",
-      "pattern": "p34",
+      "pattern": "p32",
       "range": "SmallerRow!D9:M9",
       "references": [
         "SmallerRow!H8",
@@ -10996,7 +10996,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{I8}, \\mathrm{D2{:}H2}, \\mathrm{D1{:}H1}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(I8,$D$2:$H$2,$D$1:$H$1,,-1,2)",
-      "pattern": "p34",
+      "pattern": "p32",
       "range": "SmallerRow!D9:M9",
       "references": [
         "SmallerRow!I8",
@@ -11016,7 +11016,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{J8}, \\mathrm{D2{:}H2}, \\mathrm{D1{:}H1}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(J8,$D$2:$H$2,$D$1:$H$1,,-1,2)",
-      "pattern": "p34",
+      "pattern": "p32",
       "range": "SmallerRow!D9:M9",
       "references": [
         "SmallerRow!J8",
@@ -11036,7 +11036,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{K8}, \\mathrm{D2{:}H2}, \\mathrm{D1{:}H1}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(K8,$D$2:$H$2,$D$1:$H$1,,-1,2)",
-      "pattern": "p34",
+      "pattern": "p32",
       "range": "SmallerRow!D9:M9",
       "references": [
         "SmallerRow!K8",
@@ -11056,7 +11056,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L8}, \\mathrm{D2{:}H2}, \\mathrm{D1{:}H1}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(L8,$D$2:$H$2,$D$1:$H$1,,-1,2)",
-      "pattern": "p34",
+      "pattern": "p32",
       "range": "SmallerRow!D9:M9",
       "references": [
         "SmallerRow!L8",
@@ -11076,7 +11076,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{M8}, \\mathrm{D2{:}H2}, \\mathrm{D1{:}H1}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(M8,$D$2:$H$2,$D$1:$H$1,,-1,2)",
-      "pattern": "p34",
+      "pattern": "p32",
       "range": "SmallerRow!D9:M9",
       "references": [
         "SmallerRow!M8",
@@ -11096,7 +11096,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{S8}, \\mathrm{S2{:}W2}, \\mathrm{S1{:}W1}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(S8,$S$2:$W$2,$S$1:$W$1,,-1,-2)",
-      "pattern": "p35",
+      "pattern": "p33",
       "range": "SmallerRow!S9:AB9",
       "references": [
         "SmallerRow!S8",
@@ -11116,7 +11116,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{T8}, \\mathrm{S2{:}W2}, \\mathrm{S1{:}W1}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(T8,$S$2:$W$2,$S$1:$W$1,,-1,-2)",
-      "pattern": "p35",
+      "pattern": "p33",
       "range": "SmallerRow!S9:AB9",
       "references": [
         "SmallerRow!T8",
@@ -11136,7 +11136,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{U8}, \\mathrm{S2{:}W2}, \\mathrm{S1{:}W1}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(U8,$S$2:$W$2,$S$1:$W$1,,-1,-2)",
-      "pattern": "p35",
+      "pattern": "p33",
       "range": "SmallerRow!S9:AB9",
       "references": [
         "SmallerRow!U8",
@@ -11156,7 +11156,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{V8}, \\mathrm{S2{:}W2}, \\mathrm{S1{:}W1}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(V8,$S$2:$W$2,$S$1:$W$1,,-1,-2)",
-      "pattern": "p35",
+      "pattern": "p33",
       "range": "SmallerRow!S9:AB9",
       "references": [
         "SmallerRow!V8",
@@ -11176,7 +11176,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{W8}, \\mathrm{S2{:}W2}, \\mathrm{S1{:}W1}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(W8,$S$2:$W$2,$S$1:$W$1,,-1,-2)",
-      "pattern": "p35",
+      "pattern": "p33",
       "range": "SmallerRow!S9:AB9",
       "references": [
         "SmallerRow!W8",
@@ -11196,7 +11196,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{X8}, \\mathrm{S2{:}W2}, \\mathrm{S1{:}W1}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(X8,$S$2:$W$2,$S$1:$W$1,,-1,-2)",
-      "pattern": "p35",
+      "pattern": "p33",
       "range": "SmallerRow!S9:AB9",
       "references": [
         "SmallerRow!X8",
@@ -11216,7 +11216,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{Y8}, \\mathrm{S2{:}W2}, \\mathrm{S1{:}W1}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(Y8,$S$2:$W$2,$S$1:$W$1,,-1,-2)",
-      "pattern": "p35",
+      "pattern": "p33",
       "range": "SmallerRow!S9:AB9",
       "references": [
         "SmallerRow!Y8",
@@ -11236,7 +11236,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{Z8}, \\mathrm{S2{:}W2}, \\mathrm{S1{:}W1}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(Z8,$S$2:$W$2,$S$1:$W$1,,-1,-2)",
-      "pattern": "p35",
+      "pattern": "p33",
       "range": "SmallerRow!S9:AB9",
       "references": [
         "SmallerRow!Z8",
@@ -11256,7 +11256,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{AA8}, \\mathrm{S2{:}W2}, \\mathrm{S1{:}W1}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(AA8,$S$2:$W$2,$S$1:$W$1,,-1,-2)",
-      "pattern": "p35",
+      "pattern": "p33",
       "range": "SmallerRow!S9:AB9",
       "references": [
         "SmallerRow!AA8",
@@ -11276,7 +11276,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{AB8}, \\mathrm{S2{:}W2}, \\mathrm{S1{:}W1}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(AB8,$S$2:$W$2,$S$1:$W$1,,-1,-2)",
-      "pattern": "p35",
+      "pattern": "p33",
       "range": "SmallerRow!S9:AB9",
       "references": [
         "SmallerRow!AB8",
@@ -11296,7 +11296,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{B4}, \\mathrm{B1{:}F1}, \\mathrm{B2{:}F2}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(B4,$B$1:$F$1,$B$2:$F$2,,1,2)",
-      "pattern": "p36",
+      "pattern": "p34",
       "range": "LargerRows!B5:K5",
       "references": [
         "LargerRows!B4",
@@ -11316,7 +11316,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{C4}, \\mathrm{B1{:}F1}, \\mathrm{B2{:}F2}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(C4,$B$1:$F$1,$B$2:$F$2,,1,2)",
-      "pattern": "p36",
+      "pattern": "p34",
       "range": "LargerRows!B5:K5",
       "references": [
         "LargerRows!C4",
@@ -11336,7 +11336,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D4}, \\mathrm{B1{:}F1}, \\mathrm{B2{:}F2}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D4,$B$1:$F$1,$B$2:$F$2,,1,2)",
-      "pattern": "p36",
+      "pattern": "p34",
       "range": "LargerRows!B5:K5",
       "references": [
         "LargerRows!D4",
@@ -11356,7 +11356,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{E4}, \\mathrm{B1{:}F1}, \\mathrm{B2{:}F2}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(E4,$B$1:$F$1,$B$2:$F$2,,1,2)",
-      "pattern": "p36",
+      "pattern": "p34",
       "range": "LargerRows!B5:K5",
       "references": [
         "LargerRows!E4",
@@ -11376,7 +11376,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{F4}, \\mathrm{B1{:}F1}, \\mathrm{B2{:}F2}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(F4,$B$1:$F$1,$B$2:$F$2,,1,2)",
-      "pattern": "p36",
+      "pattern": "p34",
       "range": "LargerRows!B5:K5",
       "references": [
         "LargerRows!F4",
@@ -11396,7 +11396,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{G4}, \\mathrm{B1{:}F1}, \\mathrm{B2{:}F2}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(G4,$B$1:$F$1,$B$2:$F$2,,1,2)",
-      "pattern": "p36",
+      "pattern": "p34",
       "range": "LargerRows!B5:K5",
       "references": [
         "LargerRows!G4",
@@ -11416,7 +11416,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H4}, \\mathrm{B1{:}F1}, \\mathrm{B2{:}F2}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(H4,$B$1:$F$1,$B$2:$F$2,,1,2)",
-      "pattern": "p36",
+      "pattern": "p34",
       "range": "LargerRows!B5:K5",
       "references": [
         "LargerRows!H4",
@@ -11436,7 +11436,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{I4}, \\mathrm{B1{:}F1}, \\mathrm{B2{:}F2}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(I4,$B$1:$F$1,$B$2:$F$2,,1,2)",
-      "pattern": "p36",
+      "pattern": "p34",
       "range": "LargerRows!B5:K5",
       "references": [
         "LargerRows!I4",
@@ -11456,7 +11456,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{J4}, \\mathrm{B1{:}F1}, \\mathrm{B2{:}F2}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(J4,$B$1:$F$1,$B$2:$F$2,,1,2)",
-      "pattern": "p36",
+      "pattern": "p34",
       "range": "LargerRows!B5:K5",
       "references": [
         "LargerRows!J4",
@@ -11476,7 +11476,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{K4}, \\mathrm{B1{:}F1}, \\mathrm{B2{:}F2}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(K4,$B$1:$F$1,$B$2:$F$2,,1,2)",
-      "pattern": "p36",
+      "pattern": "p34",
       "range": "LargerRows!B5:K5",
       "references": [
         "LargerRows!K4",
@@ -11496,7 +11496,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{Q4}, \\mathrm{Q1{:}U1}, \\mathrm{Q2{:}U2}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(Q4,$Q$1:$U$1,$Q$2:$U$2,,1,-2)",
-      "pattern": "p37",
+      "pattern": "p35",
       "range": "LargerRows!Q5:Z5",
       "references": [
         "LargerRows!Q4",
@@ -11516,7 +11516,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{R4}, \\mathrm{Q1{:}U1}, \\mathrm{Q2{:}U2}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(R4,$Q$1:$U$1,$Q$2:$U$2,,1,-2)",
-      "pattern": "p37",
+      "pattern": "p35",
       "range": "LargerRows!Q5:Z5",
       "references": [
         "LargerRows!R4",
@@ -11536,7 +11536,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{S4}, \\mathrm{Q1{:}U1}, \\mathrm{Q2{:}U2}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(S4,$Q$1:$U$1,$Q$2:$U$2,,1,-2)",
-      "pattern": "p37",
+      "pattern": "p35",
       "range": "LargerRows!Q5:Z5",
       "references": [
         "LargerRows!S4",
@@ -11556,7 +11556,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{T4}, \\mathrm{Q1{:}U1}, \\mathrm{Q2{:}U2}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(T4,$Q$1:$U$1,$Q$2:$U$2,,1,-2)",
-      "pattern": "p37",
+      "pattern": "p35",
       "range": "LargerRows!Q5:Z5",
       "references": [
         "LargerRows!T4",
@@ -11576,7 +11576,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{U4}, \\mathrm{Q1{:}U1}, \\mathrm{Q2{:}U2}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(U4,$Q$1:$U$1,$Q$2:$U$2,,1,-2)",
-      "pattern": "p37",
+      "pattern": "p35",
       "range": "LargerRows!Q5:Z5",
       "references": [
         "LargerRows!U4",
@@ -11596,7 +11596,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{V4}, \\mathrm{Q1{:}U1}, \\mathrm{Q2{:}U2}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(V4,$Q$1:$U$1,$Q$2:$U$2,,1,-2)",
-      "pattern": "p37",
+      "pattern": "p35",
       "range": "LargerRows!Q5:Z5",
       "references": [
         "LargerRows!V4",
@@ -11616,7 +11616,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{W4}, \\mathrm{Q1{:}U1}, \\mathrm{Q2{:}U2}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(W4,$Q$1:$U$1,$Q$2:$U$2,,1,-2)",
-      "pattern": "p37",
+      "pattern": "p35",
       "range": "LargerRows!Q5:Z5",
       "references": [
         "LargerRows!W4",
@@ -11636,7 +11636,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{X4}, \\mathrm{Q1{:}U1}, \\mathrm{Q2{:}U2}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(X4,$Q$1:$U$1,$Q$2:$U$2,,1,-2)",
-      "pattern": "p37",
+      "pattern": "p35",
       "range": "LargerRows!Q5:Z5",
       "references": [
         "LargerRows!X4",
@@ -11656,7 +11656,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{Y4}, \\mathrm{Q1{:}U1}, \\mathrm{Q2{:}U2}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(Y4,$Q$1:$U$1,$Q$2:$U$2,,1,-2)",
-      "pattern": "p37",
+      "pattern": "p35",
       "range": "LargerRows!Q5:Z5",
       "references": [
         "LargerRows!Y4",
@@ -11676,7 +11676,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{Z4}, \\mathrm{Q1{:}U1}, \\mathrm{Q2{:}U2}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(Z4,$Q$1:$U$1,$Q$2:$U$2,,1,-2)",
-      "pattern": "p37",
+      "pattern": "p35",
       "range": "LargerRows!Q5:Z5",
       "references": [
         "LargerRows!Z4",
@@ -11696,7 +11696,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{B8}, \\mathrm{B2{:}F2}, \\mathrm{B1{:}F1}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(B8,$B$2:$F$2,$B$1:$F$1,,1,2)",
-      "pattern": "p38",
+      "pattern": "p36",
       "range": "LargerRows!B9:K9",
       "references": [
         "LargerRows!B8",
@@ -11716,7 +11716,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{C8}, \\mathrm{B2{:}F2}, \\mathrm{B1{:}F1}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(C8,$B$2:$F$2,$B$1:$F$1,,1,2)",
-      "pattern": "p38",
+      "pattern": "p36",
       "range": "LargerRows!B9:K9",
       "references": [
         "LargerRows!C8",
@@ -11736,7 +11736,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D8}, \\mathrm{B2{:}F2}, \\mathrm{B1{:}F1}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D8,$B$2:$F$2,$B$1:$F$1,,1,2)",
-      "pattern": "p38",
+      "pattern": "p36",
       "range": "LargerRows!B9:K9",
       "references": [
         "LargerRows!D8",
@@ -11756,7 +11756,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{E8}, \\mathrm{B2{:}F2}, \\mathrm{B1{:}F1}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(E8,$B$2:$F$2,$B$1:$F$1,,1,2)",
-      "pattern": "p38",
+      "pattern": "p36",
       "range": "LargerRows!B9:K9",
       "references": [
         "LargerRows!E8",
@@ -11776,7 +11776,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{F8}, \\mathrm{B2{:}F2}, \\mathrm{B1{:}F1}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(F8,$B$2:$F$2,$B$1:$F$1,,1,2)",
-      "pattern": "p38",
+      "pattern": "p36",
       "range": "LargerRows!B9:K9",
       "references": [
         "LargerRows!F8",
@@ -11796,7 +11796,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{G8}, \\mathrm{B2{:}F2}, \\mathrm{B1{:}F1}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(G8,$B$2:$F$2,$B$1:$F$1,,1,2)",
-      "pattern": "p38",
+      "pattern": "p36",
       "range": "LargerRows!B9:K9",
       "references": [
         "LargerRows!G8",
@@ -11816,7 +11816,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{H8}, \\mathrm{B2{:}F2}, \\mathrm{B1{:}F1}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(H8,$B$2:$F$2,$B$1:$F$1,,1,2)",
-      "pattern": "p38",
+      "pattern": "p36",
       "range": "LargerRows!B9:K9",
       "references": [
         "LargerRows!H8",
@@ -11836,7 +11836,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{I8}, \\mathrm{B2{:}F2}, \\mathrm{B1{:}F1}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(I8,$B$2:$F$2,$B$1:$F$1,,1,2)",
-      "pattern": "p38",
+      "pattern": "p36",
       "range": "LargerRows!B9:K9",
       "references": [
         "LargerRows!I8",
@@ -11856,7 +11856,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{J8}, \\mathrm{B2{:}F2}, \\mathrm{B1{:}F1}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(J8,$B$2:$F$2,$B$1:$F$1,,1,2)",
-      "pattern": "p38",
+      "pattern": "p36",
       "range": "LargerRows!B9:K9",
       "references": [
         "LargerRows!J8",
@@ -11876,7 +11876,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{K8}, \\mathrm{B2{:}F2}, \\mathrm{B1{:}F1}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(K8,$B$2:$F$2,$B$1:$F$1,,1,2)",
-      "pattern": "p38",
+      "pattern": "p36",
       "range": "LargerRows!B9:K9",
       "references": [
         "LargerRows!K8",
@@ -11896,7 +11896,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{Q8}, \\mathrm{Q2{:}U2}, \\mathrm{Q1{:}U1}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(Q8,$Q$2:$U$2,$Q$1:$U$1,,1,-2)",
-      "pattern": "p39",
+      "pattern": "p37",
       "range": "LargerRows!Q9:Z9",
       "references": [
         "LargerRows!Q8",
@@ -11916,7 +11916,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{R8}, \\mathrm{Q2{:}U2}, \\mathrm{Q1{:}U1}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(R8,$Q$2:$U$2,$Q$1:$U$1,,1,-2)",
-      "pattern": "p39",
+      "pattern": "p37",
       "range": "LargerRows!Q9:Z9",
       "references": [
         "LargerRows!R8",
@@ -11936,7 +11936,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{S8}, \\mathrm{Q2{:}U2}, \\mathrm{Q1{:}U1}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(S8,$Q$2:$U$2,$Q$1:$U$1,,1,-2)",
-      "pattern": "p39",
+      "pattern": "p37",
       "range": "LargerRows!Q9:Z9",
       "references": [
         "LargerRows!S8",
@@ -11956,7 +11956,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{T8}, \\mathrm{Q2{:}U2}, \\mathrm{Q1{:}U1}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(T8,$Q$2:$U$2,$Q$1:$U$1,,1,-2)",
-      "pattern": "p39",
+      "pattern": "p37",
       "range": "LargerRows!Q9:Z9",
       "references": [
         "LargerRows!T8",
@@ -11976,7 +11976,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{U8}, \\mathrm{Q2{:}U2}, \\mathrm{Q1{:}U1}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(U8,$Q$2:$U$2,$Q$1:$U$1,,1,-2)",
-      "pattern": "p39",
+      "pattern": "p37",
       "range": "LargerRows!Q9:Z9",
       "references": [
         "LargerRows!U8",
@@ -11996,7 +11996,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{V8}, \\mathrm{Q2{:}U2}, \\mathrm{Q1{:}U1}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(V8,$Q$2:$U$2,$Q$1:$U$1,,1,-2)",
-      "pattern": "p39",
+      "pattern": "p37",
       "range": "LargerRows!Q9:Z9",
       "references": [
         "LargerRows!V8",
@@ -12016,7 +12016,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{W8}, \\mathrm{Q2{:}U2}, \\mathrm{Q1{:}U1}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(W8,$Q$2:$U$2,$Q$1:$U$1,,1,-2)",
-      "pattern": "p39",
+      "pattern": "p37",
       "range": "LargerRows!Q9:Z9",
       "references": [
         "LargerRows!W8",
@@ -12036,7 +12036,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{X8}, \\mathrm{Q2{:}U2}, \\mathrm{Q1{:}U1}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(X8,$Q$2:$U$2,$Q$1:$U$1,,1,-2)",
-      "pattern": "p39",
+      "pattern": "p37",
       "range": "LargerRows!Q9:Z9",
       "references": [
         "LargerRows!X8",
@@ -12056,7 +12056,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{Y8}, \\mathrm{Q2{:}U2}, \\mathrm{Q1{:}U1}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(Y8,$Q$2:$U$2,$Q$1:$U$1,,1,-2)",
-      "pattern": "p39",
+      "pattern": "p37",
       "range": "LargerRows!Q9:Z9",
       "references": [
         "LargerRows!Y8",
@@ -12076,7 +12076,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{Z8}, \\mathrm{Q2{:}U2}, \\mathrm{Q1{:}U1}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(Z8,$Q$2:$U$2,$Q$1:$U$1,,1,-2)",
-      "pattern": "p39",
+      "pattern": "p37",
       "range": "LargerRows!Q9:Z9",
       "references": [
         "LargerRows!Z8",
@@ -12096,7 +12096,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{B4}, \\mathrm{B1{:}J1}, \\mathrm{B2{:}J2}, , 2)",
       "original": "=_xlfn.XLOOKUP(B4,$B$1:$J$1,$B$2:$J$2,,2)",
-      "pattern": "p40",
+      "pattern": "p38",
       "range": "WilcardRows!B5:G5",
       "references": [
         "WilcardRows!B4",
@@ -12116,7 +12116,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{C4}, \\mathrm{B1{:}J1}, \\mathrm{B2{:}J2}, , 2)",
       "original": "=_xlfn.XLOOKUP(C4,$B$1:$J$1,$B$2:$J$2,,2)",
-      "pattern": "p40",
+      "pattern": "p38",
       "range": "WilcardRows!B5:G5",
       "references": [
         "WilcardRows!C4",
@@ -12136,7 +12136,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D4}, \\mathrm{B1{:}J1}, \\mathrm{B2{:}J2}, , 2)",
       "original": "=_xlfn.XLOOKUP(D4,$B$1:$J$1,$B$2:$J$2,,2)",
-      "pattern": "p40",
+      "pattern": "p38",
       "range": "WilcardRows!B5:G5",
       "references": [
         "WilcardRows!D4",
@@ -12156,7 +12156,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{E4}, \\mathrm{B1{:}J1}, \\mathrm{B2{:}J2}, , 2)",
       "original": "=_xlfn.XLOOKUP(E4,$B$1:$J$1,$B$2:$J$2,,2)",
-      "pattern": "p40",
+      "pattern": "p38",
       "range": "WilcardRows!B5:G5",
       "references": [
         "WilcardRows!E4",
@@ -12176,7 +12176,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{F4}, \\mathrm{B1{:}J1}, \\mathrm{B2{:}J2}, , 2)",
       "original": "=_xlfn.XLOOKUP(F4,$B$1:$J$1,$B$2:$J$2,,2)",
-      "pattern": "p40",
+      "pattern": "p38",
       "range": "WilcardRows!B5:G5",
       "references": [
         "WilcardRows!F4",
@@ -12196,7 +12196,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{G4}, \\mathrm{B1{:}J1}, \\mathrm{B2{:}J2}, , 2)",
       "original": "=_xlfn.XLOOKUP(G4,$B$1:$J$1,$B$2:$J$2,,2)",
-      "pattern": "p40",
+      "pattern": "p38",
       "range": "WilcardRows!B5:G5",
       "references": [
         "WilcardRows!G4",
@@ -12252,7 +12252,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{B4}, \\mathrm{B1{:}J1}, \\mathrm{B2{:}J2}, , 2, -1)",
       "original": "=_xlfn.XLOOKUP(B4,$B$1:$J$1,$B$2:$J$2,,2, -1)",
-      "pattern": "p41",
+      "pattern": "p39",
       "range": "WilcardRows!B6:G6",
       "references": [
         "WilcardRows!B4",
@@ -12272,7 +12272,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{C4}, \\mathrm{B1{:}J1}, \\mathrm{B2{:}J2}, , 2, -1)",
       "original": "=_xlfn.XLOOKUP(C4,$B$1:$J$1,$B$2:$J$2,,2, -1)",
-      "pattern": "p41",
+      "pattern": "p39",
       "range": "WilcardRows!B6:G6",
       "references": [
         "WilcardRows!C4",
@@ -12292,7 +12292,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D4}, \\mathrm{B1{:}J1}, \\mathrm{B2{:}J2}, , 2, -1)",
       "original": "=_xlfn.XLOOKUP(D4,$B$1:$J$1,$B$2:$J$2,,2, -1)",
-      "pattern": "p41",
+      "pattern": "p39",
       "range": "WilcardRows!B6:G6",
       "references": [
         "WilcardRows!D4",
@@ -12312,7 +12312,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{E4}, \\mathrm{B1{:}J1}, \\mathrm{B2{:}J2}, , 2, -1)",
       "original": "=_xlfn.XLOOKUP(E4,$B$1:$J$1,$B$2:$J$2,,2, -1)",
-      "pattern": "p41",
+      "pattern": "p39",
       "range": "WilcardRows!B6:G6",
       "references": [
         "WilcardRows!E4",
@@ -12332,7 +12332,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{F4}, \\mathrm{B1{:}J1}, \\mathrm{B2{:}J2}, , 2, -1)",
       "original": "=_xlfn.XLOOKUP(F4,$B$1:$J$1,$B$2:$J$2,,2, -1)",
-      "pattern": "p41",
+      "pattern": "p39",
       "range": "WilcardRows!B6:G6",
       "references": [
         "WilcardRows!F4",
@@ -12352,7 +12352,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{G4}, \\mathrm{B1{:}J1}, \\mathrm{B2{:}J2}, , 2, -1)",
       "original": "=_xlfn.XLOOKUP(G4,$B$1:$J$1,$B$2:$J$2,,2, -1)",
-      "pattern": "p41",
+      "pattern": "p39",
       "range": "WilcardRows!B6:G6",
       "references": [
         "WilcardRows!G4",
@@ -12372,8 +12372,8 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D2}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(D2,A:A,B:B,,-1,2)",
-      "pattern": "p42",
-      "range": "MultipleElements!E2:E3",
+      "pattern": "p40",
+      "range": "MultipleElements!E2:E11",
       "references": [
         "MultipleElements!D2",
         "MultipleElements!A:A",
@@ -12392,7 +12392,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D2}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D2,A:A,B:B,,1,2)",
-      "pattern": "p43",
+      "pattern": "p41",
       "range": "MultipleElements!F2:F11",
       "references": [
         "MultipleElements!D2",
@@ -12412,7 +12412,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L2}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(L2,$I$1:$I$13,$J$1:$J$13,,-1,-2)",
-      "pattern": "p44",
+      "pattern": "p42",
       "range": "MultipleElements!M2:M11",
       "references": [
         "MultipleElements!L2",
@@ -12432,7 +12432,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L2}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(L2,$I$1:$I$13,$J$1:$J$13,,1,-2)",
-      "pattern": "p45",
+      "pattern": "p43",
       "range": "MultipleElements!N2:N11",
       "references": [
         "MultipleElements!L2",
@@ -12452,8 +12452,8 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D3}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
       "original": "=_xlfn.XLOOKUP(D3,A:A,B:B,,-1,2)",
-      "pattern": "p42",
-      "range": "MultipleElements!E2:E3",
+      "pattern": "p40",
+      "range": "MultipleElements!E2:E11",
       "references": [
         "MultipleElements!D3",
         "MultipleElements!A:A",
@@ -12472,7 +12472,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D3}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D3,A:A,B:B,,1,2)",
-      "pattern": "p43",
+      "pattern": "p41",
       "range": "MultipleElements!F2:F11",
       "references": [
         "MultipleElements!D3",
@@ -12492,7 +12492,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L3}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(L3,$I$1:$I$13,$J$1:$J$13,,-1,-2)",
-      "pattern": "p44",
+      "pattern": "p42",
       "range": "MultipleElements!M2:M11",
       "references": [
         "MultipleElements!L3",
@@ -12512,7 +12512,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L3}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(L3,$I$1:$I$13,$J$1:$J$13,,1,-2)",
-      "pattern": "p45",
+      "pattern": "p43",
       "range": "MultipleElements!N2:N11",
       "references": [
         "MultipleElements!L3",
@@ -12528,14 +12528,14 @@
         "value": "d"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D5,A:A,B:B,,-1,2)",
+      "expression": "=XLOOKUP(D4,A:A,B:B,,-1,2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D5}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
-      "original": "=_xlfn.XLOOKUP(D5,A:A,B:B,,-1,2)",
-      "pattern": "p46",
-      "range": "MultipleElements!E4:E11",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D4}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
+      "original": "=_xlfn.XLOOKUP(D4,A:A,B:B,,-1,2)",
+      "pattern": "p40",
+      "range": "MultipleElements!E2:E11",
       "references": [
-        "MultipleElements!D5",
+        "MultipleElements!D4",
         "MultipleElements!A:A",
         "MultipleElements!B:B"
       ],
@@ -12552,7 +12552,7 @@
       "kind": "cell",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D4}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D4,A:A,B:B,,1,2)",
-      "pattern": "p43",
+      "pattern": "p41",
       "range": "MultipleElements!F2:F11",
       "references": [
         "MultipleElements!D4",
@@ -12572,7 +12572,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L4}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(L4,$I$1:$I$13,$J$1:$J$13,,-1,-2)",
-      "pattern": "p44",
+      "pattern": "p42",
       "range": "MultipleElements!M2:M11",
       "references": [
         "MultipleElements!L4",
@@ -12592,7 +12592,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L4}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(L4,$I$1:$I$13,$J$1:$J$13,,1,-2)",
-      "pattern": "p45",
+      "pattern": "p43",
       "range": "MultipleElements!N2:N11",
       "references": [
         "MultipleElements!L4",
@@ -12608,14 +12608,14 @@
         "value": "d"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D6,A:A,B:B,,-1,2)",
+      "expression": "=XLOOKUP(D5,A:A,B:B,,-1,2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D6}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
-      "original": "=_xlfn.XLOOKUP(D6,A:A,B:B,,-1,2)",
-      "pattern": "p46",
-      "range": "MultipleElements!E4:E11",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D5}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
+      "original": "=_xlfn.XLOOKUP(D5,A:A,B:B,,-1,2)",
+      "pattern": "p40",
+      "range": "MultipleElements!E2:E11",
       "references": [
-        "MultipleElements!D6",
+        "MultipleElements!D5",
         "MultipleElements!A:A",
         "MultipleElements!B:B"
       ],
@@ -12632,7 +12632,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D5}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D5,A:A,B:B,,1,2)",
-      "pattern": "p43",
+      "pattern": "p41",
       "range": "MultipleElements!F2:F11",
       "references": [
         "MultipleElements!D5",
@@ -12652,7 +12652,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L5}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(L5,$I$1:$I$13,$J$1:$J$13,,-1,-2)",
-      "pattern": "p44",
+      "pattern": "p42",
       "range": "MultipleElements!M2:M11",
       "references": [
         "MultipleElements!L5",
@@ -12672,7 +12672,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L5}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(L5,$I$1:$I$13,$J$1:$J$13,,1,-2)",
-      "pattern": "p45",
+      "pattern": "p43",
       "range": "MultipleElements!N2:N11",
       "references": [
         "MultipleElements!L5",
@@ -12688,14 +12688,14 @@
         "value": "h"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D7,A:A,B:B,,-1,2)",
+      "expression": "=XLOOKUP(D6,A:A,B:B,,-1,2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D7}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
-      "original": "=_xlfn.XLOOKUP(D7,A:A,B:B,,-1,2)",
-      "pattern": "p46",
-      "range": "MultipleElements!E4:E11",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D6}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
+      "original": "=_xlfn.XLOOKUP(D6,A:A,B:B,,-1,2)",
+      "pattern": "p40",
+      "range": "MultipleElements!E2:E11",
       "references": [
-        "MultipleElements!D7",
+        "MultipleElements!D6",
         "MultipleElements!A:A",
         "MultipleElements!B:B"
       ],
@@ -12712,7 +12712,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D6}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D6,A:A,B:B,,1,2)",
-      "pattern": "p43",
+      "pattern": "p41",
       "range": "MultipleElements!F2:F11",
       "references": [
         "MultipleElements!D6",
@@ -12732,7 +12732,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L6}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(L6,$I$1:$I$13,$J$1:$J$13,,-1,-2)",
-      "pattern": "p44",
+      "pattern": "p42",
       "range": "MultipleElements!M2:M11",
       "references": [
         "MultipleElements!L6",
@@ -12752,7 +12752,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L6}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(L6,$I$1:$I$13,$J$1:$J$13,,1,-2)",
-      "pattern": "p45",
+      "pattern": "p43",
       "range": "MultipleElements!N2:N11",
       "references": [
         "MultipleElements!L6",
@@ -12768,14 +12768,14 @@
         "value": "h"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D8,A:A,B:B,,-1,2)",
+      "expression": "=XLOOKUP(D7,A:A,B:B,,-1,2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D8}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
-      "original": "=_xlfn.XLOOKUP(D8,A:A,B:B,,-1,2)",
-      "pattern": "p46",
-      "range": "MultipleElements!E4:E11",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D7}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
+      "original": "=_xlfn.XLOOKUP(D7,A:A,B:B,,-1,2)",
+      "pattern": "p40",
+      "range": "MultipleElements!E2:E11",
       "references": [
-        "MultipleElements!D8",
+        "MultipleElements!D7",
         "MultipleElements!A:A",
         "MultipleElements!B:B"
       ],
@@ -12792,7 +12792,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D7}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D7,A:A,B:B,,1,2)",
-      "pattern": "p43",
+      "pattern": "p41",
       "range": "MultipleElements!F2:F11",
       "references": [
         "MultipleElements!D7",
@@ -12812,7 +12812,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L7}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(L7,$I$1:$I$13,$J$1:$J$13,,-1,-2)",
-      "pattern": "p44",
+      "pattern": "p42",
       "range": "MultipleElements!M2:M11",
       "references": [
         "MultipleElements!L7",
@@ -12832,7 +12832,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L7}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(L7,$I$1:$I$13,$J$1:$J$13,,1,-2)",
-      "pattern": "p45",
+      "pattern": "p43",
       "range": "MultipleElements!N2:N11",
       "references": [
         "MultipleElements!L7",
@@ -12848,14 +12848,14 @@
         "value": "j"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D9,A:A,B:B,,-1,2)",
+      "expression": "=XLOOKUP(D8,A:A,B:B,,-1,2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D9}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
-      "original": "=_xlfn.XLOOKUP(D9,A:A,B:B,,-1,2)",
-      "pattern": "p46",
-      "range": "MultipleElements!E4:E11",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D8}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
+      "original": "=_xlfn.XLOOKUP(D8,A:A,B:B,,-1,2)",
+      "pattern": "p40",
+      "range": "MultipleElements!E2:E11",
       "references": [
-        "MultipleElements!D9",
+        "MultipleElements!D8",
         "MultipleElements!A:A",
         "MultipleElements!B:B"
       ],
@@ -12872,7 +12872,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D8}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D8,A:A,B:B,,1,2)",
-      "pattern": "p43",
+      "pattern": "p41",
       "range": "MultipleElements!F2:F11",
       "references": [
         "MultipleElements!D8",
@@ -12892,7 +12892,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L8}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(L8,$I$1:$I$13,$J$1:$J$13,,-1,-2)",
-      "pattern": "p44",
+      "pattern": "p42",
       "range": "MultipleElements!M2:M11",
       "references": [
         "MultipleElements!L8",
@@ -12912,7 +12912,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L8}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(L8,$I$1:$I$13,$J$1:$J$13,,1,-2)",
-      "pattern": "p45",
+      "pattern": "p43",
       "range": "MultipleElements!N2:N11",
       "references": [
         "MultipleElements!L8",
@@ -12928,14 +12928,14 @@
         "value": "g"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D10,A:A,B:B,,-1,2)",
+      "expression": "=XLOOKUP(D9,A:A,B:B,,-1,2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D10}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
-      "original": "=_xlfn.XLOOKUP(D10,A:A,B:B,,-1,2)",
-      "pattern": "p46",
-      "range": "MultipleElements!E4:E11",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D9}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
+      "original": "=_xlfn.XLOOKUP(D9,A:A,B:B,,-1,2)",
+      "pattern": "p40",
+      "range": "MultipleElements!E2:E11",
       "references": [
-        "MultipleElements!D10",
+        "MultipleElements!D9",
         "MultipleElements!A:A",
         "MultipleElements!B:B"
       ],
@@ -12952,7 +12952,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D9}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D9,A:A,B:B,,1,2)",
-      "pattern": "p43",
+      "pattern": "p41",
       "range": "MultipleElements!F2:F11",
       "references": [
         "MultipleElements!D9",
@@ -12972,7 +12972,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L9}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(L9,$I$1:$I$13,$J$1:$J$13,,-1,-2)",
-      "pattern": "p44",
+      "pattern": "p42",
       "range": "MultipleElements!M2:M11",
       "references": [
         "MultipleElements!L9",
@@ -12992,7 +12992,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L9}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(L9,$I$1:$I$13,$J$1:$J$13,,1,-2)",
-      "pattern": "p45",
+      "pattern": "p43",
       "range": "MultipleElements!N2:N11",
       "references": [
         "MultipleElements!L9",
@@ -13008,14 +13008,14 @@
         "value": "c"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D11,A:A,B:B,,-1,2)",
+      "expression": "=XLOOKUP(D10,A:A,B:B,,-1,2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D11}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
-      "original": "=_xlfn.XLOOKUP(D11,A:A,B:B,,-1,2)",
-      "pattern": "p46",
-      "range": "MultipleElements!E4:E11",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D10}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
+      "original": "=_xlfn.XLOOKUP(D10,A:A,B:B,,-1,2)",
+      "pattern": "p40",
+      "range": "MultipleElements!E2:E11",
       "references": [
-        "MultipleElements!D11",
+        "MultipleElements!D10",
         "MultipleElements!A:A",
         "MultipleElements!B:B"
       ],
@@ -13032,7 +13032,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D10}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D10,A:A,B:B,,1,2)",
-      "pattern": "p43",
+      "pattern": "p41",
       "range": "MultipleElements!F2:F11",
       "references": [
         "MultipleElements!D10",
@@ -13052,7 +13052,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L10}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(L10,$I$1:$I$13,$J$1:$J$13,,-1,-2)",
-      "pattern": "p44",
+      "pattern": "p42",
       "range": "MultipleElements!M2:M11",
       "references": [
         "MultipleElements!L10",
@@ -13072,7 +13072,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L10}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(L10,$I$1:$I$13,$J$1:$J$13,,1,-2)",
-      "pattern": "p45",
+      "pattern": "p43",
       "range": "MultipleElements!N2:N11",
       "references": [
         "MultipleElements!L10",
@@ -13088,14 +13088,14 @@
         "value": "k"
       },
       "dialect": "excel",
-      "expression": "=XLOOKUP(D12,A:A,B:B,,-1,2)",
+      "expression": "=XLOOKUP(D11,A:A,B:B,,-1,2)",
       "kind": "shared",
-      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D12}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
-      "original": "=_xlfn.XLOOKUP(D12,A:A,B:B,,-1,2)",
-      "pattern": "p46",
-      "range": "MultipleElements!E4:E11",
+      "latex": "\\operatorname{XLOOKUP}(\\mathrm{D11}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , -1, 2)",
+      "original": "=_xlfn.XLOOKUP(D11,A:A,B:B,,-1,2)",
+      "pattern": "p40",
+      "range": "MultipleElements!E2:E11",
       "references": [
-        "MultipleElements!D12",
+        "MultipleElements!D11",
         "MultipleElements!A:A",
         "MultipleElements!B:B"
       ],
@@ -13112,7 +13112,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{D11}, \\mathrm{A{:}A}, \\mathrm{B{:}B}, , 1, 2)",
       "original": "=_xlfn.XLOOKUP(D11,A:A,B:B,,1,2)",
-      "pattern": "p43",
+      "pattern": "p41",
       "range": "MultipleElements!F2:F11",
       "references": [
         "MultipleElements!D11",
@@ -13132,7 +13132,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L11}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , -1, -2)",
       "original": "=_xlfn.XLOOKUP(L11,$I$1:$I$13,$J$1:$J$13,,-1,-2)",
-      "pattern": "p44",
+      "pattern": "p42",
       "range": "MultipleElements!M2:M11",
       "references": [
         "MultipleElements!L11",
@@ -13152,7 +13152,7 @@
       "kind": "shared",
       "latex": "\\operatorname{XLOOKUP}(\\mathrm{L11}, \\mathrm{I1{:}I13}, \\mathrm{J1{:}J13}, , 1, -2)",
       "original": "=_xlfn.XLOOKUP(L11,$I$1:$I$13,$J$1:$J$13,,1,-2)",
-      "pattern": "p45",
+      "pattern": "p43",
       "range": "MultipleElements!N2:N11",
       "references": [
         "MultipleElements!L11",
@@ -14447,6 +14447,19 @@
       }
     },
     {
+      "anchor": "ReturnSmaller!D21",
+      "label": "Ascending / c",
+      "path": [
+        "Ascending",
+        "c"
+      ],
+      "read_by": 1,
+      "value": {
+        "type": "number",
+        "value": 4.5
+      }
+    },
+    {
       "anchor": "ReturnSmaller!H21",
       "read_by": 1,
       "value": {
@@ -14473,7 +14486,7 @@
     {
       "anchor": "ReturnSmaller!D22",
       "label": "d",
-      "read_by": 2,
+      "read_by": 1,
       "value": {
         "type": "number",
         "value": 5.0
@@ -14501,6 +14514,19 @@
       "value": {
         "type": "text",
         "value": "e"
+      }
+    },
+    {
+      "anchor": "ReturnSmaller!D23",
+      "label": "Ascending / e",
+      "path": [
+        "Ascending",
+        "e"
+      ],
+      "read_by": 1,
+      "value": {
+        "type": "number",
+        "value": 5.99
       }
     },
     {
@@ -14673,6 +14699,19 @@
       "value": {
         "type": "text",
         "value": "c"
+      }
+    },
+    {
+      "anchor": "ReturnSmaller!D36",
+      "label": "Descending / c",
+      "path": [
+        "Descending",
+        "c"
+      ],
+      "read_by": 1,
+      "value": {
+        "type": "number",
+        "value": 4.5
       }
     },
     {
@@ -17574,7 +17613,7 @@
     {
       "anchor": "MultipleElements!D4",
       "label": "c",
-      "read_by": 1,
+      "read_by": 2,
       "value": {
         "type": "number",
         "value": 5.0

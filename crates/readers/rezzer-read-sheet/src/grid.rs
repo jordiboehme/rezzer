@@ -38,7 +38,8 @@ pub(crate) struct RawCell {
     pub formula: Option<String>,
     /// The cell belongs to a shared formula group.
     pub shared: bool,
-    /// A shared formula cell whose master cell was not seen first, so its text is unknown.
+    /// A shared formula cell whose text is unknown: its master cell was not seen first, or the
+    /// master's text cannot be moved to it.
     pub shared_unknown: bool,
     /// The formula text was not kept: the workbook's formula text limit was reached.
     pub text_dropped: bool,
@@ -81,7 +82,7 @@ pub(crate) fn read_cells<RS: Read + Seek>(
         }
     };
     let max_text = usize::try_from(budget.limits().max_text_bytes).unwrap_or(usize::MAX);
-    // Shared formula masters: index to (text, master position).
+    // Shared formula masters: index to (text, position of the cell that holds it).
     let mut shared: HashMap<usize, (String, (u32, u32))> = HashMap::new();
     let mut seen: u64 = 0;
     loop {
@@ -113,23 +114,19 @@ pub(crate) fn read_cells<RS: Read + Seek>(
             }
             Some(XlsxFormulaMetadata::Shared {
                 shared_index,
-                range,
                 formula: f,
+                ..
             }) => {
                 is_shared = true;
-                let start = range.map_or((row, col), |r| r.start);
-                // The text applies to the master cell itself relative to the range start.
+                // The text is the formula of the cell that holds it. That is not always the
+                // first cell of the shared range: Excel keeps the range when its first cell
+                // gets another formula.
                 if meter.fits(f.len()) {
-                    formula = if start == (row, col) {
-                        Some(f.clone())
-                    } else {
-                        calamine::expand_shared_formula(&f, start, (row, col)).ok()
-                    };
-                    unknown = formula.is_none();
+                    formula = Some(f.clone());
                 } else {
                     dropped = true;
                 }
-                shared.insert(shared_index, (f, start));
+                shared.insert(shared_index, (f, (row, col)));
             }
             Some(XlsxFormulaMetadata::SharedDerived { shared_index }) => {
                 is_shared = true;
@@ -137,11 +134,9 @@ pub(crate) fn read_cells<RS: Read + Seek>(
                     // A copy is about as long as the master: check before expanding, charge
                     // the real length after.
                     Some((f, _)) if !meter.fits(f.len()) => dropped = true,
-                    Some((f, start)) => {
-                        match calamine::expand_shared_formula(f, *start, (row, col)) {
-                            Ok(text) => formula = Some(text),
-                            Err(_) => unknown = true,
-                        }
+                    Some((f, from)) => {
+                        formula = copied_formula(f, *from, (row, col));
+                        unknown = formula.is_none();
                     }
                     None => unknown = true,
                 }
@@ -213,6 +208,14 @@ pub(crate) fn read_cells<RS: Read + Seek>(
     out.cells.dedup_by_key(|c| (c.row, c.col));
     out.duplicates = (before - out.cells.len()) as u64;
     out
+}
+
+/// The formula text of the cell `to` that shares the formula `text` of the cell `from` (both
+/// 0-based row and column). Not calamine's `expand_shared_formula`: it also moves sheet names
+/// and table columns that look like a cell (`'Q1'!B2`).
+pub(crate) fn copied_formula(text: &str, from: (u32, u32), to: (u32, u32)) -> Option<String> {
+    let pos = |(row, col)| formulakit::CellPos { row, col };
+    formulakit::shift(text, pos(from), pos(to))
 }
 
 /// `text` cut to at most `max` bytes at a char boundary.

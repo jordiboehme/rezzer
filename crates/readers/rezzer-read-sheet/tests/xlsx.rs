@@ -1383,3 +1383,92 @@ fn control_characters_in_a_sheet_name_are_refused() {
         out.document.losses
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// Shared formulas
+// ---------------------------------------------------------------------------------------
+
+/// A sheet `Total` with the shared formula `master` in B2 over B2:B5, and the sheet `Q1`.
+fn shared_book(master: &str) -> Book {
+    let mut rows = format!(
+        "<row r=\"2\"><c r=\"B2\"><f t=\"shared\" ref=\"B2:B5\" si=\"0\">{master}</f><v>40</v></c></row>"
+    );
+    for r in 3..=5 {
+        rows.push_str(&format!(
+            "<row r=\"{r}\"><c r=\"B{r}\"><f t=\"shared\" si=\"0\"/><v>{}</v></c></row>",
+            r * 20
+        ));
+    }
+    let q1 = "<row r=\"2\"><c r=\"B2\"><v>20</v></c></row>";
+    Book::default()
+        .sheet("Total", &ws("", &rows, ""))
+        .sheet("Q1", &ws("", q1, ""))
+}
+
+#[test]
+fn shared_formula_keeps_a_sheet_name_that_looks_like_a_cell() {
+    for (master, last) in [
+        ("'Q1'!B2*2", "='Q1'!B5*2"),
+        ("Q1!B2*2", "=Q1!B5*2"),
+        ("SUM('Q1:Q4'!B2)", "=SUM('Q1:Q4'!B5)"),
+        ("'[1]Q1'!B2", "='[1]Q1'!B5"),
+        ("LOG10(A2)&amp;\"A2\"", "=LOG10(A5)&\"A2\""),
+        ("SUM($A$1:A2)+SUM(3:4)", "=SUM($A$1:A5)+SUM(6:7)"),
+    ] {
+        let out = read(&shared_book(master));
+        let f = formula(&out.document, "Total!B5");
+        assert_eq!(f.expression, last, "{master}");
+        assert_eq!(f.kind, Some(FormulaKind::Shared));
+    }
+    let out = read(&shared_book("'Q1'!B2*2"));
+    assert_eq!(refs(formula(&out.document, "Total!B5")), ["'Q1'!B5"]);
+}
+
+#[test]
+fn shared_formula_text_belongs_to_the_cell_that_holds_it() {
+    // Excel keeps the area after its first cell got another formula: the text stands in B3
+    // and is the formula of B3 (tests/corpus/office/XLOOKUP.xlsx has such areas).
+    let master = "<row r=\"3\"><c r=\"B3\"><f t=\"shared\" ref=\"B2:B5\" si=\"0\">A3*2</f><v>1</v></c></row>";
+    let copy = "<row r=\"4\"><c r=\"B4\"><f t=\"shared\" si=\"0\"/><v>1</v></c></row>";
+    let out = read(&Book::default().sheet("S", &ws("", &format!("{master}{copy}"), "")));
+    assert_eq!(formula(&out.document, "S!B3").expression, "=A3*2");
+    assert_eq!(formula(&out.document, "S!B4").expression, "=A4*2");
+
+    let out = corpus("XLOOKUP.xlsx");
+    let e21 = &formula(&out.document, "ReturnSmaller!E21").expression;
+    assert!(e21.starts_with("=XLOOKUP(D21,"), "{e21}");
+}
+
+#[test]
+fn shared_formula_before_its_master_keeps_the_sheet_name() {
+    let early = "<row r=\"2\"><c r=\"B2\"><f t=\"shared\" si=\"0\"/><v>1</v></c></row>";
+    let master = "<row r=\"3\"><c r=\"B3\"><f t=\"shared\" ref=\"B2:B3\" si=\"0\">'Q5'!B3</f><v>1</v></c></row>";
+    let book = Book::default()
+        .sheet("S", &ws("", &format!("{early}{master}"), ""))
+        .sheet("Q5", &ws("", "", ""));
+    let out = read(&book);
+    assert_eq!(formula(&out.document, "S!B2").expression, "='Q5'!B2");
+}
+
+#[test]
+fn shared_formula_that_leaves_the_sheet_is_an_error_reference() {
+    let master = "<row r=\"2\"><c r=\"B2\"><f t=\"shared\" ref=\"B1:B2\" si=\"0\">A1+1</f><v>1</v></c></row>";
+    let early = "<row r=\"1\"><c r=\"B1\"><f t=\"shared\" si=\"0\"/><v>1</v></c></row>";
+    let out = read(&Book::default().sheet("S", &ws("", &format!("{early}{master}"), "")));
+    assert_eq!(formula(&out.document, "S!B1").expression, "=#REF!+1");
+}
+
+#[test]
+fn copies_of_a_shared_formula_that_is_not_readable_are_a_loss() {
+    let out = read(&shared_book("Table1[A2"));
+    assert!(
+        has_loss(
+            &out.document,
+            LossReason::Damaged,
+            "Total",
+            "3 cells of a shared formula"
+        ),
+        "{:#?}",
+        out.document.losses
+    );
+}
