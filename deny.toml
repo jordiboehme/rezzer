@@ -3,7 +3,7 @@
 # features) embeds data under other licenses, and a binary release must reproduce their
 # notices (BSD-3-Clause: "Redistributions in binary form must reproduce the above copyright
 # notice"):
-# - the predefined CMaps, through hayro-cmap 0.1.0 (assets/LICENSE.txt):
+# - the predefined CMaps, through hayro-cmap 0.1.2 (assets/LICENSE.txt):
 #   "Copyright 1990-2023 Adobe. All rights reserved." BSD-3-Clause
 # - the standard 14 font substitutes from PDFium: "Copyright 2014 PDFium Authors. All
 #   rights reserved." BSD-3-Clause (assets/LICENSE_FOXIT) and "Original code copyright 2014
