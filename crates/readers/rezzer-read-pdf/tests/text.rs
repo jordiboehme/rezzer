@@ -286,6 +286,51 @@ fn a_band_page_with_both_columns_inside_sentences_keeps_the_band_order() {
     }
 }
 
+/// A page of bands whose word at the end of the left column over the frame is parted at its
+/// joint, before a capital: the right column goes on with it, and the left column under the
+/// frame goes on from the right one over it. A capital after a hyphen is no proof against the
+/// band order: the bands stay, with a note.
+#[test]
+fn a_compound_parted_before_a_capital_keeps_the_band_order() {
+    let left = [
+        [
+            "The clerk of the hall wrote each",
+            "word with great care and took it",
+            "to the harbour of the Nord-",
+        ],
+        [
+            "went on to burn for the hours",
+            LEFT_UNDER[1],
+            LEFT_UNDER[2],
+        ],
+    ];
+    let right = [
+        [
+            "Ostsee ferry before the evening",
+            RIGHT_OVER[1],
+            "the lamp over the old table",
+        ],
+        [
+            "Then the guard came round to the",
+            "hall and tried each of the locks",
+            "and looked at the windows.",
+        ],
+    ];
+    let out = columns_past_a_picture(left, right);
+    let t = all_text(&out);
+    let order = [
+        "of the Nord",
+        "Ostsee ferry",
+        "over the old table",
+        "went on to burn",
+        "Then the guard",
+    ];
+    if let Err(why) = common::in_order(&t, &order) {
+        panic!("{why}\n{t}");
+    }
+    assert!(says_order_unsure(&out), "{:?}", out.document.losses);
+}
+
 /// A hyphen that holds a word open for a later one (`quill- and`): the order moves, and the
 /// hyphen and the word stay as they are printed.
 #[test]

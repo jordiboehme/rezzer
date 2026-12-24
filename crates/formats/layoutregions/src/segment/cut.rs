@@ -1191,6 +1191,7 @@ impl Cutter<'_> {
                         &side(over, true),
                         &side(over, false),
                         &side(&band, true),
+                        &side(&band, false),
                     );
                     let columns = |band: &[Placed]| {
                         band.iter().all(|b| b.1 != Goes::Row) && !fills_gutter(band)
@@ -2781,37 +2782,46 @@ enum Past {
     /// In the right column over it, or nothing says that it goes on: the bands are read one
     /// after the other.
     Band,
-    /// The words fit both ways: the bands are read, and the read is unsure.
+    /// The words do not tell the two ways apart: the bands are read, and the read is unsure.
     Tie,
 }
 
 /// Where the left column over a rule across two columns (`over_left`) goes on: in the right
-/// column over the rule (`over_right`) or in the left column under it (`under_left`). Each
-/// holds the pieces with ink of that part, sorted by row. Two-column reports with a figure
+/// column over the rule (`over_right`) or in the left column under it (`under_left`, beside
+/// `under_right`). Each holds the pieces with ink of that part, sorted by row. Two-column reports with a figure
 /// across the page read in bands, other pages run their columns past the figure, and the
 /// layout of the two is the same: only the words tell them apart. Column flow needs all of:
 ///
 /// - the last line of the left column over the rule ends inside a word: a hyphen right after a
-///   letter. The end of a line inside a sentence (`the quill and`) is no such proof: what
-///   follows it may start with a capital in either order (a name, a noun in German), so the
-///   next sign cannot rule the band order out;
+///   letter. The end of a line inside a sentence (`the quill and`) is no such proof: labels
+///   and names in the boxes of a form end like that too (traced on a public form, where the
+///   labels of boxes side by side changed places);
 /// - the first line of the left column under the rule goes on that word: it starts with a
 ///   small letter, in the text size of that line, stands over or under a part of it, and its
 ///   left edge lies within the left edges of the lines of the column over the rule, within
 ///   [`ROW_EDGE`] of its size (a paragraph's first line may be set in, so the edges have a
 ///   spread). A side that holds columns of its own has other edges beside that line and
 ///   proves nothing;
-/// - the band order is ruled out: the right column over the rule starts with a capital or a
-///   digit (it does not go on that word), or it ends a sentence (the small letter under the
-///   rule does not go on from it), or there is none.
+/// - the band order is ruled out, and column by column is not. The words rule an order out
+///   where it sets a part that starts small after a part that ends a sentence: in bands the
+///   left part under the rule follows the right one over it, and the right part under it the
+///   left one under it; column by column the right part over it follows the left one under it,
+///   and the right part under it the right one over it. A capital or a digit after the hyphen
+///   rules nothing out: a word can be parted at its joint before one (`Nord-` and `Ostsee`).
+///   Without a right part over the rule both orders read the left column on.
 ///
-/// When only the last one fails, both orders fit the words: a tie.
+/// When only the last one fails, the words do not tell the two orders apart: a tie.
 ///
-/// Cost if wrong: a word parted at its joint before a capital (`Nord-` and `Ostsee`) over a
-/// rule in a page of bands, with a line that starts small in the left column under it, reads
-/// column by column: the columns are whole then, only their halves change places.
-fn column_flows_past(over_left: &[&Piece], over_right: &[&Piece], under_left: &[&Piece]) -> Past {
-    work::add((over_left.len() + over_right.len() + under_left.len()) as u64);
+/// Cost if wrong: a page of bands whose left part under the rule is a text that starts small
+/// though no sentence goes on in it (a caption, a name set small) reads column by column: the
+/// columns are whole then, only their halves change places.
+fn column_flows_past(
+    over_left: &[&Piece],
+    over_right: &[&Piece],
+    under_left: &[&Piece],
+    under_right: &[&Piece],
+) -> Past {
+    work::add((over_left.len() + over_right.len() + under_left.len() + under_right.len()) as u64);
     let (Some(last), Some(next)) = (over_left.last(), under_left.first()) else {
         return Past::Band;
     };
@@ -2832,13 +2842,20 @@ fn column_flows_past(over_left: &[&Piece], over_right: &[&Piece], under_left: &[
     if !(goes_on && one_size && meets && at_edge) {
         return Past::Band;
     }
-    let follows = over_right
-        .first()
-        .is_some_and(|q| !matches!(q.wording.first, First::Capital | First::Digit))
-        && over_right
-            .last()
-            .is_some_and(|q| q.wording.last != Last::Sentence);
-    if follows { Past::Tie } else { Past::Column }
+    if over_right.is_empty() {
+        return Past::Column;
+    }
+    let broken = |a: &[&Piece], b: &[&Piece]| {
+        a.last().is_some_and(|q| q.wording.last == Last::Sentence)
+            && b.first().is_some_and(|q| q.wording.first == First::Small)
+    };
+    let bands = broken(over_right, under_left) || broken(under_left, under_right);
+    let columns = broken(under_left, over_right) || broken(over_right, under_right);
+    if bands && !columns {
+        Past::Column
+    } else {
+        Past::Tie
+    }
 }
 
 /// The line pitch of a side whose rows have the baselines `ys`, ascending: the median
@@ -7891,12 +7908,14 @@ mod tests {
         assert_eq!(Wording::of([("a", false), (")", false)]), one("a)"));
     }
 
+    /// The words at the ends of the parts of two columns with a frame across them: how the
+    /// left column over the frame ends, how the right one over it starts and ends, how the
+    /// left one under it starts and ends, and how the right one under it starts.
+    type Ends = (Last, (First, Last), (First, Last), First);
+
     /// Two columns of three lines over a frame and three lines under it, a rule at the top and
-    /// at the bottom of the frame. `words`: how the last line of the left column over the
-    /// frame ends, how the first line of the right one starts and its last one ends, and how
-    /// the first line of the left column under the frame starts. The pieces of a row are the
-    /// left one, then the right one.
-    fn framed(words: (Last, First, Last, First)) -> (Vec<Piece>, Vec<Line>) {
+    /// at the bottom of the frame. The pieces of a row are the left one, then the right one.
+    fn framed(words: Ends) -> (Vec<Piece>, Vec<Line>) {
         let mut ps = Vec::new();
         for k in 0..6u32 {
             let y = 700.0 - 12.0 * k as f32 - if k < 3 { 0.0 } else { 80.0 };
@@ -7904,9 +7923,9 @@ mod tests {
             ps.push(text(320.0, 430.0, k, y, 10.0, 25));
         }
         ps[4].wording.last = words.0;
-        ps[1].wording.first = words.1;
-        ps[5].wording.last = words.2;
-        ps[6].wording.first = words.3;
+        (ps[1].wording.first, ps[5].wording.last) = words.1;
+        (ps[6].wording.first, ps[10].wording.last) = words.2;
+        ps[7].wording.first = words.3;
         let rule = |at: f32| Line {
             at,
             from: 40.0,
@@ -7915,9 +7934,14 @@ mod tests {
         (ps, vec![rule(665.0), rule(600.0)])
     }
 
-    /// The words of a left column that goes on under the frame: `Bran-`, `Then`, `dle`.
-    const GOES_ON: (Last, First, Last, First) =
-        (Last::Hyphen, First::Capital, Last::Other, First::Small);
+    /// The words of a left column that goes on under the frame: `Bran-`, `Then ... shelf and`,
+    /// `dle ... book.`, `locked`.
+    const GOES_ON: Ends = (
+        Last::Hyphen,
+        (First::Capital, Last::Other),
+        (First::Small, Last::Sentence),
+        First::Small,
+    );
 
     /// The order of the pieces of [`framed`], and the ties, in bands and column by column.
     const IN_BANDS: [usize; 12] = [0, 2, 4, 1, 3, 5, 6, 8, 10, 7, 9, 11];
@@ -7929,18 +7953,43 @@ mod tests {
         (cut.groups.concat(), cut.ties)
     }
 
-    /// The left column ends inside a word over the frame (`Bran-`), the right column starts
-    /// with a capital (`Then`) and the left one goes on under the frame with a small letter
-    /// (`dle went on`): the columns flow past the frame.
+    /// The left column ends inside a word over the frame (`Bran-`) and goes on under it with a
+    /// small letter (`dle went on`), and the band order would set a part that starts small
+    /// after the end of a sentence: the columns flow past the frame.
     #[test]
     fn a_column_goes_on_past_a_frame_after_a_hyphen() {
+        use {First as F, Last as L};
         let (ps, rules) = framed(GOES_ON);
         assert_eq!(order_of(&ps, &rules), (IN_COLUMNS.to_vec(), 0));
-        // The right column starts with a digit; or it starts small and ends a sentence, so
-        // the small letter under the frame does not go on from it.
         for words in [
-            (Last::Hyphen, First::Digit, Last::Other, First::Small),
-            (Last::Hyphen, First::Small, Last::Sentence, First::Small),
+            // The right column ends a sentence over the frame: the small letter under it does
+            // not go on from there, whatever the right column starts with.
+            (
+                L::Hyphen,
+                (F::Capital, L::Sentence),
+                (F::Small, L::Sentence),
+                F::Capital,
+            ),
+            (
+                L::Hyphen,
+                (F::Digit, L::Sentence),
+                (F::Small, L::Other),
+                F::Capital,
+            ),
+            (
+                L::Hyphen,
+                (F::Small, L::Sentence),
+                (F::Small, L::Other),
+                F::Capital,
+            ),
+            // The left column ends a sentence under the frame: the small letter beside it goes
+            // on from the right column over the frame.
+            (
+                L::Hyphen,
+                (F::Digit, L::Other),
+                (F::Small, L::Sentence),
+                F::Small,
+            ),
         ] {
             let (ps, rules) = framed(words);
             assert_eq!(order_of(&ps, &rules), (IN_COLUMNS.to_vec(), 0), "{words:?}");
@@ -7949,12 +7998,54 @@ mod tests {
         assert_eq!(order_of(&ps, &rules[..1]).0, IN_COLUMNS);
     }
 
-    /// Both columns can go on from the hyphen: the band order stays, and the tie is told.
+    /// Nothing in the words rules the band order out, or the words rule out the columns too:
+    /// the band order stays, and the tie is told. A capital after the hyphen is no proof: the
+    /// word can be parted at its joint (`Nord-` and `Ostsee`).
     #[test]
     fn a_tie_keeps_the_band_order_with_a_note() {
-        for first in [First::Small, First::Other] {
-            let (ps, rules) = framed((Last::Hyphen, first, Last::Other, First::Small));
-            assert_eq!(order_of(&ps, &rules), (IN_BANDS.to_vec(), 1), "{first:?}");
+        use {First as F, Last as L};
+        for words in [
+            (
+                L::Hyphen,
+                (F::Small, L::Other),
+                (F::Small, L::Sentence),
+                F::Capital,
+            ),
+            (
+                L::Hyphen,
+                (F::Other, L::Other),
+                (F::Small, L::Other),
+                F::Small,
+            ),
+            (
+                L::Hyphen,
+                (F::Capital, L::Other),
+                (F::Small, L::Sentence),
+                F::Capital,
+            ),
+            (
+                L::Hyphen,
+                (F::Digit, L::Other),
+                (F::Small, L::Other),
+                F::Small,
+            ),
+            // The right column starts small after the end of a sentence in the one order, the
+            // left one in the other.
+            (
+                L::Hyphen,
+                (F::Small, L::Sentence),
+                (F::Small, L::Sentence),
+                F::Capital,
+            ),
+            (
+                L::Hyphen,
+                (F::Capital, L::Sentence),
+                (F::Small, L::Sentence),
+                F::Small,
+            ),
+        ] {
+            let (ps, rules) = framed(words);
+            assert_eq!(order_of(&ps, &rules), (IN_BANDS.to_vec(), 1), "{words:?}");
         }
     }
 
@@ -7963,13 +8054,19 @@ mod tests {
     /// bands stay, and nothing is unsure.
     #[test]
     fn a_sentence_end_or_a_new_start_at_a_frame_keeps_the_band_order() {
-        for words in [
-            (Last::Sentence, First::Capital, Last::Sentence, First::Small),
-            (Last::Other, First::Capital, Last::Sentence, First::Small),
-            (Last::Hyphen, First::Capital, Last::Sentence, First::Other),
-            (Last::Hyphen, First::Capital, Last::Sentence, First::Capital),
-            (Last::Hyphen, First::Capital, Last::Sentence, First::Digit),
+        for (end, start) in [
+            (Last::Sentence, First::Small),
+            (Last::Other, First::Small),
+            (Last::Hyphen, First::Other),
+            (Last::Hyphen, First::Capital),
+            (Last::Hyphen, First::Digit),
         ] {
+            let words = (
+                end,
+                (First::Capital, Last::Sentence),
+                (start, Last::Sentence),
+                First::Capital,
+            );
             let (ps, rules) = framed(words);
             assert_eq!(order_of(&ps, &rules), (IN_BANDS.to_vec(), 0), "{words:?}");
         }
@@ -8016,10 +8113,7 @@ mod tests {
         for boxed in [Some(0), None] {
             for (words, columns) in [
                 (GOES_ON, true),
-                (
-                    (Last::Sentence, First::Capital, Last::Other, First::Small),
-                    false,
-                ),
+                ((Last::Sentence, GOES_ON.1, GOES_ON.2, GOES_ON.3), false),
             ] {
                 let (mut ps, rules) = framed(words);
                 for q in &mut ps[6..] {
@@ -8046,8 +8140,12 @@ mod tests {
     #[test]
     fn a_column_goes_on_past_two_frames() {
         for second in [First::Small, First::Capital] {
-            let (mut ps, mut rules) = framed(GOES_ON);
-            ps[10].wording.last = Last::Hyphen;
+            let (mut ps, mut rules) = framed((
+                Last::Hyphen,
+                (First::Capital, Last::Sentence),
+                (First::Small, Last::Hyphen),
+                First::Capital,
+            ));
             ps[11].wording.last = Last::Sentence;
             for k in 0..3u32 {
                 let y = 500.0 - 12.0 * k as f32;
