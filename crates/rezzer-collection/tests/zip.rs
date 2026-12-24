@@ -217,7 +217,7 @@ fn a_zip_given_as_bytes_is_one_run() {
 }
 
 #[test]
-fn traversal_absolute_drive_and_nul_names_are_losses_not_files() {
+fn traversal_absolute_and_drive_names_are_losses_not_files() {
     let (dir, src, out) = dirs();
     std::fs::write(
         src.join("bad.zip"),
@@ -225,8 +225,7 @@ fn traversal_absolute_drive_and_nul_names_are_losses_not_files() {
             ("../evil.txt", b"1"),
             ("/etc/x", b"2"),
             ("C:\\x", b"3"),
-            ("a\0b", b"4"),
-            ("ok.txt", b"5"),
+            ("ok.txt", b"4"),
         ]),
     )
     .unwrap();
@@ -235,7 +234,7 @@ fn traversal_absolute_drive_and_nul_names_are_losses_not_files() {
     let r = run(&p, &opts(&src, &out));
     let lines = not_read(&r.run_dir);
     let whys: Vec<&str> = lines.iter().map(|(_, w)| w.as_str()).collect();
-    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert_eq!(lines.len(), 3, "{lines:?}");
     assert!(
         whys.contains(&"name climbs out with .., not read"),
         "{whys:?}"
@@ -245,10 +244,6 @@ fn traversal_absolute_drive_and_nul_names_are_losses_not_files() {
             .filter(|w| **w == "name is an absolute path, not read")
             .count(),
         2,
-        "{whys:?}"
-    );
-    assert!(
-        whys.contains(&"name contains a NUL byte, not read"),
         "{whys:?}"
     );
     assert_eq!(units(&r.run_dir), ["src/bad.zip/ok.txt"]);
@@ -267,6 +262,28 @@ fn traversal_absolute_drive_and_nul_names_are_losses_not_files() {
         assert!(!bytes.contains(&0), "{}", path.display());
         let text = String::from_utf8_lossy(&bytes);
         assert!(!text.contains("evil.txt\n../"), "{}", path.display());
+    }
+}
+
+/// A NUL byte in a name makes the archive damaged: it is listed with the reason, its files are
+/// not read and the NUL reaches no page.
+#[test]
+fn a_nul_byte_in_a_name_is_a_loss_for_the_archive() {
+    let (_dir, src, out) = dirs();
+    let zip = zip_stored(&[("ok.txt", b"1"), ("a\0b", b"2")]);
+    std::fs::write(src.join("nul.zip"), zip).unwrap();
+    let (p, _) = counting_pipeline("1");
+    let r = run(&p, &opts(&src, &out));
+    let lines = not_read(&r.run_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, "src//nul.zip");
+    assert!(
+        lines[0].1.contains("filename contains null byte"),
+        "{lines:?}"
+    );
+    for (path, bytes) in snapshot(&r.run_dir) {
+        let page = !path.starts_with(".rezzer");
+        assert!(!page || !bytes.contains(&0), "{}", path.display());
     }
 }
 

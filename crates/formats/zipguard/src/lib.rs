@@ -329,8 +329,8 @@ pub struct EntryInfo {
     /// are not UTF-8 is shown with U+FFFD for the bad bytes.
     pub name: String,
     /// The path parts of the name (`\` is a separator as `/` is; empty and `.` parts are left
-    /// out), or why the name is not safe to use as a path: a NUL byte, an absolute path or a
-    /// drive letter, a `..` part, bytes that are not UTF-8 although the name is flagged as
+    /// out), or why the name is not safe to use as a path: an absolute path or a drive letter,
+    /// a `..` part, bytes that are not UTF-8 although the name is flagged as
     /// UTF-8, or no parts at all.
     pub parts: Result<Vec<String>, &'static str>,
     /// Whether the name was read as code page 437: its bytes are not UTF-8 and the UTF-8 flag
@@ -365,7 +365,7 @@ pub struct Caps {
 
 /// Bytes at the end of an archive searched for end of central directory records before the
 /// directory is read. A record is 22 bytes and its comment at most 65535, so every record a
-/// ZIP reader may take starts in the last 65557 bytes (zip 9.6.1 searches the last
+/// ZIP reader may take starts in the last 65557 bytes (zip 9.10.1 searches the last
 /// 65572). The window is twice that, so it holds them all with room to spare, and it is a
 /// fixed size: reading it costs the same for every archive.
 const END_RECORD_WINDOW: u64 = 1 << 17;
@@ -409,6 +409,8 @@ impl<R: Read + Seek> SeekArchive<R> {
                 what: format!("{} entries, the limit is {max_entries}", zip.len()),
             });
         }
+        // Also refuses the whole archive for a NUL byte in a name. Checking only the other entries
+        // would drop the search for files the directory does not list, so it stays that way.
         zip.validate_header_consistency()
             .map_err(|e| ZipError::Damaged(e.to_string()))?;
         let mut entries: Vec<EntryInfo> = Vec::with_capacity(zip.len());

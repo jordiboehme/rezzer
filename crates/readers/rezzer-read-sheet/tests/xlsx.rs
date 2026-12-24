@@ -1516,3 +1516,22 @@ fn unquoted_currency_code_is_no_date() {
         Some("EUR 45,000.00")
     );
 }
+
+#[test]
+fn a_timestamp_field_longer_than_its_flags_is_no_damage() {
+    // The extended timestamp field (0x5455) with room for three times and a flag for one of
+    // them, as some writers leave it in the local header.
+    let mut field = vec![0x55, 0x54, 13, 0, 1];
+    for _ in 0..3 {
+        field.extend(1_700_000_000u32.to_le_bytes());
+    }
+    let rows = "<row r=\"1\"><c r=\"A1\"><v>42</v></c></row>";
+    let book = Book::default().sheet("S", &ws("", rows, ""));
+    let out = read_with(with_local_field(&book.bytes(), &field), Limits::default());
+    assert_eq!(
+        cell_text(&out.document, "S!A1").as_deref(),
+        Some("42"),
+        "{:#?}",
+        out.document.losses
+    );
+}

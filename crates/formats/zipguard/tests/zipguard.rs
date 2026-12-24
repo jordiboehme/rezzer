@@ -469,7 +469,6 @@ fn unsafe_names_are_reported_per_entry() {
         ("../evil.txt", b"1", CompressionMethod::Stored),
         ("/etc/x", b"2", CompressionMethod::Stored),
         ("C:\\x", b"3", CompressionMethod::Stored),
-        ("a\0b", b"4", CompressionMethod::Stored),
         ("ok.txt", b"5", CompressionMethod::Stored),
         ("dir\\sub/./x.txt", b"6", CompressionMethod::Stored),
         ("d:x", b"7", CompressionMethod::Stored),
@@ -484,11 +483,10 @@ fn unsafe_names_are_reported_per_entry() {
     assert_eq!(parts[0], Err("climbs out with .."));
     assert_eq!(parts[1], Err("is an absolute path"));
     assert_eq!(parts[2], Err("is an absolute path"));
-    assert_eq!(parts[3], Err("contains a NUL byte"));
-    assert_eq!(parts[4], Ok(vec!["ok.txt".to_string()]));
+    assert_eq!(parts[3], Ok(vec!["ok.txt".to_string()]));
     // `\` is a separator on every platform, and `.` parts are left out.
     assert_eq!(
-        parts[5],
+        parts[4],
         Ok(vec![
             "dir".to_string(),
             "sub".to_string(),
@@ -496,15 +494,28 @@ fn unsafe_names_are_reported_per_entry() {
         ])
     );
     // A drive letter is absolute also without a separator after it.
+    assert_eq!(parts[5], Err("is an absolute path"));
     assert_eq!(parts[6], Err("is an absolute path"));
-    assert_eq!(parts[7], Err("is an absolute path"));
-    assert_eq!(parts[8], Ok(vec!["a..b".to_string(), "c.txt".to_string()]));
+    assert_eq!(parts[7], Ok(vec!["a..b".to_string(), "c.txt".to_string()]));
     assert_eq!(archive.entries()[0].name, "../evil.txt");
-    assert_eq!(archive.entries()[3].name, "a\0b");
     // The safe entry reads.
     let mut out = Vec::new();
-    assert_eq!(archive.copy_to(4, &mut out, GENEROUS), Ok(1));
+    assert_eq!(archive.copy_to(3, &mut out, GENEROUS), Ok(1));
     assert_eq!(out, b"5");
+}
+
+/// A NUL byte in a name hides the rest of the name from many programs. The archive is refused
+/// with that reason.
+#[test]
+fn a_nul_byte_in_a_name_refuses_the_archive() {
+    let bytes = build(&[
+        ("ok.txt", b"1", CompressionMethod::Stored),
+        ("a\0b", b"2", CompressionMethod::Stored),
+    ]);
+    match SeekArchive::open(Cursor::new(bytes), 100) {
+        Err(ZipError::Damaged(why)) => assert!(why.contains("null byte"), "{why}"),
+        other => panic!("not refused: {:?}", other.map(|a| a.entries().len())),
+    }
 }
 
 #[test]
@@ -1451,4 +1462,23 @@ fn measuring_shows_every_byte_once() {
         .unwrap();
     assert_eq!(n, data.len() as u64);
     assert_eq!(seen, data);
+}
+
+/// An extended timestamp field (0x5455) with room for all three times and fewer flags, as some
+/// writers leave it, is no damage. zip 9.9.0 refused the whole archive for it.
+#[test]
+fn a_timestamp_field_longer_than_its_flags_opens() {
+    for flags in [0u8, 1, 3, 7] {
+        let mut field = vec![flags];
+        for _ in 0..3 {
+            field.extend(1_700_000_000u32.to_le_bytes());
+        }
+        let bytes = hand_built(&[("a.txt", b"some text", 0x5455, &field)]);
+        let mut archive = Archive::open(&bytes, Limits::default())
+            .unwrap_or_else(|e| panic!("flags {flags}: {e}"));
+        assert_eq!(archive.read("a.txt").unwrap(), b"some text");
+        let archive = SeekArchive::open(Cursor::new(bytes), 10)
+            .unwrap_or_else(|e| panic!("flags {flags}: {e}"));
+        assert_eq!(archive.entries().len(), 1);
+    }
 }
