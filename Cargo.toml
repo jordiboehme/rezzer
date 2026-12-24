@@ -138,9 +138,11 @@ markup5ever = "=0.40.0"
 # wrong value. It adds no crate: encoding_rs is already linked (textenc, htmlparts). MHTML
 # headers get the same decoding.
 mail-parser = { version = "=1.0.1", default-features = false, features = ["full_encoding"] }
-# The versions hayro already brings; they follow hayro.
+# hayro uses the same two crates with open ranges (any 0.18 of png, any 0.5 of zune-jpeg), so
+# they move without hayro and stay one copy each. zune-jpeg also decodes the JPEG pictures of PDF
+# files: on the corpus 0.5.19 gives exactly the pixels of libjpeg, 0.5.15 was off by up to 16.
 png = "=0.18.1"
-zune-jpeg = "=0.5.15"
+zune-jpeg = "=0.5.19"
 # The HTTP client for `rezzer model pull`. No default features: `rustls` would bring the
 # bundled webpki-roots list (CDLA-Permissive-2.0) and `gzip` would ask for compressed bodies,
 # which breaks Range requests. Certificates come from the operating system (Jordi, 2026-12-04),
