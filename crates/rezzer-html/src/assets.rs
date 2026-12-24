@@ -16,7 +16,7 @@
 //!   decode and of each blob are charged to the budget's unpacked bytes
 //! - Ids are `{asset_prefix}pic{n}`, `n` counting on across the bodies of one document
 //! - A picture needs vision unless it is decorative (spec 12.1)
-//! - Each PNG and JPEG asset is scanned for barcodes once, when it is made ([`crate::codes`]);
+//! - Each PNG and JPEG asset is scanned for barcodes once, when it is made ([`rezzer_picture::codes`]);
 //!   an asset of another kind, and one whose scan did not run or end, gets one loss at its
 //!   first picture
 //!
@@ -46,9 +46,9 @@ use htmlparts::{Caps, HInline, HPicture};
 use pictureinfo::Kind;
 use rezzer_limits::Budget;
 use rezzer_model::{Asset, Blob, LossReason};
+use rezzer_picture::codes::{self, ScanStop};
 use sha2::{Digest, Sha256};
 
-use crate::codes::{self, ScanStop};
 use crate::losses::Losses;
 use crate::plural::{count, is, its, pick, was};
 use crate::{PartCut, PartMiss, PartRef, PartResolver};

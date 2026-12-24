@@ -2,13 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The four HTML and MIME crates keep a short list of dependencies, and nothing below them
+//! The HTML and MIME crates, and the crate that reads their pictures, keep a short list of dependencies, and nothing below them
 //! opens a socket. The lint in each crate's clippy.toml forbids the calls; this test forbids
 //! the crates that would make them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-const MANIFESTS: [(&str, &str, &[&str]); 4] = [
+const MANIFESTS: [(&str, &str, &[&str]); 5] = [
     (
         "htmlparts",
         include_str!("../../../formats/htmlparts/Cargo.toml"),
@@ -42,11 +42,22 @@ const MANIFESTS: [(&str, &str, &[&str]); 4] = [
             "barcodes",
             // The type and the size of a picture from its first bytes; no dependencies.
             "pictureinfo",
-            "png",
-            "zune-jpeg",
+            // The bounded decoders and the code scan of pictures.
+            "rezzer-picture",
             "serde_json",
             // SHA-256 of picture bytes: one asset per content (spec R44).
             "sha2",
+        ],
+    ),
+    (
+        "rezzer-picture",
+        include_str!("../../../rezzer-picture/Cargo.toml"),
+        &[
+            "rezzer-model",
+            "rezzer-limits",
+            "barcodes",
+            "png",
+            "zune-jpeg",
         ],
     ),
     (
@@ -230,7 +241,7 @@ fn the_walk_finds_a_network_crate_two_levels_down() {
     assert_eq!(network_below(&clean, "htmlparts"), None);
 }
 
-/// The lock graph with every edge of the four crates that is not a build dependency cut: the
+/// The lock graph with every edge of the listed crates that is not a build dependency cut: the
 /// edges keep only what their manifests declare for the build. Cargo.lock lists the
 /// dev-dependencies of a workspace member too, and no dev-dependency is ever linked into the
 /// crate. (Today these are rezzer-pipeline and rezzer-render, which reach the optional download
@@ -261,17 +272,19 @@ fn no_network_crate_below_the_html_crates() {
 }
 
 #[test]
-fn the_lint_and_work_files_of_the_four_crates_are_identical() {
-    const CLIPPY: [&str; 4] = [
+fn the_lint_and_work_files_of_these_crates_are_identical() {
+    const CLIPPY: [&str; 5] = [
         include_str!("../../../formats/htmlparts/clippy.toml"),
         include_str!("../../../formats/mimeparts/clippy.toml"),
         include_str!("../../../rezzer-html/clippy.toml"),
+        include_str!("../../../rezzer-picture/clippy.toml"),
         include_str!("../../../readers/rezzer-read-html/clippy.toml"),
     ];
-    const WORK: [&str; 4] = [
+    const WORK: [&str; 5] = [
         include_str!("../../../formats/htmlparts/src/work.rs"),
         include_str!("../../../formats/mimeparts/src/work.rs"),
         include_str!("../../../rezzer-html/src/work.rs"),
+        include_str!("../../../rezzer-picture/src/work.rs"),
         include_str!("../../../readers/rezzer-read-html/src/work.rs"),
     ];
     assert!(

@@ -1,0 +1,18 @@
+[package]
+name = "rezzer-picture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Decodes raster pictures nobody trusts under strict limits and reads the barcodes and QR codes in them"
+
+[dependencies]
+rezzer-model = { path = "../rezzer-model" }
+rezzer-limits = { path = "../rezzer-limits" }
+barcodes = { path = "../formats/barcodes" }
+png.workspace = true
+zune-jpeg.workspace = true
+
+[dev-dependencies]
+barcodes = { path = "../formats/barcodes", features = ["encode"] }

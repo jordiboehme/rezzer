@@ -24,8 +24,6 @@
 //! The work is counted in steps of [`BYTES_PER_STEP`] bytes of input and of samples converted;
 //! the decoder's own calls count in [`barcodes::work_steps`]. [`ScanClock`] is the scan time of
 //! a whole read.
-//!
-//! The module is self-contained, so a later shared picture crate can take it over.
 
 use std::io::Cursor;
 use std::panic::AssertUnwindSafe;
@@ -187,7 +185,7 @@ pub fn limits_for(max_memory_bytes: u64) -> (barcodes::Limits, u64) {
 }
 
 /// The name of a picture kind that is not scanned for codes; `None` for PNG and JPEG.
-pub(crate) fn kind_not_scanned(mime: &str) -> Option<&'static str> {
+pub fn kind_not_scanned(mime: &str) -> Option<&'static str> {
     Some(match mime {
         "image/png" | "image/jpeg" => return None,
         "image/gif" => "GIF",

@@ -3210,10 +3210,10 @@ dependencies = [
  "rezzer-detect",
  "rezzer-limits",
  "rezzer-model",
+ "rezzer-picture",
  "rezzer-render",
  "serde_json",
  "sha2",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -3301,6 +3301,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "rezzer-picture"
+version = "0.2.1"
+dependencies = [
+ "barcodes",
+ "png",
+ "rezzer-limits",
+ "rezzer-model",
+ "zune-jpeg",
 ]
 
 [[package]]

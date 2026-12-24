@@ -15,11 +15,11 @@ mimeparts = { path = "../formats/mimeparts" }
 sha2.workspace = true
 barcodes = { path = "../formats/barcodes" }
 pictureinfo = { path = "../formats/pictureinfo" }
-png.workspace = true
-zune-jpeg.workspace = true
+rezzer-picture = { path = "../rezzer-picture" }
 
 [dev-dependencies]
 barcodes = { path = "../formats/barcodes", features = ["encode"] }
+png.workspace = true
 rezzer-detect = { path = "../rezzer-detect" }
 rezzer-render = { path = "../rezzer-render" }
 serde_json.workspace = true

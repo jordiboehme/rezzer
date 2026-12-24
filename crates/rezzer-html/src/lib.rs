@@ -13,8 +13,6 @@
 
 mod assets;
 mod chrome;
-#[doc(hidden)]
-pub mod codes;
 mod entities;
 mod finish;
 mod forms;

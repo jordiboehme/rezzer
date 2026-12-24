@@ -35,6 +35,7 @@ members = [
     "crates/readers/rezzer-read-html",
     "crates/readers/rezzer-read-mail",
     "crates/rezzer-mail",
+    "crates/rezzer-picture",
     "crates/rezzer-html",
     "crates/rezzer-derez",
     "crates/devtools/scorecard",
