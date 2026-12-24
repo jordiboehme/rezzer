@@ -50,9 +50,9 @@ skip = [
     # Kept for whatlang 0.18.0 until the start of 0.2.0 or 2027-04-30, whichever comes first;
     # then an own crate replaces whatlang (see docs/research/2026-10-27-language-detection.md).
     { crate = "hashbrown@0.15.5", reason = "whatlang 0.18.0 pins hashbrown 0.15" },
-    # tracing-attributes (via rmcp's tracing) and windows-implement / windows-interface (via
-    # chrono's iana-time-zone, used by rmcp and schemars) still use syn 2; the rest uses syn 3.
-    { crate = "syn@2.0.119", reason = "tracing-attributes and the windows crates still use syn 2" },
+    # Many derive crates still use syn 2, for example zerocopy-derive, strum_macros, phf_macros and
+    # windows-implement (via chrono's iana-time-zone); the rest uses syn 3.
+    { crate = "syn@2.0.119", reason = "zerocopy-derive, strum_macros, phf_macros, the windows crates and others still use syn 2" },
     # markup5ever (html5ever family 0.40) brings phf 0.14; hayro-interpret 0.8.0 keeps phf 0.13.
     { crate = "phf@0.13.1", reason = "2026-11-23: hayro-interpret 0.8.0 is held (font_cache_key); markup5ever brings phf 0.14; goes with the hayro 0.9 move" },
     { crate = "phf_shared@0.13.1", reason = "2026-11-23: hayro-interpret 0.8.0 is held (font_cache_key); markup5ever brings phf 0.14; goes with the hayro 0.9 move" },
