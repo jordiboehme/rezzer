@@ -352,16 +352,15 @@ fn ends_a_word(chars: &[char], at: usize) -> bool {
         && !(before > 1 && matches!(chars[before - 2], '\\' | '_' | '*'))
 }
 
-/// Whether the digit at `at`, 1 to 9, starts a number written into the code, like `100` in
-/// `0.0 l/100km` or `# ?/100`: it is not part of the places. The zeros of such a number are no
-/// digit places.
+/// Whether the digit at `at`, 1 to 9, starts a number written into the code whose zeros are no
+/// digit places. That is so only for a number that hangs on a word without quotes (`PM10`,
+/// `l/100km`) and for the denominator of a fraction (`# ?/100`). Anywhere else a `0` is a digit
+/// place, as in `0 800 000`.
 fn starts_plain_number(chars: &[char], at: usize) -> bool {
-    let before = at.checked_sub(1).and_then(|b| chars.get(b));
-    matches!(chars[at], '1'..='9')
-        && !matches!(
-            before,
-            None | Some('0'..='9' | '#' | '?' | '.' | ',' | '\\' | '_' | '*')
-        )
+    let after_word = |i: usize| i > 0 && chars[i - 1] != '.' && ends_a_word(chars, i);
+    let after_slash =
+        || at > 1 && chars[at - 1] == '/' && (is_place(chars.get(at - 2)) || after_word(at - 1));
+    matches!(chars[at], '1'..='9') && (after_word(at) || after_slash())
 }
 
 /// Whether the `E` at `at` starts an exponent: a sign and a digit place follow, and a digit

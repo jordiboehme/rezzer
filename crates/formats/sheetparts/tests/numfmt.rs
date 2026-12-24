@@ -451,8 +451,29 @@ fn an_exponent_needs_a_digit_place_before_it() {
 #[test]
 fn a_number_written_into_a_code_is_no_digit_place() {
     assert_eq!(text("0.0 l/100km", 1234.56), "1234.6 l/100km");
-    assert_eq!(text("0 x 10", 1234.0), "1234 x 10");
+    assert_eq!(text("0.0 l/100km", 45000.5), "45000.5 l/100km");
+    assert_eq!(text("0 PM10", 45000.5), "45001 PM10");
     assert_eq!(text("# ?/100", 1.25), "1 25/100");
+    assert_eq!(text("# ??/100", 1.25), "1 25/100");
+    assert_eq!(text("# ?/10", 1.5), "1 5/10");
+    assert_eq!(text("0/100", 0.25), "25/100");
+}
+
+/// After a blank, a hyphen or other text a `0` is a digit place, also behind a digit 1 to 9.
+#[test]
+fn a_zero_in_a_group_of_digits_is_a_digit_place() {
+    for (code, value, want) in [
+        ("0 800 000", 45000.5, "0 845 001"),
+        ("000-10-0000", 45000.5, "000-14-5001"),
+        ("000 100 000", 45000.5, "000 145 001"),
+        ("00-10-00", 1234.56, "01-12-35"),
+        ("0 10", 45000.5, "4500 11"),
+        ("0 x 10", 45000.5, "4500 x 11"),
+        ("0\"x\"10", 45000.5, "4500x11"),
+    ] {
+        assert_eq!(text(code, value), want, "{code}");
+        assert!(writes_number(code), "{code}");
+    }
 }
 
 /// `aaa` is the weekday and `bbbb` the Buddhist year of some locales. Both are ratings and
