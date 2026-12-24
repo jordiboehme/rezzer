@@ -439,7 +439,11 @@ jobs:
 
       - name: run tests (without vision)
         if: ${{ runner.os == 'Windows' }}
+        # The tests write many small files, each with a disk flush, and a flush on the
+        # system drive is slow. RUNNER_TEMP is on the faster work drive.
         run: |
+          export TMP="$RUNNER_TEMP" TEMP="$RUNNER_TEMP"
+          echo "temp folder: $TEMP"
           status=0
           cargo nextest run --workspace --exclude rezzer --locked --no-tests=warn --no-fail-fast || status=1
           cargo nextest run -p rezzer --no-default-features --features "$WINDOWS_FEATURES" --locked --no-tests=warn --no-fail-fast || status=1
