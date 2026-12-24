@@ -46,10 +46,11 @@ multiple-versions = "warn"
 # Known duplicates, kept quiet so a new one stands out. Re-check on every bump of the
 # crates that pull them in.
 skip = [
-    # whatlang 0.18.0 (rezzer-enrich) uses hashbrown 0.15; indexmap 2.14 (rmcp, zip) uses 0.17.
-    # Kept for whatlang 0.18.0 until the start of 0.2.0 or 2027-04-30, whichever comes first;
-    # then an own crate replaces whatlang (see docs/research/2026-10-27-language-detection.md).
-    { crate = "hashbrown@0.15.5", reason = "whatlang 0.18.0 pins hashbrown 0.15" },
+    # whatlang 0.18.0 (rezzer-enrich) needs hashbrown 0.15 and has no newer release (checked
+    # 2026-12-24); indexmap 2.15.0 (rmcp, zip and others) uses 0.17. Still needed as long as
+    # whatlang is linked. By 2027-04-30 an own crate replaces whatlang (see
+    # docs/research/2026-10-27-language-detection.md) or this entry gets a new decision.
+    { crate = "hashbrown@0.15.5", reason = "whatlang 0.18.0, the newest release, needs hashbrown 0.15; until 2027-04-30" },
     # Many derive crates still use syn 2, for example zerocopy-derive, strum_macros, phf_macros and
     # windows-implement (via chrono's iana-time-zone); the rest uses syn 3.
     { crate = "syn@2.0.119", reason = "zerocopy-derive, strum_macros, phf_macros, the windows crates and others still use syn 2" },
