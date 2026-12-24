@@ -383,9 +383,9 @@ const END_RECORD_WINDOW: u64 = 1 << 17;
 /// A ZIP archive read through `Read + Seek`, for example a file on disk, within limits.
 ///
 /// [`SeekArchive::open`] fails the whole archive when it can be read two ways (two entries
-/// with one path, a local header naming another entry than the central directory, entries
-/// that overlap) or when it lists more entries than allowed. An unsafe entry name does not
-/// fail it: [`EntryInfo::parts`] says why that entry is not safe, so the caller can name it
+/// with one path, a local header naming another entry than the central directory, an entry the
+/// directory does not list, entries that overlap), when a name holds a NUL byte or when it lists
+/// more entries than allowed. Any other unsafe entry name does not fail it: [`EntryInfo::parts`] says why that entry is not safe, so the caller can name it
 /// and go on with the others.
 pub struct SeekArchive<R: Read + Seek> {
     zip: ZipArchive<R>,

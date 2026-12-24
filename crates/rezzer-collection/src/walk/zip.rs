@@ -3,9 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! A ZIP archive as a level of a collection. The archive is untrusted input: its entries are
-//! listed by [`zipguard::SeekArchive`], which fails an archive that can be read two ways, and
-//! every entry it says is not safe (a name that climbs out, an absolute name, a NUL byte, a
-//! symbolic link, an encrypted entry) becomes a not-read line here. Entry names are never used
+//! listed by [`zipguard::SeekArchive`], which fails an archive that can be read two ways or has
+//! a NUL byte in a name, and every entry it says is not safe (a name that climbs out, an
+//! absolute name, a symbolic link, an encrypted entry) becomes a not-read line here. Entry names are never used
 //! as file system paths: each path part is one sibling of its level, named by
 //! [`plan_names`] like a file in a folder, so the output names follow the same rules (NFC and
 //! NFD slugs, reserved names, name hashes).
