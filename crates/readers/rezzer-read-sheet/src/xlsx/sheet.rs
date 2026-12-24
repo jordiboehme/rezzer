@@ -181,12 +181,12 @@ pub(super) fn sheet_formulas(
         .map(|a| ((a.at.row, a.at.col), a))
         .collect();
     // Shared formula masters from the XML, for cells calamine met before their master.
-    let mut masters: HashMap<u32, (&str, (u32, u32))> = HashMap::new();
+    let mut masters: HashMap<u32, Master<&str>> = HashMap::new();
     for a in &parts.formula_attrs {
         if let (AttrKind::Shared { index }, Some(text), Some(_)) = (&a.kind, &a.text, &a.range)
             && !text.is_empty()
         {
-            masters.insert(*index, (text.as_str(), (a.at.row, a.at.col)));
+            masters.insert(*index, Master::new(text.as_str(), (a.at.row, a.at.col)));
         }
     }
     // Areas filled by array, spill and data table formulas: their cells are results, not
@@ -227,23 +227,17 @@ pub(super) fn sheet_formulas(
         if text.is_none()
             && c.shared_unknown
             && let Some(AttrKind::Shared { index }) = attr.map(|a| &a.kind)
-            && let Some((t, from)) = masters.get(index)
+            && let Some(master) = masters.get_mut(index)
         {
-            // The same meter as every other formula text: checked before the copy is made,
-            // charged with its real length after.
-            let copy = if formulas.meter.fits(t.len()) {
-                grid::copied_formula(t, *from, pos)
-            } else {
-                None
-            };
-            match copy {
-                Some(f) if formulas.meter.take(f.len()) => text = Some(f),
-                Some(_) | None if formulas.meter.is_full() => {
+            // The same meter as every other formula text.
+            match master.copy_to(pos, &mut formulas.meter) {
+                Copied::Text(f) => text = Some(f),
+                Copied::NoRoom => {
                     dropped.0 += 1;
                     dropped.1.get_or_insert(pos);
                     continue;
                 }
-                _ => {}
+                Copied::Unknown => {}
             }
         }
         let index = out.doc.facets.formulas.len();

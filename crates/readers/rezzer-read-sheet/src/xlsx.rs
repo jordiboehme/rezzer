@@ -25,7 +25,7 @@ use sheetparts::ooxml::{
 use sheetparts::{DefinedName, Issue, IssueKind, PropValue};
 use zipguard::Archive;
 
-use crate::grid::{self, RawCell, SheetCells, Stop, Val, note};
+use crate::grid::{self, Copied, Master, RawCell, SheetCells, Stop, Val, note};
 use crate::logic::{FormulaProblem, Formulas, ReadState, SheetFacts};
 use crate::package::{self, Package, Refusal, zip_reason};
 use crate::{Out, layout};
