@@ -99,10 +99,19 @@ pub enum Last {
     Hyphen,
     /// The end of a sentence (`.`, `!`, `?`), a closing quote or bracket after it included.
     Sentence,
+    /// A full stop that ends a sentence or an abbreviation (`usw.`, `approx.`, `3.`): one
+    /// after a word of at most [`ABBREVIATION`] letters, or after no letter.
+    Stop,
     /// Anything else, or no text.
     #[default]
     Other,
 }
+
+/// The most letters of a word that is an abbreviation when a full stop stands after it. The
+/// common ones have two to four (`Nr.`, `ca.`, `etc.`, `bzw.`), the longest of them six
+/// (`approx.`). A sentence that ends in a word as short is no proof of its end then: that costs
+/// a proof, a sentence that goes on after its abbreviation taken as ended costs a wrong order.
+const ABBREVIATION: usize = 6;
 
 /// How a text starts and ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -123,6 +132,8 @@ impl Wording {
         let mut n = 0;
         let (mut before, mut last) = (' ', ' ');
         let mut gap = true;
+        // The letters of the word at the end so far, and of the word before the last full stop.
+        let (mut letters, mut word) = (0usize, 0usize);
         let mut push = |c: char| {
             if n < head.len() {
                 head[n] = Some(c);
@@ -140,6 +151,16 @@ impl Wording {
                     push(' ');
                 }
                 push(c);
+                if gap {
+                    letters = 0;
+                }
+                if c.is_alphabetic() {
+                    letters += 1;
+                } else if c == '.' {
+                    (letters, word) = (0, letters);
+                } else {
+                    letters = 0;
+                }
                 before = if gap { ' ' } else { last };
                 last = c;
                 gap = false;
@@ -159,7 +180,14 @@ impl Wording {
         );
         let last = match last {
             '-' | '\u{ad}' | '\u{2010}' | '\u{2011}' if before.is_alphabetic() => Last::Hyphen,
-            c if ends(c) || closes && ends(before) => Last::Sentence,
+            c if ends(c) || closes && ends(before) => {
+                let stop = if ends(c) { c } else { before };
+                if stop == '.' && word <= ABBREVIATION {
+                    Last::Stop
+                } else {
+                    Last::Sentence
+                }
+            }
             _ => Last::Other,
         };
         Wording { first, last }
@@ -2806,7 +2834,8 @@ enum Past {
 ///   where it sets a part that starts small after a part that ends a sentence: in bands the
 ///   left part under the rule follows the right one over it, and the right part under it the
 ///   left one under it; column by column the right part over it follows the left one under it,
-///   and the right part under it the right one over it. A capital or a digit after the hyphen
+///   and the right part under it the right one over it. A full stop that can be the one of
+///   an abbreviation ([`Last::Stop`]) does not rule the bands out, but the columns. A capital or a digit after the hyphen
 ///   rules nothing out: a word can be parted at its joint before one (`Nord-` and `Ostsee`).
 ///   Without a right part over the rule both orders read the left column on.
 ///
@@ -2845,12 +2874,16 @@ fn column_flows_past(
     if over_right.is_empty() {
         return Past::Column;
     }
-    let broken = |a: &[&Piece], b: &[&Piece]| {
-        a.last().is_some_and(|q| q.wording.last == Last::Sentence)
-            && b.first().is_some_and(|q| q.wording.first == First::Small)
+    // Whether `b` starts small after `a` ended a sentence, for sure or maybe.
+    let broken = |a: &[&Piece], b: &[&Piece], maybe: bool| {
+        a.last().is_some_and(|q| match q.wording.last {
+            Last::Sentence => true,
+            Last::Stop => maybe,
+            _ => false,
+        }) && b.first().is_some_and(|q| q.wording.first == First::Small)
     };
-    let bands = broken(over_right, under_left) || broken(under_left, under_right);
-    let columns = broken(under_left, over_right) || broken(over_right, under_right);
+    let bands = broken(over_right, under_left, false) || broken(under_left, under_right, false);
+    let columns = broken(under_left, over_right, true) || broken(over_right, under_right, true);
     if bands && !columns {
         Past::Column
     } else {
@@ -7884,9 +7917,18 @@ mod tests {
             ("went on to Bran-", First::Small, Last::Hyphen),
             ("Bran\u{ad}", First::Capital, Last::Hyphen),
             ("Bran\u{2010} ", First::Capital, Last::Hyphen),
-            (" 12 quills.", First::Digit, Last::Sentence),
+            (" 12 lanterns.", First::Digit, Last::Sentence),
             ("he said \u{201e}no!\u{201c}", First::Small, Last::Sentence),
             ("(so it is)", First::Other, Last::Other),
+            // A full stop after a short word or a digit can end an abbreviation: up to six
+            // letters, not seven. An exclamation mark cannot.
+            ("ink, quills usw.", First::Small, Last::Stop),
+            ("ink approx.", First::Small, Last::Stop),
+            ("ink lantern.", First::Small, Last::Sentence),
+            ("the ink (u. a.)", First::Small, Last::Stop),
+            ("the lanterns (all.)", First::Small, Last::Stop),
+            ("on the 24.", First::Small, Last::Stop),
+            ("the end!", First::Small, Last::Sentence),
             // A dash apart from its word, and one after a digit, part no word.
             ("the quill -", First::Small, Last::Other),
             ("12-", First::Digit, Last::Other),
@@ -7905,6 +7947,10 @@ mod tests {
             one("Bran-")
         );
         assert_eq!(Wording::of([("Bran", false), ("-", true)]), one("Bran -"));
+        assert_eq!(
+            Wording::of([("lan", false), ("terns", false), (".", false)]).last,
+            Last::Sentence
+        );
         assert_eq!(Wording::of([("a", false), (")", false)]), one("a)"));
     }
 
@@ -7935,7 +7981,7 @@ mod tests {
     }
 
     /// The words of a left column that goes on under the frame: `Bran-`, `Then ... shelf and`,
-    /// `dle ... book.`, `locked`.
+    /// `dle ... register.`, `locked`.
     const GOES_ON: Ends = (
         Last::Hyphen,
         (First::Capital, Last::Other),
@@ -8028,6 +8074,26 @@ mod tests {
                 (F::Digit, L::Other),
                 (F::Small, L::Other),
                 F::Small,
+            ),
+            // The full stop at the end of the right column over the frame, or of the left one
+            // under it, can be the one of an abbreviation.
+            (
+                L::Hyphen,
+                (F::Capital, L::Stop),
+                (F::Small, L::Other),
+                F::Capital,
+            ),
+            (
+                L::Hyphen,
+                (F::Capital, L::Other),
+                (F::Small, L::Stop),
+                F::Small,
+            ),
+            (
+                L::Hyphen,
+                (F::Small, L::Sentence),
+                (F::Small, L::Stop),
+                F::Capital,
             ),
             // The right column starts small after the end of a sentence in the one order, the
             // left one in the other.

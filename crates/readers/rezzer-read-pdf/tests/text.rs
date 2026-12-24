@@ -191,7 +191,7 @@ fn says_order_unsure(out: &ReadOutcome) -> bool {
 const LEFT_UNDER: [&str; 3] = [
     "dle went on to burn for the hours",
     "that the clerk had left to write",
-    "the last page of the book.",
+    "the last page of the register.",
 ];
 const RIGHT_OVER: [&str; 3] = [
     "Then the bell rang in the tower",
@@ -231,7 +231,7 @@ fn the_frame_content_stands_after_the_columns_it_parts() {
                 "The clerk of the hall",
                 "light of the can",
                 "dle went on",
-                "last page of the book.",
+                "last page of the register.",
                 "Then the bell rang",
                 "back on the shelf and",
                 "locked the door",
@@ -288,8 +288,9 @@ fn a_band_page_with_both_columns_inside_sentences_keeps_the_band_order() {
 
 /// A page of bands whose word at the end of the left column over the frame is parted at its
 /// joint, before a capital: the right column goes on with it, and the left column under the
-/// frame goes on from the right one over it. A capital after a hyphen is no proof against the
-/// band order: the bands stay, with a note.
+/// frame goes on from the right one over it, in the middle of a sentence or after an
+/// abbreviation. Neither a capital after a hyphen nor the full stop of a short word is proof
+/// against the band order: the bands stay, with a note.
 #[test]
 fn a_compound_parted_before_a_capital_keeps_the_band_order() {
     let left = [
@@ -304,31 +305,32 @@ fn a_compound_parted_before_a_capital_keeps_the_band_order() {
             LEFT_UNDER[2],
         ],
     ];
-    let right = [
-        [
-            "Ostsee ferry before the evening",
-            RIGHT_OVER[1],
-            "the lamp over the old table",
-        ],
-        [
-            "Then the guard came round to the",
-            "hall and tried each of the locks",
-            "and looked at the windows.",
-        ],
-    ];
-    let out = columns_past_a_picture(left, right);
-    let t = all_text(&out);
-    let order = [
-        "of the Nord",
-        "Ostsee ferry",
-        "over the old table",
-        "went on to burn",
-        "Then the guard",
-    ];
-    if let Err(why) = common::in_order(&t, &order) {
-        panic!("{why}\n{t}");
+    for end in [
+        "the lamp over the old table",
+        "the lamp, the oil, the ink usw.",
+    ] {
+        let right = [
+            ["Ostsee ferry before the evening", RIGHT_OVER[1], end],
+            [
+                "Then the guard came round to the",
+                "hall and tried each of the locks",
+                "and looked at the windows.",
+            ],
+        ];
+        let out = columns_past_a_picture(left, right);
+        let t = all_text(&out);
+        let order = [
+            "of the Nord",
+            "Ostsee ferry",
+            end,
+            "went on to burn",
+            "Then the guard",
+        ];
+        if let Err(why) = common::in_order(&t, &order) {
+            panic!("{end}: {why}\n{t}");
+        }
+        assert!(says_order_unsure(&out), "{:?}", out.document.losses);
     }
-    assert!(says_order_unsure(&out), "{:?}", out.document.losses);
 }
 
 /// A hyphen that holds a word open for a later one (`quill- and`): the order moves, and the
