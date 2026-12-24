@@ -318,11 +318,60 @@ fn parse_section(src: &str) -> Section {
     }
 }
 
+fn is_place(c: Option<&char>) -> bool {
+    matches!(c, Some('0' | '#' | '?'))
+}
+
+/// Whether the point at `at` is the decimal point: it touches a digit place. A point anywhere
+/// else belongs to a word, like the one in `Rs. 0.00`. In `Fr.0.00` the first point touches a
+/// place too, but none stands before it and the next point is the decimal one.
+fn is_decimal_point(chars: &[char], at: usize) -> bool {
+    let after_place = |i: usize| i.checked_sub(1).is_some_and(|b| is_place(chars.get(b)));
+    let touches = |i: usize| after_place(i) || is_place(chars.get(i + 1));
+    let another = || (at + 1..chars.len()).any(|i| chars[i] == '.' && touches(i));
+    // `Rs.#,##0`: digits are grouped before the decimal point, never after it.
+    let grouped = || {
+        let end = (at + 1..chars.len())
+            .find(|&i| chars[i] != ',' && !is_place(chars.get(i)))
+            .unwrap_or(chars.len());
+        (at + 1..end).any(|i| chars[i] == ',' && is_place(chars.get(i + 1)))
+    };
+    after_place(at) || (touches(at) && !another() && !grouped())
+}
+
+/// Whether the mark at `at` stands right after a word without quotes, or after the point that
+/// ends one: the comma in `0.00 EUR, net` neither groups digits nor scales the number.
+fn ends_a_word(chars: &[char], at: usize) -> bool {
+    let mut before = at;
+    if before > 0 && chars[before - 1] == '.' {
+        before -= 1;
+    }
+    before > 0
+        && words::is_letter(chars[before - 1])
+        // An escaped letter (`\m`) or a filled one (`_m`) is no word.
+        && !(before > 1 && matches!(chars[before - 2], '\\' | '_' | '*'))
+}
+
+/// Whether the digit at `at`, 1 to 9, starts a number written into the code, like `100` in
+/// `0.0 l/100km` or `# ?/100`: it is not part of the places. The zeros of such a number are no
+/// digit places.
+fn starts_plain_number(chars: &[char], at: usize) -> bool {
+    let before = at.checked_sub(1).and_then(|b| chars.get(b));
+    matches!(chars[at], '1'..='9')
+        && !matches!(
+            before,
+            None | Some('0'..='9' | '#' | '?' | '.' | ',' | '\\' | '_' | '*')
+        )
+}
+
 /// The tokens of one section. With `letters_as_text` a letter is text, except in an exponent,
 /// `General` and `AM/PM`; so is a `/` next to a letter.
 fn tokens(src: &str, letters_as_text: bool) -> Section {
     let chars: Vec<char> = src.chars().collect();
     let mut section = Section::default();
+    // Whether a digit place was seen, and where the number written into the code goes on.
+    let mut places = false;
+    let mut plain_number = None;
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -381,9 +430,17 @@ fn tokens(src: &str, letters_as_text: bool) -> Section {
                 }
                 continue;
             }
-            '0' | '#' | '?' => section.toks.push(Tok::Digit(c)),
-            '.' => section.toks.push(Tok::Point),
-            ',' => section.toks.push(Tok::Comma),
+            '0'..='9' if plain_number == Some(i) || (places && starts_plain_number(&chars, i)) => {
+                section.toks.push(Tok::Lit(c.to_string(), false));
+                plain_number = Some(i + 1);
+            }
+            '0' | '#' | '?' => {
+                section.toks.push(Tok::Digit(c));
+                places = true;
+            }
+            '.' if is_decimal_point(&chars, i) => section.toks.push(Tok::Point),
+            ',' if !ends_a_word(&chars, i) => section.toks.push(Tok::Comma),
+            '.' | ',' => section.toks.push(Tok::Lit(c.to_string(), false)),
             '%' => section.toks.push(Tok::Percent),
             '/' if letters_as_text
                 && [i.checked_sub(1), Some(i + 1)]

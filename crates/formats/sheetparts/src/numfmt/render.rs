@@ -330,7 +330,13 @@ fn emit_digits(toks: &[Tok], int: &str, frac: &str, thousands: bool, out: &mut S
                     _ => {}
                 }
             }
-            Tok::Point => out.push('.'),
+            Tok::Point => {
+                // Without a place before the point (`.00`) the whole part still has to be read.
+                if int_slots == 0 && point == Some(i) {
+                    out.push_str(int);
+                }
+                out.push('.');
+            }
             Tok::Comma => {
                 if first_digit.is_none_or(|f| i < f) {
                     out.push(',');

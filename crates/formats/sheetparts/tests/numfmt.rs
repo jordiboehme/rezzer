@@ -395,3 +395,52 @@ fn a_lone_date_letter_next_to_digit_places_is_a_unit() {
         assert!(writes_number(code), "{code}");
     }
 }
+
+#[test]
+fn a_point_in_a_unit_is_not_the_decimal_point() {
+    for (code, want) in [
+        ("Rs. #,##0.00", "Rs. 45,000.50"),
+        ("Rs.#,##0.00", "Rs.45,000.50"),
+        ("Rs.#,##0", "Rs.45,001"),
+        ("\"Rs\".0.00", "Rs.45000.50"),
+        ("S/. #,##0.00", "S/. 45,000.50"),
+        ("Fr. 0.00", "Fr. 45000.50"),
+        ("Kr. 0.00", "Kr. 45000.50"),
+        ("kr. #,##0.00", "kr. 45,000.50"),
+        ("Nr. 0", "Nr. 45001"),
+        ("Std. 0", "Std. 45001"),
+        ("ca. 0.0 h", "ca. 45000.5 h"),
+        ("approx. 0.0 m", "approx. 45000.5 m"),
+        ("inkl. MwSt. 0.00", "inkl. MwSt. 45000.50"),
+        ("0.0 Std.", "45000.5 Std."),
+        ("#,##0 Mio. EUR", "45,001 Mio. EUR"),
+        ("0.00 EUR/St.", "45000.50 EUR/St."),
+    ] {
+        assert_eq!(text(code, 45000.5), want, "{code}");
+    }
+    // A point between date parts is one of their separators: these are minutes, not the month.
+    assert_eq!(text("dd.mm.yyyy hh.mm", 45000.5), "15.03.2023 12.00");
+    // A point that touches a digit place is the decimal point.
+    assert_eq!(text("0.", 5.0), "5.");
+    assert_eq!(text(".00", 0.5), ".50");
+    assert_eq!(text(".00", 12.5), "12.50");
+    assert_eq!(text("#.#", 12.5), "12.5");
+    assert_eq!(text("0. 00", 12.5), "12. 50");
+}
+
+#[test]
+fn a_comma_in_a_unit_neither_scales_nor_groups() {
+    assert_eq!(text("USD, 0.00", 45000.5), "USD, 45000.50");
+    assert_eq!(text("0.00 EUR, net", 45000.5), "45000.50 EUR, net");
+    assert_eq!(text("0 St., 00", 1234.0), "12 St., 34");
+    // After the digit places it scales.
+    assert_eq!(text("TEUR #,##0.0,", 45000.5), "TEUR 45.0");
+    assert_eq!(text("0.0,,", 2_500_000.0), "2.5");
+}
+
+#[test]
+fn a_number_written_into_a_code_is_no_digit_place() {
+    assert_eq!(text("0.0 l/100km", 1234.56), "1234.6 l/100km");
+    assert_eq!(text("0 x 10", 1234.0), "1234 x 10");
+    assert_eq!(text("# ?/100", 1.25), "1 25/100");
+}

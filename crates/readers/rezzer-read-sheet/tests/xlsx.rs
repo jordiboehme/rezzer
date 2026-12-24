@@ -1529,6 +1529,7 @@ fn a_date_with_digit_places_in_its_code_stays_a_date() {
         ("hh:mm:00", "12:00:00"),
         ("yyyy-mm-dd 00:00:00", "2023-03-15 00:00:00"),
         ("dd/mm/yyyy 00:00", "15/03/2023 00:00"),
+        ("Rs. #,##0.00", "Rs. 45,000.50"),
     ];
     let (mut formats, mut xfs, mut cells) = (String::new(), String::new(), String::new());
     for (i, (code, _)) in codes.iter().enumerate() {
