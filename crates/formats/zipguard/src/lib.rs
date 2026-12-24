@@ -21,9 +21,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 
-use zip::ZipArchive;
 use zip::read::{ArchiveOffset, Config};
 use zip::result::ZipError as RawError;
+use zip::write::{SimpleFileOptions, ZipWriter};
+use zip::{CompressionMethod, ZipArchive};
 
 /// Bounds for one archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +82,10 @@ impl fmt::Display for ZipError {
 }
 
 impl std::error::Error for ZipError {}
+
+/// What [`Archive::rewrite`] asks for each entry: name and content to the new content, or `None`
+/// to keep the entry.
+pub type Edit<'e> = dyn FnMut(&str, Vec<u8>) -> Option<Vec<u8>> + 'e;
 
 /// A ZIP archive held in memory, read within limits.
 pub struct Archive<'a> {
@@ -153,13 +158,61 @@ impl<'a> Archive<'a> {
     /// Unpacks one entry into memory.
     pub fn read(&mut self, name: &str) -> Result<Vec<u8>, ZipError> {
         let mut out = Vec::new();
-        self.pump(name, Some(&mut out))?;
+        self.pump(name, &mut |chunk| out.extend_from_slice(chunk))?;
         Ok(out)
     }
 
     /// Unpacks one entry into a counter and returns its real size.
     pub fn measure(&mut self, name: &str) -> Result<u64, ZipError> {
-        self.pump(name, None)
+        self.pump(name, &mut |_| {})
+    }
+
+    /// Like [`Archive::measure`], and shows `look` the unpacked bytes piece by piece. The
+    /// pieces have no fixed size.
+    pub fn measure_with(
+        &mut self,
+        name: &str,
+        look: &mut dyn FnMut(&[u8]),
+    ) -> Result<u64, ZipError> {
+        self.pump(name, look)
+    }
+
+    /// A new archive with the same entries in the same order. `edit` gets the name and the
+    /// content of each entry in `names`, one after the other, and returns the new content or
+    /// `None` to keep the entry. The other entries are copied as they are packed.
+    pub fn rewrite(
+        &mut self,
+        names: &HashSet<&str>,
+        edit: &mut Edit<'_>,
+    ) -> Result<Vec<u8>, ZipError> {
+        let failed = |e: RawError| ZipError::Write(e.to_string());
+        let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+        for index in 0..self.names.len() {
+            let name = self.names[index].clone();
+            let new = if names.contains(name.as_str()) {
+                let old = self.read(&name)?;
+                edit(&name, old)
+            } else {
+                None
+            };
+            if let Some(content) = new {
+                // The archive stays in this process, so it is packed for speed.
+                let options = SimpleFileOptions::default()
+                    .compression_method(CompressionMethod::Deflated)
+                    .compression_level(Some(1))
+                    .large_file(content.len() as u64 >= u64::from(u32::MAX));
+                out.start_file(name.as_str(), options).map_err(failed)?;
+                out.write_all(&content)
+                    .map_err(|e| ZipError::Write(e.to_string()))?;
+            } else {
+                let entry = self
+                    .zip
+                    .by_index_raw(index)
+                    .map_err(|e| entry_error(&name, e))?;
+                out.raw_copy_file(entry).map_err(failed)?;
+            }
+        }
+        Ok(out.finish().map_err(failed)?.into_inner())
     }
 
     /// Bytes unpacked so far by `read` and `measure`, each entry counted once: a second
@@ -168,7 +221,7 @@ impl<'a> Archive<'a> {
         self.unpacked
     }
 
-    fn pump(&mut self, name: &str, mut sink: Option<&mut Vec<u8>>) -> Result<u64, ZipError> {
+    fn pump(&mut self, name: &str, sink: &mut dyn FnMut(&[u8])) -> Result<u64, ZipError> {
         if !self.contains(name) {
             return Err(ZipError::Missing(name.to_string()));
         }
@@ -192,9 +245,7 @@ impl<'a> Archive<'a> {
             remaining,
         );
         let (count, failure) = copy_capped(&mut file, name, caps, &mut |chunk| {
-            if let Some(out) = sink.as_deref_mut() {
-                out.extend_from_slice(chunk);
-            }
+            sink(chunk);
             Ok(())
         });
         if count > before {

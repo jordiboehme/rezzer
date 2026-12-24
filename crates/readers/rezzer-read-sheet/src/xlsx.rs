@@ -70,9 +70,10 @@ pub(crate) fn read(bytes: &[u8], budget: &Budget, mut out: Out) -> ReadOutcome {
         }
     };
     // Every entry is measured before anything else reads it.
-    if let Err(refusal) = Package::preflight(&mut zip, budget) {
-        return refuse(out, refusal);
-    }
+    let pkg = match Package::preflight(&mut zip, budget) {
+        Ok(p) => p,
+        Err(refusal) => return refuse(out, refusal),
+    };
     let part_limits = sheetparts::Limits {
         max_depth: usize::try_from(lim.max_depth).unwrap_or(usize::MAX),
         max_items: usize::try_from(lim.max_elements).unwrap_or(usize::MAX),
@@ -99,7 +100,13 @@ pub(crate) fn read(bytes: &[u8], budget: &Budget, mut out: Out) -> ReadOutcome {
         Some((dir, _)) => format!("{dir}/"),
         None => String::new(),
     };
-    let opened = contain(AssertUnwindSafe(|| Xlsx::new(Cursor::new(bytes))));
+    let sheet_parts: Vec<&str> = calamine_parts.iter().map(String::as_str).collect();
+    let rewritten = match pkg.with_whole_texts(&mut zip, &sheet_parts) {
+        Ok(r) => r,
+        Err(refusal) => return refuse(out, refusal),
+    };
+    let for_calamine = rewritten.as_deref().unwrap_or(bytes);
+    let opened = contain(AssertUnwindSafe(|| Xlsx::new(Cursor::new(for_calamine))));
     let mut cal = match opened {
         Ok(Ok(c)) => c,
         Ok(Err(e)) => {

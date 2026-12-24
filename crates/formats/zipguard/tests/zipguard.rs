@@ -1408,3 +1408,47 @@ fn listable_members_total_is_sticky() {
     // c.txt would fit in the 40 bytes left, but the archive is cut at b.txt.
     assert!(got[2].1.is_some(), "{got:?}");
 }
+
+#[test]
+fn entries_can_be_rewritten() {
+    let text = "hello ".repeat(500);
+    let bytes = build(&[
+        ("a.txt", b"stored", CompressionMethod::Stored),
+        ("dir/", b"", CompressionMethod::Stored),
+        ("dir/b.txt", text.as_bytes(), CompressionMethod::Deflated),
+        ("c.txt", b"last", CompressionMethod::Stored),
+    ]);
+    let mut archive = Archive::open(&bytes, Limits::default()).unwrap();
+    let mut seen = Vec::new();
+    let new = archive
+        .rewrite(&["a.txt", "c.txt", "nope"].into(), &mut |name, old| {
+            seen.push((name.to_string(), old));
+            (name == "a.txt").then(|| text.clone().into_bytes())
+        })
+        .unwrap();
+    assert_eq!(
+        seen,
+        [
+            ("a.txt".to_string(), b"stored".to_vec()),
+            ("c.txt".to_string(), b"last".to_vec())
+        ]
+    );
+    let mut copy = Archive::open(&new, Limits::default()).unwrap();
+    assert_eq!(copy.names(), archive.names());
+    assert_eq!(copy.read("a.txt").unwrap(), text.as_bytes());
+    assert_eq!(copy.read("dir/b.txt").unwrap(), text.as_bytes());
+    assert_eq!(copy.read("c.txt").unwrap(), b"last");
+}
+
+#[test]
+fn measuring_shows_every_byte_once() {
+    let data: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+    let bytes = build(&[("a", &data, CompressionMethod::Stored)]);
+    let mut archive = Archive::open(&bytes, Limits::default()).unwrap();
+    let mut seen = Vec::new();
+    let n = archive
+        .measure_with("a", &mut |chunk| seen.extend_from_slice(chunk))
+        .unwrap();
+    assert_eq!(n, data.len() as u64);
+    assert_eq!(seen, data);
+}

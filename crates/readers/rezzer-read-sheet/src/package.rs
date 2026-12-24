@@ -18,10 +18,14 @@ use rezzer_model::LossReason;
 use sheetparts::ooxml::WorkbookParts;
 use zipguard::{Archive, ZipError};
 
+use crate::whole_text::{PieceFinder, whole_text};
+
 /// The measured sizes of all entries, by lowercase name with `\` read as `/` (the way
 /// calamine looks entries up).
 pub(crate) struct Package {
     sizes: HashMap<String, u64>,
+    /// The entries with markup that can cut a text in pieces, by their exact names.
+    pieces: HashSet<String>,
 }
 
 /// Why the package is not read: the reason and the text of the loss.
@@ -47,6 +51,7 @@ impl Package {
     pub fn preflight(zip: &mut Archive, budget: &Budget) -> Result<Package, Refusal> {
         let names: Vec<String> = zip.names().iter().map(|n| n.to_string()).collect();
         let mut sizes = HashMap::new();
+        let mut pieces = HashSet::new();
         let mut seen: HashMap<String, String> = HashMap::new();
         for name in &names {
             let k = key(name);
@@ -59,15 +64,48 @@ impl Package {
             if name.ends_with('/') {
                 continue;
             }
+            let mut finder = PieceFinder::default();
             let n = zip
-                .measure(name)
+                .measure_with(name, &mut |chunk| finder.look(chunk))
                 .map_err(|e| (zip_reason(&e), format!("entry {name}: {e}")))?;
             budget
                 .add_unpacked(n)
                 .map_err(|hit| (LossReason::Limit, format!("entry {name}: {hit}")))?;
             sizes.insert(k, n);
+            if finder.found {
+                pieces.insert(name.clone());
+            }
         }
-        Ok(Package { sizes })
+        Ok(Package { sizes, pieces })
+    }
+
+    /// The package with every text of the XML `parts` in one piece, for calamine. `None` when
+    /// it is that way already, as every usual writer leaves it. A broken part stays as it is:
+    /// its reader says so.
+    pub fn with_whole_texts(
+        &self,
+        zip: &mut Archive,
+        parts: &[&str],
+    ) -> Result<Option<Vec<u8>>, Refusal> {
+        let cut: HashSet<&str> = parts
+            .iter()
+            .copied()
+            .filter(|p| self.pieces.contains(*p))
+            .collect();
+        if cut.is_empty() {
+            return Ok(None);
+        }
+        zip.rewrite(&cut, &mut |_, bytes| {
+            let xml = std::str::from_utf8(&bytes).ok()?;
+            whole_text(xml).map(String::into_bytes)
+        })
+        .map(Some)
+        .map_err(|e| {
+            (
+                zip_reason(&e),
+                format!("the parts could not be rewritten: {e}"),
+            )
+        })
     }
 
     /// Whether the package has this entry, looked up as calamine does.

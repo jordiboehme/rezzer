@@ -1411,3 +1411,21 @@ fn xlsb_number_with_an_unquoted_currency_code_is_no_date() {
         assert_eq!(text.as_deref(), Some("2023-03-15"), "{cell}");
     }
 }
+
+#[test]
+fn ods_text_with_cdata_or_a_comment_is_read_whole() {
+    let out = read_ods(ods(&content(
+        "<table:table table:name=\"S\"><table:table-row>\
+         <table:table-cell office:value-type=\"string\"><text:p>a<![CDATA[ & <b>]]></text:p></table:table-cell>\
+         <table:table-cell office:value-type=\"string\"><text:p>c<!-- no -->d</text:p></table:table-cell>\
+         </table:table-row></table:table>",
+    )));
+    let doc = &out.document;
+    assert_eq!(
+        cell_text(doc, "S!A1").as_deref(),
+        Some("a & <b>"),
+        "{:#?}",
+        doc.losses
+    );
+    assert_eq!(cell_text(doc, "S!B1").as_deref(), Some("cd"));
+}

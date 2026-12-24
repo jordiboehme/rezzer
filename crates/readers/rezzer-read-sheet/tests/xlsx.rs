@@ -1473,6 +1473,39 @@ fn copies_of_a_shared_formula_that_is_not_readable_are_a_loss() {
     );
 }
 
+// ---------------------------------------------------------------------------------------
+// Values and formulas in pieces
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn value_and_formula_with_cdata_or_a_comment_are_read_whole() {
+    let rows = "<row r=\"1\"><c r=\"A1\"><v>4<![CDATA[2]]></v></c>\
+         <c r=\"B1\"><v><![CDATA[17]]></v></c>\
+         <c r=\"C1\"><f>A1<![CDATA[&B1&\"<x>\"]]></f><v>1</v></c>\
+         <c r=\"D1\" t=\"str\"><v>a<![CDATA[ & b]]></v></c>\
+         <c r=\"E1\"><v>5<!-- <v>9</v> -->6</v></c>\
+         <c r=\"F1\"><v>7<?x y?>8</v></c>\
+         <c r=\"G1\" t=\"inlineStr\"><is><t><![CDATA[<b>]]></t></is></c></row>";
+    let out = read(&Book::default().sheet("S", &ws("", rows, "")));
+    let doc = &out.document;
+    for (cell, want) in [
+        ("A1", "42"),
+        ("B1", "17"),
+        ("D1", "a & b"),
+        ("E1", "56"),
+        ("F1", "78"),
+        ("G1", "<b>"),
+    ] {
+        assert_eq!(
+            cell_text(doc, &format!("S!{cell}")).as_deref(),
+            Some(want),
+            "{cell}: {:#?}",
+            doc.losses
+        );
+    }
+    assert_eq!(formula(doc, "S!C1").expression, "=A1&B1&\"<x>\"");
+}
+
 #[test]
 fn unquoted_currency_code_is_no_date() {
     let styles = "<numFmts count=\"1\"><numFmt numFmtId=\"164\" formatCode=\"EUR #,##0.00\"/></numFmts><cellXfs count=\"2\"><xf numFmtId=\"0\"/><xf numFmtId=\"164\"/></cellXfs>";
