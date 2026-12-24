@@ -439,7 +439,12 @@ jobs:
 
       - name: run tests (without vision)
         if: ${{ runner.os == 'Windows' }}
+        # The tests write many small files, each with a disk flush. With the temp folder on
+        # the work drive (RUNNER_TEMP) the mail_run tests of rezzer-collection took 543 s of
+        # test time together, before that 1024 and 1100 s (one run against two).
         run: |
+          export TMP="$RUNNER_TEMP" TEMP="$RUNNER_TEMP"
+          echo "temp folder: $TEMP"
           status=0
           cargo nextest run --workspace --exclude rezzer --locked --no-tests=warn --no-fail-fast || status=1
           cargo nextest run -p rezzer --no-default-features --features "$WINDOWS_FEATURES" --locked --no-tests=warn --no-fail-fast || status=1
@@ -448,10 +453,13 @@ jobs:
       # The feature-gated tests of rezzer-vision on their own: the scripted engine (fake) and
       # `rezzer model pull` against a local server (pull). The workspace run gets these
       # features only through feature unification (rezzer-mcp's dev-dependency and rezzer's
-      # `vision`); this run does not rely on it. No real model and no network. Not on
-      # Windows, which has no vision.
+      # `vision`); this run does not rely on it. No real model and no network. On Linux only:
+      # the workspace run on macOS passes the same tests, and cargo unifies features from the
+      # same manifests on both, so one system is enough to prove it. The other features make
+      # cargo build about 100 crates again, which took more than 5 minutes on macOS for
+      # seconds of tests. Windows has no vision.
       - name: run tests (vision features)
-        if: ${{ matrix.libc != 'musl' && runner.os != 'Windows' }}
+        if: ${{ matrix.libc != 'musl' && runner.os == 'Linux' }}
         run: cargo nextest run -p rezzer-vision --features fake,pull --locked --no-tests=warn --no-fail-fast
 
       # --show-output keeps the printed figures in the log. Under cargo test the memory
@@ -557,11 +565,14 @@ jobs:
         shell: bash
         run: bash scripts/ci/version-pins.sh
 
-  # The one check a branch protection rule requires. It always runs and
-  # passes when every job above passed or was skipped (a documentation-only
-  # change, or a tree without Cargo.toml). Any failure or cancellation fails
-  # it. A job `if` without always() would skip this job when a need is
-  # skipped, and a skipped required check is not a reliable signal.
+  # The one check a branch protection rule requires. It always runs, and
+  # scripts/ci/ci-passed.sh decides: every job above must be `success`. Only a
+  # job with the condition on `rust` may be `skipped`, and only when `changes`
+  # succeeded and says rust=false (a documentation-only change, or a tree
+  # without Cargo.toml). Every other result fails it. A new job goes into
+  # `needs` here and into a list in the script; its test compares the two. A
+  # job `if` without always() would skip this job when a need is skipped, and
+  # GitHub counts a skipped required check as passed.
   ci-passed:
     name: ci-passed
     timeout-minutes: 5
@@ -569,19 +580,14 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - name: Every job passed or was skipped
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Every job passed or was not needed
         env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
-        # Only `success` and `skipped` pass. GitHub has more results than
-        # `failure` and `cancelled`: a job that never got a runner is
-        # `abandoned`, and it must not pass as tested.
-        run: |
-          set -euo pipefail
-          echo "ci-passed: job results $RESULTS"
-          if ! jq -e 'length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" > /dev/null; then
-            echo "::error::at least one CI job did not pass"
-            exit 1
-          fi
+          NEEDS: ${{ toJSON(needs) }}
+        run: bash scripts/ci/ci-passed.sh
 
   # Release on merge. The last pull request of a version bumps `version` in
   # [workspace.package] and adds release-notes/v<version>.md. Once that merge
