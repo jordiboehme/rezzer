@@ -1499,3 +1499,59 @@ fn a_timestamp_field_longer_than_its_flags_opens() {
         assert_eq!(archive.entries().len(), 1);
     }
 }
+
+/// Other lengths that do not fit the flags are damage, also in 9.10.1.
+#[test]
+fn a_timestamp_field_with_a_wrong_length_is_refused() {
+    let time = 1_700_000_000u32.to_le_bytes();
+    let two_times = [&[1u8][..], &time, &time].concat();
+    let mut cut = vec![7u8];
+    cut.extend([time; 3].concat());
+    // The field says 13 bytes, the extra field ends after 12.
+    let mut cut_archive = hand_built(&[("a.txt", b"some text", 0x5455, &cut[..12])]);
+    let at = 30 + "a.txt".len() + 2;
+    assert_eq!(cut_archive[at], 12);
+    cut_archive[at] = 13;
+    for (what, bytes) in [
+        (
+            "9 bytes with one flag",
+            hand_built(&[("a.txt", b"some text", 0x5455, &two_times)]),
+        ),
+        ("cut", cut_archive),
+    ] {
+        let got = SeekArchive::open(Cursor::new(bytes), 10).map(|_| ());
+        assert!(matches!(got, Err(ZipError::Damaged(_))), "{what}: {got:?}");
+    }
+}
+
+/// An entry with a local header that the central directory does not list: another reader, one
+/// that goes from header to header, would show a file this one does not.
+#[test]
+fn an_entry_missing_from_the_directory_refuses_the_archive() {
+    let field: &[u8] = &[];
+    let all = [
+        ("a.txt", &b"one"[..], 0x7777, field),
+        ("b.txt", b"two", 0x7777, field),
+        ("c.txt", b"three", 0x7777, field),
+    ];
+    let bytes = hand_built(&all);
+    assert_eq!(seek_open(&bytes, 10).unwrap().entries().len(), 3);
+
+    let end = bytes.len() - 22;
+    let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let (size, start) = (u32_at(end + 12), u32_at(end + 16));
+    let header = size / 3;
+    for hidden in 0..3 {
+        let mut cut = bytes.clone();
+        cut[end + 8..end + 10].copy_from_slice(&2u16.to_le_bytes());
+        cut[end + 10..end + 12].copy_from_slice(&2u16.to_le_bytes());
+        cut[end + 12..end + 16].copy_from_slice(&((size - header) as u32).to_le_bytes());
+        let at = start + hidden * header;
+        cut.drain(at..at + header);
+        let got = seek_open(&cut, 10).map(|a| a.entries().len());
+        assert!(
+            matches!(&got, Err(ZipError::Damaged(why)) if why.contains("missing from central directory")),
+            "{hidden}: {got:?}"
+        );
+    }
+}
