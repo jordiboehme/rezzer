@@ -157,11 +157,18 @@ rustls-native-certs = "=0.8.5"
 
 # The time-limit tests push tens of megabytes through the pipeline. Unoptimized code would
 # measure the build profile, not the limit, so debug and test builds are lightly optimized.
+#
+# Line tables keep file and line in a panic message and a backtrace. Full debug data makes every
+# link slower and the target folder several times larger, and only a debugger needs it: build
+# with CARGO_PROFILE_DEV_DEBUG=full for that. Dependencies get none, so a frame of theirs in a
+# backtrace shows the function but no line.
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 # Measured 2026-10-22 on an Apple M5, cold build of the binary: strip takes it from 22.2 MB
 # to 17.6 MB, one codegen unit to 15.0 MB for 13 s more (63 to 76 s). Thin LTO gives no
