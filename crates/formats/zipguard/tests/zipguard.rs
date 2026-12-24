@@ -1452,6 +1452,23 @@ fn entries_can_be_rewritten() {
 }
 
 #[test]
+fn rewritten_content_keeps_the_entry_limit() {
+    let bytes = build(&[("a.txt", b"stored", CompressionMethod::Stored)]);
+    let limits = Limits {
+        max_entry_bytes: 10,
+        ..Limits::default()
+    };
+    for (size, fits) in [(10, true), (11, false)] {
+        let mut archive = Archive::open(&bytes, limits).unwrap();
+        let new = archive.rewrite(&["a.txt"].into(), &mut |_, _| Some(vec![b'x'; size]));
+        match new {
+            Ok(_) => assert!(fits, "{size}"),
+            Err(e) => assert!(!fits && matches!(e, ZipError::Limit { .. }), "{size}: {e}"),
+        }
+    }
+}
+
+#[test]
 fn measuring_shows_every_byte_once() {
     let data: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
     let bytes = build(&[("a", &data, CompressionMethod::Stored)]);

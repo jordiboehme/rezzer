@@ -179,7 +179,8 @@ impl<'a> Archive<'a> {
 
     /// A new archive with the same entries in the same order. `edit` gets the name and the
     /// content of each entry in `names`, one after the other, and returns the new content or
-    /// `None` to keep the entry. The other entries are copied as they are packed.
+    /// `None` to keep the entry. New content above `max_entry_bytes` is an error, as for an
+    /// entry that is read. The other entries are copied as they are packed.
     pub fn rewrite(
         &mut self,
         names: &HashSet<&str>,
@@ -196,6 +197,15 @@ impl<'a> Archive<'a> {
                 None
             };
             if let Some(content) = new {
+                let max = self.limits.max_entry_bytes;
+                if content.len() as u64 > max {
+                    return Err(ZipError::Limit {
+                        what: format!(
+                            "the new content of {name} has {} bytes, the limit is {max}",
+                            content.len()
+                        ),
+                    });
+                }
                 // The archive stays in this process, so it is packed for speed.
                 let options = SimpleFileOptions::default()
                     .compression_method(CompressionMethod::Deflated)
