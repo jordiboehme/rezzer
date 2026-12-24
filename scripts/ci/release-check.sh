@@ -256,7 +256,7 @@ if [ ! -s "$root/$notes" ]; then
   echo "::error file=$notes::the version moved to $version but $notes is missing or empty. Add the notes on main to release $tag." >&2
   exit 1
 fi
-if ! head -n1 "$root/$notes" | grep -qE '^# .*[^[:space:]]'; then
+if ! grep -qE '^# .*[^[:space:]]' <<< "$(head -n1 "$root/$notes")"; then
   echo "::error file=$notes::$notes must open with a level-one heading ('# ' and the release motto)." >&2
   exit 1
 fi
