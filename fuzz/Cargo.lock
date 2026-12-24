@@ -1336,6 +1336,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pictureinfo"
+version = "0.2.0"
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1531,6 +1535,7 @@ dependencies = [
  "flate2",
  "libc",
  "memmap2",
+ "pictureinfo",
  "rezzer-limits",
  "rezzer-model",
  "serde",
@@ -1562,6 +1567,7 @@ dependencies = [
  "mailstore",
  "mimeparts",
  "pdfparts",
+ "pictureinfo",
  "rezzer-detect",
  "rezzer-enrich",
  "rezzer-limits",
@@ -1589,6 +1595,7 @@ dependencies = [
  "barcodes",
  "htmlparts",
  "mimeparts",
+ "pictureinfo",
  "png",
  "rezzer-limits",
  "rezzer-model",

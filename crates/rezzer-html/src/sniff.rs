@@ -7,7 +7,8 @@
 //! on a signature alone (review of B7c, fix round 3). Bytes an SVG reader may read (UTF-8 SVG,
 //! or text in UTF-16 or UTF-32) are never a media file: they would be written uncleaned.
 
-use crate::assets::{ftyp_brand, is_svg};
+use pictureinfo::{Kind, ftyp_brand};
+
 use crate::work;
 
 /// True for text in UTF-16 or UTF-32: a byte order mark of either, or ASCII markup in either
@@ -234,7 +235,7 @@ fn ebml(b: &[u8]) -> bool {
 /// or `video`): it tells the audio and video forms of one container apart (WebM, Ogg, MP4),
 /// which the bytes alone do not. A caption track (`track`) is WebVTT only.
 pub(crate) fn media_type(b: &[u8], kind: &str, track: bool) -> Option<&'static str> {
-    if is_svg(b) || wide_text(b) {
+    if Kind::Svg.signs(b) || wide_text(b) {
         return None;
     }
     if track {

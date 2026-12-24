@@ -3011,3 +3011,17 @@ fn a_declared_signed_type_needs_its_signature_and_no_other_type() {
     let bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0";
     assert_eq!(confirmed_declared_type("image/bmp", bmp), Some("image/bmp"));
 }
+
+/// A declared type asks for its own signature only, not for the first type `sniff` names.
+#[test]
+fn a_declared_picture_type_asks_for_its_own_signature() {
+    use rezzer_detect::confirms_media_type;
+    // A BMP signature ends with the reserved fields, at byte 10.
+    let bmp = b"BM\x3a\0\0\0\0\0\0\0";
+    assert!(confirms_media_type("image/bmp", bmp));
+    assert!(!confirms_media_type("image/bmp", &bmp[..9]));
+    // A first box of 256 bytes reads as an icon directory too: 0, 0, 1, 0.
+    let both = b"\0\0\x01\0ftypavif";
+    assert!(confirms_media_type("image/avif", both));
+    assert!(confirms_media_type("image/x-icon", both));
+}

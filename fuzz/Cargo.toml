@@ -30,6 +30,7 @@ barcodes = { path = "../crates/formats/barcodes", features = ["encode"] }
 rezzer-read-pdf = { path = "../crates/readers/rezzer-read-pdf" }
 layoutregions = { path = "../crates/formats/layoutregions" }
 fileattrs = { path = "../crates/formats/fileattrs" }
+pictureinfo = { path = "../crates/formats/pictureinfo" }
 htmlparts = { path = "../crates/formats/htmlparts" }
 mimeparts = { path = "../crates/formats/mimeparts" }
 mailstore = { path = "../crates/formats/mailstore" }
@@ -180,6 +181,13 @@ bench = false
 [[bin]]
 name = "fileattrs_bplist"
 path = "fuzz_targets/fileattrs_bplist.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pictureinfo_header"
+path = "fuzz_targets/pictureinfo_header.rs"
 test = false
 doc = false
 bench = false

@@ -40,6 +40,8 @@ const MANIFESTS: [(&str, &str, &[&str]); 4] = [
             "htmlparts",
             "mimeparts",
             "barcodes",
+            // The type and the size of a picture from its first bytes; no dependencies.
+            "pictureinfo",
             "png",
             "zune-jpeg",
             "serde_json",

@@ -21,6 +21,7 @@ members = [
     "crates/formats/layoutregions",
     "crates/formats/pdfparts",
     "crates/formats/barcodes",
+    "crates/formats/pictureinfo",
     "crates/formats/fileattrs",
     "crates/formats/pagevision",
     "crates/formats/htmlparts",

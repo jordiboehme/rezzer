@@ -43,6 +43,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use htmlparts::{Caps, HInline, HPicture};
+use pictureinfo::Kind;
 use rezzer_limits::Budget;
 use rezzer_model::{Asset, Blob, LossReason};
 use sha2::{Digest, Sha256};
@@ -79,11 +80,6 @@ fn were(n: usize) -> String {
 /// the reader; a page of a thousand missing parts says the first few and the count.
 const MAX_NAMED: usize = 8;
 
-/// Bytes of an SVG file looked at for its root element. Reason: a declaration, a doctype and
-/// a few comments come before `<svg` in real files, well within this; a file that hides its
-/// root further is not taken for SVG (no asset, said), which is the safe side.
-const SVG_PROBE: usize = 4096;
-
 /// The largest width or height of a spacer, in pixels (Rezzer's call 32). Reason: the size is
 /// positive evidence from the picture's own header; a spacer GIF or a layout pixel is 1 or 2
 /// pixels in one direction at least, while the smallest real icons are 8 pixels and more. A
@@ -95,62 +91,19 @@ pub(crate) const SPACER_MAX_PIXELS: u64 = 2;
 /// some bytes per nanosecond, while a step is a few nanoseconds of tree work.
 const BYTES_PER_STEP: u64 = 64;
 
-/// The largest first `ftyp` box Rezzer takes for an ISO box-format file (AVIF, MP4,
-/// QuickTime), in bytes. Reason: the box holds a major brand, a version and 4 bytes per
-/// compatible brand; real files list a handful of brands (well under 100 bytes), so 4096
-/// leaves room for a thousand. It refuses text: any 4 printable bytes read as a size are far
-/// above it (`<!--` is over 1,000,000,000), so bytes that only put `ftyp` at offset 4 (an SVG
-/// comment) are never typed by it.
-const MAX_FTYP_BYTES: u32 = 4096;
+/// Bytes of a BMP file header. Reason: a file cut inside its own header is no picture.
+const BMP_HEAD: usize = 14;
 
-/// The major brand of an ISO box-format file: the first box is `ftyp` with a sane size (at
-/// least 16 bytes, a whole number of 4-byte brands, at most [`MAX_FTYP_BYTES`]).
-pub(crate) fn ftyp_brand(b: &[u8]) -> Option<&[u8]> {
-    let size = u32::from_be_bytes(b.get(..4)?.try_into().ok()?);
-    (b.get(4..8) == Some(b"ftyp") && (16..=MAX_FTYP_BYTES).contains(&size) && size % 4 == 0)
-        .then(|| b.get(8..12))
-        .flatten()
-}
-
-/// The picture type of the bytes, by their own signature; `None` for anything else. SVG is
-/// tested first: bytes an SVG reader accepts are never typed as another picture, so they
+/// The picture type of the bytes, by their own signature ([`pictureinfo::sniff`]); `None` for
+/// anything else. Bytes an SVG reader accepts are SVG and never another picture, so they
 /// always go through the cleaner.
-pub(crate) fn picture_type(b: &[u8]) -> Option<&'static str> {
-    if is_svg(b) {
-        return Some("image/svg+xml");
-    }
+pub(crate) fn picture_type(b: &[u8]) -> Option<Kind> {
+    let kind = pictureinfo::sniff(b)?;
     // Text in UTF-16 or UTF-32 is never a picture: an SVG reader may read it as SVG.
-    if crate::sniff::wide_text(b) {
+    if kind != Kind::Svg && crate::sniff::wide_text(b) {
         return None;
     }
-    let at = |i: usize, sig: &[u8]| b.get(i..i + sig.len()) == Some(sig);
-    if at(0, b"\x89PNG\r\n\x1a\n") {
-        return Some("image/png");
-    }
-    if at(0, &[0xff, 0xd8, 0xff]) {
-        return Some("image/jpeg");
-    }
-    if at(0, b"GIF87a") || at(0, b"GIF89a") {
-        return Some("image/gif");
-    }
-    if at(0, b"RIFF") && at(8, b"WEBP") {
-        return Some("image/webp");
-    }
-    if matches!(ftyp_brand(b), Some(b"avif" | b"avis")) {
-        return Some("image/avif");
-    }
-    if at(0, &[0xff, 0x0a]) || at(0, b"\0\0\0\x0cJXL \r\n\x87\n") {
-        return Some("image/jxl");
-    }
-    // A BMP file header is 14 bytes with two reserved fields of zero; "BM" alone is too weak.
-    if at(0, b"BM") && b.len() >= 14 && at(6, &[0, 0, 0, 0]) {
-        return Some("image/bmp");
-    }
-    // An icon directory: reserved 0, type 1, at least one image.
-    if at(0, &[0, 0, 1, 0]) && b.len() >= 6 && (b[4] != 0 || b[5] != 0) {
-        return Some("image/x-icon");
-    }
-    None
+    (kind != Kind::Bmp || b.len() >= BMP_HEAD).then_some(kind)
 }
 
 /// Whether a part's bytes contradict its declared type, by the rule the mail reader follows:
@@ -167,7 +120,7 @@ pub(crate) fn contradicts(declared: &str, bytes: &[u8]) -> bool {
         .to_ascii_lowercase();
     match picture_type(bytes) {
         None => false,
-        Some("image/svg+xml") => {
+        Some(Kind::Svg) => {
             essence.starts_with("image/")
                 && !essence.ends_with("+xml")
                 && !matches!(essence.as_str(), "image/x-xbitmap" | "image/x-xpixmap")
@@ -195,104 +148,27 @@ pub(crate) enum MediaFound {
 }
 
 /// The width and height a PNG, GIF, WebP or BMP gives in its own header; `None` for any
-/// other type and for a header too short to give them (no evidence).
-pub(crate) fn pixel_size(b: &[u8], mime: &str) -> Option<(u64, u64)> {
-    let u16le = |i: usize| {
-        b.get(i..i + 2)
-            .map(|x| u64::from(u16::from_le_bytes([x[0], x[1]])))
-    };
-    let u24le = |i: usize| {
-        b.get(i..i + 3)
-            .map(|x| u64::from(u32::from_le_bytes([x[0], x[1], x[2], 0])))
-    };
-    let u32le = |i: usize| {
-        b.get(i..i + 4)
-            .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
-    };
-    let u32be = |i: usize| {
-        b.get(i..i + 4)
-            .map(|x| u64::from(u32::from_be_bytes([x[0], x[1], x[2], x[3]])))
-    };
-    match mime {
-        // The first chunk is the header: width and height after its length and name.
-        "image/png" if b.get(12..16) == Some(b"IHDR") => Some((u32be(16)?, u32be(20)?)),
-        // The logical screen, made larger by a larger first frame (as browsers draw it).
-        "image/gif" => {
-            let (fw, fh) = gif_frame(b)?;
-            Some((u16le(6)?.max(fw), u16le(8)?.max(fh)))
-        }
-        "image/webp" => match b.get(12..16)? {
-            // Lossy: a frame tag, the start code, then 14 bits each.
-            b"VP8 " if b.get(23..26) == Some(&[0x9d, 0x01, 0x2a]) => {
-                Some((u16le(26)? & 0x3fff, u16le(28)? & 0x3fff))
-            }
-            // Lossless: a signature byte, then width - 1 and height - 1 in 14 bits each.
-            b"VP8L" if b.get(20) == Some(&0x2f) => {
-                let v = u64::from(u32le(21)?);
-                Some(((v & 0x3fff) + 1, ((v >> 14) & 0x3fff) + 1))
-            }
-            // Extended: the canvas, width - 1 and height - 1 in 24 bits each.
-            b"VP8X" => Some((u24le(24)? + 1, u24le(27)? + 1)),
-            _ => None,
-        },
-        "image/bmp" => match u32le(14)? {
-            // The old core header: 16-bit width and height.
-            12 => Some((u16le(18)?, u16le(20)?)),
-            // The info headers: a signed width and height (a negative height is top-down).
-            n if n >= 40 => {
-                let w = i32::from_le_bytes(b.get(18..22)?.try_into().ok()?);
-                let h = i32::from_le_bytes(b.get(22..26)?.try_into().ok()?);
-                Some((u64::from(w.unsigned_abs()), u64::from(h.unsigned_abs())))
-            }
-            _ => None,
-        },
-        _ => None,
+/// other type and for a header too short to give them (no evidence). The size of a JPEG is
+/// not asked for: no JPEG is a spacer or broken by its size.
+fn pixel_size(b: &[u8], kind: Kind) -> Option<(u64, u64)> {
+    if kind == Kind::Jpeg {
+        return None;
     }
-}
-
-/// The size of a GIF's first frame: the global colour table and the extension blocks before
-/// the first image descriptor are skipped by their own lengths, so the scan is one pass over
-/// the bytes already held. `None` when no descriptor is found (no evidence of a size).
-fn gif_frame(b: &[u8]) -> Option<(u64, u64)> {
-    let u16le = |i: usize| {
-        b.get(i..i + 2)
-            .map(|x| u64::from(u16::from_le_bytes([x[0], x[1]])))
-    };
-    let flags = *b.get(10)?;
-    let mut at = 13usize;
-    if flags & 0x80 != 0 {
-        at = at.checked_add(3 << ((flags & 7) + 1))?;
-    }
-    loop {
-        crate::work::add(1);
-        match *b.get(at)? {
-            0x2c => return Some((u16le(at + 5)?, u16le(at + 7)?)),
-            0x21 => {
-                // An extension: its label, then data blocks each led by its length, to a 0.
-                at = at.checked_add(2)?;
-                loop {
-                    crate::work::add(1);
-                    let n = usize::from(*b.get(at)?);
-                    at = at.checked_add(1 + n)?;
-                    if n == 0 {
-                        break;
-                    }
-                }
-            }
-            _ => return None,
-        }
-    }
+    let before = pictureinfo::work_steps().unwrap_or(0);
+    let header = pictureinfo::header(b, kind);
+    crate::work::add(pictureinfo::work_steps().unwrap_or(0) - before);
+    header.map(|h| (h.width, h.height))
 }
 
 /// True when the picture's own header says it is a spacer (see [`SPACER_MAX_PIXELS`]).
 /// A width or height of 0 is no spacer: such a picture cannot be drawn, it is broken.
-fn is_spacer(b: &[u8], mime: &str) -> bool {
-    pixel_size(b, mime).is_some_and(|(w, h)| w.min(h) > 0 && w.min(h) <= SPACER_MAX_PIXELS)
+fn is_spacer(b: &[u8], kind: Kind) -> bool {
+    pixel_size(b, kind).is_some_and(|(w, h)| w.min(h) > 0 && w.min(h) <= SPACER_MAX_PIXELS)
 }
 
 /// True when the picture's own header gives a width or height of 0.
-fn zero_size(b: &[u8], mime: &str) -> bool {
-    pixel_size(b, mime).is_some_and(|(w, h)| w.min(h) == 0)
+fn zero_size(b: &[u8], kind: Kind) -> bool {
+    pixel_size(b, kind).is_some_and(|(w, h)| w.min(h) == 0)
 }
 
 /// True when a `width` or `height` attribute is 1 pixel, by the HTML rules for parsing
@@ -316,36 +192,6 @@ fn one_pixel(v: Option<&str>) -> bool {
         rest = &f[n..];
     }
     !rest.starts_with('%')
-}
-
-/// True when the bytes start (after a byte order mark, white space, an XML declaration,
-/// comments and a doctype) with an `svg` element, within [`SVG_PROBE`] bytes.
-pub(crate) fn is_svg(b: &[u8]) -> bool {
-    let b = &b[..b.len().min(SVG_PROBE)];
-    let mut s = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b);
-    loop {
-        s = s.trim_ascii_start();
-        let skip_to = |s: &[u8], end: &[u8]| -> Option<usize> {
-            s.windows(end.len())
-                .position(|w| w == end)
-                .map(|p| p + end.len())
-        };
-        let next = if s.starts_with(b"<?") {
-            skip_to(s, b"?>")
-        } else if s.starts_with(b"<!--") {
-            skip_to(s, b"-->")
-        } else if s.starts_with(b"<!") {
-            skip_to(s, b">")
-        } else {
-            return s.starts_with(b"<svg")
-                && s.get(4)
-                    .is_none_or(|c| c.is_ascii_whitespace() || matches!(c, b'>' | b'/'));
-        };
-        match next {
-            Some(n) => s = &s[n..],
-            None => return false,
-        }
-    }
 }
 
 /// True when `src` is a `data:` URL. As URL parsing does, leading C0 controls and space
@@ -1348,23 +1194,23 @@ impl<'a> Pictures<'a> {
         bytes: &[u8],
         clean: bool,
     ) -> Result<(&'static str, String, Option<Vec<u8>>), Outcome> {
-        let Some(mime) = picture_type(bytes) else {
+        let Some(kind) = picture_type(bytes) else {
             return Err(Outcome::NotPicture);
         };
-        if clean && mime == "image/svg+xml" {
+        if clean && kind == Kind::Svg {
             let cleaned = self.clean_svg(bytes)?;
             let sha = sha256(&cleaned);
-            return Ok((mime, sha, Some(cleaned)));
+            return Ok((kind.mime(), sha, Some(cleaned)));
         }
         // Before hashing and before any unpacked charge: a spacer is never an asset, and a
         // picture of no size is broken.
-        if is_spacer(bytes, mime) {
+        if is_spacer(bytes, kind) {
             return Err(Outcome::Spacer);
         }
-        if zero_size(bytes, mime) {
+        if zero_size(bytes, kind) {
             return Err(Outcome::Broken);
         }
-        Ok((mime, sha256(bytes), None))
+        Ok((kind.mime(), sha256(bytes), None))
     }
 
     /// SVG bytes cleaned by the allowlist, what was left out counted; the outcome when they
@@ -2039,6 +1885,112 @@ impl<'a> Pictures<'a> {
                 ),
                 LossReason::Limit,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The type the pipeline and the mail reader give the bytes when they are declared `kind`.
+    fn detected(bytes: &[u8], kind: Kind) -> Option<&'static str> {
+        rezzer_detect::confirmed_picture_type(bytes)
+            .or_else(|| rezzer_detect::confirmed_declared_type(kind.mime(), bytes))
+    }
+
+    /// Asserts that `pictureinfo`, this crate and `rezzer-detect` type the bytes alike.
+    fn agree(what: &str, bytes: &[u8]) -> Option<Kind> {
+        let sniffed = pictureinfo::sniff(bytes);
+        assert_eq!(picture_type(bytes), sniffed, "{what}");
+        for kind in Kind::ALL {
+            let want = sniffed.filter(|s| {
+                // The four types that need no declaration, else the declared type itself.
+                matches!(s, Kind::Png | Kind::Jpeg | Kind::Gif | Kind::WebP) || *s == kind
+            });
+            let want = want.map(Kind::mime);
+            assert_eq!(detected(bytes, kind), want, "{what} as {kind:?}");
+        }
+        sniffed
+    }
+
+    #[test]
+    fn the_three_picture_checks_agree_on_the_corpus() {
+        let png: [&[u8]; 5] = [
+            include_bytes!("../../../tests/corpus/vision/diag1.png"),
+            include_bytes!("../../../tests/corpus/vision/diag2.png"),
+            include_bytes!("../../../tests/corpus/vision/diag3.png"),
+            include_bytes!("../../../tests/corpus/vision/test1.png"),
+            include_bytes!("../../../tests/corpus/vision/test2.png"),
+        ];
+        for bytes in png {
+            assert_eq!(agree("corpus png", bytes), Some(Kind::Png));
+        }
+        // Every part of a web archive with a PNG and of a mail with a GIF.
+        let messages: [(&str, &[u8], &[Kind]); 2] = [
+            (
+                "mhtml",
+                include_bytes!("../../../tests/corpus/html/python-pep-758.mhtml"),
+                &[Kind::Png],
+            ),
+            (
+                "eml",
+                include_bytes!("../../../tests/corpus/mail/eml-cpython-msg07-gif-attachment.eml"),
+                &[Kind::Gif],
+            ),
+        ];
+        for (what, bytes, want) in messages {
+            let message = mimeparts::parse(bytes, &mimeparts::Caps::default()).unwrap();
+            let kinds: Vec<Kind> = message
+                .parts
+                .iter()
+                .filter_map(|p| agree(&format!("{what} part {}", p.id), p.bytes()?))
+                .collect();
+            assert_eq!(kinds, want, "{what}");
+            assert_eq!(agree(what, bytes), None);
+        }
+    }
+
+    #[test]
+    fn the_three_picture_checks_agree_on_each_kind() {
+        let cases: [(&[u8], Kind); 9] = [
+            (b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0", Kind::Png),
+            (&[0xff, 0xd8, 0xff, 0xe0, 0, 2], Kind::Jpeg),
+            (b"GIF89a\x04\0\x04\0\0\0\0;", Kind::Gif),
+            (b"RIFF\x10\0\0\0WEBPVP8 \0\0", Kind::WebP),
+            (b"\0\0\0\x14ftypavif\0\0\0\0mif1", Kind::Avif),
+            (&[0xff, 0x0a, 0, 0], Kind::JpegXl),
+            (b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0", Kind::Bmp),
+            (&[0, 0, 1, 0, 1, 0], Kind::Ico),
+            (b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>", Kind::Svg),
+        ];
+        for (bytes, kind) in cases {
+            assert_eq!(agree("built", bytes), Some(kind));
+        }
+    }
+
+    #[test]
+    fn a_bmp_needs_its_whole_file_header() {
+        let head = b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0";
+        assert_eq!(head.len(), BMP_HEAD);
+        assert_eq!(picture_type(head), Some(Kind::Bmp));
+        assert_eq!(picture_type(&head[..BMP_HEAD - 1]), None);
+    }
+
+    #[test]
+    fn a_jpeg_is_no_spacer_and_the_work_of_a_header_counts() {
+        // A JPEG of 1 by 1 pixels: its header gives the size, which is not used here.
+        let jpeg = b"\xff\xd8\xff\xc0\0\x0b\x08\0\x01\0\x01\x01\x01\x11\0";
+        let size = pictureinfo::header(jpeg, Kind::Jpeg).map(|h| (h.width, h.height));
+        assert_eq!(size, Some((1, 1)));
+        assert!(!is_spacer(jpeg, Kind::Jpeg));
+        // A GIF with 1,000 empty comment blocks before its end.
+        let mut gif = b"GIF89a\x01\0\x01\0\0\0\0".to_vec();
+        gif.extend(b"\x21\xfe\0".repeat(1000));
+        let before = crate::work_steps();
+        assert!(!is_spacer(&gif, Kind::Gif));
+        if let (Some(before), Some(after)) = (before, crate::work_steps()) {
+            assert!(after - before >= 2000, "{} steps", after - before);
         }
     }
 }
