@@ -2574,6 +2574,7 @@ fn open_descriptors() -> usize {
 
 /// Many mbox files: each is closed after its split and opened again only to feed its
 /// messages, so the open handles stay bounded by the workers, not by the number of files.
+/// The descriptors of the process are checked only under nextest, which CI uses.
 #[cfg(unix)]
 #[test]
 fn many_mbox_files_hold_few_handles() {

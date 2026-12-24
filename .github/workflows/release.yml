@@ -261,7 +261,7 @@ jobs:
             echo "::error file=$file::$file is missing or empty. Add it to main (the merge releases), or push the tag again after adding it."
             exit 1
           fi
-          if ! head -n1 "$file" | grep -qE '^# .*[^[:space:]]'; then
+          if ! grep -qE '^# .*[^[:space:]]' <<< "$(head -n1 "$file")"; then
             echo "::error file=$file::$file must open with a level-one heading ('# ' and the release motto)."
             exit 1
           fi

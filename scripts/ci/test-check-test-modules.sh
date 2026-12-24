@@ -53,13 +53,30 @@ fails_on_a_folder_without_its_line() {
   ! bash "$script" "$work/folder" >/dev/null
 }
 
+fails_on_a_file_in_a_folder_that_no_module_names() {
+  tree part 'mod nav;'
+  mkdir "$work/part/crates/formats/x/tests/all/nav"
+  : > "$work/part/crates/formats/x/tests/all/nav/deep.rs"
+  bash "$script" "$work/part" | grep -q 'deep\.rs has no .mod deep;. line'
+}
+
+passes_on_a_file_in_a_folder_that_its_module_names() {
+  tree named 'mod nav;'
+  mkdir "$work/named/crates/formats/x/tests/all/nav" "$work/named/crates/formats/x/tests/all/data"
+  : > "$work/named/crates/formats/x/tests/all/nav/deep.rs"
+  : > "$work/named/crates/formats/x/tests/all/data/a.txt"
+  echo 'mod deep;' > "$work/named/crates/formats/x/tests/all/nav.rs"
+  bash "$script" "$work/named" >/dev/null
+}
+
 fails_when_there_is_no_program() {
   mkdir -p "$work/none/crates"
   ! bash "$script" "$work/none" >/dev/null
 }
 
 for t in passes_with_every_line fails_without_the_line fails_on_a_line_in_a_comment \
-  fails_on_a_folder_without_its_line fails_when_there_is_no_program; do
+  fails_on_a_folder_without_its_line fails_on_a_file_in_a_folder_that_no_module_names \
+  passes_on_a_file_in_a_folder_that_its_module_names fails_when_there_is_no_program; do
   "$t"
   check "$t" "$?"
 done

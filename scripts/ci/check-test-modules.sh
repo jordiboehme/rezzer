@@ -17,8 +17,19 @@ while IFS= read -r main; do
   for path in "$dir"/*; do
     file="$(basename "$path")"
     if [ -d "$path" ]; then
-      # A folder is a module only with a mod.rs; the others hold parts of a module or data.
-      [ -f "$path/mod.rs" ] || continue
+      if [ ! -f "$path/mod.rs" ]; then
+        # The .rs files in it are modules of the file beside the folder. Without one there
+        # nothing compiles them. A folder without .rs files holds data.
+        for part in "$path"/*.rs; do
+          [ -f "$part" ] || continue
+          name="$(basename "$part" .rs)"
+          if ! grep -qsE "^mod $name;" "$path.rs"; then
+            echo "::error file=$part::$part has no \`mod $name;\` line in $path.rs, so its tests never run"
+            bad=1
+          fi
+        done
+        continue
+      fi
       name="$file"
     else
       case "$file" in
