@@ -3025,3 +3025,14 @@ fn a_declared_picture_type_asks_for_its_own_signature() {
     assert!(confirms_media_type("image/avif", both));
     assert!(confirms_media_type("image/x-icon", both));
 }
+
+/// An SVG file with a doctype whose internal subset names entities is still SVG.
+#[test]
+fn a_declared_svg_with_an_internal_subset_is_confirmed() {
+    let svg = b"<?xml version=\"1.0\"?><!DOCTYPE svg [ <!ENTITY ns_svg \
+                \"http://www.w3.org/2000/svg\"> ]><svg xmlns=\"&ns_svg;\"/>";
+    assert_eq!(
+        rezzer_detect::confirmed_declared_type("image/svg+xml", svg),
+        Some("image/svg+xml")
+    );
+}

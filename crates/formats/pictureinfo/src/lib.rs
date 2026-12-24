@@ -131,6 +131,39 @@ pub fn ftyp_brand(b: &[u8]) -> Option<&[u8]> {
 /// side.
 const SVG_PROBE: usize = 4096;
 
+/// The length of `s` up to and with the first `end`.
+fn skip_to(s: &[u8], end: &[u8]) -> Option<usize> {
+    s.windows(end.len())
+        .position(|w| w == end)
+        .map(|p| p + end.len())
+}
+
+/// The length of the doctype `s` starts with. A `>` ends it only outside its quoted strings and
+/// outside its internal subset (`[` to `]`), where declarations, comments and instructions
+/// stand (XML 1.0, 2.8). One pass; `None` when any of these is left open.
+fn doctype_len(s: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    let mut subset = false;
+    loop {
+        let rest = &s[at..];
+        at += match *rest.first()? {
+            quote @ (b'"' | b'\'') => 1 + skip_to(&rest[1..], &[quote])?,
+            b'<' if subset && rest.starts_with(b"<!--") => 4 + skip_to(&rest[4..], b"-->")?,
+            b'<' if subset && rest.starts_with(b"<?") => skip_to(rest, b"?>")?,
+            b'[' => {
+                subset = true;
+                1
+            }
+            b']' => {
+                subset = false;
+                1
+            }
+            b'>' if !subset => return Some(at + 1),
+            _ => 1,
+        };
+    }
+}
+
 /// Whether the bytes start (after a byte order mark, white space, an XML declaration or
 /// processing instructions, comments and a doctype) with an `svg` element, within
 /// [`SVG_PROBE`] bytes.
@@ -140,17 +173,12 @@ fn is_svg(b: &[u8]) -> bool {
     let mut s = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b);
     loop {
         s = s.trim_ascii_start();
-        let skip_to = |s: &[u8], end: &[u8]| -> Option<usize> {
-            s.windows(end.len())
-                .position(|w| w == end)
-                .map(|p| p + end.len())
-        };
         let next = if s.starts_with(b"<?") {
             skip_to(s, b"?>")
         } else if s.starts_with(b"<!--") {
             skip_to(s, b"-->")
         } else if s.starts_with(b"<!") {
-            skip_to(s, b">")
+            doctype_len(s)
         } else {
             return s.starts_with(b"<svg")
                 && match s.get(4) {

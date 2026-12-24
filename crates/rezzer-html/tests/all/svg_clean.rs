@@ -1131,3 +1131,23 @@ fn no_accepted_media_file_starts_with_white_space_or_a_tag() {
         assert!(!track(&[&[lead][..], &vtt].concat()), "{lead:#x} vtt");
     }
 }
+
+/// An SVG file with a doctype whose internal subset names entities, as drawing programs write
+/// it, is known as SVG. The XML parser does not read such a subset, so the loss says that the
+/// file does not parse, not that the bytes are no picture, and nothing is written uncleaned.
+#[test]
+fn an_svg_with_an_internal_subset_is_named_as_svg_in_its_loss() {
+    for xmlns in ["http://www.w3.org/2000/svg", "&ns_svg;"] {
+        let svg = format!(
+            "<?xml version=\"1.0\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \
+             \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [ <!ENTITY ns_svg \
+             \"http://www.w3.org/2000/svg\"> ]><svg xmlns=\"{xmlns}\"><rect width=\"1\"/></svg>"
+        );
+        let b = read(&format!(
+            "<p><img alt=\"a\" src=\"data:image/svg+xml;base64,{}\"></p>",
+            b64(svg.as_bytes())
+        ));
+        assert!(b.assets.is_empty() && b.blobs.is_empty());
+        one_loss(&b, "does not parse as an SVG file", LossReason::Damaged);
+    }
+}

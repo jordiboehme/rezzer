@@ -236,6 +236,48 @@ fn the_svg_probe_moves_both_ways() {
 }
 
 #[test]
+fn an_svg_doctype_is_skipped_with_its_internal_subset() {
+    let svg: [&[u8]; 9] = [
+        // The form drawing programs write.
+        b"<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/svg11.dtd\" [\n\
+          \t<!ENTITY ns_svg \"http://www.w3.org/2000/svg\">\n]>\n<svg xmlns=\"&ns_svg;\"/>",
+        b"<!DOCTYPE svg []><svg/>",
+        // Quotes that hold what would end the subset, the doctype or the search.
+        b"<!DOCTYPE svg [<!ENTITY a \"]>\"><!ENTITY b ']'><!ENTITY c \"'\">]><svg/>",
+        b"<!DOCTYPE svg SYSTEM 'a>b[c'><svg/>",
+        b"<!DOCTYPE svg [<!ENTITY a \"<svg>\">]><svg/>",
+        // Comments and instructions, with quotes that are none.
+        b"<!DOCTYPE svg [<!-- it's ]> --><!ENTITY a \"b\">]><svg/>",
+        b"<!DOCTYPE svg [<?x it's ]> ?>] ><svg/>",
+        // Outside the subset a closing bracket is only a character.
+        b"<!DOCTYPE svg ]><svg/>",
+        b"<!DOCTYPE svg [ ]><!-- c --><?x y?><svg/>",
+    ];
+    for b in svg {
+        assert_eq!(sniff(b), Some(Kind::Svg), "{}", String::from_utf8_lossy(b));
+    }
+    let other: [&[u8]; 8] = [
+        // Never closed: the subset, a quote, a comment, an instruction, the doctype.
+        b"<!DOCTYPE svg [<!ENTITY a \"b\"><svg/>",
+        b"<!DOCTYPE svg [<!ENTITY a \"b>]><svg/>",
+        b"<!DOCTYPE svg SYSTEM \"a><svg/>",
+        b"<!DOCTYPE svg [<!-- ]><svg/>",
+        b"<!DOCTYPE svg [<? ]><svg/>",
+        b"<!DOCTYPE svg ",
+        // The only root there is stands in a quote or is another element.
+        b"<!DOCTYPE html [<!ENTITY a \"]><svg/>\">]><html/>",
+        b"<!DOCTYPE svg [<!ENTITY a \"b\">]><g/>",
+    ];
+    for b in other {
+        assert_eq!(sniff(b), None, "{}", String::from_utf8_lossy(b));
+    }
+    // The subset counts against the bytes looked at.
+    let with = |n: usize| [b"<!DOCTYPE svg [", &*vec![b' '; n], b"]><svg/>"].concat();
+    assert_eq!(sniff(&with(4000)), Some(Kind::Svg));
+    assert_eq!(sniff(&with(4096)), None);
+}
+
+#[test]
 fn png_header_gives_depth_and_colour() {
     assert_eq!(
         header(&png(290, 290, 1, 0), Kind::Png),
