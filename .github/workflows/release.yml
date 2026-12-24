@@ -585,7 +585,7 @@ jobs:
             file "$bin"
           fi
           if [ "$MUSL" = "true" ]; then
-            file "$bin" | grep -Eq 'statically linked|static-pie linked' \
+            grep -Eq 'statically linked|static-pie linked' <<< "$(file "$bin")" \
               || { echo "::error::$bin is not statically linked"; exit 1; }
           fi
           "$bin" --version
