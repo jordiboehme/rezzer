@@ -53,7 +53,7 @@ Rezzer finds the main content by landmarks only: the `main` element and the ARIA
 ### Pictures and embedded files
 
 - Pictures the page carries (`data:` addresses and the parts of an MHTML archive) are extracted to files and listed as needing vision. Inline SVG is cleaned of scripts first
-- An SVG file whose doctype holds its own declarations (`<!DOCTYPE svg [ ... ]>`) is not read yet. The output names it and keeps its alt text
+- An SVG file whose doctype has an internal subset (`<!DOCTYPE svg [ ... ]>`) is not read yet. The output names it and keeps its alt text
 - Barcodes and QR codes in carried PNG and JPEG pictures are read
 - Pictures at remote addresses are never fetched. Their addresses are listed
 - Audio and video the page carries are written as files when their own container checks out

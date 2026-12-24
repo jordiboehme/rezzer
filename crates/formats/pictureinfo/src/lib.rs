@@ -143,9 +143,10 @@ fn skip_to(s: &[u8], end: &[u8]) -> Option<usize> {
         .map(|p| p + end.len())
 }
 
-/// The length of the doctype `s` starts with, and whether it has an internal subset. A `>` ends it only outside its quoted strings and
-/// outside its internal subset (`[` to `]`), where declarations, comments and instructions
-/// stand (XML 1.0, 2.8). One pass; `None` when any of these is left open.
+/// The length of the doctype `s` starts with, and whether it has an internal subset. A `>`
+/// ends it only outside its quoted strings and outside its internal subset (`[` to `]`),
+/// where declarations, comments and instructions stand (XML 1.0, 2.8). One pass; `None` when
+/// any of these is left open.
 fn doctype(s: &[u8]) -> Option<(usize, bool)> {
     let mut at = 0;
     let mut subset = false;
@@ -172,8 +173,8 @@ fn doctype(s: &[u8]) -> Option<(usize, bool)> {
 }
 
 /// Whether `b` is an SVG file ([`Kind::Svg`] signs it) whose doctype has an internal subset
-/// (`<!DOCTYPE svg [ ... ]>`), where a file declares entities of its own. Some XML parsers do
-/// not read one, so a caller can tell such a file from a damaged one. A bracket in a comment or
+/// (`<!DOCTYPE svg [ ... ]>`), where a file can declare entities of its own. Some XML parsers
+/// do not read one, so a caller can tell such a file from a damaged one. A bracket in a comment or
 /// in an identifier of the doctype is no subset.
 pub fn svg_has_internal_subset(b: &[u8]) -> bool {
     svg_start(b) == Some(true)
