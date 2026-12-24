@@ -12,7 +12,7 @@ use crate::assemble::{RegionAnswer, assemble};
 use crate::detect::Detectors;
 use crate::error::PageError;
 use crate::llama::{Generation, RunOptions, VisionModel};
-use crate::model::{ModelFiles, QWEN35_4B};
+use crate::model::{ModelFiles, OwnFiles, QWEN35_4B};
 use crate::parse::{
     DrawingClass, assign_blocks, drop_page_text_description, mermaid_sections, parse_class,
     split_text,
@@ -48,7 +48,19 @@ impl PageVision {
     /// Loads the four model files. A missing file is `PageError::ModelMissing` with its path; a file
     /// of another size than the pinned one is `PageError::ModelSize`.
     pub fn load(files: &ModelFiles, opts: RunOptions) -> Result<Self, PageError> {
-        files.check_sizes()?;
+        Self::load_with(files, OwnFiles::default(), opts)
+    }
+
+    /// [`load`](Self::load), but the files named in `own` may have any size. The template, the
+    /// prompts and the image rules stay those of the pinned model, so an own file has to be a Qwen
+    /// of the same kind, for example another quantization. [`fingerprint`](Self::fingerprint) still
+    /// names the pinned files.
+    pub fn load_with(
+        files: &ModelFiles,
+        own: OwnFiles,
+        opts: RunOptions,
+    ) -> Result<Self, PageError> {
+        files.check_sizes_with(own)?;
         Ok(Self {
             detectors: Detectors::load(&files.layout, &files.text_det)?,
             model: VisionModel::load_paths(&QWEN35_4B, &files.model, &files.mmproj, opts)?,
@@ -325,5 +337,26 @@ mod tests {
             Err(PageError::ModelMissing { path }) => assert_eq!(path, files.model),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    #[cfg(unix)] // sparse files at the pinned sizes; Windows would allocate them
+    fn load_with_reads_an_own_file_of_another_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ModelFiles::in_dir(dir.path());
+        let paths = [&files.model, &files.mmproj, &files.layout, &files.text_det];
+        for (path, spec) in paths.into_iter().zip(crate::model::ALL_FILES) {
+            let size = if path == &files.model { 5 } else { spec.size };
+            std::fs::File::create(path).unwrap().set_len(size).unwrap();
+        }
+        let load = |own| PageVision::load_with(&files, own, RunOptions::default());
+        let size_error = |e: &PageError| matches!(e, PageError::ModelSize { .. });
+        assert!(size_error(&load(OwnFiles::default()).unwrap_err()));
+        // The empty detector files cannot be read, but the size is no reason any more.
+        let own = OwnFiles {
+            model: true,
+            mmproj: false,
+        };
+        assert!(!size_error(&load(own).unwrap_err()));
     }
 }
