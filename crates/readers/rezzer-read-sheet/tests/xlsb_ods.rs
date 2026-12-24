@@ -1360,6 +1360,48 @@ fn styles_bin(formats: &[(u16, &str)], xfs: &[u16]) -> Vec<u8> {
     out
 }
 
+/// A workbook with these styles and one sheet `S` that has the cell records `row` in row 1.
+fn styled_xlsb(styles: Vec<u8>, row: Vec<u8>) -> Vec<u8> {
+    let mut sheet = sheet_bin(&[(0, Vec::new())]);
+    let end = sheet.len() - rec(0x0092, &[]).len() - rec(0x0082, &[]).len();
+    sheet.splice(end..end, row);
+    zip_of(&[
+        ("_rels/.rels", rels(&[("rId1", BIN_DOC, "xl/workbook.bin")])),
+        ("xl/workbook.bin", workbook_bin(&[("S", "rId1")], &[])),
+        (
+            "xl/_rels/workbook.bin.rels",
+            rels(&[("rId1", BIN_SHEET, "worksheets/sheet1.bin")]),
+        ),
+        ("xl/worksheets/sheet1.bin", sheet),
+        ("xl/styles.bin", styles),
+    ])
+}
+
+#[test]
+fn xlsb_date_with_digit_places_in_its_code_stays_a_date() {
+    let codes = [
+        r"yyyy\-mm\-dd\ hh:mm:ss\.000",
+        "yyyy-mm-dd hh:mm:ss\".\"000",
+        "yyyy-mm-dd 00:00:00",
+        "dd/mm/yyyy 00:00",
+        "yyyy-mm-dd General",
+    ];
+    let formats: Vec<(u16, &str)> = (164..).zip(codes).collect();
+    let xfs: Vec<u16> = formats.iter().map(|(id, _)| *id).collect();
+    let mut row = Vec::new();
+    for i in 0..codes.len() as u32 {
+        let mut p = i.to_le_bytes().to_vec();
+        p.extend(i.to_le_bytes());
+        p.extend(45_000f64.to_le_bytes());
+        row.extend(rec(0x0005, &p)); // BrtCellReal
+    }
+    let out = read_xlsb(styled_xlsb(styles_bin(&formats, &xfs), row));
+    for (cell, code) in ["A1", "B1", "C1", "D1", "E1"].iter().zip(codes) {
+        let text = cell_text(&out.document, &format!("S!{cell}"));
+        assert_eq!(text.as_deref(), Some("2023-03-15"), "{code}");
+    }
+}
+
 #[test]
 fn xlsb_number_with_an_unquoted_currency_code_is_no_date() {
     // Cell formats: 0 General, 1 a currency code without quotes, 2 a date, 3 the built-in
@@ -1386,21 +1428,7 @@ fn xlsb_number_with_an_unquoted_currency_code_is_no_date() {
     row.extend(cell(0x0005, Some(5), 3, &real));
     row.extend(cell(0x0005, Some(6), 4, &real));
     row.extend(cell(0x0010, None, 2, &real));
-    let mut sheet = sheet_bin(&[(0, Vec::new())]);
-    let end = sheet.len() - rec(0x0092, &[]).len() - rec(0x0082, &[]).len();
-    sheet.splice(end..end, row);
-
-    let mut entries: Vec<(&str, Vec<u8>)> = vec![
-        ("_rels/.rels", rels(&[("rId1", BIN_DOC, "xl/workbook.bin")])),
-        ("xl/workbook.bin", workbook_bin(&[("S", "rId1")], &[])),
-        (
-            "xl/_rels/workbook.bin.rels",
-            rels(&[("rId1", BIN_SHEET, "worksheets/sheet1.bin")]),
-        ),
-        ("xl/worksheets/sheet1.bin", sheet),
-    ];
-    entries.push(("xl/styles.bin", styles));
-    let out = read_xlsb(zip_of(&entries));
+    let out = read_xlsb(styled_xlsb(styles, row));
     let doc = &out.document;
     for cell in ["A1", "B1", "C1", "D1"] {
         let text = cell_text(doc, &format!("S!{cell}"));

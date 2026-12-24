@@ -324,3 +324,74 @@ fn a_code_writes_a_number_or_not() {
         assert!(!writes_number(code), "{code}");
     }
 }
+
+/// Codes with digit places and unquoted date letters that are dates, with 45000.5 as they show it.
+const DATES_WITH_DIGIT_PLACES: &[(&str, &str)] = &[
+    (r"yyyy\-mm\-dd\ hh:mm:ss\.000", "2023-03-15 12:00:00.000"),
+    ("yyyy-mm-dd hh:mm:ss\".\"000", "2023-03-15 12:00:00.000"),
+    ("yyyy-mm-dd hh:mm:ss.000", "2023-03-15 12:00:00.000"),
+    ("yyyy-mm-dd hh:mm:ss 000", "2023-03-15 12:00:00 000"),
+    ("dd/mm/yyyy hh:mm:ss,000", "15/03/2023 12:00:00,000"),
+    ("hh:mm:ss:000", "12:00:00:000"),
+    (r"hh:mm:ss\.000", "12:00:00.000"),
+    ("hh:mm:00", "12:00:00"),
+    ("yyyy-mm-dd hh:mm:00", "2023-03-15 12:00:00"),
+    ("yyyy-mm-dd 00:00:00", "2023-03-15 00:00:00"),
+    ("dd/mm/yyyy 00:00", "15/03/2023 00:00"),
+    ("dd.mm.yyyy hh:00", "15.03.2023 12:00"),
+    ("yyyy-mm-dd General", "2023-03-15 "),
+    ("yyyymmddhhmmss000", "20230315120000000"),
+    ("yyyy-mm-ddThh:mm:ss.000Z", "2023-03-15T12:00:00.000Z"),
+    ("mm/yyyy 0", "03/2023 0"),
+    ("yyyy\"-Q\"0", "2023-Q0"),
+    ("yyyy.0", "2023.0"),
+    ("d\"d\" h\"h\" 0\"m\"", "15d 12h 0m"),
+    ("dd hh:mm:ss.0", "15 12:00:00.0"),
+    ("hh:00", "12:00"),
+    ("h\"h\"00", "12h00"),
+    ("hh.00", "12.00"),
+    ("ss.00", "00.00"),
+];
+
+#[test]
+fn whole_date_parts_next_to_digit_places_stay_a_date() {
+    for (code, want) in DATES_WITH_DIGIT_PLACES {
+        let f = format(code, 45000.5);
+        assert_eq!(f.text, *want, "{code}");
+        assert!(matches!(f.kind, NumKind::Date | NumKind::Time), "{code}");
+        assert!(!writes_number(code), "{code}");
+    }
+}
+
+/// The digits after the seconds are the fraction, whatever mark the code has before them.
+#[test]
+fn a_fraction_of_a_second_after_any_mark_is_read() {
+    let value = 45000.0 + 3661.234 / 86400.0;
+    assert_eq!(text(r"hh:mm:ss\.000", value), "01:01:01.234");
+    assert_eq!(text("hh:mm:ss\".\"000", value), "01:01:01.234");
+    assert_eq!(text("hh:mm:ss:000", value), "01:01:01:234");
+    assert_eq!(text("hh:mm:ss,000", value), "01:01:01,234");
+    assert_eq!(text(r"[ss]\.00", 1.5 / 86400.0), "01.50");
+}
+
+#[test]
+fn a_lone_date_letter_next_to_digit_places_is_a_unit() {
+    for (code, want) in [
+        ("0 h", "45001 h"),
+        ("0.0 m", "45000.5 m"),
+        ("m/s 0.0", "m/s 45000.5"),
+        ("0.0 m/s", "45000.5 m/s"),
+        ("0 mm", "45001 mm"),
+        ("0.0 ms", "45000.5 ms"),
+        ("DM 0.00", "DM 45000.50"),
+        ("DEM 0.00", "DEM 45000.50"),
+        ("0 h 00 m", "450 h 01 m"),
+        ("0 Std", "45001 Std"),
+        ("YTD 0.0", "YTD 45000.5"),
+        ("SEK-0.00", "SEK-45000.50"),
+        ("0 GB", "45001 GB"),
+    ] {
+        assert_eq!(text(code, 45000.5), want, "{code}");
+        assert!(writes_number(code), "{code}");
+    }
+}

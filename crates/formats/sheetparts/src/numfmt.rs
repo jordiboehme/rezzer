@@ -20,8 +20,10 @@
 
 mod date;
 mod render;
+mod words;
 
 use render::{choose, general, render};
+use words::letters_are_text;
 
 /// What a formatted value is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,7 +174,8 @@ enum Tok {
     At,
     General,
     /// A part of a date by its lower-case letter and the length of its run: `y`, `m`, `d`, `h`,
-    /// `s`, `b` (the Buddhist year) or `g` (the name of the era, which is not written).
+    /// `s`, `e` (the year of the era, written as the year), `b` (the Buddhist year) or `g` (the
+    /// name of the era, which is not written).
     Date(char, usize),
     AmPm {
         short: bool,
@@ -304,34 +307,6 @@ fn parse_cond(text: &str) -> Option<(Cmp, f64)> {
         .ok()
         .filter(|n| n.is_finite())
         .map(|n| (op, n))
-}
-
-/// A date has digit places only for the fraction of its seconds (`ss.000`). Letters of a date
-/// next to digit places anywhere else, or next to `General`, are text a writer left unquoted:
-/// `EUR #,##0.00`, `0.0 dB`. Excel refuses such a code.
-fn letters_are_text(section: &Section) -> bool {
-    let toks = &section.toks;
-    if !toks.iter().any(|t| matches!(t, Tok::Date(..)))
-        || toks
-            .iter()
-            .any(|t| matches!(t, Tok::AmPm { .. } | Tok::Elapsed(..)))
-    {
-        return false;
-    }
-    let mut before: Option<&Tok> = None;
-    let mut fraction = false;
-    for t in toks {
-        match t {
-            Tok::General => return true,
-            Tok::Digit(_) if !fraction => return true,
-            Tok::Digit(_) => {}
-            // Some locales write the fraction after a comma.
-            Tok::Point | Tok::Comma => fraction = matches!(before, Some(Tok::Date('s', _))),
-            _ => fraction = false,
-        }
-        before = Some(t);
-    }
-    false
 }
 
 fn parse_section(src: &str) -> Section {
@@ -477,10 +452,7 @@ fn tokens(src: &str, letters_as_text: bool) -> Section {
                 {
                     n += 1;
                 }
-                section.toks.push(Tok::Date(
-                    if lower == 'e' { 'y' } else { lower },
-                    if lower == 'e' { 4 } else { n },
-                ));
+                section.toks.push(Tok::Date(lower, n));
                 i += n;
                 continue;
             }

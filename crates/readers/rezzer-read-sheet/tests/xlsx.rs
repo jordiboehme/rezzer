@@ -1518,6 +1518,50 @@ fn unquoted_currency_code_is_no_date() {
 }
 
 #[test]
+fn a_date_with_digit_places_in_its_code_stays_a_date() {
+    let codes = [
+        (r"yyyy\-mm\-dd\ hh:mm:ss\.000", "2023-03-15 12:00:00.000"),
+        (
+            "yyyy-mm-dd hh:mm:ss&quot;.&quot;000",
+            "2023-03-15 12:00:00.000",
+        ),
+        ("hh:mm:ss:000", "12:00:00:000"),
+        ("hh:mm:00", "12:00:00"),
+        ("yyyy-mm-dd 00:00:00", "2023-03-15 00:00:00"),
+        ("dd/mm/yyyy 00:00", "15/03/2023 00:00"),
+    ];
+    let (mut formats, mut xfs, mut cells) = (String::new(), String::new(), String::new());
+    for (i, (code, _)) in codes.iter().enumerate() {
+        let id = 164 + i;
+        formats.push_str(&format!(
+            "<numFmt numFmtId=\"{id}\" formatCode=\"{code}\"/>"
+        ));
+        xfs.push_str(&format!("<xf numFmtId=\"{id}\"/>"));
+        let row = i + 1;
+        cells.push_str(&format!(
+            "<row r=\"{row}\"><c r=\"A{row}\" s=\"{row}\"><v>45000.5</v></c></row>"
+        ));
+    }
+    let styles = format!(
+        "<numFmts count=\"{n}\">{formats}</numFmts><cellXfs count=\"{}\"><xf numFmtId=\"0\"/>{xfs}</cellXfs>",
+        codes.len() + 1,
+        n = codes.len()
+    );
+    let out = read(
+        &Book::default()
+            .styles(&styles)
+            .sheet("S", &ws("", &cells, "")),
+    );
+    for (i, (code, want)) in codes.iter().enumerate() {
+        assert_eq!(
+            cell_text(&out.document, &format!("S!A{}", i + 1)).as_deref(),
+            Some(*want),
+            "{code}"
+        );
+    }
+}
+
+#[test]
 fn a_timestamp_field_longer_than_its_flags_is_no_damage() {
     // The extended timestamp field (0x5455) with room for three times and a flag for one of
     // them, as some writers leave it in the local header.
