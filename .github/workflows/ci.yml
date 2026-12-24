@@ -263,21 +263,21 @@ jobs:
 
       # The install-action download can fail on a bad network day. The second
       # step is the same install and runs only after the first one failed.
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         id: nextest
         continue-on-error: true
         with:
-          tool: nextest@0.9.152
+          tool: nextest@0.9.154
           fallback: none
 
       - name: Wait before the second try
         if: ${{ steps.nextest.outcome == 'failure' }}
         run: sleep 30
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         if: ${{ steps.nextest.outcome == 'failure' }}
         with:
-          tool: nextest@0.9.152
+          tool: nextest@0.9.154
           fallback: none
 
       # Only main saves the cache, so a pull request cannot plant artifacts
@@ -368,21 +368,21 @@ jobs:
 
       # The install-action download can fail on a bad network day. The second
       # step is the same install and runs only after the first one failed.
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         id: nextest
         continue-on-error: true
         with:
-          tool: nextest@0.9.152
+          tool: nextest@0.9.154
           fallback: none
 
       - name: Wait before the second try
         if: ${{ steps.nextest.outcome == 'failure' }}
         run: sleep 30
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         if: ${{ steps.nextest.outcome == 'failure' }}
         with:
-          tool: nextest@0.9.152
+          tool: nextest@0.9.154
           fallback: none
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
