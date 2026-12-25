@@ -58,6 +58,8 @@ skip = [
     { crate = "phf@0.13.1", reason = "2026-11-23: hayro-interpret 0.8.0 is held (font_cache_key); markup5ever brings phf 0.14; goes with the hayro 0.9 move" },
     { crate = "phf_shared@0.13.1", reason = "2026-11-23: hayro-interpret 0.8.0 is held (font_cache_key); markup5ever brings phf 0.14; goes with the hayro 0.9 move" },
     { crate = "phf_generator@0.13.1", reason = "2026-11-23: hayro-interpret 0.8.0 is held (font_cache_key); markup5ever brings phf 0.14; goes with the hayro 0.9 move" },
+    # gif 0.14.2, the newest release, needs weezl 0.1; lopdf and pdfparts use 0.2.
+    { crate = "weezl@0.1.12", reason = "2026-12-25: gif 0.14.2 (image's GIF decoder), the newest release, needs weezl 0.1; goes when gif moves to 0.2" },
 ]
 
 [advisories]

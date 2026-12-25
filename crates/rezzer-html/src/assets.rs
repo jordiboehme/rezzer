@@ -56,6 +56,16 @@ use crate::{PartCut, PartMiss, PartRef, PartResolver};
 /// Where losses about pictures are.
 pub(crate) const PICTURES: &str = "pictures";
 
+/// The name of a picture kind that a page's scan leaves out; `None` for PNG and JPEG.
+fn kind_not_scanned(mime: &str) -> Option<&'static str> {
+    match mime {
+        "image/gif" => Some("GIF"),
+        "image/webp" => Some("WebP"),
+        "image/bmp" => Some("BMP"),
+        _ => codes::kind_not_scanned(mime),
+    }
+}
+
 /// Picture numbers named in a loss about many pictures; the rest are counted. Reason: as
 /// the PDF reader's page lists, ten numbers show where to look without a wall of them.
 const MAX_NUMBERS: usize = 10;
@@ -1308,7 +1318,7 @@ impl<'a> Pictures<'a> {
     /// decode before it is bounded by the pixel limit, the memory room and the data floor,
     /// not by the time.
     fn scan_codes(&mut self, i: usize, mime: &str, bytes: &[u8]) -> ScanNote {
-        if let Some(kind) = codes::kind_not_scanned(mime) {
+        if let Some(kind) = kind_not_scanned(mime) {
             return ScanNote::stopped(ScanStop::NotScanned(kind));
         }
         if let Some(limit) = self.scan_stopped {
@@ -1489,7 +1499,13 @@ impl<'a> Pictures<'a> {
                         .to_string(),
                     LossReason::Limit,
                 ),
-                ScanStop::Internal => (
+                ScanStop::OverUnpacked => (
+                    "the unpacked bytes of the read reached their limit; the picture was not \
+                     decoded or scanned for codes"
+                        .to_string(),
+                    LossReason::Limit,
+                ),
+                ScanStop::BadSize | ScanStop::Internal => (
                     "the barcode reader stopped with an internal error; the picture was not \
                      scanned for codes to the end"
                         .to_string(),

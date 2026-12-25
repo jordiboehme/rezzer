@@ -6,5 +6,6 @@
 //! and gets its `mod` line below; `scripts/ci/check-test-modules.sh` finds a missing one.
 
 mod codes;
+mod formats;
 #[path = "../support/pictures.rs"]
 mod pictures;

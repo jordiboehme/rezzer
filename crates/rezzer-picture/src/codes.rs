@@ -2,16 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The barcode scan of one picture the page carries (spec 12.2): a PNG or JPEG is decoded to
-//! 8-bit gray and read with the `barcodes` crate; any other kind is not scanned.
+//! The barcode scan of one picture: a PNG, a JPEG, the first frame of a GIF, a WebP or a BMP is
+//! decoded to 8-bit gray and read with the `barcodes` crate; any other kind is not scanned.
 //!
 //! Before any pixel buffer is allocated, from the picture's own header and segments:
 //!
 //! - The pixel count is checked against [`barcodes::Limits::max_pixels`]
 //! - The memory the decode and the scan need is estimated and checked against the room (a
 //!   quarter of the read's memory limit, as the PDF reader takes; see [`limits_for`])
+//! - The gray pixels are offered to the caller, who may count them against a limit of its own
 //! - The data floor: a picture's compressed data cannot be smaller than its format allows
-//!   for its size ([`PNG_MAX_EXPANSION`], [`jpeg_floor`]). A file of 150 bytes that says
+//!   for its size ([`PNG_MAX_EXPANSION`], [`jpeg_floor`] and, for the other kinds, the module
+//!   `formats`, which also says which kinds have no such floor). A file of 150 bytes that says
 //!   10,000 by 10,000 pixels is damaged, never decoded into a made-up picture
 //!
 //! Then the decode never reads more pixels than the header gives. A PNG's gray buffer grows
@@ -31,8 +33,10 @@ use std::time::Duration;
 
 use rezzer_model::Barcode;
 
+use crate::formats;
+
 /// How many bytes count as one step of work for decoding and converting, as in the assets.
-const BYTES_PER_STEP: u64 = 64;
+pub(crate) const BYTES_PER_STEP: u64 = 64;
 
 /// The most bytes deflate can give for one byte of its stream (RFC 1951). Reason: the longest
 /// match is 258 bytes (3.2.5, length code 285, no extra bits), and a Huffman code is at least
@@ -63,12 +67,16 @@ const PER_PICTURE: Duration = Duration::from_secs(10);
 /// Why a picture was not scanned for codes, or not to the end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScanStop {
-    /// A kind of picture that is not scanned (`GIF`, `SVG`, `lossless JPEG`): its name.
+    /// A kind of picture that is not scanned (`AVIF`, `SVG`, `lossless JPEG`): its name.
     NotScanned(&'static str),
     /// The header gives more pixels than the scan may take.
     TooLarge { pixels: u64, max: u64 },
     /// Decoding and scanning the picture needs about `need` bytes, more than the `room`.
     OverRoom { need: u64, room: u64 },
+    /// The caller's limit on unpacked bytes does not leave room for the gray pixels.
+    OverUnpacked,
+    /// The size of the picture is not readable, or its pixels do not match it.
+    BadSize,
     /// The picture does not decode: its data is damaged, cut short or less than its size
     /// needs.
     Damaged,
@@ -111,6 +119,12 @@ fn decode_closing<T>(
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Scanned {
     pub codes: Vec<Barcode>,
+    /// The share of the picture's width and of its height that `codes` cover (see
+    /// [`code_cover`]).
+    pub cover: [f32; 2],
+    /// The picture holds more codes than [`barcodes::Limits::max_codes`]; the rest are not in
+    /// `codes`.
+    pub capped: bool,
     /// The `barcodes` crate gives no sign that a picture looks like a code it could not read,
     /// so this stays false; it is here so the asset takes what the scan reports.
     pub code_unread: bool,
@@ -184,15 +198,13 @@ pub fn limits_for(max_memory_bytes: u64) -> (barcodes::Limits, u64) {
     (limits, room)
 }
 
-/// The name of a picture kind that is not scanned for codes; `None` for PNG and JPEG.
+/// The name of a picture kind that has no decoder here, so it is not scanned for codes; `None`
+/// for PNG, JPEG, GIF, WebP and BMP.
 pub fn kind_not_scanned(mime: &str) -> Option<&'static str> {
     Some(match mime {
-        "image/png" | "image/jpeg" => return None,
-        "image/gif" => "GIF",
-        "image/webp" => "WebP",
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" => return None,
         "image/avif" => "AVIF",
         "image/jxl" => "JPEG XL",
-        "image/bmp" => "BMP",
         "image/x-icon" => "ICO",
         "image/svg+xml" => "SVG",
         _ => "other",
@@ -216,13 +228,35 @@ pub fn scan_with(
     room: u64,
     stop: &dyn Fn() -> bool,
 ) -> Scanned {
+    scan_gated(
+        bytes,
+        mime,
+        &Gate {
+            limits,
+            room,
+            take: &|_| true,
+        },
+        stop,
+    )
+}
+
+/// [`scan_with`] within `gate`.
+pub(crate) fn scan_gated(
+    bytes: &[u8],
+    mime: &str,
+    gate: &Gate<'_>,
+    stop: &dyn Fn() -> bool,
+) -> Scanned {
     if let Some(kind) = kind_not_scanned(mime) {
         return Scanned::stopped(ScanStop::NotScanned(kind), 0);
     }
     let mut held = 0u64;
     let decoded = rezzer_limits::contain(AssertUnwindSafe(|| match mime {
-        "image/png" => png_gray(bytes, limits, room, &mut held),
-        _ => jpeg_gray(bytes, limits, room, &mut held),
+        "image/png" => png_gray(bytes, gate, &mut held),
+        "image/gif" => formats::gif_gray(bytes, gate, &mut held),
+        "image/webp" => formats::webp_gray(bytes, gate, &mut held),
+        "image/bmp" => formats::bmp_gray(bytes, gate, &mut held),
+        _ => jpeg_gray(bytes, gate, &mut held),
     }));
     let picture = match decoded {
         Ok(Ok(p)) => p,
@@ -234,19 +268,20 @@ pub fn scan_with(
         width: picture.width,
         height: picture.height,
     };
-    let (found, s) = match barcodes::decode_until(&scan, limits, stop) {
-        Ok(s) => (s.codes, None),
-        Err(barcodes::Stop::Time(s)) if stop() => (s.codes, Some(ScanStop::CancelledDuring)),
-        Err(barcodes::Stop::Time(s)) => (s.codes, Some(ScanStop::Time)),
-        Err(barcodes::Stop::TooLarge { pixels, max }) => {
-            return Scanned::stopped(ScanStop::TooLarge { pixels, max }, held);
-        }
-        Err(barcodes::Stop::BadSize | barcodes::Stop::Internal) => {
-            return Scanned::stopped(ScanStop::Internal, held);
-        }
+    let read = rezzer_limits::contain(AssertUnwindSafe(|| {
+        barcodes::decode_until(&scan, gate.limits, stop)
+    }));
+    let (found, s) = match read.unwrap_or(Err(barcodes::Stop::Internal)) {
+        Ok(s) => (s, None),
+        Err(e) => match code_stop(e, stop) {
+            (Some(s), why) => (s, Some(why)),
+            (None, why) => return Scanned::stopped(why, held),
+        },
     };
     Scanned {
-        codes: found.iter().map(barcode).collect(),
+        codes: found.codes.iter().map(barcode).collect(),
+        cover: code_cover(&found.codes, picture.width, picture.height),
+        capped: found.capped,
         code_unread: false,
         stop: s,
         held,
@@ -255,18 +290,87 @@ pub fn scan_with(
     }
 }
 
-/// A picture decoded to gray.
-struct Gray {
-    gray: Vec<u8>,
-    width: u32,
-    height: u32,
-    first_frame_only: bool,
-    /// A JPEG without its end marker: its data may be cut short and filled with gray.
-    may_be_cut: bool,
+/// What a stop of the barcode reader means here, with the codes read until then when it keeps
+/// them.
+fn code_stop(e: barcodes::Stop, stop: &dyn Fn() -> bool) -> (Option<barcodes::Scan>, ScanStop) {
+    match e {
+        barcodes::Stop::Time(s) if stop() => (Some(s), ScanStop::CancelledDuring),
+        barcodes::Stop::Time(s) => (Some(s), ScanStop::Time),
+        barcodes::Stop::TooLarge { pixels, max } => (None, ScanStop::TooLarge { pixels, max }),
+        barcodes::Stop::BadSize => (None, ScanStop::BadSize),
+        barcodes::Stop::Internal => (None, ScanStop::Internal),
+    }
 }
 
-/// The model's code for `c`: its payload as text, else as base64, else only its size.
-fn barcode(c: &barcodes::Code) -> Barcode {
+/// The share of a picture of `width` by `height` pixels that `codes` cover together: the box
+/// around all of them, as a share of the width and of the height, each from 0 to 1.
+pub fn code_cover(codes: &[barcodes::Code], width: u32, height: u32) -> [f32; 2] {
+    let side = |low: usize, high: usize, of: u32| {
+        let from = codes.iter().map(|c| c.bounds[low]).min().unwrap_or(0);
+        let to = codes.iter().map(|c| c.bounds[high]).max().unwrap_or(0);
+        if of == 0 {
+            0.0
+        } else {
+            (to.min(of).saturating_sub(from) as f32 / of as f32).clamp(0.0, 1.0)
+        }
+    };
+    [side(0, 2, width), side(1, 3, height)]
+}
+
+/// A picture decoded to gray.
+pub(crate) struct Gray {
+    pub(crate) gray: Vec<u8>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) first_frame_only: bool,
+    /// A JPEG without its end marker: its data may be cut short and filled with gray.
+    pub(crate) may_be_cut: bool,
+}
+
+/// What a picture has to pass before a pixel of it is decoded.
+pub(crate) struct Gate<'a> {
+    pub(crate) limits: &'a barcodes::Limits,
+    /// Bytes of memory for the decode and the scan.
+    pub(crate) room: u64,
+    /// Takes the bytes of the gray pixels against a limit of the caller; `false` refuses them.
+    /// Asked last, so a picture that is refused for another reason takes nothing.
+    pub(crate) take: &'a dyn Fn(u64) -> bool,
+}
+
+impl Gate<'_> {
+    /// Lets a picture of `pixels` in whose decode needs `decode` bytes that are still held while
+    /// it is scanned.
+    fn admit(&self, decode: u64, pixels: u64) -> Result<(), ScanStop> {
+        check_room(decode, pixels, self.limits, self.room)?;
+        self.charge(pixels)
+    }
+
+    /// Lets a picture of `pixels` in whose decoder needs `decode` bytes and frees them before the
+    /// scan, which holds the gray pixels only.
+    pub(crate) fn admit_apart(&self, decode: u64, pixels: u64) -> Result<(), ScanStop> {
+        check_room(pixels, pixels, self.limits, self.room)?;
+        let need = decode.saturating_add(pixels);
+        if need > self.room {
+            return Err(ScanStop::OverRoom {
+                need,
+                room: self.room,
+            });
+        }
+        self.charge(pixels)
+    }
+
+    fn charge(&self, pixels: u64) -> Result<(), ScanStop> {
+        if (self.take)(pixels) {
+            Ok(())
+        } else {
+            Err(ScanStop::OverUnpacked)
+        }
+    }
+}
+
+/// The model's code for `c`: its payload as text, else as base64, else only its size. It has no
+/// place: a reader that knows the page the picture is on adds it.
+pub fn barcode(c: &barcodes::Code) -> Barcode {
     let (text, base64) = match &c.payload {
         barcodes::Payload::Text(t) => (Some(t.clone()), None),
         barcodes::Payload::Bytes(b) => (None, Some(base64(b))),
@@ -277,8 +381,7 @@ fn barcode(c: &barcodes::Code) -> Barcode {
         text,
         base64,
         bytes: c.bytes as u64,
-        // The box is in points of a page; a picture of a web page has no page, and each
-        // place of the picture says where it is.
+        // The box is in points of a page, which the picture alone does not have.
         bounds: None,
         place: None,
     }
@@ -307,7 +410,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// The stop for a picture of `w` by `h` pixels when it has no pixel or more than `max`.
-fn check_size(w: u64, h: u64, max: u64) -> Result<(), ScanStop> {
+pub(crate) fn check_size(w: u64, h: u64, max: u64) -> Result<(), ScanStop> {
     if w == 0 || h == 0 {
         return Err(ScanStop::Damaged);
     }
@@ -353,7 +456,7 @@ fn luma(r: u8, g: u8, b: u8) -> u32 {
 }
 
 /// Writes the gray levels of the 8-bit samples `row` (`channels` a pixel) to `out`.
-fn row_to_gray(row: &[u8], channels: usize, out: &mut [u8]) {
+pub(crate) fn row_to_gray(row: &[u8], channels: usize, out: &mut [u8]) {
     for (o, px) in out.iter_mut().zip(row.chunks_exact(channels)) {
         *o = gray_of(px);
     }
@@ -429,15 +532,10 @@ fn png_facts(b: &[u8]) -> Option<PngFacts> {
 /// A PNG decoded to gray: its first frame, row by row into a buffer of one byte a pixel that
 /// grows with the rows (an interlaced picture fills a whole buffer pass by pass, allocated
 /// once the data floor holds).
-fn png_gray(
-    bytes: &[u8],
-    limits: &barcodes::Limits,
-    room: u64,
-    held: &mut u64,
-) -> Result<Gray, ScanStop> {
+fn png_gray(bytes: &[u8], gate: &Gate<'_>, held: &mut u64) -> Result<Gray, ScanStop> {
     let f = png_facts(bytes).ok_or(ScanStop::Damaged)?;
     let (w, h) = (u64::from(f.width), u64::from(f.height));
-    check_size(w, h, limits.max_pixels)?;
+    check_size(w, h, gate.limits.max_pixels)?;
     let pixels = w * h;
     // The floor before the room: a file too small for its frame is damaged, whatever its
     // decode would need.
@@ -445,7 +543,7 @@ fn png_gray(
     if f.data < raw.div_ceil(PNG_MAX_EXPANSION) {
         return Err(ScanStop::Damaged);
     }
-    check_room(pixels, pixels, limits, room)?;
+    gate.admit(pixels, pixels)?;
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().map_err(png_stop)?;
@@ -685,12 +783,7 @@ pub fn jpeg_floor(blocks: u64) -> u64 {
 
 /// A JPEG decoded to gray: the luma of a YCbCr or gray picture as it is, other color spaces
 /// (CMYK, YCCK) through RGB.
-fn jpeg_gray(
-    bytes: &[u8],
-    limits: &barcodes::Limits,
-    room: u64,
-    held: &mut u64,
-) -> Result<Gray, ScanStop> {
+fn jpeg_gray(bytes: &[u8], gate: &Gate<'_>, held: &mut u64) -> Result<Gray, ScanStop> {
     use zune_jpeg::JpegDecoder;
     use zune_jpeg::zune_core::bytestream::ZCursor;
     use zune_jpeg::zune_core::colorspace::ColorSpace;
@@ -700,7 +793,7 @@ fn jpeg_gray(
     if let Some(kind) = jpeg_kind_not_read(f.sof, f.precision) {
         return Err(ScanStop::NotScanned(kind));
     }
-    check_size(f.width, f.height, limits.max_pixels)?;
+    check_size(f.width, f.height, gate.limits.max_pixels)?;
     // The decoder's own size cap (16,384 a side by default) is lifted to what a JPEG can
     // hold: `max_pixels` and the room are the bounds.
     let options = DecoderOptions::default()
@@ -731,7 +824,7 @@ fn jpeg_gray(
     if f.sof == 0xc2 || f.first_scan < f.sampling.len() {
         decode = decode.saturating_add(blocks.saturating_mul(128));
     }
-    check_room(decode, pixels, limits, room)?;
+    gate.admit(decode, pixels)?;
     // Not strict, with or without an end marker: strict decoding refuses real files and
     // stops no bomb. Data cut short is filled with gray, which cannot make a wrong code; the
     // floor and the room bound the work. A file without its end marker is named as maybe

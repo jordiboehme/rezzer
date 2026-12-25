@@ -56,6 +56,9 @@ const MANIFESTS: [(&str, &str, &[&str]); 5] = [
             "rezzer-model",
             "rezzer-limits",
             "barcodes",
+            "pictureinfo",
+            // GIF, WebP and BMP.
+            "image",
             "png",
             "zune-jpeg",
         ],

@@ -462,3 +462,114 @@ pub fn jpeg_two_scans(w: u32, h: u32, data: usize, second: bool) -> Vec<u8> {
     v.extend([0xff, 0xd9]);
     v
 }
+
+/// A frame of a GIF: its corner, its size and its pixels as gray (black under 128, else white).
+pub type GifFrame<'a> = ((u16, u16), (u16, u16), &'a [u8]);
+
+/// A GIF with a screen of `screen` and `frames`.
+pub fn gif_of(screen: (u16, u16), frames: &[GifFrame<'_>]) -> Vec<u8> {
+    let mut v = b"GIF89a".to_vec();
+    v.extend(screen.0.to_le_bytes());
+    v.extend(screen.1.to_le_bytes());
+    v.extend([0x80, 0, 0, 0, 0, 0, 255, 255, 255]);
+    for (corner, size, gray) in frames {
+        v.push(0x2c);
+        for n in [corner.0, corner.1, size.0, size.1] {
+            v.extend(n.to_le_bytes());
+        }
+        v.extend([0, 7]);
+        // Codes of 8 bits only: a clear code before the table needs a ninth.
+        let mut data = Vec::new();
+        for run in gray.chunks(120) {
+            data.push(0x80);
+            data.extend(run.iter().map(|&g| u8::from(g >= 128)));
+        }
+        data.push(0x81);
+        for block in data.chunks(255) {
+            v.push(block.len() as u8);
+            v.extend(block);
+        }
+        v.push(0);
+    }
+    v.push(0x3b);
+    v
+}
+
+/// A chunk of a WebP.
+pub fn webp_part(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut v = name.to_vec();
+    v.extend((body.len() as u32).to_le_bytes());
+    v.extend(body);
+    if body.len() % 2 == 1 {
+        v.push(0);
+    }
+    v
+}
+
+/// A WebP of `parts`.
+pub fn webp_file(parts: &[Vec<u8>]) -> Vec<u8> {
+    let body = parts.concat();
+    let mut v = b"RIFF".to_vec();
+    v.extend((body.len() as u32 + 4).to_le_bytes());
+    v.extend(b"WEBP");
+    v.extend(body);
+    v
+}
+
+fn u24(n: u32) -> [u8; 3] {
+    [n as u8, (n >> 8) as u8, (n >> 16) as u8]
+}
+
+/// The extended header of a WebP: its flags (2 is an animation, 16 is alpha) and its canvas.
+pub fn webp_canvas(flags: u8, w: u32, h: u32) -> Vec<u8> {
+    let mut b = vec![flags, 0, 0, 0];
+    b.extend(u24(w - 1));
+    b.extend(u24(h - 1));
+    webp_part(b"VP8X", &b)
+}
+
+/// The frame of an animated WebP at `corner` (even numbers) of `size` that holds `picture`.
+pub fn webp_frame(corner: (u32, u32), size: (u32, u32), picture: &[u8]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for n in [corner.0 / 2, corner.1 / 2, size.0 - 1, size.1 - 1, 100] {
+        b.extend(u24(n));
+    }
+    b.push(0);
+    b.extend(picture);
+    webp_part(b"ANMF", &b)
+}
+
+/// The data of a lossy WebP picture that says it is `w` by `h` and has `bytes` bytes, of which
+/// only the first ten mean something.
+pub fn webp_lossy_head(w: u16, h: u16, bytes: usize) -> Vec<u8> {
+    let mut v = vec![0x10, 0, 0, 0x9d, 0x01, 0x2a];
+    v.extend(w.to_le_bytes());
+    v.extend(h.to_le_bytes());
+    v.resize(bytes, 0);
+    v
+}
+
+/// A BMP with a header of 40 bytes: `size` (a negative height is top-down), bits a pixel,
+/// compression, and `rest` after the header, of which the last `pixels` bytes are the pixels.
+pub fn bmp_of(
+    size: (i32, i32),
+    bits: u16,
+    compression: u32,
+    rest: &[u8],
+    pixels: usize,
+) -> Vec<u8> {
+    let mut v = b"BM".to_vec();
+    let len = 54 + rest.len();
+    v.extend((len as u32).to_le_bytes());
+    v.extend([0; 4]);
+    v.extend(((len - pixels) as u32).to_le_bytes());
+    v.extend(40u32.to_le_bytes());
+    v.extend(size.0.to_le_bytes());
+    v.extend(size.1.to_le_bytes());
+    v.extend(1u16.to_le_bytes());
+    v.extend(bits.to_le_bytes());
+    v.extend(compression.to_le_bytes());
+    v.extend([0; 20]);
+    v.extend(rest);
+    v
+}
