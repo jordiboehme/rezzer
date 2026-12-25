@@ -68,8 +68,13 @@ Qwen reads a page in a few passes:
   The text is split over the text regions in reading order, by their height. No line is lost or
   read twice.
 
-The page goes to the model at 1408x1856, a multiple of 32. A crop is the region box plus 16 px,
-scaled up when it is small, so the model gets at least 1024 image tokens.
+The page goes to the model at its own size, with each side at the nearest multiple of 32: 1408x1856
+for a page of 1404x1872. A page with only large writing is read at 1.7 million pixels
+(1120x1504), which takes less time and reads handwriting just as well. Large means that every
+text line the detector finds is still 40 px high at the smaller size. One smaller line, for example a
+printed footer, keeps the page at its own size. Text in a drawing that is blanked for the pass does
+not count. A crop is the region box plus 16 px, scaled up when it is small, so the model gets at
+least 1024 image tokens.
 
 The certainty of a block is the certainty of its region. It is halved when the answer did not
 parse and lowered more when the answer hit the token limit. It is never above 0.95. A region

@@ -14,7 +14,7 @@ use image::RgbImage;
 use crate::PageError;
 use crate::onnx::{AttrValue, Node, OnnxModel};
 use crate::rules::Rect;
-use crate::textdet::{db_lines, v6_input};
+use crate::textdet::{TextLine, db_text_lines, v6_input};
 
 fn err(e: impl std::fmt::Display) -> PageError {
     PageError::Engine(format!("v6: {e}"))
@@ -385,8 +385,13 @@ impl TextLineDetector {
 
     /// The text line boxes of a page, in page pixels.
     pub fn lines(&self, rgb: &RgbImage) -> Result<Vec<Rect>, PageError> {
+        Ok(self.text_lines(rgb)?.iter().map(|l| l.bbox).collect())
+    }
+
+    /// The text lines of a page with the height of their writing.
+    pub fn text_lines(&self, rgb: &RgbImage) -> Result<Vec<TextLine>, PageError> {
         let (prob, w, h) = self.probability_map(rgb)?;
-        Ok(db_lines(&prob, w, h, rgb.dimensions()))
+        Ok(db_text_lines(&prob, w, h, rgb.dimensions()))
     }
 }
 

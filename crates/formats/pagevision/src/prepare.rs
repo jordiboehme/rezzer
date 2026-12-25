@@ -12,6 +12,15 @@ use crate::{error::PageError, model::ImageRule};
 /// The margin around a region crop, in page pixels: room for strokes that snapping cut close.
 pub const CROP_MARGIN: u32 = 16;
 
+/// The page size, in pixels, at which a page with large writing is read. The model reads
+/// handwriting as well as at full size and hand-drawn diagrams better, in less time.
+pub const LARGE_WRITING_PIXELS: f64 = 1_700_000.;
+
+/// The writing counts as large when every text line still has this height, in pixels, at the
+/// smaller size. Handwriting has 47 or more there and small print up to 25, which loses words.
+/// In pixels and not as a share of the page, because the model sees tiles of a fixed size.
+pub const LARGE_WRITING_LINE: f64 = 40.;
+
 /// A page image ready for the model: packed RGB8 at the model's grid size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepared {
@@ -176,13 +185,30 @@ pub fn prepare_crop(page_rgb: &RgbImage, bbox_px: [u32; 4], rule: &ImageRule) ->
     }
 }
 
-/// A whole colour page ready for the model: resized to the nearest multiples of 32 (1408 x 1856
-/// for a Supernote page), as the page reads of the content test did. A page too small for
-/// `rule.min_tokens` tiles at that size goes through [`prepare_crop`] of the whole page instead
-/// (scaled up and padded with white).
-pub fn prepare_page(page_rgb: &RgbImage, rule: &ImageRule) -> Prepared {
+/// The factor for a read of a whole page, from the heights of the text lines it shows, in page
+/// pixels: the one that gives [`LARGE_WRITING_PIXELS`] when every line still has
+/// [`LARGE_WRITING_LINE`] at that size, otherwise 1. One small line is enough to keep the size:
+/// a footer or a printed note between large handwriting would lose words. Never above 1; 1
+/// without a text line.
+pub fn page_scale(width: u32, height: u32, line_heights: &[f64]) -> f64 {
+    let pixels = f64::from(width) * f64::from(height);
+    let scale = (LARGE_WRITING_PIXELS / pixels.max(1.)).sqrt();
+    let large = |h: &f64| h * scale >= LARGE_WRITING_LINE;
+    if scale < 1. && !line_heights.is_empty() && line_heights.iter().all(large) {
+        scale
+    } else {
+        1.
+    }
+}
+
+/// A whole colour page ready for the model: scaled by `scale` ([`page_scale`]) and resized to
+/// the nearest multiples of 32 (1408 x 1856 for a Supernote page at scale 1), as the page reads
+/// of the content test did. A page too small for `rule.min_tokens` tiles at that size goes
+/// through [`prepare_crop`] of the whole page instead (scaled up and padded with white).
+pub fn prepare_page(page_rgb: &RgbImage, scale: f64, rule: &ImageRule) -> Prepared {
     let (sw, sh) = page_rgb.dimensions();
-    let (width, height) = target_size(sw, sh, rule);
+    let side = |v: u32| (f64::from(v) * scale).round() as u32;
+    let (width, height) = target_size(side(sw), side(sh), rule);
     if expected_image_tokens(width, height, rule).is_none() {
         return prepare_crop(page_rgb, [0, 0, sw, sh], rule);
     }
@@ -470,7 +496,7 @@ mod tests {
     #[test]
     fn page_is_resized_to_the_grid() {
         let page = page_with(1404, 1872, [100, 100, 200, 200]);
-        let p = prepare_page(&page, &QWEN35_4B.image);
+        let p = prepare_page(&page, 1., &QWEN35_4B.image);
         assert_eq!((p.width, p.height), (1408, 1856));
         assert_eq!((p.source_width, p.source_height), (1404, 1872));
         assert_eq!(
@@ -479,14 +505,56 @@ mod tests {
         );
         // A page already on the grid is copied.
         let page = page_with(1408, 1856, [100, 100, 200, 200]);
-        assert_eq!(prepare_page(&page, &QWEN35_4B.image).rgb, page.into_raw());
+        assert_eq!(
+            prepare_page(&page, 1., &QWEN35_4B.image).rgb,
+            page.into_raw()
+        );
+    }
+
+    #[test]
+    fn large_writing_is_read_at_a_smaller_size() {
+        let scale = page_scale(1404, 1872, &[100., 77., 120., 95., 80.]);
+        assert!((scale - 0.804).abs() < 0.001, "{scale}");
+        let page = page_with(1404, 1872, [100, 100, 200, 200]);
+        let p = prepare_page(&page, scale, &QWEN35_4B.image);
+        assert_eq!((p.width, p.height), (1120, 1504));
+        assert_eq!((p.source_width, p.source_height), (1404, 1872));
+    }
+
+    #[test]
+    fn small_print_keeps_the_page_size() {
+        assert_eq!(page_scale(1404, 1872, &[32., 31., 29., 32.]), 1.);
+        // One small line is enough: a printed footer under large handwriting.
+        let mut mixed = [90.; 20];
+        assert!(page_scale(1404, 1872, &mixed) < 1.);
+        mixed[19] = 24.;
+        assert_eq!(page_scale(1404, 1872, &mixed), 1.);
+        // The height at the smaller size counts: the same print scanned at twice the size.
+        assert_eq!(page_scale(2808, 3744, &[64., 62., 58., 64.]), 1.);
+        // No text line, and a page that is small already.
+        assert_eq!(page_scale(1404, 1872, &[]), 1.);
+        assert_eq!(page_scale(1110, 705, &[100., 100.]), 1.);
+    }
+
+    #[test]
+    fn large_writing_ends_at_its_limits() {
+        // LARGE_WRITING_LINE: 1404 x 1872 shrinks by 0.804, so 40 px there are 49.7 px here.
+        assert!(page_scale(1404, 1872, &[50.]) < 1.);
+        assert_eq!(page_scale(1404, 1872, &[49.]), 1.);
+        // LARGE_WRITING_PIXELS: a page of exactly this size keeps it, a larger one shrinks to it.
+        assert_eq!(page_scale(1000, 1700, &[100.]), 1.);
+        let scale = page_scale(1000, 1800, &[100.]);
+        assert!(
+            (scale * scale * 1_800_000. - 1_700_000.).abs() < 1.,
+            "{scale}"
+        );
     }
 
     #[test]
     fn small_page_reaches_min_tokens() {
         // 1110 x 705 is 35 x 22 tiles on the grid: too few.
         let page = page_with(1110, 705, [10, 10, 20, 20]);
-        let p = prepare_page(&page, &QWEN35_4B.image);
+        let p = prepare_page(&page, 1., &QWEN35_4B.image);
         assert!(expected_image_tokens(p.width, p.height, &QWEN35_4B.image).is_some());
         assert_eq!((p.source_width, p.source_height), (1110, 705));
     }

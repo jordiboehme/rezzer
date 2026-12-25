@@ -8,8 +8,10 @@
 
 use image::RgbImage;
 
-use crate::prepare::{blank_boxes, content_box, keep_boxes};
+use crate::ink::{Mask, components};
+use crate::prepare::{CROP_MARGIN, blank_boxes, content_box, keep_boxes};
 use crate::regions::grid_box;
+use crate::textdet::TextLine;
 use crate::types::{Region, RegionKind};
 
 /// The note on a text region that `read_page` adds for content outside every drawing on a page
@@ -73,6 +75,73 @@ pub fn text_pass(
     }
 }
 
+/// A box with a long side under this many short sides can be an arrowhead: those come out square,
+/// up to about 1.4 to 1. A longer box is always writing.
+const MARK_MAX_ASPECT: f64 = 2.;
+/// A stroke belongs to a drawing when it is longer than this many long sides of the text box it
+/// crosses. The ink of a letter or a word ends at its box; the shaft of an arrow goes on.
+const MARK_STROKE: f64 = 2.;
+/// A box is an arrowhead when at least this share of its ink belongs to such strokes. Nearly all,
+/// so a short label next to a line stays writing. The rest is for specks.
+const MARK_INK_SHARE: f64 = 0.9;
+
+/// The lines without the arrowheads that the text detector takes for a letter. They are small, so
+/// one of them would make a page of large writing look like it has small print.
+pub fn without_arrowheads(ink: &Mask, mut lines: Vec<TextLine>) -> Vec<TextLine> {
+    let long_side = |l: &TextLine| (l.bbox[2] - l.bbox[0]).max(l.bbox[3] - l.bbox[1]);
+    if lines
+        .iter()
+        .all(|l| long_side(l) >= MARK_MAX_ASPECT * l.height)
+    {
+        return lines;
+    }
+    let (labels, strokes) = components(ink, 0);
+    lines.retain(|l| {
+        let long = long_side(l);
+        if long >= MARK_MAX_ASPECT * l.height {
+            return true;
+        }
+        let [x0, y0, x1, y1] = l.bbox.map(|v| v.max(0.) as usize);
+        let (x1, y1) = (x1.min(ink.width as usize), y1.min(ink.height as usize));
+        let (mut all, mut drawn) = (0usize, 0usize);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let label = labels[y * ink.width as usize + x];
+                if label == 0 {
+                    continue;
+                }
+                all += 1;
+                // The components are in label order, and no label is empty.
+                let c = &strokes[label as usize - 1];
+                let stroke = (c.x1 - c.x0).max(c.y1 - c.y0);
+                drawn += usize::from(f64::from(stroke) > MARK_STROKE * long);
+            }
+        }
+        all == 0 || (drawn as f64) < MARK_INK_SHARE * all as f64
+    });
+    lines
+}
+
+/// The heights of the text lines a whole-page read sees when the given pixel boxes (plus 16 px)
+/// are blanked. A line that is only partly blanked is still seen.
+pub fn visible_heights(lines: &[TextLine], blanked_px: &[[u32; 4]]) -> Vec<f64> {
+    let margin = f64::from(CROP_MARGIN);
+    let hidden = |l: &TextLine| {
+        blanked_px.iter().any(|b| {
+            let [x0, y0, x1, y1] = b.map(f64::from);
+            l.bbox[0] >= x0 - margin
+                && l.bbox[1] >= y0 - margin
+                && l.bbox[2] <= x1 + margin
+                && l.bbox[3] <= y1 + margin
+        })
+    };
+    lines
+        .iter()
+        .filter(|l| !hidden(l))
+        .map(|l| l.height)
+        .collect()
+}
+
 /// The "possible missed text" region for a pixel box of a `width` x `height` page.
 pub fn possible_text_region(b: [u32; 4], width: u32, height: u32) -> Region {
     Region {
@@ -87,6 +156,74 @@ pub fn possible_text_region(b: [u32; 4], width: u32, height: u32) -> Region {
 mod tests {
     use super::*;
     use crate::parse::split_text;
+
+    /// Black ink over x0..x1, y0..y1.
+    fn fill(m: &mut Mask, [x0, y0, x1, y1]: [u32; 4]) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                m.set(x, y, true);
+            }
+        }
+    }
+
+    fn kept(m: &Mask, bbox: [f64; 4]) -> bool {
+        let height = (bbox[2] - bbox[0]).min(bbox[3] - bbox[1]);
+        !without_arrowheads(m, vec![TextLine { bbox, height }]).is_empty()
+    }
+
+    #[test]
+    fn an_arrowhead_is_no_writing() {
+        // A shaft of 100 px that ends in a 16 px head.
+        let mut m = Mask::new(W, H);
+        fill(&mut m, [100, 107, 190, 110]);
+        fill(&mut m, [184, 100, 200, 116]);
+        let head = [183., 99., 201., 117.];
+        assert!(!kept(&m, head));
+        // The same ink without the shaft is a small letter.
+        let mut letter = Mask::new(W, H);
+        fill(&mut letter, [184, 100, 200, 116]);
+        assert!(kept(&letter, head));
+        // A box without ink is not judged.
+        assert!(kept(&Mask::new(W, H), head));
+    }
+
+    #[test]
+    fn the_arrowhead_rule_ends_at_its_limits() {
+        // MARK_MAX_ASPECT: 36 x 18 is a line of writing, 35 x 18 can be a head.
+        let mut m = Mask::new(W, H);
+        fill(&mut m, [20, 107, 200, 110]);
+        assert!(kept(&m, [164., 99., 200., 117.]));
+        assert!(!kept(&m, [165., 99., 200., 117.]));
+        // MARK_STROKE: the box is 20 px long, so the stroke has to be longer than 40 px.
+        for (length, writing) in [(40, true), (41, false)] {
+            let mut m = Mask::new(W, H);
+            fill(&mut m, [100, 107, 100 + length, 110]);
+            assert_eq!(kept(&m, [100., 99., 120., 117.]), writing, "{length}");
+        }
+        // MARK_INK_SHARE: 60 px of the shaft are in the box; 6 loose px are a speck, 8 are not.
+        for (loose, writing) in [(6, false), (8, true)] {
+            let mut m = Mask::new(W, H);
+            fill(&mut m, [100, 107, 180, 110]);
+            fill(&mut m, [101, 100, 101 + loose, 101]);
+            assert_eq!(kept(&m, [100., 99., 120., 117.]), writing, "{loose}");
+        }
+    }
+
+    #[test]
+    fn a_blanked_line_does_not_count() {
+        let line = |bbox: [f64; 4], height| TextLine { bbox, height };
+        let lines = [
+            line([10., 10., 300., 90.], 80.),
+            line([100., 200., 180., 220.], 20.),
+            line([150., 290., 260., 320.], 30.),
+        ];
+        assert_eq!(visible_heights(&lines, &[]), [80., 20., 30.]);
+        // The drawing hides the second line. The third one sticks out of it.
+        assert_eq!(visible_heights(&lines, &[[90, 190, 200, 300]]), [80., 30.]);
+        // The 16 px around the box are blanked as well, but not a 17th.
+        assert_eq!(visible_heights(&lines, &[[116, 216, 164, 204]]), [80., 30.]);
+        assert_eq!(visible_heights(&lines, &[[117, 216, 164, 204]]).len(), 3);
+    }
 
     const W: u32 = 400;
     const H: u32 = 600;

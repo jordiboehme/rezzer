@@ -6,7 +6,10 @@
 //! Qwen reads the text and the diagrams from the whole page and describes sketches from their
 //! crops.
 
+use std::sync::{Mutex, PoisonError};
+
 use image::RgbImage;
+use sha2::{Digest, Sha256};
 
 use crate::assemble::{RegionAnswer, assemble};
 use crate::detect::Detectors;
@@ -18,12 +21,14 @@ use crate::parse::{
     split_text,
 };
 use crate::prepare::{
-    Prepared, blank_boxes, decode_on_white, grid_to_px, prepare_crop, prepare_page,
+    LARGE_WRITING_PIXELS, Prepared, blank_boxes, decode_on_white, grid_to_px, page_scale,
+    prepare_crop, prepare_page,
 };
 use crate::prompts;
 use crate::stop::StopHook;
+use crate::textdet::TextLine;
 pub use crate::textpass::POSSIBLE_TEXT_NOTE;
-use crate::textpass::{TextScope, possible_text_region, text_pass};
+use crate::textpass::{TextScope, possible_text_region, text_pass, visible_heights};
 use crate::types::{Fingerprint, PageResult, Region, RegionKind, Regions, Stats};
 
 /// The output budget of the classifier: one word.
@@ -34,6 +39,9 @@ const CLASSIFY_MAX_TOKENS: u32 = 4;
 pub struct PageVision {
     detectors: Detectors,
     model: VisionModel,
+    /// The text lines of the last page, with the SHA-256 of its PNG: `regions` finds them, and
+    /// the read of the same page needs them again for its size.
+    last_lines: Mutex<Option<([u8; 32], Vec<TextLine>)>>,
 }
 
 fn add_stats(sum: &mut Stats, s: &Stats) {
@@ -64,12 +72,55 @@ impl PageVision {
         Ok(Self {
             detectors: Detectors::load(&files.layout, &files.text_det)?,
             model: VisionModel::load_paths(&QWEN35_4B, &files.model, &files.mmproj, opts)?,
+            last_lines: Mutex::new(None),
         })
     }
 
     /// The regions of a PNG page, in reading order.
     pub fn regions(&self, png: &[u8]) -> Result<Regions, PageError> {
-        self.detectors.regions(png)
+        let (regions, lines) = self.detectors.regions_and_writing(png)?;
+        self.keep_lines(Sha256::digest(png).into(), lines);
+        Ok(regions)
+    }
+
+    fn keep_lines(&self, page: [u8; 32], lines: Vec<TextLine>) {
+        *self
+            .last_lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((page, lines));
+    }
+
+    /// The factor for a read of the whole page with the given pixel boxes blanked
+    /// ([`page_scale`]). The text line detector runs only when the page is large enough to be
+    /// read smaller and [`regions`](Self::regions) was not called for it just before.
+    fn read_scale(
+        &self,
+        png: &[u8],
+        page: &RgbImage,
+        blanked_px: &[[u32; 4]],
+    ) -> Result<f64, PageError> {
+        let (width, height) = page.dimensions();
+        if f64::from(width) * f64::from(height) <= LARGE_WRITING_PIXELS {
+            return Ok(1.);
+        }
+        let hash: [u8; 32] = Sha256::digest(png).into();
+        let known = self
+            .last_lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|(page, _)| *page == hash)
+            .map(|(_, lines)| visible_heights(lines, blanked_px));
+        let heights = match known {
+            Some(heights) => heights,
+            None => {
+                let lines = self.detectors.writing(png)?;
+                let heights = visible_heights(&lines, blanked_px);
+                self.keep_lines(hash, lines);
+                heights
+            }
+        };
+        Ok(page_scale(width, height, &heights))
     }
 
     /// Reads the given regions of a PNG page:
@@ -178,7 +229,8 @@ impl PageVision {
             .collect();
         if !diagrams.is_empty() {
             // Sketches are blanked, so the model cannot draw Mermaid for them here.
-            let image = prepare_page(&blank_boxes(&page, &sketch_px), &QWEN35_4B.image);
+            let scale = self.read_scale(png, &page, &sketch_px)?;
+            let image = prepare_page(&blank_boxes(&page, &sketch_px), scale, &QWEN35_4B.image);
             match self.call(&image, prompts::PAGE, max_tokens, &mut stats, stop) {
                 Ok(g) => {
                     let found = mermaid_sections(&g.text);
@@ -234,7 +286,8 @@ impl PageVision {
             .filter(|&i| answers[i].region.kind == RegionKind::Text)
             .collect();
         if let Some(image) = image {
-            let image = prepare_page(&image, &QWEN35_4B.image);
+            let scale = self.read_scale(png, &page, &drawn_px)?;
+            let image = prepare_page(&image, scale, &QWEN35_4B.image);
             match self.call(&image, prompts::PAGE_TEXT, max_tokens, &mut stats, stop) {
                 Ok(g) => {
                     log.push_str(&format!("--- text read\n{}\n", g.text));
