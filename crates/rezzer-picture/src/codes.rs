@@ -133,6 +133,9 @@ pub struct Scanned {
     pub held: u64,
     /// The picture is animated: only its first frame was scanned.
     pub first_frame_only: bool,
+    /// Only the first layer of a hierarchical JPEG was read, which may be a smaller version of
+    /// the picture; `cover` is a share of that layer.
+    pub one_layer_only: bool,
     /// The picture was decoded and scanned, but its data ends without its end marker, so it
     /// may be cut (a JPEG decoder fills missing data with gray).
     pub may_be_cut: bool,
@@ -286,6 +289,7 @@ pub(crate) fn scan_gated(
         stop: s,
         held,
         first_frame_only: picture.first_frame_only,
+        one_layer_only: picture.one_layer_only,
         may_be_cut: picture.may_be_cut,
     }
 }
@@ -359,6 +363,8 @@ pub(crate) struct Gray {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) first_frame_only: bool,
+    /// The first layer of a hierarchical JPEG.
+    pub(crate) one_layer_only: bool,
     /// A JPEG without its end marker: its data may be cut short and filled with gray.
     pub(crate) may_be_cut: bool,
 }
@@ -642,6 +648,7 @@ fn png_gray(bytes: &[u8], gate: &Gate<'_>, held: &mut u64) -> Result<Gray, ScanS
         width,
         height,
         first_frame_only,
+        one_layer_only: false,
         may_be_cut: false,
     })
 }
@@ -655,6 +662,8 @@ fn png_stop(e: png::DecodingError) -> ScanStop {
 
 /// What a JPEG's segments say before it is decoded.
 struct JpegFacts {
+    /// The frame is the first layer of a hierarchical JPEG (a DHP segment stands before it).
+    one_layer: bool,
     /// The frame marker (`C0` baseline, `C1` extended, `C2` progressive and the others).
     sof: u8,
     precision: u8,
@@ -673,23 +682,37 @@ struct JpegFacts {
     ends: bool,
 }
 
+/// Whether the decoder's own facts give `b` a size, for a picture whose header gives none: the
+/// first layer of a hierarchical JPEG. GIF, WebP and BMP are decoded at the size of the header
+/// only.
+pub(crate) fn has_facts(b: &[u8], kind: pictureinfo::Kind) -> bool {
+    match kind {
+        pictureinfo::Kind::Jpeg => jpeg_facts(b).is_ok_and(|f| f.width > 0 && f.height > 0),
+        pictureinfo::Kind::Png => png_facts(b).is_some_and(|f| f.width > 0 && f.height > 0),
+        _ => false,
+    }
+}
+
 /// Walks the segments of a JPEG by their lengths up to the first start of scan, so an
 /// embedded thumbnail (a whole JPEG inside an `APP1` segment) is never taken for the
-/// picture's own frame or scan. `None` when no frame comes before the scan or a length runs
+/// picture's own frame or scan. Damaged when no frame comes before the scan or a length runs
 /// past the end.
 fn jpeg_facts(b: &[u8]) -> Result<JpegFacts, ScanStop> {
     let mut at = 2usize;
     let mut frame: Option<JpegFacts> = None;
     let mut scan = None;
+    let mut layers = false;
     // The walk that finds the size for the facts of the picture finds the frame here too. A
     // hierarchical JPEG (DHP) has no size there, since its first frame may be a smaller version
-    // of the picture. A code in that frame is right all the same, so it is read here.
+    // of the picture (ITU T.81, annex J). A code in that layer is right all the same, so it is
+    // read here, and the result says that it is one layer.
     for s in pictureinfo::jpeg_segments(b) {
         let end = s.start + s.length;
         let body = b.get(s.start..end).ok_or(ScanStop::Damaged)?;
         crate::work::add(1 + s.start.saturating_sub(at) as u64 / BYTES_PER_STEP);
         at = end;
         match s.marker {
+            0xde if frame.is_none() => layers = true,
             0xda => scan = Some((usize::from(*body.first().ok_or(ScanStop::Damaged)?), end)),
             // SOF0 to SOF15, without DHT (C4), JPG (C8) and DAC (CC). The first one counts.
             m @ 0xc0..=0xcf if !matches!(m, 0xc4 | 0xc8 | 0xcc) && frame.is_none() => {
@@ -704,6 +727,7 @@ fn jpeg_facts(b: &[u8]) -> Result<JpegFacts, ScanStop> {
         return Err(ScanStop::Damaged);
     };
     f.first_scan = first_scan;
+    f.one_layer = layers;
     let first_only = f.sof != 0xc2 && f.first_scan == f.sampling.len();
     let data = b.get(start..).ok_or(ScanStop::Damaged)?;
     (f.entropy, f.ends) = jpeg_entropy(data, first_only);
@@ -716,6 +740,7 @@ fn jpeg_frame(sof: u8, body: &[u8]) -> Option<JpegFacts> {
     // The length must be that of its components, as in `pictureinfo`.
     let components = Some(rest).filter(|r| r.len() == 3 * usize::from(n))?;
     Some(JpegFacts {
+        one_layer: false,
         sof,
         precision,
         width: u64::from(u16::from_be_bytes([w0, w1])),
@@ -888,6 +913,7 @@ fn jpeg_gray(bytes: &[u8], gate: &Gate<'_>, held: &mut u64) -> Result<Gray, Scan
         width: w as u32,
         height: h as u32,
         first_frame_only: false,
+        one_layer_only: f.one_layer,
         may_be_cut: !f.ends,
     })
 }

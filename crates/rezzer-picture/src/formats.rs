@@ -117,6 +117,7 @@ fn to_gray(
         width,
         height,
         first_frame_only: false,
+        one_layer_only: false,
         may_be_cut: false,
     })
 }
@@ -557,6 +558,7 @@ fn bmp_runs(
         width: w as u32,
         height: h as u32,
         first_frame_only: false,
+        one_layer_only: false,
         may_be_cut: false,
     })
 }

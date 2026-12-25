@@ -230,23 +230,72 @@ fn a_jpeg_with_bytes_between_its_segments_is_read() {
     }
 }
 
-/// The first frame of a hierarchical JPEG may be a smaller version of the picture, so its size is
-/// not the picture's and the picture is not searched. The HTML reader, which has its own way to
-/// the scan, goes on to read the code in that frame, as in 0.2.1.
+/// `jpeg` as the first layer of a hierarchical JPEG of 1024 by 1024 pixels.
+fn first_layer(jpeg: &[u8]) -> Vec<u8> {
+    let head = [0xff, 0xde, 0, 11, 8, 4, 0, 4, 0, 1, 1, 0x11, 0];
+    [&jpeg[..2], &head, &jpeg[2..]].concat()
+}
+
+/// The first frame of a hierarchical JPEG may be a smaller version of the picture. A code in it
+/// is read, as in 0.2.1. Its size is not the picture's, so none is reported, and the cover is a
+/// share of the layer.
 #[test]
-fn a_hierarchical_jpeg_has_no_size() {
+fn a_code_in_the_first_layer_of_a_hierarchical_jpeg_is_read() {
     let (gray, w, h) = block_code();
-    let mut jpeg = jpeg_gray(&gray, w, h);
-    let mut head = vec![0xff, 0xde, 0, 11, 8, 4, 0, 4, 0, 1, 1, 0x11, 0];
-    std::mem::swap(&mut head, &mut jpeg);
-    let small = head.split_off(2);
-    let hierarchical = [head, jpeg, small].concat();
-    let codes = barcodes::Limits::default();
-    let s = rezzer_picture::codes::scan(&hierarchical, "image/jpeg", &codes);
-    assert_eq!((s.codes.len(), s.stop), (1, None));
-    let p = read(&hierarchical);
-    assert_eq!(p.facts.width, None);
-    assert_eq!(why(&p), "the picture size is not readable");
+    let plain = read(&jpeg_gray(&gray, w, h));
+    let p = read(&first_layer(&jpeg_gray(&gray, w, h)));
+    let f = &p.facts;
+    assert_eq!((f.width, f.height, f.bit_depth), (None, None, None));
+    assert_eq!(f.colour, None);
+    assert_eq!((p.codes.len(), &p.stop), (1, &None));
+    assert_eq!(p.codes, plain.codes);
+    assert_eq!(cover(&p), cover(&plain));
+    assert!(p.one_layer_only && !plain.one_layer_only);
+    // Behind the frame header the segment says nothing about that frame.
+    let mut late = jpeg_gray(&gray, w, h);
+    let scan = late.windows(2).position(|x| x == [0xff, 0xda]);
+    let at = scan.expect("a scan");
+    late.splice(at..at, first_layer(&late)[2..15].to_vec());
+    let p = read(&late);
+    assert_eq!((p.facts.width, p.codes.len()), (Some(w), 1));
+    assert!(!p.one_layer_only);
+}
+
+/// No code in the layer says nothing about the finished picture.
+#[test]
+fn a_layer_without_a_code_does_not_say_that_the_picture_has_none() {
+    let white = jpeg_gray(&[255; 64 * 64], 64, 64);
+    assert_eq!(read(&white).facts.codes, CodeScan::NoneFound);
+    let p = read(&first_layer(&white));
+    assert_eq!(why(&p), "only one layer of the picture was read");
+    assert_eq!((p.stop, p.one_layer_only), (None, true));
+}
+
+/// The layer passes the same checks as a picture before its decode.
+#[test]
+fn a_layer_is_checked_like_a_picture() {
+    let (gray, w, h) = block_code();
+    let layer = first_layer(&jpeg_gray(&gray, w, h));
+    let sof = layer
+        .windows(2)
+        .position(|x| x == [0xff, 0xc0])
+        .expect("a frame header");
+    let sized = |side: u16| {
+        let mut v = layer.clone();
+        v[sof + 5..sof + 7].copy_from_slice(&side.to_be_bytes());
+        v[sof + 7..sof + 9].copy_from_slice(&side.to_be_bytes());
+        why(&read(&v)).to_string()
+    };
+    assert_eq!(sized(0), "the picture size is not readable");
+    assert_eq!(sized(0xffff), "over the pixel limit");
+    assert_eq!(sized(9_000), "the picture does not decode");
+    let budget = Budget::new(Limits::default());
+    let limits = ScanLimits {
+        room: 1000,
+        ..ScanLimits::for_budget(&budget)
+    };
+    let p = read_picture(&layer, &limits, &budget).expect("a picture");
+    assert_eq!(why(&p), "over the memory limit");
 }
 
 /// A code whose place the decoder does not give covers a share that is not known: none is

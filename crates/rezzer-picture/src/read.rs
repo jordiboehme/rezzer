@@ -58,6 +58,9 @@ pub struct PictureRead {
     pub stop: Option<ScanStop>,
     /// The picture has more frames, which were not searched.
     pub first_frame_only: bool,
+    /// Only the first layer of a hierarchical JPEG was read. It may be a smaller version of the
+    /// picture: `facts` has no size then, and the cover of the codes is a share of the layer.
+    pub one_layer_only: bool,
     /// The data of the picture may be cut short, so a part of it may not have been searched.
     pub may_be_cut: bool,
     /// The picture holds more codes than the limit; the rest are not in `codes`.
@@ -66,11 +69,11 @@ pub struct PictureRead {
 
 /// Reads one picture: `None` when `bytes` do not start as a picture of a known type.
 ///
-/// Nothing is decoded before the size in the header is checked against the pixel limit, the
-/// data against the size, and the memory against the room. The gray pixels of a decode count as
-/// unpacked bytes of `budget`; a picture that does not fit is not decoded and takes nothing. A
-/// search that the time or a cancel cut short is noted in `budget`, since its result depends on
-/// the machine's load.
+/// Nothing is decoded before its size is checked against the pixel limit, the data against the
+/// size, and the memory against the room. The size is that of the header, or else the one the
+/// decoder goes by. The gray pixels of a decode count as unpacked bytes of `budget`; a picture
+/// that does not fit is not decoded and takes nothing. A search that the time or a cancel cut
+/// short is noted in `budget`, since its result depends on the machine's load.
 pub fn read_picture(bytes: &[u8], limits: &ScanLimits, budget: &Budget) -> Option<PictureRead> {
     let kind = pictureinfo::sniff(bytes)?;
     let header = pictureinfo::header(bytes, kind);
@@ -104,6 +107,7 @@ pub fn read_picture(bytes: &[u8], limits: &ScanLimits, budget: &Budget) -> Optio
         code_unread: s.code_unread,
         stop: s.stop,
         first_frame_only: s.first_frame_only,
+        one_layer_only: s.one_layer_only,
         may_be_cut: s.may_be_cut,
         capped: s.capped,
     })
@@ -115,7 +119,8 @@ fn search(bytes: &[u8], kind: Kind, sized: bool, limits: &ScanLimits, budget: &B
     if let Some(name) = kind_not_scanned(mime) {
         return Scanned::stopped(ScanStop::NotScanned(name), 0);
     }
-    if !sized {
+    // No size that a check can be made with, no decode.
+    if !sized && !codes::has_facts(bytes, kind) {
         return Scanned::stopped(ScanStop::BadSize, 0);
     }
     if let Err(hit) = budget.check_time() {
@@ -151,6 +156,7 @@ fn outcome(s: &Scanned) -> CodeScan {
     let why = match &s.stop {
         Some(stop) => stop_words(stop),
         None if !s.codes.is_empty() => return CodeScan::Read { cover: s.cover },
+        None if s.one_layer_only => "only one layer of the picture was read".to_string(),
         None if s.may_be_cut => "the picture may be cut".to_string(),
         None if s.first_frame_only => "only the first frame was scanned".to_string(),
         None => return CodeScan::NoneFound,
