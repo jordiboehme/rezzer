@@ -8,9 +8,11 @@
 /// Asks whether a drawn region is a diagram or a sketch, in one word.
 pub const CLASSIFY: &str = "Look at this hand-drawn picture. Answer with one word. Answer \"diagram\" if it is made of boxes, shapes or words connected by arrows or lines, like a flowchart, a graph or a sequence of steps. Answer \"sketch\" for anything else, like a drawing of an object, a machine part, a person or a scene.";
 
-/// Reads the text of a whole page whose drawings are blanked white. It does not speak of a
-/// handwritten note page: with that wording the model invented text around a lone title.
-pub const PAGE_TEXT: &str = "Transcribe the text in this image into Markdown. Copy the words exactly; do not invent or correct text. Keep headings, lists and line breaks. Output only the Markdown.";
+/// Reads the text of a whole page whose drawings are blanked white. Both parts of the first
+/// sentence were measured on generated pages. "Handwritten note page" made the model invent text
+/// around a page with only a title, and so did "the text" instead of "all text". Without "small
+/// print" it left out a printed line under large handwriting.
+pub const PAGE_TEXT: &str = "Transcribe all text in this image into Markdown, also small print. Copy the words exactly; do not invent or correct text. Keep headings, lists and line breaks. Output only the Markdown.";
 
 /// Reads a whole page with its diagrams: the whole-page prompt of the content test. Only its
 /// Mermaid blocks are used. The wording of the arrow sentence won the content test; a stricter
@@ -41,6 +43,7 @@ mod tests {
         assert!(PAGE.contains("```mermaid"));
         assert!(!PAGE.contains("never translate"));
         assert!(!PAGE_TEXT.contains("handwritten"));
+        assert!(PAGE_TEXT.contains("all text") && PAGE_TEXT.contains("small print"));
     }
 
     #[test]
