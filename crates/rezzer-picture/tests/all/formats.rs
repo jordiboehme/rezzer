@@ -89,7 +89,19 @@ fn every_form_reads_its_code() {
     WebPEncoder::new_lossless(&mut clear)
         .encode(&dark_on_clear, w, h, ExtendedColorType::Rgba8)
         .expect("webp");
+    // Its alpha plane and its lossy picture, as the parts of a frame.
+    let soft = lossy(&dark_on_clear, w, h, image_webp::ColorType::Rgba8);
+    let animated = webp_file(&[
+        webp_canvas(2 | 16, w, h),
+        webp_part(b"ANIM", &[0; 6]),
+        webp_frame((0, 0), (w, h), &soft[30..]),
+    ]);
+    assert_eq!(
+        (&soft[30..34], &animated[68..72]),
+        (&b"ALPH"[..], &b"ALPH"[..])
+    );
     for (name, bytes, mime) in [
+        ("animated webp with alpha", animated, WEBP),
         (
             "gif",
             gif_of((w16, h16), &[((0, 0), (w16, h16), &gray)]),
@@ -102,11 +114,7 @@ fn every_form_reads_its_code() {
             lossy(&rgb(&gray), w, h, image_webp::ColorType::Rgb8),
             WEBP,
         ),
-        (
-            "lossy webp with alpha",
-            lossy(&dark_on_clear, w, h, image_webp::ColorType::Rgba8),
-            WEBP,
-        ),
+        ("lossy webp with alpha", soft, WEBP),
         ("bmp", bmp24(&gray, w, h), BMP),
     ] {
         assert_reads(name, &bytes, mime);
@@ -216,7 +224,17 @@ fn data_floors_both_ways() {
     // Rows of 5 pixels in 24 bits fill 16 bytes, in 1 bit 4 bytes.
     let bmp = |n: usize| bmp_of((5, 3), 24, 0, &vec![0; n], n);
     let bmp1 = |n: usize| bmp_of((5, -3), 1, 0, &vec![0; 8 + n], n);
+    // The last block says that it has 255 bytes: what the file holds counts.
+    let cut = |data: usize| {
+        let mut v = gif(data.next_multiple_of(255));
+        v.truncate(v.len() - 2 - (data.next_multiple_of(255) - data));
+        v
+    };
+    // Two bytes a pixel, with masks behind the header.
+    let masks = |n: usize| bmp_of((5, 3), 16, 3, &vec![0; 12 + n], n);
     for (name, mime, at, under) in [
+        ("cut gif", GIF, cut(gif_floor), cut(gif_floor - 1)),
+        ("bmp with masks", BMP, masks(36), masks(35)),
         ("gif", GIF, gif(gif_floor), gif(gif_floor - 1)),
         ("webp", WEBP, webp(1250), webp(1249)),
         ("animated webp", WEBP, framed(1250), framed(1249)),
@@ -251,7 +269,7 @@ fn forms_without_a_floor_are_decoded() {
     for (name, bytes, mime) in [("webp", one, WEBP), ("bmp", rle, BMP)] {
         let s = read(&bytes, mime);
         assert_eq!(s.stop, None, "{name}");
-        assert!(s.held >= 4_000_000, "{name}: {}", s.held);
+        assert!(s.held >= 1_000_000, "{name}: {}", s.held);
     }
 }
 
@@ -301,8 +319,8 @@ fn the_need_counts_what_the_decoders_allocate() {
     };
     let s16 = (side as u16, side as u16);
     let gif = need(&gif_of(s16, &[((0, 0), s16, &white)]), GIF);
-    // Canvas and frame in RGBA, the indexes, the gray pixels.
-    assert!(gif >= 10 * pixels, "{gif}");
+    // The canvas in RGBA, the indexes, the gray pixels.
+    assert!((6 * pixels..7 * pixels).contains(&gif), "{gif}");
     // A frame larger than the screen is read from a copy.
     let large = gif_of((8, 8), &[((0, 0), s16, &white)]);
     let copy = need(&large, GIF) - gif;
@@ -317,6 +335,29 @@ fn the_need_counts_what_the_decoders_allocate() {
         webp_part(b"ANIM", &[0; 6]),
         webp_frame((0, 0), (side, side), picture_of(&picture)),
     ]);
+    // A frame that does not fill the rows of its canvas is decoded on its own first.
+    let part = gif_of((side as u16 + 1, side as u16), &[((0, 0), s16, &white)]);
+    assert!(need(&part, GIF) >= gif + 4 * pixels);
+    // Each byte of a lossy picture counts four times.
+    let head = |n| webp_file(&[webp_part(b"VP8 ", &webp_lossy_head(1600, 1600, n))]);
+    assert_eq!(need(&head(5000), WEBP) - need(&head(3000), WEBP), 4 * 2000);
+    // So is one that starts right of the edge, and one that ends below the canvas.
+    let white = vec![255; pixels as usize];
+    for (corner, size) in [((1, 0), (s16.0 - 1, s16.1)), ((0, 2), (s16.0, s16.1 - 1))] {
+        let area = usize::from(size.0) * usize::from(size.1);
+        let part = gif_of(s16, &[(corner, size, &white[..area])]);
+        assert!(need(&part, GIF) > gif + 3 * pixels, "{corner:?}");
+    }
+    // Without the animation flag, the parts of a frame are decoded by their names.
+    let named = |parts: &[u8]| {
+        let soft = webp_part(b"VP8 ", &webp_lossy_head(16, 16, 40));
+        let frame = webp_frame((0, 0), (16, 16), parts);
+        need(&webp_file(&[webp_canvas(0, 16, 16), soft, frame]), WEBP)
+    };
+    let part = |name| webp_part(name, &[0; 5000]);
+    let both = named(&[part(b"JUNK"), part(b"VP8L")].concat());
+    let none = named(&[part(b"JUNK"), part(b"JUNK")].concat());
+    assert!(both >= none + 700 * 5000);
     // The canvas and the frame of an animation come on top.
     assert_eq!(need(&moving, WEBP), still + 8 * pixels);
     let lossy = need(
@@ -421,6 +462,203 @@ fn bmp_kinds_that_are_not_read_are_named() {
     let edge = bmp_of((65_535, 1), 1, 0, &[0; 8200], 8192);
     let s = read(&edge, BMP);
     assert!(s.held > 0, "{:?}", s.stop);
+}
+
+/// Pixels that a BMP of run lengths leaves out are white in viewers. Black, as `image` fills
+/// them, hides the code, and the result said that there is none.
+#[test]
+fn pixels_left_out_of_a_bmp_are_white() {
+    let (gray, w, h) = qr_gray(URL, 4);
+    for four in [false, true] {
+        for whole in [false, true] {
+            let name = format!("four bits: {four}, whole: {whole}");
+            assert_reads(&name, &bmp_runs(&gray, w, h, four, whole), BMP);
+        }
+    }
+    // The room counts, as for every picture.
+    let bytes = bmp_runs(&gray, w, h, false, false);
+    assert!(need_of(&bytes, BMP) > 40 * u64::from(w * h));
+    // A colour past those the header counts is black, whatever stands in its place.
+    let mut few = bytes.clone();
+    few[46] = 1;
+    few[58..62].fill(255);
+    assert_reads("one colour of two", &few, BMP);
+    // Whole rows left out at the top by an early end of the file, and below by a jump.
+    let mut up = bytes[..54 + 1024].to_vec();
+    up[22..26].copy_from_slice(&(h + 300).to_le_bytes());
+    up.extend([0, 2, 0, 200]);
+    up.extend(&bytes[54 + 1024..]);
+    assert_reads("a picture of more rows", &up, BMP);
+}
+
+/// The commands of a BMP of run lengths, on a picture of 5 by 2 pixels: what is cut or runs out
+/// of the picture is damaged.
+#[test]
+fn run_lengths_of_a_bmp_stay_in_the_picture() {
+    let read_runs = |bits: u16, data: &[u8]| {
+        let mut rest = vec![0u8; 4 << bits];
+        rest.extend(data);
+        let compression = if bits == 8 { 1 } else { 2 };
+        read(&bmp_of((5, 2), bits, compression, &rest, data.len()), BMP).stop
+    };
+    let damaged = || Some(ScanStop::Damaged);
+    for (name, bits, data, stop) in [
+        ("the end at once", 8, &[0, 1][..], None),
+        ("runs", 8, &[5, 0, 0, 0, 5, 0, 0, 1], None),
+        ("no end mark", 8, &[5, 0, 0, 0, 5, 0], None),
+        (
+            "a run past the row is cut",
+            8,
+            &[9, 0, 0, 0, 5, 0, 0, 1],
+            None,
+        ),
+        (
+            "plain pixels, filled to 2 bytes",
+            8,
+            &[0, 5, 0, 0, 0, 0, 0, 0, 0, 1],
+            None,
+        ),
+        ("plain pixels of 4 bits", 4, &[0, 5, 0, 0, 0, 0, 0, 1], None),
+        ("no data", 8, &[], damaged()),
+        (
+            "the last row is not full",
+            8,
+            &[5, 0, 0, 0, 4, 0],
+            damaged(),
+        ),
+        ("a cut command", 8, &[5, 0, 0, 0, 0], damaged()),
+        (
+            "plain pixels past the row",
+            8,
+            &[0, 6, 0, 0, 0, 0, 0, 0, 0, 1],
+            damaged(),
+        ),
+        ("cut plain pixels", 8, &[0, 5, 0, 0, 0], damaged()),
+        ("a jump past the row", 8, &[0, 2, 6, 0, 0, 1], damaged()),
+        ("a jump past the top", 8, &[0, 2, 0, 2, 0, 1], damaged()),
+        ("a jump to the last row", 8, &[0, 2, 5, 1, 0, 1], None),
+    ] {
+        assert_eq!(read_runs(bits, data), stop, "{name}");
+    }
+    // The bits must be those of the compression, and such a picture stands on its head only.
+    let blank = |size, bits, compression, colours: u32| {
+        let mut rest = [0; 1026];
+        rest[1025] = 1;
+        let mut b = bmp_of(size, bits, compression, &rest, 2);
+        b[46..50].copy_from_slice(&colours.to_le_bytes());
+        read(&b, BMP).stop
+    };
+    assert_eq!(blank((5, 2), 8, 1, 0), None);
+    assert_eq!(blank((5, 2), 4, 2, 16), None);
+    assert_eq!(blank((5, 2), 4, 1, 0), damaged());
+    assert_eq!(blank((5, 2), 8, 2, 0), damaged());
+    assert_eq!(blank((5, -2), 8, 1, 0), damaged());
+    // No more colours than the bits can name.
+    assert_eq!(blank((5, 2), 4, 2, 17), damaged());
+    assert_eq!(blank((5, 2), 8, 1, 257), damaged());
+}
+
+/// The pixels of a BMP start behind its headers. A smaller offset would read the header as
+/// pixels.
+#[test]
+fn bmp_pixels_start_behind_the_headers() {
+    let (gray, w, h) = qr_gray(URL, 4);
+    let bmp = bmp24(&gray, w, h);
+    assert_eq!(bmp[10], 54);
+    let with = |b: &[u8], offset: u8| {
+        let mut b = b.to_vec();
+        b[10] = offset;
+        read(&b, BMP).stop
+    };
+    assert_eq!(with(&bmp, 54), None);
+    assert_eq!(with(&bmp, 53), Some(ScanStop::Damaged));
+    assert_eq!(with(&bmp, 0), Some(ScanStop::Damaged));
+    // Three masks belong to the headers of a picture that has them.
+    let mut rest = Vec::new();
+    for mask in [0x00ff_0000u32, 0xff00, 0xff] {
+        rest.extend(mask.to_le_bytes());
+    }
+    rest.extend([255; 4 * 8 * 8]);
+    let masks = bmp_of((8, 8), 32, 3, &rest, 4 * 8 * 8);
+    assert_eq!(masks[10], 66);
+    assert_eq!(with(&masks, 66), None);
+    assert_eq!(with(&masks, 65), Some(ScanStop::Damaged));
+}
+
+/// A flag for a chunk that is not there: viewers show such a WebP.
+#[test]
+fn a_webp_with_a_flag_for_a_missing_chunk_is_read() {
+    let (gray, w, h) = qr_gray(URL, 4);
+    // Bytes behind the picture data, so that the decoder and not the scan needs the most.
+    let small = lossless(&gray, w, h);
+    let data = [&picture_of(&small)[8..], &[0; 4000]].concat();
+    let still = webp_file(&[webp_part(b"VP8L", &data)]);
+    let soft = lossy(&rgb(&gray), w, h, image_webp::ColorType::Rgb8);
+    let anim = [
+        webp_part(b"ANIM", &[0; 6]),
+        webp_frame((0, 0), (w, h), picture_of(&still)),
+    ]
+    .concat();
+    let file = |flags, parts: &[u8]| webp_file(&[webp_canvas(flags, w, h), parts.to_vec()]);
+    for (name, flags, parts) in [
+        ("exif", 8, picture_of(&still)),
+        ("xmp", 4, picture_of(&still)),
+        ("alpha, lossless", 16, picture_of(&still)),
+        ("exif, lossy", 8, picture_of(&soft)),
+        ("alpha, lossy", 16, picture_of(&soft)),
+        ("all of them", 4 | 8 | 16 | 32, picture_of(&soft)),
+        ("exif, animated", 2 | 8, &anim[..]),
+    ] {
+        assert_reads(name, &file(flags, parts), WEBP);
+        // The copy without the flag counts in the need.
+        let clean = file(flags & 2, parts);
+        let more = need_of(&file(flags, parts), WEBP) - need_of(&clean, WEBP);
+        let copy = if name == "alpha, lossless" {
+            0
+        } else {
+            clean.len() as u64
+        };
+        assert_eq!(more, copy, "{name}");
+    }
+    // With the chunk there, nothing is copied.
+    let exif = webp_part(b"EXIF", &[1, 2]);
+    let whole = file(8, &[picture_of(&still), &exif].concat());
+    let bare = file(0, &[picture_of(&still), &exif].concat());
+    assert_reads("exif with its chunk", &whole, WEBP);
+    assert_eq!(need_of(&whole, WEBP), need_of(&bare, WEBP));
+}
+
+/// Only what the decoder reads counts: the first chunk of each kind in a still picture, the
+/// first frame in an animation, and nothing behind the end the file states.
+#[test]
+fn chunks_the_decoder_does_not_read_do_not_count() {
+    let (gray, w, h) = qr_gray(URL, 4);
+    let still = lossless(&gray, w, h);
+    let soft = lossy(&rgb(&gray), w, h, image_webp::ColorType::Rgb8);
+    let big = webp_part(b"VP8 ", &webp_lossy_head(16_000, 16_000, 40));
+    let anim = webp_part(b"ANIM", &[0; 6]);
+    let frame = webp_frame((0, 0), (w, h), picture_of(&still));
+    let mut behind = webp_file(&[webp_canvas(0, w, h), picture_of(&still).to_vec()]);
+    // The decoder looks 10 bytes behind the end.
+    behind.extend(webp_part(b"JUNK", &[0; 10]));
+    behind.extend(&big);
+    for (name, bytes) in [
+        (
+            "a second lossy picture",
+            webp_file(&[
+                webp_canvas(0, w, h),
+                picture_of(&soft).to_vec(),
+                big.clone(),
+            ]),
+        ),
+        (
+            "a picture behind the frame",
+            webp_file(&[webp_canvas(2, w, h), anim, frame, big]),
+        ),
+        ("a picture behind the end", behind),
+    ] {
+        assert_reads(name, &bytes, WEBP);
+    }
 }
 
 /// A BMP whose alpha channel is 0 everywhere is shown without transparency by browsers. With

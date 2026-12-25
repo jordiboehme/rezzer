@@ -495,6 +495,38 @@ pub fn gif_of(screen: (u16, u16), frames: &[GifFrame<'_>]) -> Vec<u8> {
     v
 }
 
+/// A BMP of run lengths of `gray` (black under 128, else white) in 8 bits, or 4 with `four`.
+/// White pixels are left out: jumped over, or cut off by an early end of the line or of the
+/// file. With `whole` they are written too.
+pub fn bmp_runs(gray: &[u8], w: u32, h: u32, four: bool, whole: bool) -> Vec<u8> {
+    let colours = if four { 16 } else { 256 };
+    let mut rest = vec![0u8; 4 * colours];
+    rest[..4].copy_from_slice(&[255, 255, 255, 0]);
+    let start = rest.len();
+    // The rows from the bottom up.
+    for (up, row) in gray.chunks(w as usize).rev().enumerate() {
+        for run in row.chunk_by(|a, b| (*a < 128) == (*b < 128)) {
+            let dark = run[0] < 128;
+            let at = (run.as_ptr() as usize) - (row.as_ptr() as usize);
+            if !dark && !whole && at + run.len() == row.len() {
+                break;
+            }
+            for part in run.chunks(255) {
+                match (dark, whole) {
+                    (true, _) if four => rest.extend([part.len() as u8, 0x11]),
+                    (true, _) => rest.extend([part.len() as u8, 1]),
+                    (false, true) => rest.extend([part.len() as u8, 0]),
+                    (false, false) => rest.extend([0, 2, part.len() as u8, 0]),
+                }
+            }
+        }
+        rest.extend(if up + 1 == h as usize { [0, 1] } else { [0, 0] });
+    }
+    let pixels = rest.len() - start;
+    let (bits, compression) = if four { (4, 2) } else { (8, 1) };
+    bmp_of((w as i32, h as i32), bits, compression, &rest, pixels)
+}
+
 /// A chunk of a WebP.
 pub fn webp_part(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let mut v = name.to_vec();

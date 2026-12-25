@@ -21,8 +21,7 @@ fuzz_target!(|data: &[u8]| {
         ..Limits::default()
     });
     let mut limits = ScanLimits::for_budget(&budget);
-    // Small pictures for the speed, and none with a side near 65,535: rxing counts the pixels of
-    // a row in 16 bits and overflows there, which `barcodes` contains and libFuzzer does not.
+    // Small pictures for the speed.
     limits.codes.max_pixels = 4_096;
     // 1 ms for the code scan: the target is about the decoders, and `barcodes_decode` has the
     // scan.

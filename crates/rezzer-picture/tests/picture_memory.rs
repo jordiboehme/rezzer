@@ -79,6 +79,21 @@ fn decode(bytes: &[u8], mime: &str, room: u64) -> Option<ScanStop> {
     scan_with(bytes, mime, &limits, room, &|| true).stop
 }
 
+/// An animated WebP of 16 by 16 pixels whose one frame has an alpha plane and then a chunk
+/// `name` with a lossy picture of `side` by `side`. The decoder reads that chunk as a lossy
+/// picture whatever its name is, and at the size that stands in it.
+fn alpha_then(name: &[u8; 4], side: u16) -> Vec<u8> {
+    let mut picture = webp_lossy_head(side, side, 210);
+    // The first partition has 50 bytes.
+    picture[..3].copy_from_slice(&[0x50, 0x06, 0]);
+    let parts = [webp_part(b"ALPH", &[0; 257]), webp_part(name, &picture)].concat();
+    webp_file(&[
+        webp_canvas(2 | 16, 16, 16),
+        webp_part(b"ANIM", &[0; 6]),
+        webp_frame((0, 0), (16, 16), &parts),
+    ])
+}
+
 /// The need of `bytes` and the peak of its decode; `None` when it is refused before.
 fn need_and_peak(bytes: &[u8], mime: &str) -> Option<(u64, u64)> {
     let mut need = 0;
@@ -213,10 +228,10 @@ fn the_need_covers_the_peak_and_is_near_it() {
     // The least share of the need that is really used. It is low where the need has to allow
     // for data that this file does not have.
     for (name, bytes, mime, share) in [
-        ("gif", gif_of(size, &[((0, 0), size, &noise)]), GIF, 0.4),
+        ("gif", gif_of(size, &[((0, 0), size, &noise)]), GIF, 0.8),
         ("gif, a frame inside", inside, GIF, 0.8),
-        ("gif, a larger frame", larger, GIF, 0.4),
-        ("gif, a large note", big_note, GIF, 0.4),
+        ("gif, a larger frame", larger, GIF, 0.8),
+        ("gif, a large note", big_note, GIF, 0.6),
         ("webp, one colour", flat.clone(), WEBP, 0.4),
         (
             "webp, one colour, animated",
@@ -246,6 +261,28 @@ fn the_need_covers_the_peak_and_is_near_it() {
     }
 }
 
+/// 552 bytes that once took 402 MB: the size in the second part of the frame was not checked.
+#[test]
+fn a_part_behind_an_alpha_plane_is_checked_whatever_its_name() {
+    for name in [b"VP8 ", b"VP8L", b"JUNK"] {
+        let bytes = alpha_then(name, 16_383);
+        assert_eq!(bytes.len(), 552);
+        let (stop, peak) = peak_heap(|| decode(&bytes, WEBP, u64::MAX));
+        assert!(peak < 4096, "{name:?}: {peak}");
+        assert_eq!(stop, Some(ScanStop::Damaged), "{name:?}");
+    }
+    // A frame that ends with its alpha plane: what stands behind the frame is not its picture.
+    let mut parts = webp_part(b"ALPH", &[0; 257]);
+    let frame = webp_frame((0, 0), (16, 16), &parts);
+    parts = webp_part(b"VP8 ", &webp_lossy_head(16, 16, 210));
+    let anim = webp_part(b"ANIM", &[0; 6]);
+    let apart = webp_file(&[webp_canvas(2 | 16, 16, 16), anim, frame, parts]);
+    assert_eq!(decode(&apart, WEBP, 0), Some(ScanStop::Damaged));
+    // The right name and size go on to the room.
+    let whole = decode(&alpha_then(b"VP8 ", 16), WEBP, 0);
+    assert!(matches!(whole, Some(ScanStop::OverRoom { .. })));
+}
+
 /// Whatever a changed file states, its decode stays within the need checked before, and a file
 /// that is refused allocates next to nothing.
 #[test]
@@ -262,13 +299,15 @@ fn changed_files_stay_within_their_need() {
         (lossy(w, h, false), WEBP),
         (lossy(w, h, true), WEBP),
         (many_code_groups(3), WEBP),
+        (alpha_then(b"VP8 ", 16), WEBP),
+        (animated(&lossy(w, h, true)[18..], w, h), WEBP),
         (
             bmp_of((w as i32, h as i32), 32, 0, &vec![9; rows], rows),
             BMP,
         ),
     ];
     for (k, (bytes, mime)) in files.iter().enumerate() {
-        for at in 0..bytes.len().min(120) {
+        for at in 0..bytes.len().min(if k == 7 { 552 } else { 120 }) {
             for v in [0, 1, 0x40, 0x7f, 0xff] {
                 let mut b = bytes.clone();
                 b[at] = v;
