@@ -5,6 +5,7 @@
 //! Page OCR with vision models.
 
 pub mod assemble;
+pub mod chart;
 #[cfg(feature = "detect")]
 pub mod detect;
 #[cfg(feature = "engine")]

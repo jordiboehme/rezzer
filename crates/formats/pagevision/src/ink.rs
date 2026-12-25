@@ -114,6 +114,15 @@ pub fn gray_to_rgb(g: &Gray) -> image::RgbImage {
     out
 }
 
+/// All ink of the page, with the ruled lines.
+pub fn dark_mask(g: &Gray) -> Mask {
+    Mask {
+        width: g.width,
+        height: g.height,
+        bits: g.data.iter().map(|&v| v < INK_GREY).collect(),
+    }
+}
+
 /// Ink without the ruled template lines.
 ///
 /// A ruled line is a horizontal run of ink at least half the page wide (a binary opening with a
@@ -121,7 +130,7 @@ pub fn gray_to_rgb(g: &Gray) -> image::RgbImage {
 /// dilation), so the anti-aliased edges of the rule are not left behind as ink.
 pub fn ink_mask(g: &Gray) -> Mask {
     let (w, h) = (g.width as usize, g.height as usize);
-    let ink: Vec<bool> = g.data.iter().map(|&v| v < INK_GREY).collect();
+    let ink = dark_mask(g).bits;
     // Half the page width: a ruled line spans the page, handwriting does not.
     // Bake-off value, gate 1.
     let min_run = w / 2;

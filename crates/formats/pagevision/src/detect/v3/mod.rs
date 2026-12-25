@@ -23,7 +23,7 @@ use std::path::Path;
 use image::RgbImage;
 
 use crate::PageError;
-use crate::layoutpost::{DRAWN_CLASSES, LayoutBox, v3_filter};
+use crate::layoutpost::{LayoutBox, v3_filter};
 use crate::rules::Rect;
 
 /// The PP-DocLayoutV3 layout detector (CPU, F32).
@@ -52,14 +52,16 @@ impl LayoutDetector {
         self.model.raw(rgb)
     }
 
-    /// The drawn regions of a page: the PaddleX filter, then the drawn classes.
-    pub fn drawn(&self, rgb: &RgbImage) -> Result<Vec<Rect>, PageError> {
+    /// The drawn regions of a page: the PaddleX filter, then the drawn classes. `keep` decides
+    /// about a large image box of a landscape page that the filter drops
+    /// ([`Filtered::large_image`](crate::layoutpost::Filtered::large_image)).
+    pub fn drawn(
+        &self,
+        rgb: &RgbImage,
+        keep: impl FnOnce(Rect) -> bool,
+    ) -> Result<Vec<Rect>, PageError> {
         let raw = self.raw(rgb)?;
-        Ok(v3_filter(&raw, rgb.width(), rgb.height())
-            .into_iter()
-            .filter(|b| DRAWN_CLASSES.contains(&b.class))
-            .map(|b| b.bbox)
-            .collect())
+        Ok(v3_filter(&raw, rgb.width(), rgb.height()).drawn(keep))
     }
 }
 

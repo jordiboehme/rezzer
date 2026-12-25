@@ -33,6 +33,11 @@ lines and the ink rules make the text regions. Then every region is snapped to i
   all lies in a drawing is dropped, so text under a drawing is not read twice.
 - Two drawings or two text regions that share ink are merged.
 
+The layout detector drops a picture that fills more than 82 percent of a landscape page when the
+page has something else, for example a title. Up to 93 percent it stays a drawing when its ink is a
+chart: labelled boxes, joined by lines that are mostly level or upright. A map, a floor plan or a
+photo of that size is still dropped, so its words are read as text.
+
 The ink rules can see a drawing that the layout detector missed. It then stays a text region,
 with the note "possible missed drawing" and a lower certainty. Regions come in reading order, top
 to bottom and then left to right, with boxes on the 0..=1000 grid.

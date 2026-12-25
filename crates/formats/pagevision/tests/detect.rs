@@ -344,7 +344,7 @@ fn v3_matches_reference_on_public_pages() {
         let want = read_json(&fixture(&format!("{page}.v3.json")));
         let img = page_image(&public_png(page));
         let raw = det.raw(&img).unwrap();
-        let got = v3_filter(&raw, img.width(), img.height());
+        let got = v3_filter(&raw, img.width(), img.height()).boxes;
         let want = reference_boxes(&want["final"]);
         boxes += want.len();
         drawn += drawn_count(&want);
@@ -356,7 +356,7 @@ fn v3_matches_reference_on_public_pages() {
         if let Err(e) = compare_order(&got, &fixture["spike_candle_order"]) {
             failures.push(format!("{page}: {e}"));
         }
-        let regions = det.drawn(&img).unwrap();
+        let regions = det.drawn(&img, |_| false).unwrap();
         if regions.len() != drawn_count(&want) {
             failures.push(format!(
                 "{page}: {} drawn regions, reference {}",
@@ -387,7 +387,7 @@ fn v3_matches_reference_on_private_pages() {
         );
         let want = reference_boxes(&reference["final"]["0.5"]);
         let img = private_image(&eval.join(set).join(format!("{stem}.png")), n);
-        let got = v3_filter(&det.raw(&img).unwrap(), img.width(), img.height());
+        let got = v3_filter(&det.raw(&img).unwrap(), img.width(), img.height()).boxes;
         boxes += want.len();
         drawn += drawn_count(&want);
         match compare_layout(&got, &want) {

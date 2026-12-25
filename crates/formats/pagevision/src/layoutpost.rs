@@ -3,8 +3,8 @@
 // https://github.com/GreatV/oar-ocr), which follows PaddleX layout_analysis and
 // object_detection processors (Apache-2.0, Copyright the PaddlePaddle Authors). Changes: the
 // PaddleX options fixed as constants, a strict 0.5 score threshold in front, the clip and
-// the minimum size behind, one image size limit for both page directions. Licensed under the
-// Apache License, Version 2.0; see LICENSE-APACHE in this crate.
+// the minimum size behind, a large image box of a landscape page returned beside the others.
+// Licensed under the Apache License, Version 2.0; see LICENSE-APACHE in this crate.
 
 //! The PaddleX post-processing of PP-DocLayoutV3 boxes. Default code; the model runs in
 //! `detect::v3`.
@@ -37,9 +37,12 @@ const NMS_SAME_CLASS: f64 = 0.6;
 /// NMS between boxes of different classes.
 const NMS_CROSS_CLASS: f64 = 0.98;
 /// An image box larger than this share of the page is dropped when the page has other boxes. The
-/// official rule uses 0.93 on a portrait page and 0.82 on a landscape page. 0.82 drops the
-/// drawing of a landscape page with a title and one large flowchart, so both use 0.93 here.
-const IMAGE_RATIO: f64 = 0.93;
+/// official rule uses this value on a portrait page.
+const PORTRAIT_IMAGE_RATIO: f64 = 0.93;
+/// The same on a landscape page. This drops the drawing of a page with a title and one large
+/// flowchart, but also maps, plans and photos that the model would read as a wrong diagram. So a
+/// box between the two limits is handed on ([`Filtered::large_image`]).
+const LANDSCAPE_IMAGE_RATIO: f64 = 0.82;
 /// A box of one of these classes removes the boxes it contains.
 const CONTAINMENT_CLASSES: [usize; 5] = [3, 5, 6, 15, 17];
 /// A box counts as contained when this share of its area is inside the other box.
@@ -64,9 +67,50 @@ fn iou_plus_one(a: Rect, b: Rect) -> f64 {
     if u > 0. { i / u } else { 0. }
 }
 
+/// The result of [`v3_filter`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Filtered {
+    /// The boxes of the official filter, in rank order.
+    pub boxes: Vec<LayoutBox>,
+    /// The image box of a landscape page that the official filter drops for its size and that a
+    /// portrait page would keep. The caller decides about it from the ink.
+    pub large_image: Option<LayoutBox>,
+}
+
+impl Filtered {
+    /// The boxes of the drawn classes in rank order, with the large image if `keep` says so.
+    pub fn drawn(self, keep: impl FnOnce(Rect) -> bool) -> Vec<Rect> {
+        let mut boxes = self.boxes;
+        if let Some(image) = self.large_image.filter(|b| keep(b.bbox)) {
+            boxes.push(image);
+            boxes.sort_by_key(|b| b.rank);
+        }
+        boxes
+            .into_iter()
+            .filter(|b| DRAWN_CLASSES.contains(&b.class))
+            .map(|b| b.bbox)
+            .collect()
+    }
+}
+
 /// Threshold (strict 0.5), PaddleX NMS, the image size rule, containment, clip and minimum
-/// size, on the raw boxes of a `width` x `height` page. The result is in rank order.
-pub fn v3_filter(raw: &[LayoutBox], width: u32, height: u32) -> Vec<LayoutBox> {
+/// size, on the raw boxes of a `width` x `height` page.
+pub fn v3_filter(raw: &[LayoutBox], width: u32, height: u32) -> Filtered {
+    let portrait = filter_with(raw, width, height, PORTRAIT_IMAGE_RATIO);
+    if width <= height {
+        return Filtered {
+            boxes: portrait,
+            large_image: None,
+        };
+    }
+    let boxes = filter_with(raw, width, height, LANDSCAPE_IMAGE_RATIO);
+    let large_image = portrait
+        .into_iter()
+        .find(|b| b.class == IMAGE && !boxes.contains(b));
+    Filtered { boxes, large_image }
+}
+
+fn filter_with(raw: &[LayoutBox], width: u32, height: u32, image_ratio: f64) -> Vec<LayoutBox> {
     let mut boxes: Vec<LayoutBox> = raw
         .iter()
         .filter(|c| c.score > V3_THRESHOLD)
@@ -102,7 +146,7 @@ pub fn v3_filter(raw: &[LayoutBox], width: u32, height: u32) -> Vec<LayoutBox> {
                 let b = c.bbox;
                 c.class != IMAGE
                     || area([b[0].max(0.), b[1].max(0.), b[2].min(w), b[3].min(h)])
-                        <= IMAGE_RATIO * w * h
+                        <= image_ratio * w * h
             })
             .copied()
             .collect();
@@ -165,7 +209,9 @@ mod tests {
     const PAGE: (u32, u32) = (1404, 1872);
 
     fn filter(raw: &[LayoutBox]) -> Vec<LayoutBox> {
-        v3_filter(raw, PAGE.0, PAGE.1)
+        let out = v3_filter(raw, PAGE.0, PAGE.1);
+        assert_eq!(out.large_image, None, "a portrait page has none");
+        out.boxes
     }
 
     #[test]
@@ -228,14 +274,42 @@ mod tests {
     }
 
     #[test]
-    fn landscape_image_rule_uses_0_93() {
-        // A 1872 x 1404 page: 0.93 of it is 2,444,307.84 square pixels.
+    fn a_large_image_of_a_landscape_page_is_handed_on() {
+        // A 1872 x 1404 page: 0.82 of it is 2,155,196.16 square pixels and 0.93 is
+        // 2,444,307.84.
         let (w, h) = (1872u32, 1404u32);
         let image = |x1: f64| b(14, 0.9, [0., 0., x1, 1404.], 0);
         let text = b(22, 0.9, [1800., 10., 1860., 50.], 1);
-        // 1740 * 1404 = 2,442,960: kept. 1741 * 1404 = 2,444,364: dropped.
-        assert_eq!(v3_filter(&[image(1740.), text], w, h).len(), 2);
-        assert_eq!(v3_filter(&[image(1741.), text], w, h).len(), 1);
+        let run = |x1: f64| {
+            let out = v3_filter(&[image(x1), text], w, h);
+            (out.boxes.len(), out.large_image.is_some())
+        };
+        // 1535 * 1404 = 2,155,140 is kept, 1536 * 1404 = 2,156,544 is handed on.
+        assert_eq!(run(1535.), (2, false));
+        assert_eq!(run(1536.), (1, true));
+        // 1740 * 1404 = 2,442,960 is handed on, 1741 * 1404 = 2,444,364 is dropped.
+        assert_eq!(run(1740.), (1, true));
+        assert_eq!(run(1741.), (1, false));
+        // A lone image box is never removed.
+        let lone = v3_filter(&[image(1740.)], w, h);
+        assert_eq!((lone.boxes.len(), lone.large_image), (1, None));
+        // Another large box is not handed on: only images have a size rule.
+        let table = v3_filter(&[b(21, 0.9, [0., 0., 1740., 1404.], 0), text], w, h);
+        assert_eq!((table.boxes.len(), table.large_image), (2, None));
+    }
+
+    #[test]
+    fn a_large_image_is_drawn_only_when_the_caller_keeps_it() {
+        let large = [0., 0., 1740., 1404.];
+        let small = [1750., 60., 1860., 200.];
+        let raw = [b(14, 0.9, small, 1), b(14, 0.9, large, 0)];
+        let out = v3_filter(&raw, 1872, 1404);
+        assert_eq!(out.clone().drawn(|_| false), [small]);
+        let kept = out.drawn(|b| {
+            assert_eq!(b, large);
+            true
+        });
+        assert_eq!(kept, [large, small]);
     }
 
     #[test]
