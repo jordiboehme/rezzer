@@ -34,8 +34,9 @@ pub struct StructElem {
     pub page: Option<u32>,
     /// Marked content ids of the element's own content, in order.
     pub mcids: Vec<u32>,
-    /// Where the content of each of `mcids` is shown, in the same order.
-    pub places: Vec<McidPlace>,
+    /// The content that a reference puts on another page than `page` or into a form: its index
+    /// in `mcids` with its place, in order. The rest is in the content of `page`.
+    pub places: Vec<(usize, McidPlace)>,
     pub alt: Option<String>,
     pub actual_text: Option<String>,
     pub lang: Option<String>,
@@ -62,7 +63,8 @@ pub struct McidPlace {
     /// the page of the element.
     pub page: Option<u32>,
     /// `/Stm` of the reference, as object and generation number: the form XObject whose
-    /// content holds it. `None` for the content of the page.
+    /// content holds it. `None` for the content of the page, whose own stream a `/Stm` can
+    /// name too.
     pub stream: Option<(u32, u16)>,
 }
 
@@ -73,15 +75,17 @@ impl StructElem {
             page: self.page,
             stream: None,
         };
-        self.mcids
-            .iter()
-            .enumerate()
-            .map(move |(k, &m)| (m, self.places.get(k).copied().unwrap_or(of_elem)))
+        let mut places = self.places.iter().peekable();
+        self.mcids.iter().enumerate().map(move |(k, &m)| {
+            let own = places.next_if(|(at, _)| *at == k);
+            (m, own.map_or(of_elem, |(_, place)| *place))
+        })
     }
 }
 
-/// What one marked content id of an element takes: the id and its place.
-const MCID_BYTES: u64 = (size_of::<u32>() + size_of::<McidPlace>()) as u64;
+/// What one marked content id of an element takes, and what a place of its own adds.
+const MCID_BYTES: u64 = size_of::<u32>() as u64;
+const PLACE_BYTES: u64 = size_of::<(usize, McidPlace)>() as u64;
 
 /// The tree read once, with the ParentTree as indexes.
 #[derive(Debug, Default)]
@@ -247,6 +251,14 @@ fn kids<'a>(doc: &'a lopdf::Document, k: &'a Object) -> Vec<&'a Object> {
     }
 }
 
+/// The form XObject that `obj` refers to. Another stream, such as the content of the page, is
+/// none.
+fn form(doc: &lopdf::Document, obj: &Object) -> Option<ObjectId> {
+    let id = reference(obj)?;
+    let d = &doc.objects.get(&id)?.as_stream().ok()?.dict;
+    (get_name(doc, d, b"Subtype")? == b"Form").then_some(id)
+}
+
 impl Walk<'_> {
     /// Reads the element `obj` and its subtree. Returns its index.
     fn elem(&mut self, obj: &Object, page: Option<u32>, depth: usize) -> Option<usize> {
@@ -348,7 +360,7 @@ impl Walk<'_> {
         self.elems.push(elem);
         let mut children = Vec::new();
         let mut mcids = Vec::new();
-        let mut places: Vec<McidPlace> = Vec::new();
+        let mut places: Vec<(usize, McidPlace)> = Vec::new();
         let mut mcr_page = None;
         let mut k = d.get(b"K").ok();
         // A /K array object that another element named is not read again.
@@ -378,7 +390,6 @@ impl Walk<'_> {
                                 break;
                             }
                             mcids.push(m);
-                            places.push(McidPlace { page, stream: None });
                         }
                     }
                     Some(Object::Dictionary(kd)) => match get_name(doc, kd, b"Type") {
@@ -388,20 +399,24 @@ impl Walk<'_> {
                         {
                             let page_of = kd.get(b"Pg").ok().and_then(reference);
                             let own_page = page_of.and_then(|p| pdf.page_number(p));
+                            mcr_page = mcr_page.or(own_page);
+                            let stream = kd.get(b"Stm").ok().and_then(|s| form(doc, s));
+                            let elsewhere = own_page.is_some() && own_page != page.or(mcr_page);
+                            let own = stream.is_some() || elsewhere;
                             if let Some(m) =
                                 get_int(doc, kd, b"MCID").and_then(|m| u32::try_from(m).ok())
                             {
-                                if !self.budget.take(MCID_BYTES) {
+                                let place = if own { PLACE_BYTES } else { 0 };
+                                if !self.budget.take(MCID_BYTES + place) {
                                     self.spent();
                                     break;
                                 }
+                                if own {
+                                    let page = own_page.or(page);
+                                    places.push((mcids.len(), McidPlace { page, stream }));
+                                }
                                 mcids.push(m);
-                                places.push(McidPlace {
-                                    page: own_page.or(page),
-                                    stream: kd.get(b"Stm").ok().and_then(reference),
-                                });
                             }
-                            mcr_page = mcr_page.or(own_page);
                         }
                         // A reference to an annotation or another object.
                         Some(b"OBJR") => {}
@@ -423,7 +438,7 @@ impl Walk<'_> {
         elem.mcids = mcids;
         if elem.page.is_none() {
             elem.page = mcr_page;
-            for at in &mut places {
+            for (_, at) in &mut places {
                 at.page = at.page.or(mcr_page);
             }
         }
