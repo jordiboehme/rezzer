@@ -73,6 +73,72 @@ fn unwrap_fence(md: &str) -> &str {
     inner.trim()
 }
 
+/// A text answer without image links: `![alt](target)` and `<img alt="...">` become the alt text,
+/// and a line that held only links without one is dropped. The model sees pixels and never an
+/// address, so every target it writes is invented.
+pub fn without_image_links(md: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in md.lines() {
+        let new = line_without_image_links(line);
+        if new.trim().is_empty() && !line.trim().is_empty() {
+            continue;
+        }
+        out.push(new);
+    }
+    out.join("\n")
+}
+
+fn line_without_image_links(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(at) = rest.find("![").into_iter().chain(rest.find("<img ")).min() {
+        let (before, link) = rest.split_at(at);
+        out.push_str(before);
+        match markdown_image(link).or_else(|| html_image(link)) {
+            Some((alt, len)) => {
+                out.push_str(alt.trim());
+                rest = &link[len..];
+            }
+            // No link after all: keep the first character and go on behind it.
+            None => {
+                out.push_str(&link[..1]);
+                rest = &link[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The alt text and the length of the `![alt](target)` at the start of `s`.
+fn markdown_image(s: &str) -> Option<(&str, usize)> {
+    let inner = s.strip_prefix("![")?;
+    let alt = &inner[..inner.find("](")?];
+    let start = alt.len() + 4;
+    let mut depth = 1;
+    for (i, c) in s[start..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some((alt, start + i + 1));
+        }
+    }
+    None
+}
+
+/// The alt text and the length of the `<img ...>` at the start of `s`.
+fn html_image(s: &str) -> Option<(&str, usize)> {
+    let tag = &s[..=s.strip_prefix("<img ").and(s.find('>'))?];
+    let alt = tag
+        .split_once("alt=\"")
+        .and_then(|(_, a)| a.split_once('"'))
+        .map_or("", |(alt, _)| alt);
+    Some((alt, tag.len()))
+}
+
 /// A list item's text: `- x`, `* x`, `+ x` or `1. x`.
 fn list_item(line: &str) -> Option<&str> {
     let t = line.trim_start();
@@ -504,6 +570,20 @@ pub fn drop_page_text_description(section: &str, page_text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_answer_has_no_image_links() {
+        let answer = "# Weather\n\n![](https://example.org/8X9.png)\n\nBremen 8 ![sun](a_(1).png)";
+        assert_eq!(without_image_links(answer), "# Weather\n\n\nBremen 8 sun");
+        assert_eq!(
+            without_image_links("| Dig | ![Dig](attachment) | <img src=\"x\" alt=\"big\"/> |"),
+            "| Dig | Dig | big |"
+        );
+        // Text that only looks like the start of a link stays, and so does a normal link.
+        for same in ["Stop![1] now", "a ![b](c", "Hey ![ü", "<img", "[b](c)", ""] {
+            assert_eq!(without_image_links(same), same);
+        }
+    }
 
     #[test]
     fn classifier_junk_counts_as_sketch() {

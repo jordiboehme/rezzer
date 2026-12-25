@@ -18,7 +18,7 @@ use crate::llama::{Generation, RunOptions, VisionModel};
 use crate::model::{ModelFiles, OwnFiles, QWEN35_4B};
 use crate::parse::{
     DrawingClass, assign_blocks, drop_page_text_description, mermaid_sections, parse_class,
-    split_text,
+    split_text, without_image_links,
 };
 use crate::prepare::{
     LARGE_WRITING_PIXELS, Prepared, blank_boxes, decode_on_white, grid_to_px, page_scale,
@@ -318,7 +318,7 @@ impl PageVision {
             match self.call(&image, prompts::PAGE_TEXT, max_tokens, &mut stats, stop) {
                 Ok(g) => {
                     log.push_str(&format!("--- text read\n{}\n", g.text));
-                    page_text = g.text.clone();
+                    page_text = without_image_links(&g.text);
                     let heights: Vec<u32> = texts
                         .iter()
                         .map(|&i| {
@@ -326,7 +326,7 @@ impl PageVision {
                             u32::from(b.y1.saturating_sub(b.y0))
                         })
                         .collect();
-                    for (&i, part) in texts.iter().zip(split_text(&g.text, &heights)) {
+                    for (&i, part) in texts.iter().zip(split_text(&page_text, &heights)) {
                         answers[i].text = part;
                         answers[i].truncated = g.truncated;
                     }
