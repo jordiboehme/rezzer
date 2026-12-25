@@ -41,7 +41,7 @@ pub enum Colour {
 /// types whose header is not read (AVIF, JPEG XL, ICO, SVG).
 ///
 /// - PNG: the `IHDR` chunk
-/// - JPEG: the first frame header (SOF), found by the lengths of the segments before it
+/// - JPEG: the first frame header (SOF), found by [`jpeg_segments`]
 /// - GIF: the logical screen, made larger by a larger first frame, as browsers draw it
 /// - WebP: the first chunk, `VP8 `, `VP8L` or `VP8X`; the size only
 /// - BMP: the old core header and the info headers; bit depth and colour only for plain pixels
@@ -124,70 +124,108 @@ fn png(b: &[u8]) -> Option<Header> {
     })
 }
 
-/// The first frame header. Each segment before it is skipped by its own length, so the walk is
-/// one pass over the bytes. `None` when a scan or the end comes first, and where a marker
-/// should stand and none does: bytes behind that are not known to be markers.
-fn jpeg(b: &[u8]) -> Option<Header> {
+/// A segment of a JPEG before its picture data: a marker with a length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JpegSegment {
+    /// The second byte of the marker: `0xda` for a start of scan.
+    pub marker: u8,
+    /// Where the bytes behind the length start.
+    pub start: usize,
+    /// How many there are, as the segment states it. The file may end before.
+    pub length: usize,
+}
+
+/// The segments of the JPEG `b` from its start to the first scan, which is the last one. Each is
+/// skipped by its own length, so a picture inside a segment (a thumbnail) is not walked into,
+/// and the walk is one pass over the bytes.
+///
+/// Bytes where a marker is due are skipped up to the next marker, as libjpeg does: any other
+/// byte, a stuffed zero (`FF 00`), fill bytes and `TEM`. The walk ends without a scan where a
+/// restart, a second start or the end of the picture stands, at a length under 2, and at the
+/// end of the bytes.
+pub fn jpeg_segments(b: &[u8]) -> impl Iterator<Item = JpegSegment> + '_ {
     // After the start marker FF D8.
-    let mut at = 2usize;
-    loop {
-        work::add(1);
-        if *b.get(at)? != 0xff {
-            return None;
+    let mut at = Some(2usize);
+    std::iter::from_fn(move || {
+        let mut i = at.take()?;
+        loop {
+            work::add(1);
+            if *b.get(i)? != 0xff {
+                i += 1;
+                continue;
+            }
+            match *b.get(i + 1)? {
+                // A fill byte: any number of FF may stand before a marker (ITU T.81, B.1.1.2).
+                0xff => i += 1,
+                // A stuffed zero is no marker; TEM is one without a length.
+                0x00 | 0x01 => i += 2,
+                0xd0..=0xd9 => return None,
+                marker => {
+                    // The length counts its own two bytes.
+                    let length = usize::try_from(u16be(b, i + 2)?).ok()?.checked_sub(2)?;
+                    let start = i + 4;
+                    if marker != 0xda {
+                        at = Some(start + length);
+                    }
+                    return Some(JpegSegment {
+                        marker,
+                        start,
+                        length,
+                    });
+                }
+            }
         }
-        match *b.get(at + 1)? {
-            // A fill byte: any number of FF may stand before a marker (ITU T.81, B.1.1.2).
-            0xff => at += 1,
-            // TEM, a marker without a length.
-            0x01 => at += 2,
+    })
+}
+
+/// The first frame header. `None` when a scan or the end comes first.
+fn jpeg(b: &[u8]) -> Option<Header> {
+    for s in jpeg_segments(b) {
+        match s.marker {
             // SOF0 to SOF15; C4 (DHT), C8 (JPG) and CC (DAC) are other segments.
             0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
-                // Length, precision, height, width, number of components.
-                let length = u16be(b, at + 2)?;
-                let components = b.get(at + 9).copied();
-                // 8 bytes and 3 for each component (ITU T.81, B.2.2). With another length
-                // these are not the fields of a frame header.
-                let whole = match components {
-                    Some(n) => n > 0 && length == 8 + 3 * u64::from(n),
-                    None => length >= 8,
-                };
-                if !whole {
-                    return None;
-                }
-                let height = u16be(b, at + 5)?;
-                let width = u16be(b, at + 7)?;
-                // A height of 0 is not the height: a DNL segment behind the first scan gives
-                // it (ITU T.81, B.2.2 and B.2.5).
-                if height == 0 {
-                    return None;
-                }
-                return Some(Header {
-                    width,
-                    height,
-                    // Precisions the processes allow (ITU T.81, table B.2).
-                    bit_depth: b.get(at + 4).copied().filter(|d| (2..=16).contains(d)),
-                    colour: match components {
-                        Some(1) => Some(Colour::Gray),
-                        Some(3) => Some(Colour::Rgb),
-                        Some(4) => Some(Colour::Cmyk),
-                        _ => None,
-                    },
-                });
+                return jpeg_frame(b, s);
             }
             // DHP: a hierarchical JPEG. Its first frame is a smaller version of the picture
             // (ITU T.81, annex J).
             0xde => return None,
-            // A stuffed zero is no marker; a restart, a start, the end or a scan before any
-            // frame header leaves none to find.
-            0x00 | 0xd0..=0xda => return None,
-            _ => {
-                let len = usize::try_from(u16be(b, at + 2)?).ok()?;
-                // The length counts its own two bytes. A broken one under 2 ends the walk: the
-                // next step then looks at the length itself, which is no `FF`.
-                at += 2 + len;
-            }
+            _ => {}
         }
     }
+    None
+}
+
+/// The fields of the frame header `s`: precision, height, width, number of components.
+fn jpeg_frame(b: &[u8], s: JpegSegment) -> Option<Header> {
+    let components = b.get(s.start + 5).copied();
+    // 6 bytes and 3 for each component (ITU T.81, B.2.2, less the length). With another length
+    // these are not the fields of a frame header.
+    let whole = match components {
+        Some(n) => n > 0 && s.length == 6 + 3 * usize::from(n),
+        None => s.length >= 6,
+    };
+    if !whole {
+        return None;
+    }
+    let height = u16be(b, s.start + 1)?;
+    let width = u16be(b, s.start + 3)?;
+    // A height of 0 is not the height: a DNL segment behind the first scan gives it (ITU
+    // T.81, B.2.2 and B.2.5).
+    if height == 0 {
+        return None;
+    }
+    Some(Header {
+        width,
+        height,
+        // Precisions the processes allow (ITU T.81, table B.2).
+        bit_depth: b.get(s.start).copied().filter(|d| (2..=16).contains(d)),
+        colour: match components {
+            Some(1) => Some(Colour::Gray),
+            Some(3) => Some(Colour::Rgb),
+            Some(4) => Some(Colour::Cmyk),
+            _ => None,
+        },
+    })
 }
 
 /// The logical screen, made larger by a larger first frame.

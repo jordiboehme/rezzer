@@ -489,16 +489,65 @@ fn jpeg_fill_bytes_and_tem_are_skipped() {
     assert_eq!(dims(&b, Kind::Jpeg), Some((30, 20)));
 }
 
+/// Bytes where a marker is due are skipped up to the next one, as libjpeg does. A stuffed zero
+/// (`FF 00`) is no marker either.
+#[test]
+fn jpeg_bytes_between_segments_are_skipped() {
+    let frame = sof(0xc0, 8, 30, 20, 3);
+    let app = segment(0xe0, b"JFIF\0");
+    for (what, junk) in [
+        ("two bytes", vec![0, 0]),
+        ("a stuffed zero", vec![0xff, 0x00]),
+        ("a stuffed zero and more", vec![0xff, 0x00, 0, 2]),
+        ("fill bytes behind them", vec![7, 0xff, 0xff]),
+        ("fill bytes and a zero", vec![0xff, 0xff, 0x00, 9]),
+    ] {
+        let b = jpeg(&[app.clone(), junk.clone(), frame.clone()]);
+        assert_eq!(dims(&b, Kind::Jpeg), Some((30, 20)), "{what}");
+        // At the start only behind an FF, which the type of the file asks for.
+        if junk[0] == 0xff {
+            let b = jpeg(&[junk, frame.clone()]);
+            assert_eq!(dims(&b, Kind::Jpeg), Some((30, 20)), "{what}, first");
+        }
+    }
+    // What stops the walk still does behind such bytes.
+    let b = jpeg(&[app.clone(), vec![0, 0, 0xff, 0xda, 0, 2], frame.clone()]);
+    assert_eq!(header(&b, Kind::Jpeg), None);
+    assert_eq!(header(&jpeg(&[app, vec![0; 9]]), Kind::Jpeg), None);
+}
+
+/// The walk that finds the header, for a reader that needs more than the size.
+#[test]
+fn jpeg_segments_are_listed_up_to_the_scan() {
+    let b = jpeg(&[
+        segment(0xe0, b"JFIF\0"),
+        vec![1, 2, 0xff, 0x00, 0xff],
+        vec![0xff, 0x01],
+        sof(0xc0, 8, 30, 20, 1),
+        segment(0xda, &[1, 1, 0, 0, 63, 0]),
+        segment(0xdb, &[0]),
+    ]);
+    let found: Vec<(u8, &[u8])> = pictureinfo::jpeg_segments(&b)
+        .map(|s| (s.marker, &b[s.start..s.start + s.length]))
+        .collect();
+    let markers: Vec<u8> = found.iter().map(|f| f.0).collect();
+    assert_eq!(markers, [0xe0, 0xc0, 0xda], "a scan is the last one");
+    assert_eq!(found[0].1, b"JFIF\0");
+    // A restart, a second start and the end stop it, and so does a length under 2.
+    for stop in [0xd0, 0xd7, 0xd8, 0xd9] {
+        let b = jpeg(&[vec![0xff, stop, 0, 2], sof(0xc0, 8, 30, 20, 1)]);
+        assert_eq!(pictureinfo::jpeg_segments(&b).count(), 0, "{stop:x}");
+    }
+    let b = jpeg(&[vec![0xff, 0xe0, 0, 1], sof(0xc0, 8, 30, 20, 1)]);
+    assert_eq!(pictureinfo::jpeg_segments(&b).count(), 0);
+    assert_eq!(pictureinfo::jpeg_segments(b"\xff").count(), 0);
+}
+
 #[test]
 fn jpeg_without_sof_gives_none() {
     let frame = sof(0xc0, 8, 30, 20, 3);
     for (what, b) in [
         ("nothing after a segment", jpeg(&[segment(0xe0, b"JFIF\0")])),
-        ("no marker", jpeg(&[vec![0xff, 0x00, 0, 2], frame.clone()])),
-        (
-            "bytes between segments",
-            jpeg(&[segment(0xe0, b"JFIF\0"), vec![0, 0], frame.clone()]),
-        ),
         (
             "a length under 2",
             jpeg(&[vec![0xff, 0xe0, 0, 1], frame.clone()]),
@@ -697,6 +746,12 @@ fn marker_walk_is_bounded() {
     let fill = jpeg(&[vec![0xff; 100_000]]);
     if let Some(n) = steps(&fill, Kind::Jpeg) {
         assert!(n <= fill.len() as u64 + 16, "{n} steps");
+    }
+    // Bytes that are no marker: one step each too.
+    for junk in [vec![7; 100_000], [0xff, 0x00].repeat(50_000)] {
+        if let Some(n) = steps(&jpeg(&[segment(0xe0, b""), junk]), Kind::Jpeg) {
+            assert!((50_000..=100_016).contains(&n), "{n} steps");
+        }
     }
     // GIF: extensions of one empty block each.
     let mut blocks = gif((1, 1), (1, 1))[..13 + 6].to_vec();

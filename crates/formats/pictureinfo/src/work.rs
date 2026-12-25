@@ -6,8 +6,9 @@
 //! this count is the same everywhere for the same input. It is kept in debug builds only, so a
 //! release build pays nothing for it.
 //!
-//! The count goes up by one for each JPEG marker (a fill byte counts as one), GIF block and
-//! GIF data block a header is read past.
+//! The count goes up by one for each JPEG marker, each byte before one that is no part of a
+//! segment (a stuffed zero with its FF is one), GIF block and GIF data block a header is read
+//! past.
 
 #[cfg(debug_assertions)]
 thread_local! {

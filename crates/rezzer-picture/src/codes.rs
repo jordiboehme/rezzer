@@ -302,19 +302,55 @@ fn code_stop(e: barcodes::Stop, stop: &dyn Fn() -> bool) -> (Option<barcodes::Sc
     }
 }
 
-/// The share of a picture of `width` by `height` pixels that `codes` cover together: the box
-/// around all of them, as a share of the width and of the height, each from 0 to 1.
+/// How much of a picture of `width` by `height` pixels `codes` take, as a share of its width and
+/// one of its height, each from 0 to 1.
+///
+/// Each share counts the columns (or rows) that a code stands in, so the space between two codes
+/// is not counted. The two shares multiplied are never more than the area of the boxes of the
+/// codes: two small codes in opposite corners give two small shares. So both are high only when
+/// codes fill the picture.
+///
+/// - The box of a QR code that is turned is about 20 % too large a side
+/// - A code whose place the decoder does not give ([`barcodes::Code::placed`]) counts nothing.
+///   With no other code both shares are 0, next to the code that was read
 pub fn code_cover(codes: &[barcodes::Code], width: u32, height: u32) -> [f32; 2] {
-    let side = |low: usize, high: usize, of: u32| {
-        let from = codes.iter().map(|c| c.bounds[low]).min().unwrap_or(0);
-        let to = codes.iter().map(|c| c.bounds[high]).max().unwrap_or(0);
-        if of == 0 {
-            0.0
-        } else {
-            (to.min(of).saturating_sub(from) as f32 / of as f32).clamp(0.0, 1.0)
+    if width == 0 || height == 0 {
+        return [0.0, 0.0];
+    }
+    let boxes: Vec<[u32; 4]> = codes
+        .iter()
+        .filter(|c| c.placed)
+        .map(|c| {
+            let [x0, y0, x1, y1] = c.bounds;
+            [x0, y0, x1.min(width), y1.min(height)]
+        })
+        .filter(|b| b[0] < b[2] && b[1] < b[3])
+        .collect();
+    // The columns or rows that lie in at least one box.
+    let taken = |low: usize, high: usize| {
+        let mut spans: Vec<(u32, u32)> = boxes.iter().map(|b| (b[low], b[high])).collect();
+        spans.sort_unstable();
+        let (mut sum, mut end) = (0, 0);
+        for (from, to) in spans {
+            sum += to.saturating_sub(from.max(end));
+            end = end.max(to);
         }
+        f64::from(sum)
     };
-    [side(0, 2, width), side(1, 3, height)]
+    let (w, h) = (f64::from(width), f64::from(height));
+    let (x, y) = (taken(0, 2) / w, taken(1, 3) / h);
+    let area: f64 = boxes
+        .iter()
+        .map(|b| f64::from(b[2] - b[0]) * f64::from(b[3] - b[1]))
+        .sum::<f64>()
+        / (w * h);
+    // Codes that lie apart both ways take less than the two shares say.
+    let less = if x * y > area {
+        (area / (x * y)).sqrt()
+    } else {
+        1.0
+    };
+    [(x * less) as f32, (y * less) as f32]
 }
 
 /// A picture decoded to gray.
@@ -438,7 +474,7 @@ fn check_room(
 }
 
 /// The gray level on white of one pixel of 8-bit samples: gray, gray and alpha, RGB or RGBA.
-fn gray_of(px: &[u8]) -> u8 {
+pub(crate) fn gray_of(px: &[u8]) -> u8 {
     let (g, a) = match *px {
         [g] => (u32::from(g), 255),
         [g, a] => (u32::from(g), u32::from(a)),
@@ -641,60 +677,57 @@ struct JpegFacts {
 /// embedded thumbnail (a whole JPEG inside an `APP1` segment) is never taken for the
 /// picture's own frame or scan. `None` when no frame comes before the scan or a length runs
 /// past the end.
-fn jpeg_facts(b: &[u8]) -> Option<JpegFacts> {
+fn jpeg_facts(b: &[u8]) -> Result<JpegFacts, ScanStop> {
     let mut at = 2usize;
     let mut frame: Option<JpegFacts> = None;
-    let start = loop {
-        crate::work::add(1);
-        // Bytes other than FF where a marker is due are skipped to the next FF, as libjpeg
-        // (with a warning) and the decoder do.
-        if *b.get(at)? != 0xff {
-            let skip = b.get(at..)?.iter().position(|&x| x == 0xff)?;
-            crate::work::add(skip as u64 / BYTES_PER_STEP);
-            at += skip;
+    let mut scan = None;
+    // The walk that finds the size for the facts of the picture finds the frame here too. A
+    // hierarchical JPEG (DHP) has no size there, since its first frame may be a smaller version
+    // of the picture. A code in that frame is right all the same, so it is read here.
+    for s in pictureinfo::jpeg_segments(b) {
+        let end = s.start + s.length;
+        let body = b.get(s.start..end).ok_or(ScanStop::Damaged)?;
+        crate::work::add(1 + s.start.saturating_sub(at) as u64 / BYTES_PER_STEP);
+        at = end;
+        match s.marker {
+            0xda => scan = Some((usize::from(*body.first().ok_or(ScanStop::Damaged)?), end)),
+            // SOF0 to SOF15, without DHT (C4), JPG (C8) and DAC (CC). The first one counts.
+            m @ 0xc0..=0xcf if !matches!(m, 0xc4 | 0xc8 | 0xcc) && frame.is_none() => {
+                frame = Some(jpeg_frame(m, body).ok_or(ScanStop::Damaged)?);
+            }
+            _ => {}
         }
-        // Fill bytes before a marker.
-        while b.get(at + 1) == Some(&0xff) {
-            at += 1;
-        }
-        let m = *b.get(at + 1)?;
-        // Markers without a length: TEM and the restarts.
-        if m == 0x01 || (0xd0..=0xd7).contains(&m) {
-            at += 2;
-            continue;
-        }
-        let len = b.get(at + 2..at + 4)?;
-        let len = usize::from(u16::from_be_bytes([len[0], len[1]]));
-        let body = b.get(at + 4..at + 2 + len)?;
-        // SOF0 to SOF15, without DHT (C4), JPG (C8) and DAC (CC).
-        if (0xc0..=0xcf).contains(&m) && !matches!(m, 0xc4 | 0xc8 | 0xcc) {
-            let (&precision, rest) = body.split_first()?;
-            let h = u64::from(u16::from_be_bytes([*rest.first()?, *rest.get(1)?]));
-            let w = u64::from(u16::from_be_bytes([*rest.get(2)?, *rest.get(3)?]));
-            let n = usize::from(*rest.get(4)?);
-            let comps = rest.get(5..5 + 3 * n)?;
-            let sampling = comps.chunks(3).map(|c| (c[1] >> 4, c[1] & 0xf)).collect();
-            frame = Some(JpegFacts {
-                sof: m,
-                precision,
-                width: w,
-                height: h,
-                sampling,
-                first_scan: 0,
-                entropy: 0,
-                ends: false,
-            });
-        }
-        if m == 0xda {
-            frame.as_mut()?.first_scan = usize::from(*body.first()?);
-            break at + 2 + len;
-        }
-        at += 2 + len;
+    }
+    let (Some(mut f), Some((first_scan, start))) = (frame, scan) else {
+        // Without a scan the walk may have looked at the rest for a marker.
+        crate::work::add(b.len().saturating_sub(at) as u64 / BYTES_PER_STEP);
+        return Err(ScanStop::Damaged);
     };
-    let mut f = frame?;
+    f.first_scan = first_scan;
     let first_only = f.sof != 0xc2 && f.first_scan == f.sampling.len();
-    (f.entropy, f.ends) = jpeg_entropy(b.get(start..)?, first_only);
-    Some(f)
+    let data = b.get(start..).ok_or(ScanStop::Damaged)?;
+    (f.entropy, f.ends) = jpeg_entropy(data, first_only);
+    Ok(f)
+}
+
+/// The fields of the frame header `body` behind the marker `sof`.
+fn jpeg_frame(sof: u8, body: &[u8]) -> Option<JpegFacts> {
+    let (&[precision, h0, h1, w0, w1, n], rest) = body.split_first_chunk()?;
+    // The length must be that of its components, as in `pictureinfo`.
+    let components = Some(rest).filter(|r| r.len() == 3 * usize::from(n))?;
+    Some(JpegFacts {
+        sof,
+        precision,
+        width: u64::from(u16::from_be_bytes([w0, w1])),
+        height: u64::from(u16::from_be_bytes([h0, h1])),
+        sampling: components
+            .chunks(3)
+            .map(|c| (c[1] >> 4, c[1] & 0xf))
+            .collect(),
+        first_scan: 0,
+        entropy: 0,
+        ends: false,
+    })
 }
 
 /// The entropy-coded bytes of `data` (from the first scan's data on), as `JpegFacts::entropy`
@@ -789,7 +822,7 @@ fn jpeg_gray(bytes: &[u8], gate: &Gate<'_>, held: &mut u64) -> Result<Gray, Scan
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
 
-    let f = jpeg_facts(bytes).ok_or(ScanStop::Damaged)?;
+    let f = jpeg_facts(bytes)?;
     if let Some(kind) = jpeg_kind_not_read(f.sof, f.precision) {
         return Err(ScanStop::NotScanned(kind));
     }
@@ -863,9 +896,6 @@ fn jpeg_gray(bytes: &[u8], gate: &Gate<'_>, held: &mut u64) -> Result<Gray, Scan
 mod tests {
     use super::*;
 
-    /// R4: a JPEG without its end marker whose data the decoder ran out of is decoded once
-    /// more with an end marker after it; the second decode is counted as work. Other errors,
-    /// and files that have their end marker, are not decoded again.
     /// Each stop of the barcode reader keeps its own meaning, and its codes where it has any.
     #[test]
     fn stops_of_the_code_reader() {
@@ -894,6 +924,48 @@ mod tests {
         assert_eq!(code_cover(&[], 0, 0), [0.0, 0.0]);
     }
 
+    /// The first frame header counts, with the length its components need.
+    #[test]
+    fn the_first_frame_header_counts() {
+        let sof = |w: u8, more: u8| {
+            let mut s = vec![0xff, 0xc0, 0, 11 + more, 8, 0, 8, 0, w, 1, 1, 0x11, 0];
+            s.resize(s.len() + usize::from(more), 0);
+            s
+        };
+        let scan = [0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0];
+        let file = |parts: &[&[u8]]| [&[0xff, 0xd8], &parts.concat()[..], &scan].concat();
+        let two = file(&[&sof(16, 0), &sof(32, 0)]);
+        assert_eq!(jpeg_facts(&two).ok().map(|f| f.width), Some(16));
+        let long = file(&[&sof(16, 1)]);
+        assert!(matches!(jpeg_facts(&long), Err(ScanStop::Damaged)));
+        assert!(matches!(jpeg_facts(&file(&[])), Err(ScanStop::Damaged)));
+    }
+
+    /// A panic of a decoder is an internal error and not a damaged picture.
+    #[test]
+    fn a_panic_while_decoding_is_internal() {
+        let bmp = {
+            let mut b = b"BM".to_vec();
+            b.resize(14, 0);
+            b[10] = 54;
+            for n in [40u32, 1, 1, 1 | 24 << 16, 0, 0, 0, 0, 0, 0] {
+                b.extend(n.to_le_bytes());
+            }
+            b.extend([0; 4]);
+            b
+        };
+        let gate = Gate {
+            limits: &barcodes::Limits::default(),
+            room: u64::MAX,
+            take: &|_| panic!("a test"),
+        };
+        let s = scan_gated(&bmp, "image/bmp", &gate, &|| false);
+        assert_eq!(s.stop, Some(ScanStop::Internal));
+    }
+
+    /// R4: a JPEG without its end marker whose data the decoder ran out of is decoded once
+    /// more with an end marker after it; the second decode is counted as work. Other errors,
+    /// and files that have their end marker, are not decoded again.
     #[test]
     fn exhausted_data_without_an_end_marker_is_decoded_once_more() {
         use zune_jpeg::errors::DecodeErrors;

@@ -25,7 +25,7 @@
 mod header;
 mod work;
 
-pub use header::{Colour, Header, header};
+pub use header::{Colour, Header, JpegSegment, header, jpeg_segments};
 pub use work::work_steps;
 
 /// A picture type [`sniff`] knows.

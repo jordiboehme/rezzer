@@ -88,7 +88,8 @@ fn qr_png_is_read_and_fills() {
 #[test]
 fn qr_in_a_corner_of_a_photo_is_read_and_does_not_fill() {
     let (code, cw, ch) = qr_gray("x", 2);
-    let (w, h) = (1200u32, 800u32);
+    // Small enough to be searched far within the 10 s one picture may take.
+    let (w, h) = (480u32, 320u32);
     let mut gray = noise(w, h);
     for (row, line) in code.chunks(cw as usize).enumerate() {
         let at = (row + 20) * w as usize + 30;
@@ -204,20 +205,111 @@ fn no_header_no_decode() {
     assert_eq!(budget.unpacked_left(), left);
 }
 
-/// No size, no decode: also for a JPEG whose own decoder would find its header behind bytes that
-/// do not belong there.
+/// Bytes that belong to no segment stand before a marker of some JPEGs: the header is found
+/// behind them, as the decoder finds it, and the code is read.
 #[test]
-fn a_jpeg_whose_header_is_not_found_is_not_decoded() {
+fn a_jpeg_with_bytes_between_its_segments_is_read() {
+    let (gray, w, h) = block_code();
+    let jpeg = jpeg_gray(&gray, w, h);
+    let first = 4 + usize::from(u16::from_be_bytes([jpeg[4], jpeg[5]])) - 2;
+    let with = |junk: &[u8]| {
+        let mut j = jpeg.clone();
+        j.splice(first + 2..first + 2, junk.iter().copied());
+        j
+    };
+    for junk in [&[0u8; 5][..], &[0xff, 0], &[0xff, 0, 7, 0xff, 0xff]] {
+        let p = read(&with(junk));
+        assert_eq!((p.facts.width, p.facts.height), (Some(w), Some(h)));
+        assert_eq!(p.codes.len(), 1, "{junk:?}: {:?}", p.stop);
+    }
+    // Behind a restart or a second start no header is looked for: no size, no decode.
+    for stop in [0xd0, 0xd8] {
+        let p = read(&with(&[0xff, stop]));
+        assert_eq!(why(&p), "the picture size is not readable");
+        assert!(p.codes.is_empty());
+    }
+}
+
+/// The first frame of a hierarchical JPEG may be a smaller version of the picture, so its size is
+/// not the picture's and the picture is not searched. The HTML reader, which has its own way to
+/// the scan, goes on to read the code in that frame, as in 0.2.1.
+#[test]
+fn a_hierarchical_jpeg_has_no_size() {
     let (gray, w, h) = block_code();
     let mut jpeg = jpeg_gray(&gray, w, h);
-    let first = 4 + usize::from(u16::from_be_bytes([jpeg[4], jpeg[5]])) - 2;
-    jpeg.splice(first + 2..first + 2, [0u8; 5]);
+    let mut head = vec![0xff, 0xde, 0, 11, 8, 4, 0, 4, 0, 1, 1, 0x11, 0];
+    std::mem::swap(&mut head, &mut jpeg);
+    let small = head.split_off(2);
+    let hierarchical = [head, jpeg, small].concat();
     let codes = barcodes::Limits::default();
-    let direct = rezzer_picture::codes::scan(&jpeg, "image/jpeg", &codes);
-    assert_eq!(direct.codes.len(), 1, "{:?}", direct.stop);
-    let p = read(&jpeg);
+    let s = rezzer_picture::codes::scan(&hierarchical, "image/jpeg", &codes);
+    assert_eq!((s.codes.len(), s.stop), (1, None));
+    let p = read(&hierarchical);
+    assert_eq!(p.facts.width, None);
     assert_eq!(why(&p), "the picture size is not readable");
-    assert!(p.codes.is_empty());
+}
+
+/// A code whose place the decoder does not give covers a share that is not known: none is
+/// claimed, so nobody takes the photo around it for a picture of a code.
+#[test]
+fn a_code_without_a_place_does_not_fill_the_photo() {
+    use barcodes::{Symbology, encode};
+    let m = encode::text(Symbology::DataMatrix, "AB12", &encode::Options::default());
+    let (code, cw, _) = m.expect("a code").gray(1, 2, 0);
+    let (w, h) = (300u32, 200u32);
+    let mut gray = vec![200u8; (w * h) as usize];
+    for (row, line) in code.chunks(cw as usize).enumerate() {
+        let at = (row + 100) * w as usize + 150;
+        gray[at..at + cw as usize].copy_from_slice(line);
+    }
+    let p = read(&gray_png(&gray, w, h));
+    assert_eq!(p.codes.len(), 1);
+    assert_eq!(cover(&p), [0.0, 0.0]);
+}
+
+#[test]
+fn cover_counts_what_the_codes_take() {
+    let code = |bounds, placed| barcodes::Code {
+        symbology: barcodes::Symbology::QrCode,
+        payload: barcodes::Payload::Text("x".into()),
+        bytes: 1,
+        bounds,
+        placed,
+    };
+    let near = |got: [f32; 2], want: [f32; 2]| {
+        let ok = got.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.001);
+        assert!(ok, "{got:?} is not {want:?}");
+    };
+    let cover = |codes: &[barcodes::Code]| rezzer_picture::code_cover(codes, 100, 200);
+    near(cover(&[code([10, 20, 60, 120], true)]), [0.5, 0.5]);
+    // Side by side, the right one first: what lies between them is no code.
+    let (left, right) = (code([0, 0, 40, 200], true), code([60, 0, 100, 200], true));
+    near(cover(&[right.clone(), left.clone()]), [0.8, 1.0]);
+    // One on the other counts once.
+    near(cover(&[left.clone(), left.clone()]), [0.4, 1.0]);
+    near(
+        cover(&[left.clone(), code([20, 0, 60, 200], true)]),
+        [0.6, 1.0],
+    );
+    // In opposite corners: they take 2 % of the picture, and so do the shares.
+    let corners = [code([0, 0, 10, 20], true), code([90, 180, 100, 200], true)];
+    let c = cover(&corners);
+    near(c, [0.1414, 0.1414]);
+    // Four along the diagonal are above, below or beside everything and take a quarter.
+    let steps: Vec<_> = (0..4)
+        .map(|k| code([25 * k, 50 * k, 25 * k + 25, 50 * k + 50], true))
+        .collect();
+    near(cover(&steps), [0.5, 0.5]);
+    // Without a place it does not count, beside another one or alone.
+    let lost = code([0, 0, 100, 200], false);
+    near(
+        cover(&[lost.clone(), code([10, 20, 60, 120], true)]),
+        [0.5, 0.5],
+    );
+    near(cover(&[lost]), [0.0, 0.0]);
+    // A box past the edge ends at the edge.
+    near(cover(&[code([50, 100, 400, 400], true)]), [0.5, 0.5]);
+    near(cover(&[code([300, 0, 400, 200], true)]), [0.0, 0.0]);
 }
 
 #[test]
@@ -400,7 +492,10 @@ fn more_codes_than_the_limit_are_said() {
     let p = read_picture(&png, &limits, &budget).expect("a picture");
     assert_eq!((p.codes.len(), p.capped), (2, false));
     let c = cover(&p);
-    assert!(c[0] > 0.92 && c[1] < 0.9, "both codes count: {c:?}");
+    assert!(
+        c.iter().all(|&s| s > 0.8 && s < 0.9),
+        "both codes count: {c:?}"
+    );
     limits.codes.max_codes = 1;
     let p = read_picture(&png, &limits, &budget).expect("a picture");
     assert_eq!((p.codes.len(), p.capped), (1, true));
