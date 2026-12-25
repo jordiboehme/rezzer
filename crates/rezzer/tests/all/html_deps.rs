@@ -61,6 +61,8 @@ const MANIFESTS: [(&str, &str, &[&str]); 5] = [
             "image",
             "png",
             "zune-jpeg",
+            // The identity of a picture.
+            "sha2",
         ],
     ),
     (

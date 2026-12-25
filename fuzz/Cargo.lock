@@ -1607,6 +1607,7 @@ dependencies = [
  "rezzer-enrich",
  "rezzer-limits",
  "rezzer-model",
+ "rezzer-picture",
  "rezzer-read-csv",
  "rezzer-read-html",
  "rezzer-read-mail",
@@ -1675,6 +1676,7 @@ dependencies = [
  "png",
  "rezzer-limits",
  "rezzer-model",
+ "sha2",
  "zune-jpeg",
 ]
 
@@ -1737,7 +1739,6 @@ name = "rezzer-read-pdf"
 version = "0.2.1"
 dependencies = [
  "barcodes",
- "base64",
  "hayro",
  "hayro-interpret",
  "hayro-syntax",
@@ -1748,6 +1749,7 @@ dependencies = [
  "rezzer-layout",
  "rezzer-limits",
  "rezzer-model",
+ "rezzer-picture",
  "sha2",
  "skrifa 0.50.0",
  "unicode-bidi",

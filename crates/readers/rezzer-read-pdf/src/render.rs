@@ -2911,7 +2911,7 @@ impl Scans {
                 );
                 break;
             }
-            let mut b = barcode(&c);
+            let mut b = rezzer_picture::barcode(&c);
             if b.text.is_none() && b.base64.is_none() {
                 self.large_payloads += 1;
             }
@@ -3416,28 +3416,6 @@ fn same_code(a: &Barcode, b: &Barcode) -> bool {
             (Some(p), Some(q)) => overlap(&p, &q),
             _ => true,
         }
-}
-
-/// The model's code for `c`: its payload as text, else as base64, else only its size (the
-/// payload's own bytes, as the code holds them).
-fn barcode(c: &barcodes::Code) -> Barcode {
-    use base64::Engine;
-    let (text, base64) = match &c.payload {
-        barcodes::Payload::Text(t) => (Some(t.clone()), None),
-        barcodes::Payload::Bytes(b) => (
-            None,
-            Some(base64::engine::general_purpose::STANDARD.encode(b)),
-        ),
-        barcodes::Payload::TooLarge(_) => (None, None),
-    };
-    Barcode {
-        symbology: c.symbology.name().to_string(),
-        text,
-        base64,
-        bytes: c.bytes as u64,
-        bounds: None,
-        place: None,
-    }
 }
 
 /// How many different codes, by kind and payload, `codes` holds.

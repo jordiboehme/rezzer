@@ -139,7 +139,7 @@ pub struct Scanned {
 }
 
 impl Scanned {
-    fn stopped(stop: ScanStop, held: u64) -> Scanned {
+    pub(crate) fn stopped(stop: ScanStop, held: u64) -> Scanned {
         Scanned {
             stop: Some(stop),
             held,
@@ -866,6 +866,34 @@ mod tests {
     /// R4: a JPEG without its end marker whose data the decoder ran out of is decoded once
     /// more with an end marker after it; the second decode is counted as work. Other errors,
     /// and files that have their end marker, are not decoded again.
+    /// Each stop of the barcode reader keeps its own meaning, and its codes where it has any.
+    #[test]
+    fn stops_of_the_code_reader() {
+        let scan = || barcodes::Scan::default();
+        let map = |e, stopped: bool| {
+            let (codes, why) = code_stop(e, &|| stopped);
+            (codes.is_some(), why)
+        };
+        use barcodes::Stop;
+        assert_eq!(map(Stop::Time(scan()), false), (true, ScanStop::Time));
+        assert_eq!(
+            map(Stop::Time(scan()), true),
+            (true, ScanStop::CancelledDuring)
+        );
+        assert_eq!(
+            map(Stop::TooLarge { pixels: 9, max: 8 }, false),
+            (false, ScanStop::TooLarge { pixels: 9, max: 8 })
+        );
+        assert_eq!(map(Stop::BadSize, false), (false, ScanStop::BadSize));
+        assert_eq!(map(Stop::Internal, false), (false, ScanStop::Internal));
+    }
+
+    #[test]
+    fn cover_of_no_code_and_of_no_picture() {
+        assert_eq!(code_cover(&[], 100, 100), [0.0, 0.0]);
+        assert_eq!(code_cover(&[], 0, 0), [0.0, 0.0]);
+    }
+
     #[test]
     fn exhausted_data_without_an_end_marker_is_decoded_once_more() {
         use zune_jpeg::errors::DecodeErrors;

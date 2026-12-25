@@ -9,3 +9,4 @@ mod codes;
 mod formats;
 #[path = "../support/pictures.rs"]
 mod pictures;
+mod read;

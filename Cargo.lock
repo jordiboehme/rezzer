@@ -3349,6 +3349,7 @@ dependencies = [
  "png",
  "rezzer-limits",
  "rezzer-model",
+ "sha2",
  "zune-jpeg",
 ]
 
@@ -3463,6 +3464,7 @@ dependencies = [
  "rezzer-layout",
  "rezzer-limits",
  "rezzer-model",
+ "rezzer-picture",
  "rezzer-render",
  "scorecard",
  "serde_json",

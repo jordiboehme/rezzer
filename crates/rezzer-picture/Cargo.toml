@@ -15,6 +15,7 @@ pictureinfo = { path = "../formats/pictureinfo" }
 # GIF, WebP and BMP only: PNG and JPEG have their own decoders below.
 image = { workspace = true, features = ["gif", "webp", "bmp"] }
 png.workspace = true
+sha2.workspace = true
 zune-jpeg.workspace = true
 
 [dev-dependencies]

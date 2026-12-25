@@ -502,3 +502,14 @@ fn broken_files_end_in_a_result() {
         }
     }
 }
+
+/// A panic below the scan, here in the caller's own stop, ends as an internal error.
+#[test]
+fn a_panic_does_not_leave_the_crate() {
+    let (gray, w, h) = qr_gray(URL, 4);
+    let limits = barcodes::Limits::default();
+    let s = scan_with(&bmp24(&gray, w, h), BMP, &limits, u64::MAX, &|| {
+        panic!("a test")
+    });
+    assert_eq!(s.stop, Some(ScanStop::Internal));
+}
