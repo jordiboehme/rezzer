@@ -178,6 +178,9 @@ pub struct Scan {
     pub parts_left_out: bool,
     /// What the parts took of the time. It is not part of [`Limits::time`].
     pub parts_time: Duration,
+    /// Short reads of ITF codes in the layout: painted over like a code, and not given. Empty
+    /// when the scan is done.
+    short: Vec<Code>,
 }
 
 /// Why a picture was not scanned, or not to the end.
@@ -432,6 +435,7 @@ fn read_tiles(
     out: &mut Scan,
 ) -> Result<(), Stop> {
     let again = read_layout(picture, limits, deadline, runner, out);
+    out.short.clear();
     drop_inside_2d(out, 0);
     let again = again?;
     if again.is_empty() {
@@ -628,10 +632,7 @@ fn read_tile(
         let mut new = 0;
         // Reads that are not taken: a part of a code only.
         let mut cut: Vec<Code> = Vec::new();
-        let (mut left, mut short_rounds) = (rounds, ROUNDS);
-        // Short reads not painted over yet (see below).
-        let mut short: Vec<[u32; 4]> = Vec::new();
-        while left > 0 {
+        for _ in 0..rounds {
             let job = read::Job {
                 gray: padded.clone(),
                 width: pw,
@@ -678,19 +679,22 @@ fn read_tile(
                     let clamp = |v: f32, max: u32| v.clamp(0.0, max as f32).round() as u32;
                     code.bounds = [clamp(x0, w), clamp(y0, h), clamp(x1, w), clamp(y1, h)];
                 }
-                if out.codes.iter().chain(&cut).any(|c| prep::same(c, &code))
+                let known = out.codes.iter().chain(&out.short).chain(&cut);
+                if known.into_iter().any(|c| prep::same(c, &code))
                     || (!code.symbology.two_d() && prep::inside_2d(&code, &out.codes))
                 {
                     continue;
                 }
-                // The bars go on: a shorter number out of the middle of the code. It may read
-                // whole once other codes are gone.
-                if code.symbology == Symbology::Itf
+                // The bars go on: a shorter number out of the middle of the code. In the layout
+                // it takes its part in the rounds like any code, as in 0.2.1: painted over later
+                // or in no round, it hides codes until the rounds are used up.
+                let short = code.symbology == Symbology::Itf
                     && (prep::itf_goes_on(&padded, pw, ph, &hit.points)
-                        || goes_on_past(picture, tile, attempt, &hit.points, &map))
-                {
-                    short.push(code.bounds);
-                    cut.push(code);
+                        || goes_on_past(picture, tile, attempt, &hit.points, &map));
+                if short && pass == Pass::Layout {
+                    new += 1;
+                    added.push((code.bounds, code.placed));
+                    out.short.push(code);
                     continue;
                 }
                 // A linear code cut off at the edge of a part can read as a shorter one. The
@@ -698,7 +702,7 @@ fn read_tile(
                 // one that comes back does not keep the rounds going.
                 if pass != Pass::Layout
                     && !code.symbology.two_d()
-                    && prep::at_a_cut(tile, (w, h), &code.bounds)
+                    && (short || prep::at_a_cut(tile, (w, h), &code.bounds))
                 {
                     added.push((code.bounds, code.placed));
                     cut.push(code);
@@ -712,14 +716,7 @@ fn read_tile(
                 added.push((code.bounds, code.placed));
                 out.codes.push(code);
             }
-            if !added.is_empty() {
-                left -= 1;
-            } else if !short.is_empty() && short_rounds > 0 {
-                // Only short reads are left: painted over too, so what they hide is found. This
-                // is not one of the rounds.
-                short_rounds -= 1;
-                added.extend(short.drain(..).map(|b| (b, true)));
-            } else {
+            if added.is_empty() {
                 break;
             }
             // Paint over what was found and look again. The box of a code without a place is
@@ -1100,10 +1097,10 @@ mod tests {
         !job.aztec_only && job.width == w + 2 * PAD && corner > 128
     }
 
-    /// A short ITF read is painted over when nothing else is left, also when it was seen in a
-    /// round that gave another code.
+    /// A short ITF read is painted over in the round that gives it, alone or with another code:
+    /// the rounds may be used up before nothing else is left.
     #[test]
-    fn a_short_read_is_painted_over_last() {
+    fn a_short_read_is_painted_over_at_once() {
         for with_other in [false, true] {
             let size = (900, 60);
             let gray = striped(size, &[[200, 0, 400, 60], [600, 0, 700, 60]]);
@@ -1127,6 +1124,39 @@ mod tests {
             let want = [text("other"), text("shown")];
             assert_eq!(texts, want[usize::from(!with_other)..]);
         }
+    }
+
+    /// The same where each round gives a new code, to the last one.
+    #[test]
+    fn a_short_read_hides_nothing_until_the_rounds_are_used_up() {
+        let size = (900, 60);
+        let gray = striped(size, &[[200, 0, 400, 60]]);
+        let mut calls = 0u8;
+        let (scan, _) = script_on(&gray, size, &Limits::default(), |job| {
+            if !plain(job, 900) {
+                return Ok(Vec::new());
+            }
+            calls += 1;
+            let at = |x: f32, y: f32| (x + PAD as f32, y + PAD as f32);
+            let matrix = |text: &str, x: f32| {
+                let points = [at(x, 30.0), at(x + 5.0, 30.0), at(x, 35.0)];
+                hit(Symbology::QrCode, text, &points)
+            };
+            let new = matrix(&format!("round {calls}"), 420.0 + 12.0 * f32::from(calls));
+            Ok(if seen(job, 296, 30) < 128 {
+                let points = [at(260.0, 30.0), at(330.0, 30.0)];
+                vec![new, hit(Symbology::Itf, "12", &points)]
+            } else {
+                vec![new, matrix("shown", 100.0)]
+            })
+        });
+        let scan = scan.expect("a scan");
+        let given = |t: &str| {
+            let of = |c: &Code| c.payload == Payload::Text(t.into());
+            scan.codes.iter().any(of)
+        };
+        assert!(given("shown") && !given("12"), "{scan:?}");
+        assert!(scan.short.is_empty());
     }
 
     /// The box of a Code 39 reaches to rxing's wrong end, over a code beside it. A later tile that
