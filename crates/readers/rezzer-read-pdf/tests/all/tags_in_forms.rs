@@ -11,7 +11,7 @@ use rezzer_model::ReadOutcome;
 /// A structure element: its role, the element over it, the numbers of its content and more
 /// keys. Its page is the first one, unless the keys have a `/Pg`. After a `/K` in the keys stand
 /// more entries of its content. `P1`, `P2`, `X0` and `X1` there stand for references to the
-/// pages and forms.
+/// pages and forms, `C1` and `C2` for the content streams of the pages.
 struct Elem(&'static str, Option<usize>, &'static [usize], &'static str);
 
 /// The elements of [`all_kinds`] and what they hold: headings, paragraphs, a list, a table and
@@ -116,10 +116,12 @@ fn file_of(
             ),
         );
     }
+    let mut contents = Vec::new();
     let kids: Vec<u32> = pages
         .iter()
         .map(|(keys, content)| {
             let content = b.stream("", content.as_bytes());
+            contents.push(content);
             b.add(format!(
                 "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] {keys} \
                  /Resources {resources} 0 R /Contents {content} 0 R >>"
@@ -144,9 +146,9 @@ fn file_of(
         let up = up.map_or(root, |u| at[u]);
         let numbers: String = numbers.iter().map(|m| format!("{m} ")).collect();
         let mut more = more.to_string();
-        for (name, ids) in [("P", &kids), ("X", &ids)] {
+        for (name, ids) in [("P", &kids), ("C", &contents), ("X", &ids)] {
             for (i, id) in ids.iter().enumerate() {
-                let i = if name == "P" { i + 1 } else { i };
+                let i = if name == "X" { i } else { i + 1 };
                 more = more.replace(&format!("{name}{i} "), &format!("{id} 0 R "));
             }
         }
@@ -1017,4 +1019,309 @@ fn the_lookups_by_the_keys_of_forms_are_counted() {
     };
     let (half, all) = (beside(500), beside(1_000));
     assert_steps_within("1,000 forms against 500", all, half, 3, 10_000);
+}
+
+/// `/Stm` of a reference can name the content stream of the page itself: such a number is one
+/// of the page, not of a form.
+#[test]
+fn a_reference_to_the_stream_of_the_page_names_no_form() {
+    // The section around the Figures lists their numbers too, and has them in the parent tree.
+    const PARTS: [Elem; 3] = [
+        Elem("Sect", None, &[0, 1], ""),
+        Elem(
+            "Figure",
+            Some(0),
+            &[],
+            "/Alt (The bell) /K <</Type /MCR /Stm C1 /MCID 1>>",
+        ),
+        Elem(
+            "Figure",
+            Some(0),
+            &[],
+            "/Alt (The lamp) /K <</Type /MCR /Stm C1 /MCID 0>>",
+        ),
+    ];
+    let page = format!("{LAMPS}{}{}", drawn(0, "Im", 56), drawn(1, "In", 300));
+    for row in [[0, 0], [2, 1], [1, 2]] {
+        let out = read(&file_of(&PARTS, &[(PAGE, &page)], &[], &[(0, &row)]));
+        assert_eq!(caption(&out, "box 56, 400"), Some("The lamp"), "{row:?}");
+        assert_eq!(caption(&out, "box 300, 400"), Some("The bell"), "{row:?}");
+    }
+}
+
+/// A reference that names another page than its element, while only the parent tree of the
+/// element's page gives the number to the Figure: the page of the reference is wrong.
+#[test]
+fn a_reference_to_a_wrong_page_leaves_the_figure_on_its_own() {
+    let second = "/StructParents 1";
+    let shown = format!("{LAMPS}{}{}", drawn(0, "Im", 56), drawn(1, "In", 300));
+    let pages = [(PAGE, &shown[..]), (second, LAMPS)];
+    const WRONG: [Elem; 4] = [
+        Elem(
+            "Figure",
+            None,
+            &[],
+            "/Alt (The lamp) /K <</Type /MCR /Pg P2 /MCID 0>>",
+        ),
+        Elem(
+            "Figure",
+            None,
+            &[],
+            "/Alt (The bell) /K <</Type /MCR /Pg P2 /MCID 1>>",
+        ),
+        Elem("Sect", None, &[], ""),
+        Elem(
+            "P",
+            None,
+            &[],
+            "/K <</Type /MCR /Pg P2 /MCID 0>> <</Type /MCR /Pg P2 /MCID 1>>",
+        ),
+    ];
+    // The second page names nothing for the numbers, a section that does not list them, or a
+    // paragraph that has them there.
+    for next in [&[][..], &[2, 2], &[3, 3]] {
+        let rows: &[(i64, &[usize])] = &[(0, &[0, 1]), (1, next)];
+        let out = read(&file_of(&WRONG, &pages, &[], rows));
+        assert_eq!(caption(&out, "box 56, 400"), Some("The lamp"), "{next:?}");
+        assert_eq!(caption(&out, "box 300, 400"), Some("The bell"), "{next:?}");
+        assert!(!markdown(&out).contains("not matched"), "{next:?}");
+    }
+    // The row of the second page gives the number to the Figure too: the reference is right,
+    // and the picture of the first page is none of its.
+    const LAMP: [Elem; 1] = [Elem(
+        "Figure",
+        None,
+        &[],
+        "/Alt (The lamp) /K <</Type /MCR /Pg P2 /MCID 0>>",
+    )];
+    let first = format!("{LAMPS}{}", drawn(0, "Im", 56));
+    let other = format!("{LAMPS}{}", drawn(0, "In", 300));
+    let pages = [(PAGE, &first[..]), (second, &other[..])];
+    let out = read(&file_of(&LAMP, &pages, &[], &[(0, &[0]), (1, &[0])]));
+    assert_eq!(caption(&out, "box 56, 400"), None);
+    assert_eq!(caption(&out, "box 300, 400"), Some("The lamp"));
+    // Two Figures with one number, each with a reference to the page of the other: what the
+    // elements and the parent tree say together stays.
+    const CROSSED: [Elem; 2] = [
+        Elem(
+            "Figure",
+            None,
+            &[],
+            "/Alt (The lamp) /K <</Type /MCR /Pg P2 /MCID 0>>",
+        ),
+        Elem(
+            "Figure",
+            None,
+            &[],
+            "/Pg P2 /Alt (The bell) /K <</Type /MCR /Pg P1 /MCID 0>>",
+        ),
+    ];
+    let out = read(&file_of(&CROSSED, &pages, &[], &[(0, &[0]), (1, &[1])]));
+    assert_eq!(caption(&out, "box 56, 400"), Some("The lamp"));
+    assert_eq!(caption(&out, "box 300, 400"), Some("The bell"));
+    // Both Figures have the page of their section only, and the rows of the parent tree are
+    // the wrong way round: it says nothing against the references.
+    const SWAPPED: [Elem; 3] = [
+        Elem("Sect", None, &[], ""),
+        Elem(
+            "Figure",
+            Some(0),
+            &[],
+            "/Pg null /Alt (The lamp) /K <</Type /MCR /Pg P1 /MCID 0>>",
+        ),
+        Elem(
+            "Figure",
+            Some(0),
+            &[],
+            "/Pg null /Alt (The bell) /K <</Type /MCR /Pg P2 /MCID 0>>",
+        ),
+    ];
+    let out = read(&file_of(&SWAPPED, &pages, &[], &[(0, &[2]), (1, &[1])]));
+    assert_eq!(caption(&out, "box 56, 400"), Some("The lamp"));
+    assert_eq!(caption(&out, "box 300, 400"), Some("The bell"));
+    // The bell stands in a form of the second page, where its reference finds it, and the row of
+    // the first page is wrong. The paragraph of the second page has the same number there.
+    const FOUND: [Elem; 3] = [
+        Elem("Sect", None, &[], ""),
+        Elem(
+            "Figure",
+            Some(0),
+            &[],
+            "/Alt (The bell) /K <</Type /MCR /Pg P2 /Stm X0 /MCID 0>>",
+        ),
+        Elem("P", Some(0), &[], "/K <</Type /MCR /Pg P2 /MCID 0>>"),
+    ];
+    let content = format!("{}/X0 Do\n", line(0, 56.0, 700.0, "The clerk went home."));
+    let in_form = [(PAGE, LAMPS), (second, &content[..])];
+    let form = drawn(0, "In", 300);
+    let rows: &[(i64, &[usize])] = &[(0, &[1]), (1, &[2])];
+    let out = read(&file_of(&FOUND, &in_form, &[("", &form)], rows));
+    assert_eq!(caption(&out, "box 300, 400"), Some("The bell"));
+    assert!(!markdown(&out).contains("not matched"));
+    // The form is drawn on the first page only: the page of the reference is wrong.
+    let content = format!("{LAMPS}/X0 Do\n");
+    let in_form = [(PAGE, &content[..]), (second, LAMPS)];
+    let out = read(&file_of(&FOUND, &in_form, &[("", &form)], rows));
+    assert_eq!(caption(&out, "box 300, 400"), Some("The bell"));
+    assert!(!markdown(&out).contains("not matched"));
+    // The Figure lists the number for its own page as well: the row of that page is about that
+    // entry, and says nothing against the reference.
+    const BOTH: [Elem; 1] = [Elem(
+        "Figure",
+        None,
+        &[0],
+        "/Alt (The lamp) /K <</Type /MCR /Pg P2 /MCID 0>>",
+    )];
+    let out = read(&file_of(&BOTH, &pages, &[], &[(0, &[0]), (1, &[])]));
+    assert_eq!(caption(&out, "box 56, 400"), Some("The lamp"));
+    assert_eq!(caption(&out, "box 300, 400"), Some("The lamp"));
+}
+
+/// The parts of the page of [`tied`]: over and under a frame, left and right.
+const TIED: [(f32, f32, [&str; 3]); 4] = [
+    (
+        56.0,
+        760.0,
+        [
+            "The clerk of the hall wrote each",
+            "word with great care and read by",
+            "the light of the can-",
+        ],
+    ),
+    (
+        310.0,
+        760.0,
+        [
+            "Then the bell rang in the tower",
+            "and the clerk put the quill and",
+            "the paper back on the shelf and",
+        ],
+    ),
+    (
+        56.0,
+        580.0,
+        [
+            "dle went on to burn for the hours",
+            "that the clerk had left to write",
+            "the last page of the register.",
+        ],
+    ),
+    (
+        310.0,
+        580.0,
+        [
+            "locked the door of the old hall",
+            "before the guard came round to",
+            "look at the windows.",
+        ],
+    ),
+];
+
+/// A page of two columns past a frame, whose words leave the order to the tags. Its lines are
+/// the numbers from 0 on.
+fn tied() -> String {
+    let mut c = String::from("q 0.5 w 56 600 484 120 re S Q\n");
+    for (part, (x, top, lines)) in TIED.iter().enumerate() {
+        for (k, text) in lines.iter().enumerate() {
+            c += &line(3 * part + k, *x, top - 12.0 * k as f32, text);
+        }
+    }
+    c
+}
+
+/// One element with a long list of content that many pages ask for: each list is read once for
+/// the file, not on every page.
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "work steps are counted in debug builds only"
+)]
+fn a_long_list_is_not_read_again_on_each_page() {
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let numbers = |n: usize| -> &'static [usize] { Vec::leak((0..n).collect()) };
+    let references = |pages: usize, of: &str, ids: usize| -> String {
+        let one = |(p, m)| format!("<</Type /MCR /Pg P{} {of}/MCID {m}>> ", p + 1);
+        let all = (0..pages).flat_map(|p| (0..ids).map(move |m| (p, m)));
+        all.map(one).collect()
+    };
+    let keys = |pages: usize| -> Vec<String> {
+        (0..pages).map(|k| format!("/StructParents {k}")).collect()
+    };
+    let file = |elems: &[Elem], content: &str, form: (&str, &str), of_form: bool, pages: usize| {
+        let keys = keys(pages);
+        let pages: Vec<(&str, &str)> = keys.iter().map(|k| (&k[..], content)).collect();
+        let row = [0; 12];
+        let mut rows: Vec<(i64, &[usize])> =
+            (0..pages.len()).map(|k| (k as i64, &row[..])).collect();
+        if of_form {
+            rows = vec![(9_000, &row[..])];
+        }
+        file_of(elems, &pages, &[form], &rows)
+    };
+    // A Figure on each page whose reference names a form, beside the paragraph.
+    let figures = |pages: usize, long: usize| {
+        let mut elems = vec![Elem("P", None, numbers(long), "")];
+        for k in 1..=pages {
+            let more = format!("/Pg P{k} /Alt (The lamp) /K <</Type /MCR /Stm X0 /MCID 0>>");
+            elems.push(Elem("Figure", None, &[], leak(more)));
+        }
+        file(&elems, LAMPS, ("", ""), false, pages)
+    };
+    // Two columns on each page whose order the tags say.
+    let order = |pages: usize, long: usize| {
+        let more = leak(format!("/K {}", references(pages, "", 12)));
+        let elems = [Elem("P", None, numbers(long), more)];
+        file(&elems, &tied(), ("", ""), false, pages)
+    };
+    // A form with a key on each page.
+    let keyed = |pages: usize, long: usize| {
+        let more = leak(format!("/K {}", references(pages, "/Stm X0 ", 1)));
+        let elems = [Elem("P", None, numbers(long), more)];
+        let form = line(0, 56.0, 700.0, "The lamp");
+        let form = ("/StructParents 9000", &form[..]);
+        file(&elems, "/X0 Do\n", form, true, pages)
+    };
+    // One Figure with a picture on each page.
+    let one_figure = |pages: usize, long: usize| {
+        let more = leak(format!("/Alt (The lamp) /K {}", references(pages, "", 1)));
+        let elems = [Elem("Figure", None, numbers(long), more)];
+        let page = format!("{LAMPS}{}", drawn(0, "Im", 56));
+        file(&elems, &page, ("", ""), false, pages)
+    };
+    // A table that goes on over the pages, a cell for each.
+    let table = |pages: usize, long: usize| {
+        let more = leak(format!("/K {}", references(pages, "", 1)));
+        let elems = [
+            Elem("TD", Some(2), numbers(long), more),
+            Elem("Table", None, &[], ""),
+            Elem("TR", Some(1), &[], ""),
+        ];
+        let page = line(0, 56.0, 700.0, "The lamp");
+        file(&elems, &page, ("", ""), false, pages)
+    };
+    type Shape<'a> = (&'a str, &'a dyn Fn(usize, usize) -> Vec<u8>);
+    let shapes: [Shape<'_>; 5] = [
+        ("figures in forms", &figures),
+        ("the order of columns", &order),
+        ("a form with a key", &keyed),
+        ("one figure", &one_figure),
+        ("a table", &table),
+    ];
+    const LONG: usize = 20_000;
+    for (name, shape) in shapes {
+        let steps = |pages: usize, long: usize| {
+            let bytes = shape(pages, long);
+            let (out, steps) = counted(|| read(&bytes));
+            assert!(markdown(&out).len() > 100, "{name}");
+            steps.unwrap_or(0)
+        };
+        // What ten more pages cost, with a long list and with a short one.
+        let more = |long: usize| steps(20, long).saturating_sub(steps(10, long));
+        let (short, long) = (more(100), more(LONG));
+        eprintln!("{name}: ten more pages take {long} steps, {short} with a short list");
+        assert!(long < short + LONG as u64 / 2, "{name}: {long} {short}");
+        // The list itself is counted.
+        let list = steps(10, LONG).saturating_sub(steps(10, 100));
+        assert!(list >= LONG as u64 / 2, "{name}: {list}");
+    }
 }

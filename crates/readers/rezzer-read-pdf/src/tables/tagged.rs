@@ -519,6 +519,7 @@ fn content_pages(tree: &StructTree, cell: usize) -> HashSet<u32> {
             break;
         }
         let Some(e) = tree.elems.get(i) else { continue };
+        crate::work::add(e.mcids.len() as u64);
         if let Some(p) = e.page
             && e.content().any(|(_, at)| at.page == Some(p))
         {

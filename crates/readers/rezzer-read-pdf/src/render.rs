@@ -44,12 +44,13 @@ use hayro::{RenderCache, RenderSettings};
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::util::TransformExt;
 use kurbo::Affine;
-use pdfparts::{PageInfo, Pdf};
+use pdfparts::{McidPlace, PageInfo, Pdf, StructTree};
 use rezzer_limits::Budget;
 use rezzer_model::{Anchor, Asset, Barcode, Blob, Block, LossReason, ReadOptions, Severity};
 use sha2::{Digest, Sha256};
 
 use crate::Out;
+use crate::listed::Listed;
 use crate::order::Turn;
 use crate::text::PageItems;
 
@@ -3803,12 +3804,21 @@ pub(crate) struct Figure {
 
 /// The Figures with an alt text of each page, in the order of the tag tree. A Figure with
 /// content on several pages stands on each of them, on the later ones after the page's own.
-pub(crate) fn page_figures(pdf: &Pdf) -> HashMap<u32, Vec<Figure>> {
+/// `pages` are the pages read, and `listed` holds the lists read so far.
+pub(crate) fn page_figures<'a>(
+    pdf: &Pdf,
+    pages: impl Iterator<Item = &'a PageItems>,
+    listed: &mut Listed,
+) -> HashMap<u32, Vec<Figure>> {
     let mut out: HashMap<u32, Vec<Figure>> = HashMap::new();
     let mut again: Vec<(u32, Figure)> = Vec::new();
     let Some(tree) = pdf.struct_tree() else {
         return out;
     };
+    // The content of Figures in the forms of each page.
+    let is_figure = |elem: usize| tree.elems.get(elem).is_some_and(|e| e.role == "Figure");
+    let in_forms = pages.flat_map(|p| p.in_forms.iter().map(|f| (f.elem, p.page, f.number)));
+    let in_forms: HashSet<(usize, u32, u32)> = in_forms.filter(|f| is_figure(f.0)).collect();
     for (elem, e) in tree.elems.iter().enumerate() {
         let Some(alt) = e.alt.as_ref().filter(|a| !a.trim().is_empty()) else {
             continue;
@@ -3817,17 +3827,19 @@ pub(crate) fn page_figures(pdf: &Pdf) -> HashMap<u32, Vec<Figure>> {
             continue;
         }
         let alt: std::rc::Rc<str> = alt.as_str().into();
+        let found = |page: u32, number: u32| in_forms.contains(&(elem, page, number));
+        let content = figure_content(pdf, tree, elem, &found, listed);
         // The page of the element, or the first one of its content when it has none there.
-        let has_some = |page: Option<u32>| e.content().any(|(_, at)| at.page == page);
-        let first = || e.content().find_map(|(_, at)| at.page);
-        let home = e.page.filter(|p| has_some(Some(*p))).or_else(first);
+        let has_some = |page: &u32| content.iter().any(|(_, at)| at.page == Some(*page));
+        let first = || content.iter().find_map(|(_, at)| at.page);
+        let home = e.page.filter(has_some).or_else(first);
         let Some(home) = home.or(e.page) else {
             continue;
         };
         // The numbers in the content of each page, then those in forms.
         let mut on: BTreeMap<u32, [Vec<u32>; 2]> = BTreeMap::new();
         on.entry(home).or_default();
-        for (m, at) in e.content() {
+        for (m, at) in content {
             let page = on.entry(at.page.unwrap_or(home)).or_default();
             page[usize::from(at.stream.is_some())].push(m);
         }
@@ -3854,16 +3866,63 @@ pub(crate) fn page_figures(pdf: &Pdf) -> HashMap<u32, Vec<Figure>> {
     out
 }
 
+/// The content of the Figure `elem` of the tree, with its places. A reference can
+/// name a wrong page: when the parent tree gives its number to the Figure only on the page of
+/// the element, it stands there. A number that the Figure lists for that page as well is what
+/// the parent tree means, so it says nothing about the reference. Nor does a parent tree that
+/// is wrong itself: one that gives the number, on the page of the reference, to an element
+/// that lists it but has nothing to do with that page. `found` says whether a form of a page
+/// shows a number of the Figure: then the reference is right.
+fn figure_content(
+    pdf: &Pdf,
+    tree: &StructTree,
+    elem: usize,
+    found: &dyn Fn(u32, u32) -> bool,
+    listed: &mut Listed,
+) -> Vec<(u32, McidPlace)> {
+    let e = &tree.elems[elem];
+    crate::work::add(e.mcids.len() as u64);
+    let mut content: Vec<(u32, McidPlace)> = e.content().collect();
+    let Some(own) = e.page else {
+        return content;
+    };
+    let here = content.iter().filter(|(_, at)| at.page == Some(own));
+    let here: HashSet<u32> = here.map(|(m, _)| *m).collect();
+    for (m, at) in &mut content {
+        let Some(page) = at.page.filter(|p| *p != own) else {
+            continue;
+        };
+        if here.contains(m) || found(page, *m) || pdf.role_of(own, *m) != Some(elem) {
+            continue;
+        }
+        let right = match pdf.role_of(page, *m) {
+            Some(other) if other == elem => true,
+            Some(other) => {
+                listed.lists(tree, other, *m)
+                    && !listed.on_page(tree, other, *m, page)
+                    && tree.elems[other].page != Some(page)
+            }
+            None => false,
+        };
+        if !right {
+            at.page = Some(own);
+        }
+    }
+    content
+}
+
 /// Gives the `figures` of page `page` their content inside forms (see
 /// [`crate::text::IN_FORM`]). An element lists its content in forms by number too, and such a
 /// number is none of the page's: where the reference names the form, or where the page gives
 /// the number to another element that lists it itself. A parent tree that only names the
-/// element around a Figure, or a wrong one, takes nothing from it.
+/// element around a Figure, or a wrong one, takes nothing from it. `listed` holds the lists
+/// read so far, for all pages of the file.
 pub(crate) fn figures_in_forms(
     pdf: &Pdf,
     page: u32,
     figures: &mut [Figure],
     in_forms: &[crate::text::InForm],
+    listed: &mut Listed,
 ) {
     if in_forms.is_empty() && figures.iter().all(|f| f.of_forms == f.mcids.len()) {
         return;
@@ -3875,18 +3934,10 @@ pub(crate) fn figures_in_forms(
     for (k, content) in in_forms.iter().enumerate() {
         of.entry(content.elem).or_default().push(k);
     }
-    // What each element lists that the page names for a number of a Figure, read once.
-    let mut listed: HashMap<usize, HashSet<u32>> = HashMap::new();
+    // Whether the page gives the number to another element, which lists it.
     let mut others = |number: u32, elem: usize| {
-        let Some(other) = pdf.role_of(page, number).filter(|o| *o != elem) else {
-            return false;
-        };
-        let own = listed.entry(other).or_insert_with(|| {
-            let mcids = tree.elems.get(other).map_or(&[][..], |e| &e.mcids);
-            crate::work::add(mcids.len() as u64);
-            mcids.iter().copied().collect()
-        });
-        own.contains(&number)
+        let other = pdf.role_of(page, number).filter(|o| *o != elem);
+        other.is_some_and(|other| listed.lists(tree, other, number))
     };
     for f in figures {
         let ids = of.get(&f.elem).map_or(&[][..], Vec::as_slice);

@@ -1186,7 +1186,9 @@ fn lay_out(
     let mut read: HashMap<u32, PageItems> = read.into_iter().map(|p| (p.page, p)).collect();
     // The pages whose text was laid out.
     let mut read_pages: HashSet<u32> = HashSet::new();
-    let mut figures = pdf.map(render::page_figures).unwrap_or_default();
+    let mut listed = listed::Listed::default();
+    let figures = pdf.map(|pdf| render::page_figures(pdf, read.values(), &mut listed));
+    let mut figures = figures.unwrap_or_default();
     let furniture = render::furniture(read.values());
     let count = pdf.map_or(pages.len(), |pdf| pdf.page_count() as usize);
     let everywhere = render::on_every_page(read.values(), count);
@@ -1728,7 +1730,7 @@ fn lay_out(
                     }
                     let here = figures.get_mut(&n).map_or(&mut [][..], Vec::as_mut_slice);
                     if let Some(pdf) = pdf {
-                        render::figures_in_forms(pdf, n, here, &in_forms);
+                        render::figures_in_forms(pdf, n, here, &in_forms, &mut listed);
                     }
                     let here = &*here;
                     // The Figure alt texts no picture took as its caption, with where they go.

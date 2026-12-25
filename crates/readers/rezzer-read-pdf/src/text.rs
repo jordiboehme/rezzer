@@ -11,6 +11,7 @@
 //! the page, cut there, into a text [`Device`] that keeps every glyph with its position. The
 //! glyphs become runs and lines in reading order with Rezzer's own rules, in `order.rs`.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::panic::{self, AssertUnwindSafe};
@@ -1331,6 +1332,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
         let unused = found.boxes_note;
         drop(found.grids);
         drop(found.boxes);
+        let listed = RefCell::new(&mut self.known.listed);
         let mut items = lay_out(
             n,
             &dev.glyphs,
@@ -1342,7 +1344,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
             &dev.rules,
             &|| {
                 let ids = dev.glyphs.iter().filter_map(|g| g.mcid).collect();
-                told_order(self.origin, n, &in_forms, ids)
+                told_order(self.origin, n, &in_forms, ids, &mut listed.borrow_mut())
             },
         );
         drop(boxes);
@@ -5176,8 +5178,15 @@ fn page_turn<'g>(visible: impl Iterator<Item = &'g Gl>) -> Turn {
 /// The order that the tags of the file state for the marked content `ids` of page `n`, those of
 /// `in_forms` among them: by the elements in tree order and, inside one element, by its own
 /// order. Content of an element that holds other elements too shares one place with all that
-/// they hold: the tree does not keep how the two follow each other.
-fn told_order(origin: Origin<'_>, n: u32, in_forms: &[InForm], ids: BTreeSet<u32>) -> Told {
+/// they hold: the tree does not keep how the two follow each other. `listed` keeps the lists
+/// of the elements for the later pages.
+fn told_order(
+    origin: Origin<'_>,
+    n: u32,
+    in_forms: &[InForm],
+    ids: BTreeSet<u32>,
+    listed: &mut Listed,
+) -> Told {
     let mut told = Told::new();
     let Origin::Canonical(pdf) = origin else {
         return told;
@@ -5218,20 +5227,12 @@ fn told_order(origin: Origin<'_>, n: u32, in_forms: &[InForm], ids: BTreeSet<u32
                     .and_modify(|one| *one = None)
                     .or_insert(Some(id));
             }
-            crate::work::add(elem.mcids.len() as u64);
-            // The element can list a number for each of its pages: the entry of this one counts,
-            // else the first.
-            let mut listed: HashMap<u32, (bool, usize)> = HashMap::new();
-            for (k, (m, at)) in elem.content().enumerate() {
-                if let Some(id) = by_number.get(&m).copied().flatten() {
-                    let entry = (at.page != Some(n), k);
-                    let first = listed.entry(id).or_insert(entry);
-                    *first = entry.min(*first);
-                }
-            }
-            let mut listed: Vec<(usize, u32)> = listed.iter().map(|(id, e)| (e.1, *id)).collect();
-            listed.sort_unstable();
-            for (_, id) in listed {
+            let numbers: HashSet<u32> = by_number.keys().copied().collect();
+            let places = listed.places(tree, e, &numbers, n);
+            let place_of = |(m, id): (&u32, &Option<u32>)| Some((places.get(m)?.1, (*id)?));
+            let mut in_order: Vec<(usize, u32)> = by_number.iter().filter_map(place_of).collect();
+            in_order.sort_unstable();
+            for (_, id) in in_order {
                 told.entry(id).or_insert(place);
                 place += 1;
             }
@@ -5741,7 +5742,13 @@ mod tests {
             open(&b.finish(catalog))
         };
         let pdf = file(true);
-        let told = told_order(Origin::Canonical(&pdf), 1, &[], (0..6).collect());
+        let told = told_order(
+            Origin::Canonical(&pdf),
+            1,
+            &[],
+            (0..6).collect(),
+            &mut Listed::default(),
+        );
         let mut places: Vec<(u32, u32)> = told.into_iter().collect();
         places.sort_unstable();
         assert_eq!(places, [(0, 2), (1, 2), (2, 2), (3, 1), (4, 0)]);
@@ -5758,13 +5765,28 @@ mod tests {
             (&[3, 4, IN_FORM], &[(3, 0)]),
         ] {
             let ids = ids.iter().copied().collect();
-            let told = told_order(Origin::Canonical(&pdf), 1, &in_forms, ids);
+            let told = told_order(
+                Origin::Canonical(&pdf),
+                1,
+                &in_forms,
+                ids,
+                &mut Listed::default(),
+            );
             let mut places: Vec<(u32, u32)> = told.into_iter().collect();
             places.sort_unstable();
             assert_eq!(places, want);
         }
         let plain = file(false);
-        assert!(told_order(Origin::Canonical(&plain), 1, &[], (0..6).collect()).is_empty());
+        assert!(
+            told_order(
+                Origin::Canonical(&plain),
+                1,
+                &[],
+                (0..6).collect(),
+                &mut Listed::default()
+            )
+            .is_empty()
+        );
     }
 
     fn corpus(name: &str) -> Pdf {
