@@ -244,7 +244,8 @@ pub fn hub_url(f: &HubFile) -> String {
 /// the image token rule. 3: whole-page reads for text (drawings blanked) and diagrams. 4: the
 /// text pass shows only the text regions; the diagram pass blanks sketches. 5: read_page reads
 /// the whole page for text again, with only the drawings blanked. 6: a page with large writing is
-/// read at a smaller size (`prepare::page_scale`).
+/// read at a smaller size (`prepare::page_scale`), and a page or crop over
+/// `prepare::MAX_IMAGE_TILES` is made smaller.
 pub const PREPROCESS_VERSION: u32 = 6;
 
 /// The lower-case hex SHA-256 of a file, read in pieces.
