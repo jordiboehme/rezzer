@@ -55,7 +55,7 @@ pub use meta::{Info, PdfDate};
 pub use nav::{ImageInfo, Link, LinkTarget, OutlineItem, PageInfo};
 pub use revisions::{Revision, Revisions};
 pub use signatures::{Sig, SigKind};
-pub use structure::{StructElem, StructTree};
+pub use structure::{McidPlace, StructElem, StructTree};
 pub use work::work_steps;
 
 /// Bounds for reading one file.

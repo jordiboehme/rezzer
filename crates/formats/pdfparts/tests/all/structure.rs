@@ -30,28 +30,37 @@ fn parent_of(tree: &StructTree, child: usize) -> Option<usize> {
 /// A one-page tagged document. `build` gets the page id and the struct tree root id, adds
 /// the elements and returns the root's /K; `root` gets extra entries such as /RoleMap.
 fn tagged(build: impl FnOnce(&mut Document, ObjectId, ObjectId) -> (Object, Dictionary)) -> Pdf {
+    tagged_on(1, |doc, pages, root| build(doc, pages[0], root))
+}
+
+/// The same with `count` pages.
+fn tagged_on(
+    count: i64,
+    build: impl FnOnce(&mut Document, &[ObjectId], ObjectId) -> (Object, Dictionary),
+) -> Pdf {
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
-    let page_id = doc.new_object_id();
+    let page_ids: Vec<ObjectId> = (0..count).map(|_| doc.new_object_id()).collect();
     let root_id = doc.new_object_id();
-    let (k, extra) = build(&mut doc, page_id, root_id);
+    let (k, extra) = build(&mut doc, &page_ids, root_id);
     let mut root = dictionary! { "Type" => "StructTreeRoot", "K" => k };
     root.extend(&extra);
     doc.objects.insert(root_id, Object::Dictionary(root));
-    doc.objects.insert(
-        page_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Page",
-            "Parent" => pages_id,
-            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-            "StructParents" => 0,
-        }),
-    );
+    for (key, page_id) in (0i64..).zip(&page_ids) {
+        doc.objects.insert(
+            *page_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "StructParents" => key,
+            }),
+        );
+    }
+    let kids: Vec<Object> = page_ids.iter().map(|id| (*id).into()).collect();
     doc.objects.insert(
         pages_id,
-        Object::Dictionary(
-            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
-        ),
+        Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => count }),
     );
     let catalog = doc.add_object(dictionary! {
         "Type" => "Catalog",
@@ -100,6 +109,51 @@ fn struct_roles_and_mcids() {
     assert_eq!(doc.parent, None);
     assert_eq!(pdf.role_of(1, 4), None);
     assert_eq!(pdf.role_of(2, 0), None);
+}
+
+/// The page of a marked content reference wins over the one of its element, and a reference
+/// into a form names it. An element without a page has the one of its first reference, also for
+/// content that says none.
+#[test]
+fn a_reference_says_where_its_content_is() {
+    let pdf = tagged_on(2, |doc, pages, root| {
+        let (page, next) = (pages[0], pages[1]);
+        let entry = |more: Dictionary| {
+            let mut d = dictionary! { "Type" => "MCR" };
+            d.extend(&more);
+            Object::Dictionary(d)
+        };
+        let list = vec![
+            0.into(),
+            entry(dictionary! { "MCID" => 1, "Pg" => next, "Stm" => page }),
+            entry(dictionary! { "MCID" => 2 }),
+            // A reference to a page that is none says nothing.
+            entry(dictionary! { "MCID" => 3, "Pg" => root }),
+        ];
+        let own = doc.add_object(dictionary! {
+            "Type" => "StructElem", "S" => "P", "P" => root, "Pg" => page, "K" => list.clone(),
+        });
+        let none = doc.add_object(dictionary! {
+            "Type" => "StructElem", "S" => "P", "P" => root, "K" => list,
+        });
+        (Object::Array(vec![own.into(), none.into()]), dictionary! {})
+    });
+    let tree = pdf.struct_tree().unwrap();
+    let places = |k: usize| -> Vec<(u32, Option<u32>, bool)> {
+        let content = tree.elems[tree.roots[k]].content();
+        content
+            .map(|(m, at)| (m, at.page, at.stream.is_some()))
+            .collect()
+    };
+    let at = |pages: [u32; 4]| -> Vec<(u32, Option<u32>, bool)> {
+        (0..4)
+            .map(|m| (m, Some(pages[m as usize]), m == 1))
+            .collect()
+    };
+    assert_eq!(tree.elems[tree.roots[0]].page, Some(1));
+    assert_eq!(places(0), at([1, 2, 1, 1]));
+    assert_eq!(tree.elems[tree.roots[1]].page, Some(2));
+    assert_eq!(places(1), at([2, 2, 2, 2]));
 }
 
 #[test]

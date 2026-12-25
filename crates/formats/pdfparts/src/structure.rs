@@ -34,6 +34,8 @@ pub struct StructElem {
     pub page: Option<u32>,
     /// Marked content ids of the element's own content, in order.
     pub mcids: Vec<u32>,
+    /// Where the content of each of `mcids` is shown, in the same order.
+    pub places: Vec<McidPlace>,
     pub alt: Option<String>,
     pub actual_text: Option<String>,
     pub lang: Option<String>,
@@ -52,6 +54,34 @@ pub struct StructElem {
     /// The index of the parent element; `None` for elements right below the root.
     pub parent: Option<usize>,
 }
+
+/// Where the marked content of one entry of [`StructElem::mcids`] is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct McidPlace {
+    /// The `/Pg` of the marked content reference, which wins over the one of the element, else
+    /// the page of the element.
+    pub page: Option<u32>,
+    /// `/Stm` of the reference, as object and generation number: the form XObject whose
+    /// content holds it. `None` for the content of the page.
+    pub stream: Option<(u32, u16)>,
+}
+
+impl StructElem {
+    /// The marked content ids of the element's own content with their places, in order.
+    pub fn content(&self) -> impl Iterator<Item = (u32, McidPlace)> + '_ {
+        let of_elem = McidPlace {
+            page: self.page,
+            stream: None,
+        };
+        self.mcids
+            .iter()
+            .enumerate()
+            .map(move |(k, &m)| (m, self.places.get(k).copied().unwrap_or(of_elem)))
+    }
+}
+
+/// What one marked content id of an element takes: the id and its place.
+const MCID_BYTES: u64 = (size_of::<u32>() + size_of::<McidPlace>()) as u64;
 
 /// The tree read once, with the ParentTree as indexes.
 #[derive(Debug, Default)]
@@ -318,6 +348,7 @@ impl Walk<'_> {
         self.elems.push(elem);
         let mut children = Vec::new();
         let mut mcids = Vec::new();
+        let mut places: Vec<McidPlace> = Vec::new();
         let mut mcr_page = None;
         let mut k = d.get(b"K").ok();
         // A /K array object that another element named is not read again.
@@ -342,11 +373,12 @@ impl Walk<'_> {
                 match resolve(doc, kid) {
                     Some(Object::Integer(m)) => {
                         if let Ok(m) = u32::try_from(*m) {
-                            if !self.budget.take(4) {
+                            if !self.budget.take(MCID_BYTES) {
                                 self.spent();
                                 break;
                             }
                             mcids.push(m);
+                            places.push(McidPlace { page, stream: None });
                         }
                     }
                     Some(Object::Dictionary(kd)) => match get_name(doc, kd, b"Type") {
@@ -354,22 +386,22 @@ impl Walk<'_> {
                         Some(b"MCR") | None
                             if kd.has(b"MCID") && get_name(doc, kd, b"S").is_none() =>
                         {
+                            let page_of = kd.get(b"Pg").ok().and_then(reference);
+                            let own_page = page_of.and_then(|p| pdf.page_number(p));
                             if let Some(m) =
                                 get_int(doc, kd, b"MCID").and_then(|m| u32::try_from(m).ok())
                             {
-                                if !self.budget.take(4) {
+                                if !self.budget.take(MCID_BYTES) {
                                     self.spent();
                                     break;
                                 }
                                 mcids.push(m);
+                                places.push(McidPlace {
+                                    page: own_page.or(page),
+                                    stream: kd.get(b"Stm").ok().and_then(reference),
+                                });
                             }
-                            if mcr_page.is_none() {
-                                mcr_page = kd
-                                    .get(b"Pg")
-                                    .ok()
-                                    .and_then(reference)
-                                    .and_then(|p| pdf.page_number(p));
-                            }
+                            mcr_page = mcr_page.or(own_page);
                         }
                         // A reference to an annotation or another object.
                         Some(b"OBJR") => {}
@@ -391,7 +423,11 @@ impl Walk<'_> {
         elem.mcids = mcids;
         if elem.page.is_none() {
             elem.page = mcr_page;
+            for at in &mut places {
+                at.page = at.page.or(mcr_page);
+            }
         }
+        elem.places = places;
         Some(index)
     }
 
