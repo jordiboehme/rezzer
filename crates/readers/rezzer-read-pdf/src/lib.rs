@@ -3923,35 +3923,53 @@ mod tests {
             extract_assets: true,
             ..ReadOptions::default()
         };
-        let budget = Budget::new(Limits::default());
         let room = 100_000;
-        let out = read_pdf_in(&PdfReader, &src, &opts, &budget, &|| false, room, None);
-        let kept: u64 = out.blobs.iter().map(|b| b.bytes.len() as u64).sum();
-        assert!(kept <= room, "{kept}");
-        assert!(
-            !out.blobs.is_empty() && out.blobs.len() < 2_000,
-            "{}: {:#?}",
-            out.blobs.len(),
-            out.document.losses
-        );
-        let left: Vec<&Loss> = out
-            .document
-            .losses
-            .iter()
-            .filter(|l| l.why == LossReason::Limit)
-            .collect();
-        assert_eq!(left.len(), 1, "{:#?}", out.document.losses);
-        let rest = 2_000 - out.blobs.len();
-        assert_eq!(left[0].location, "p1");
-        assert!(
-            left[0].what.starts_with(&format!(
-                "{rest} small pictures are not written, from page 1 on: "
-            )),
-            "{}",
-            left[0].what
-        );
-        assert!(left[0].what.contains("bytes left for extracted pictures"));
-        assert_eq!(out.completeness, Completeness::Partial);
+        // The budget's clock stands still, so the read itself never stops for its time. The
+        // reading of codes looks at the wall clock: it is over before it starts with a limit
+        // of a nanosecond, and with a wide one it stops only on a machine so busy that one
+        // picture takes 10 seconds. The room for files must not depend on it, so a stop of it
+        // is a loss of its own beside the one checked here.
+        let read = |max_time: Duration| {
+            let limits = Limits {
+                max_time,
+                ..Limits::default()
+            };
+            let clock = rezzer_limits::Clock::steps(Duration::ZERO);
+            let budget = Budget::with_clock(limits, rezzer_limits::CancelToken::default(), clock);
+            let out = read_pdf_in(&PdfReader, &src, &opts, &budget, &|| false, room, None);
+            let kept: u64 = out.blobs.iter().map(|b| b.bytes.len() as u64).sum();
+            assert!(kept <= room, "{kept}");
+            assert!(
+                !out.blobs.is_empty() && out.blobs.len() < 2_000,
+                "{}: {:#?}",
+                out.blobs.len(),
+                out.document.losses
+            );
+            let (scan, left): (Vec<&Loss>, Vec<&Loss>) = out
+                .document
+                .losses
+                .iter()
+                .filter(|l| l.why == LossReason::Limit)
+                .partition(|l| l.what.starts_with("barcode scan stopped: time limit"));
+            assert_eq!(left.len(), 1, "{:#?}", out.document.losses);
+            assert_eq!(!scan.is_empty(), budget.time_stopped(), "{scan:#?}");
+            let rest = 2_000 - out.blobs.len();
+            assert_eq!(left[0].location, "p1");
+            assert!(
+                left[0].what.starts_with(&format!(
+                    "{rest} small pictures are not written, from page 1 on: "
+                )),
+                "{}",
+                left[0].what
+            );
+            assert!(left[0].what.contains("bytes left for extracted pictures"));
+            assert_eq!(out.completeness, Completeness::Partial);
+            (out.blobs.len(), scan.len())
+        };
+        let (unscanned, stops) = read(Duration::from_nanos(1));
+        assert_eq!(stops, 1, "codes are read for no time at all");
+        let (scanned, _) = read(Duration::from_secs(3600));
+        assert_eq!(scanned, unscanned, "the files kept");
     }
 
     #[test]

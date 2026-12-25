@@ -9,6 +9,7 @@
 pub mod barfont;
 
 use std::alloc::{GlobalAlloc, Layout};
+use std::cell::Cell;
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -827,13 +828,30 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 /// process, so one global peak is the figure of one test.
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
+thread_local! {
+    /// The bytes this thread took from the heap less those it gave back, and the highest that
+    /// was since [`peak_of_thread`] began. Const-initialized and without a destructor, so the
+    /// allocator can use it. A thread that frees another's blocks goes below zero.
+    static OWN: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
+}
+
+/// Adds `n` bytes to [`OWN`]. A thread whose locals are gone counts nothing.
+fn own(n: isize) {
+    let _ = OWN.try_with(|c| {
+        let (live, peak) = c.get();
+        c.set((live + n, peak.max(live + n)));
+    });
+}
+
 fn grow(n: usize) {
     let now = LIVE.fetch_add(n, Ordering::Relaxed) + n;
     PEAK.fetch_max(now, Ordering::Relaxed);
+    own(n as isize);
 }
 
 fn shrink(n: usize) {
     LIVE.fetch_sub(n, Ordering::Relaxed);
+    own(-(n as isize));
 }
 
 /// `rezzer_limits::Allocator`, counting the live bytes and their peak. A block that grows is
@@ -894,6 +912,16 @@ pub fn peak_of<T>(f: impl FnOnce() -> T) -> (T, usize) {
     reset_heap_peak();
     let out = f();
     (out, heap_peak_bytes())
+}
+
+/// Runs `f` and returns its result with the heap peak of this thread alone meanwhile, over what
+/// the thread held before: the figure of one read among others that run side by side. A read
+/// that finds no code to decode does all its work on its own thread.
+pub fn peak_of_thread<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let before = OWN.get().0;
+    OWN.set((before, before));
+    let out = f();
+    (out, (OWN.get().1 - before).unsigned_abs())
 }
 
 /// Maximum resident set size of the process. It is the figure of one test only under nextest,
@@ -2275,6 +2303,44 @@ pub const HANG: std::time::Duration = std::time::Duration::from_secs(600);
 /// nextest (`.config/nextest.toml`) and by [`HANG`]. One wall-time stop is left: a picture's
 /// decode may take at most 10 seconds whatever the limit (`Scans::new`).
 pub const NO_TIME_STOP: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// The cases of part `part` of `of` of a test that [`in_parts`] splits: every `of`-th case of
+/// `cases` from `part` on, so each case is in exactly one part. `total` is the number of cases
+/// of all parts, checked here so that none is lost from the list.
+pub fn part_of<T>(cases: Vec<T>, total: usize, part: usize, of: usize) -> Vec<T> {
+    assert_eq!(cases.len(), total, "the cases of all parts");
+    assert!(part < of, "part {part} of {of}");
+    cases.into_iter().skip(part).step_by(of).collect()
+}
+
+/// Splits one long test into tests of their own, `$name::$part`, that nextest runs side by
+/// side, each in its own process (a process has one barcode decoder thread, so threads in one
+/// test wait for each other there). Each part calls `$check(part, parts)`, which takes its
+/// cases with [`part_of`]. The numbers must be 0, 1, 2 and so on: a part left out or written
+/// twice does not compile.
+#[allow(unused_macros)]
+macro_rules! in_parts {
+    ($name:ident, $check:ident, [$($part:ident = $number:literal),+ $(,)?]) => {
+        mod $name {
+            const PARTS: &[usize] = &[$($number),+];
+            const _: () = {
+                let mut k = 0;
+                while k < PARTS.len() {
+                    assert!(PARTS[k] == k, "the parts are numbered from 0 on");
+                    k += 1;
+                }
+            };
+            $(
+                #[test]
+                fn $part() {
+                    super::$check($number, PARTS.len());
+                }
+            )+
+        }
+    };
+}
+#[allow(unused_imports)]
+pub(crate) use in_parts;
 
 impl Cpu {
     pub fn now() -> Cpu {
