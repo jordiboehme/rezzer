@@ -3,8 +3,8 @@
 // https://github.com/GreatV/oar-ocr), which follows PaddleX layout_analysis and
 // object_detection processors (Apache-2.0, Copyright the PaddlePaddle Authors). Changes: the
 // PaddleX options fixed as constants, a strict 0.5 score threshold in front, the clip and
-// the minimum size behind. Licensed under the Apache License, Version 2.0; see LICENSE-APACHE
-// in this crate.
+// the minimum size behind, one image size limit for both page directions. Licensed under the
+// Apache License, Version 2.0; see LICENSE-APACHE in this crate.
 
 //! The PaddleX post-processing of PP-DocLayoutV3 boxes. Default code; the model runs in
 //! `detect::v3`.
@@ -36,10 +36,10 @@ const IMAGE: usize = 14;
 const NMS_SAME_CLASS: f64 = 0.6;
 /// NMS between boxes of different classes.
 const NMS_CROSS_CLASS: f64 = 0.98;
-/// An image box larger than this share of a portrait page is dropped.
-const PORTRAIT_IMAGE_RATIO: f64 = 0.93;
-/// An image box larger than this share of a landscape page is dropped.
-const LANDSCAPE_IMAGE_RATIO: f64 = 0.82;
+/// An image box larger than this share of the page is dropped when the page has other boxes. The
+/// official rule uses 0.93 on a portrait page and 0.82 on a landscape page. 0.82 drops the
+/// drawing of a landscape page with a title and one large flowchart, so both use 0.93 here.
+const IMAGE_RATIO: f64 = 0.93;
 /// A box of one of these classes removes the boxes it contains.
 const CONTAINMENT_CLASSES: [usize; 5] = [3, 5, 6, 15, 17];
 /// A box counts as contained when this share of its area is inside the other box.
@@ -95,18 +95,14 @@ pub fn v3_filter(raw: &[LayoutBox], width: u32, height: u32) -> Vec<LayoutBox> {
     boxes = kept.into_iter().map(|i| boxes[i]).collect();
     // The image size rule; it never removes every box.
     if boxes.len() > 1 {
-        let limit = if width > height {
-            LANDSCAPE_IMAGE_RATIO
-        } else {
-            PORTRAIT_IMAGE_RATIO
-        };
         let (w, h) = (f64::from(width), f64::from(height));
         let retained: Vec<LayoutBox> = boxes
             .iter()
             .filter(|c| {
                 let b = c.bbox;
                 c.class != IMAGE
-                    || area([b[0].max(0.), b[1].max(0.), b[2].min(w), b[3].min(h)]) <= limit * w * h
+                    || area([b[0].max(0.), b[1].max(0.), b[2].min(w), b[3].min(h)])
+                        <= IMAGE_RATIO * w * h
             })
             .copied()
             .collect();
@@ -232,17 +228,14 @@ mod tests {
     }
 
     #[test]
-    fn landscape_image_rule_uses_0_82() {
-        // A 1872 x 1404 page: 0.82 of it is 2,155,196.16 square pixels.
+    fn landscape_image_rule_uses_0_93() {
+        // A 1872 x 1404 page: 0.93 of it is 2,444,307.84 square pixels.
         let (w, h) = (1872u32, 1404u32);
         let image = |x1: f64| b(14, 0.9, [0., 0., x1, 1404.], 0);
         let text = b(22, 0.9, [1800., 10., 1860., 50.], 1);
-        // 1535 * 1404 = 2,155,140: kept. 1536 * 1404 = 2,156,544: dropped.
-        assert_eq!(v3_filter(&[image(1535.), text], w, h).len(), 2);
-        assert_eq!(v3_filter(&[image(1536.), text], w, h).len(), 1);
-        // On a portrait page the same box is under 0.93.
-        let low = b(22, 0.9, [10., 1500., 60., 1540.], 1);
-        assert_eq!(v3_filter(&[image(1536.), low], 1404, 2072).len(), 2);
+        // 1740 * 1404 = 2,442,960: kept. 1741 * 1404 = 2,444,364: dropped.
+        assert_eq!(v3_filter(&[image(1740.), text], w, h).len(), 2);
+        assert_eq!(v3_filter(&[image(1741.), text], w, h).len(), 1);
     }
 
     #[test]
