@@ -75,7 +75,7 @@ Reading order:
 - In a tagged PDF the order of the tags decides such a page. The words decide where the tags do not cover the text, mix the two orders or do not run down the columns
 - The tags of a page never apply to text in an embedded form (a form XObject) that has tag numbers of its own
 - Columns that go on past a frame without a word cut by a hyphen are still read in bands, without a note. Three columns, and columns that go on past two frames, are read in bands too, with a note when a word is cut there
-- A page read in bands can be taken for columns when a word is cut before a capital and a sentence under the frame starts with a small letter
+- A page read in bands can be taken for columns when a word is cut before a capital, a digit, a quote or a bracket and a sentence under the frame starts with a small letter
 - A picture between the two halves of a cut word stands after the paragraph with the word, also without a frame. This holds only when the line under the picture is a line of the same column. A caption keeps its picture
 - Sections side by side are read one after the other, not line by line across both
 - A label stays with its value. Rezzer pairs them in drawn boxes, in rows of fields between rules, on `Label: value` lines, for a label over its value and for a row of labels over the row of their values. The pairs become a table of label and value pairs
