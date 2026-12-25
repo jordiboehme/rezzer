@@ -559,3 +559,25 @@ The scorecard and regions tables of all three are byte-identical. The baseline t
 - hayro, hayro-interpret and hayro-syntax stay at 0.8.0. 0.9.0 is still the newest. #1620 (`font_cache_key` replacement) and #1864 (i32 overflow in the glyph cache) are still open. A likely fix for #1865 (#1908) is on main but not released.
 - Rust stays at 1.99.1. There is no 1.99.2. 1.100.0 and 1.100.1 have open regressions that touch the gate (#166324 debuginfo on x86_64-pc-windows-msvc, #164727 coherence time).
 - Not in this update: rustls stays at 0.23.46 (Jordi, 2026-12-05): 0.23.48 deprecates `ring::default_provider()` with no replacement, and the ring provider is a recorded exception. CI pins are in their own PR on main.
+
+## Update of 2026-12-25: GIF, WebP and BMP through image
+
+On `feat/picture-facts`, base 75b3b0ad. The crate rezzer-picture turns on the features `gif`, `webp` and `bmp` of image 0.25.10, which the workspace had with `png` only. PNG stays on png and JPEG on zune-jpeg. bmp pulls in no crate.
+
+| Crate added to the lock | Version | Licence | Released | Pulled by |
+|---|---|---|---|---|
+| gif | 0.14.2 (newest) | MIT OR Apache-2.0 | 2026-04-09 | image, feature `gif` |
+| color_quant | 1.1.0 (2.0.0 is newest) | MIT | 2020-10-09 | gif, which asks for 1.1 |
+| weezl | 0.1.12 (0.2.1 is newest) | MIT OR Apache-2.0 | 2025-11-11 | gif, which asks for 0.1 |
+| image-webp | 0.2.5 (newest) | MIT OR Apache-2.0 | 2026-12-02 | image, feature `webp` |
+| quick-error | 2.0.1 (newest) | MIT/Apache-2.0 | 2021-05-07 | image-webp |
+
+None is yanked and none has an advisory: `cargo deny --all-features --locked check` gives advisories ok, bans ok, licenses ok, sources ok. All licences are already in the lists of deny.toml and about.toml. color_quant and quick-error are small and have had no change for years; no advisory calls them unmaintained.
+
+weezl is now in the lock twice: lopdf and pdfparts use 0.2.1. It has an entry with its reason in the skip list of deny.toml, which goes when gif moves to weezl 0.2.
+
+The decoders do not bound what they allocate by themselves (WebPDecoder does not use `max_alloc`), so rezzer-picture checks size, data and memory from the file's own blocks before it calls them. See the module comment of `crates/rezzer-picture/src/formats.rs`; `tests/picture_memory.rs` compares the real peak with the need. It has to be measured again on a bump of image, gif or image-webp.
+
+### Release binary
+
+`cargo build --release -p rezzer --locked` on macOS arm64: 45,200,032 bytes against 44,780,784 at the base, 419,248 bytes more (+0.94%).
