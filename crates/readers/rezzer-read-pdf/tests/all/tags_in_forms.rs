@@ -1097,9 +1097,12 @@ fn a_reference_to_a_wrong_page_leaves_the_figure_on_its_own() {
     let first = format!("{LAMPS}{}", drawn(0, "Im", 56));
     let other = format!("{LAMPS}{}", drawn(0, "In", 300));
     let pages = [(PAGE, &first[..]), (second, &other[..])];
-    let out = read(&file_of(&LAMP, &pages, &[], &[(0, &[0]), (1, &[0])]));
-    assert_eq!(caption(&out, "box 56, 400"), None);
-    assert_eq!(caption(&out, "box 300, 400"), Some("The lamp"));
+    // So it is when the parent tree gives the number to nobody on both pages.
+    for rows in [[(0, &[0][..]), (1, &[0][..])], [(0, &[]), (1, &[])]] {
+        let out = read(&file_of(&LAMP, &pages, &[], &rows));
+        assert_eq!(caption(&out, "box 56, 400"), None, "{rows:?}");
+        assert_eq!(caption(&out, "box 300, 400"), Some("The lamp"), "{rows:?}");
+    }
     // Two Figures with one number, each with a reference to the page of the other: what the
     // elements and the parent tree say together stays.
     const CROSSED: [Elem; 2] = [
