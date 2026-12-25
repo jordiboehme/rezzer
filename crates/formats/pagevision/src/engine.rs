@@ -52,6 +52,38 @@ fn add_stats(sum: &mut Stats, s: &Stats) {
     sum.decode_ms += s.decode_ms;
 }
 
+/// The factor for a whole-page read ([`page_scale`]) from the text lines that `writing` finds.
+/// `writing` can take seconds, so it runs only when the page is large enough to be read smaller
+/// and the hook does not stop the read. The size only saves time: when `writing` fails, the page
+/// keeps its own size and the read goes on.
+fn scale_from_writing(
+    (width, height): (u32, u32),
+    blanked_px: &[[u32; 4]],
+    stop: &StopHook,
+    log: &mut String,
+    writing: impl FnOnce() -> Result<Vec<TextLine>, PageError>,
+) -> Result<f64, PageError> {
+    if f64::from(width) * f64::from(height) <= LARGE_WRITING_PIXELS {
+        return Ok(1.);
+    }
+    if let Some(reason) = stop.check() {
+        return Err(PageError::Stopped(reason));
+    }
+    match writing() {
+        Ok(lines) => Ok(page_scale(
+            width,
+            height,
+            &visible_heights(&lines, blanked_px),
+        )),
+        Err(e) => {
+            log.push_str(&format!(
+                "--- no text lines, the page keeps its size: {e}\n"
+            ));
+            Ok(1.)
+        }
+    }
+}
+
 impl PageVision {
     /// Loads the four model files. A missing file is `PageError::ModelMissing` with its path; a file
     /// of another size than the pinned one is `PageError::ModelSize`.
@@ -91,36 +123,31 @@ impl PageVision {
     }
 
     /// The factor for a read of the whole page with the given pixel boxes blanked
-    /// ([`page_scale`]). The text line detector runs only when the page is large enough to be
-    /// read smaller and [`regions`](Self::regions) was not called for it just before.
+    /// ([`scale_from_writing`]), from the text lines of the page.
     fn read_scale(
         &self,
         png: &[u8],
         page: &RgbImage,
         blanked_px: &[[u32; 4]],
+        stop: &StopHook,
+        log: &mut String,
     ) -> Result<f64, PageError> {
-        let (width, height) = page.dimensions();
-        if f64::from(width) * f64::from(height) <= LARGE_WRITING_PIXELS {
-            return Ok(1.);
-        }
-        let hash: [u8; 32] = Sha256::digest(png).into();
-        let known = self
-            .last_lines
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .filter(|(page, _)| *page == hash)
-            .map(|(_, lines)| visible_heights(lines, blanked_px));
-        let heights = match known {
-            Some(heights) => heights,
-            None => {
-                let lines = self.detectors.writing(png)?;
-                let heights = visible_heights(&lines, blanked_px);
-                self.keep_lines(hash, lines);
-                heights
+        scale_from_writing(page.dimensions(), blanked_px, stop, log, || {
+            let hash: [u8; 32] = Sha256::digest(png).into();
+            let known = self
+                .last_lines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .filter(|(page, _)| *page == hash)
+                .map(|(_, lines)| lines.clone());
+            if let Some(lines) = known {
+                return Ok(lines);
             }
-        };
-        Ok(page_scale(width, height, &heights))
+            let lines = self.detectors.writing(png)?;
+            self.keep_lines(hash, lines.clone());
+            Ok(lines)
+        })
     }
 
     /// Reads the given regions of a PNG page:
@@ -229,7 +256,7 @@ impl PageVision {
             .collect();
         if !diagrams.is_empty() {
             // Sketches are blanked, so the model cannot draw Mermaid for them here.
-            let scale = self.read_scale(png, &page, &sketch_px)?;
+            let scale = self.read_scale(png, &page, &sketch_px, stop, &mut log)?;
             let image = prepare_page(&blank_boxes(&page, &sketch_px), scale, &QWEN35_4B.image);
             match self.call(&image, prompts::PAGE, max_tokens, &mut stats, stop) {
                 Ok(g) => {
@@ -286,7 +313,7 @@ impl PageVision {
             .filter(|&i| answers[i].region.kind == RegionKind::Text)
             .collect();
         if let Some(image) = image {
-            let scale = self.read_scale(png, &page, &drawn_px)?;
+            let scale = self.read_scale(png, &page, &drawn_px, stop, &mut log)?;
             let image = prepare_page(&image, scale, &QWEN35_4B.image);
             match self.call(&image, prompts::PAGE_TEXT, max_tokens, &mut stats, stop) {
                 Ok(g) => {
@@ -381,7 +408,49 @@ impl PageVision {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stop::StopReason;
     use std::path::Path;
+
+    const LARGE_PAGE: (u32, u32) = (1404, 1872);
+
+    fn large_line() -> Vec<TextLine> {
+        vec![TextLine {
+            bbox: [100., 100., 900., 180.],
+            height: 80.,
+        }]
+    }
+
+    #[test]
+    fn a_detector_error_keeps_the_page_size() {
+        let mut log = String::new();
+        let never = StopHook::never();
+        let scale = scale_from_writing(LARGE_PAGE, &[], &never, &mut log, || Ok(large_line()));
+        assert!(scale.unwrap() < 1.);
+        assert_eq!(log, "");
+        let scale = scale_from_writing(LARGE_PAGE, &[], &never, &mut log, || {
+            Err(PageError::Engine("forced".into()))
+        });
+        assert_eq!(scale.unwrap(), 1.);
+        assert!(log.contains("forced"), "{log}");
+    }
+
+    #[test]
+    fn a_stopped_read_does_not_look_for_text_lines() {
+        let stop = StopHook::new(|| Some(StopReason::Cancelled));
+        let scale = scale_from_writing(LARGE_PAGE, &[], &stop, &mut String::new(), || {
+            panic!("the detector ran")
+        });
+        assert!(matches!(scale, Err(PageError::Stopped(_))));
+        // A page that keeps its size anyway needs no text lines.
+        let small = scale_from_writing(
+            (1000, 1700),
+            &[],
+            &StopHook::never(),
+            &mut String::new(),
+            || panic!("the detector ran"),
+        );
+        assert_eq!(small.unwrap(), 1.);
+    }
 
     #[test]
     fn load_names_the_first_missing_file() {

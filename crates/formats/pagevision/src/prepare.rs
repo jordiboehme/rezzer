@@ -210,10 +210,11 @@ pub fn prepare_crop(page_rgb: &RgbImage, bbox_px: [u32; 4], rule: &ImageRule) ->
 /// pixels: the one that gives [`LARGE_WRITING_PIXELS`] when every line still has
 /// [`LARGE_WRITING_LINE`] at that size, otherwise 1. One small line is enough to keep the size:
 /// a footer or a printed note between large handwriting would lose words. Never above 1; 1
-/// without a text line.
+/// without a text line. On an empty tinted page the text detector gives the whole page as one
+/// line, so such a page counts as large writing; it has nothing to lose.
 ///
 /// The text detector sees the page at 960 px, so it misses print that is smaller than about 5 px
-/// there (3.6 point on an A4 page scanned at 200 dpi). Such print does not keep the page size.
+/// there (12 px or 4.4 point on an A4 page scanned at 200 dpi). Such print does not keep the page size.
 pub fn page_scale(width: u32, height: u32, line_heights: &[f64]) -> f64 {
     let pixels = f64::from(width) * f64::from(height);
     let scale = (LARGE_WRITING_PIXELS / pixels.max(1.)).sqrt();

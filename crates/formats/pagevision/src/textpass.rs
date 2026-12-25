@@ -221,8 +221,8 @@ mod tests {
         // The drawing hides the second line. The third one sticks out of it.
         assert_eq!(visible_heights(&lines, &[[90, 190, 200, 300]]), [80., 30.]);
         // The 16 px around the box are blanked as well, but not a 17th.
-        assert_eq!(visible_heights(&lines, &[[116, 216, 164, 204]]), [80., 30.]);
-        assert_eq!(visible_heights(&lines, &[[117, 216, 164, 204]]).len(), 3);
+        assert_eq!(visible_heights(&lines, &[[116, 205, 164, 215]]), [80., 30.]);
+        assert_eq!(visible_heights(&lines, &[[117, 205, 164, 215]]).len(), 3);
     }
 
     const W: u32 = 400;

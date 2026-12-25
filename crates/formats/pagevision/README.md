@@ -72,8 +72,8 @@ The page goes to the model at its own size, with each side at the nearest multip
 for a page of 1404x1872. A page with only large writing is read at 1.7 million pixels
 (1120x1504), which takes less time and reads handwriting just as well. Large means that every
 text line the detector finds is still 40 px high at the smaller size. One smaller line, for example a
-printed footer, keeps the page at its own size. Text in a drawing that is blanked for the pass does
-not count. A page of more than 4096 tiles of 32 x 32 px is made smaller until it fits, because the
+printed footer, keeps the page at its own size. Arrowheads do not count as lines, and neither does
+text in a drawing that is blanked for the pass. A page of more than 4096 tiles of 32 x 32 px is made smaller until it fits, because the
 model does not take more. A crop is the region box plus 16 px, scaled up when it is small, so the
 model gets at least 1024 image tokens.
 
