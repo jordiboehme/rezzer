@@ -329,8 +329,9 @@ pub(crate) fn same(a: &Code, b: &Code) -> bool {
 }
 
 /// Whether the linear code `c` lies in one of the two-dimensional `codes` (a box grown by
-/// 15 % of its larger side): a stacked or matrix code read as a line by mistake. A code without
-/// a place has no box to be in.
+/// 15 % of its larger side): a stacked or matrix code read as a line by mistake. A code that is
+/// longer or higher than that box is one of its own: rxing puts some upright PDF417 codes at a
+/// wrong place, onto other codes. A code without a place has no box to be in.
 pub(crate) fn inside_2d(c: &Code, codes: &[Code]) -> bool {
     let mid = (
         (c.bounds[0] + c.bounds[2]) / 2,
@@ -347,9 +348,21 @@ pub(crate) fn inside_2d(c: &Code, codes: &[Code]) -> bool {
             b[3] + m,
         ];
         let at = |x: u32, y: u32| x >= grown[0] && x <= grown[2] && y >= grown[1] && y <= grown[3];
-        at(c.bounds[0], mid.1) || at(c.bounds[2], mid.1) || at(mid.0, mid.1)
+        let fits = c.bounds[2] - c.bounds[0] <= grown[2] - grown[0]
+            && c.bounds[3] - c.bounds[1] <= grown[3] - grown[1];
+        fits && (at(c.bounds[0], mid.1) || at(c.bounds[2], mid.1) || at(mid.0, mid.1))
     })
 }
+
+/// How far the bars of a Code 39 may move from one line to the next one read, a pixel beside:
+/// a code turned by 15 degrees is still read along a level line, and its bars move by 0.27.
+/// [`code39_ends`] gives the bars' own ends, so the line has no paper that agrees anyway.
+pub(crate) const LEAN39: f32 = 0.27;
+
+/// The part of a line the bars must fill for the paper past them not to count: a line beside
+/// the one read leaves a leaning code at one end, by a sixth of its length at 8 degrees
+/// (a fortieth of the length beside, over the tangent). More than a quarter is other matter.
+const LEAN_FILL: f32 = 0.75;
 
 /// Whether a linear code read along a line of `v` (`w` by `h` pixels) between the hit's
 /// first and last point has bars: a line beside it, parallel and a little away, shows the
@@ -357,8 +370,10 @@ pub(crate) fn inside_2d(c: &Code, codes: &[Code]) -> bool {
 /// two pixels away on both sides show it and the lines a little away on both sides are
 /// paper. Noise can read as a linear code along one line, but its neighbouring lines differ.
 /// The line may run in any direction, so a code turned a quarter or a little is checked
-/// along its own line.
-pub(crate) fn bars_hold(v: &[u8], w: u32, h: u32, points: &[(f32, f32)]) -> bool {
+/// along its own line. `lean` is how far the bars may move besides for each pixel between the
+/// lines; they are then followed by quarters of a pixel, as bars two pixels wide need, and the
+/// paper past their ends does not count while they fill [`LEAN_FILL`] of the line.
+pub(crate) fn bars_hold(v: &[u8], w: u32, h: u32, points: &[(f32, f32)], lean: f32) -> bool {
     let (Some(&a), Some(&b)) = (points.first(), points.last()) else {
         return false;
     };
@@ -400,7 +415,11 @@ pub(crate) fn bars_hold(v: &[u8], w: u32, h: u32, points: &[(f32, f32)]) -> bool
     };
     let full = span(&known);
     let square = dx.abs() >= 10.0 * dy.abs() || dy.abs() >= 10.0 * dx.abs();
-    let agrees = |other: &[Option<u8>]| {
+    // Shifts in parts of a pixel.
+    let parts = if lean > 0.0 { 4 } else { 1 };
+    let agrees = |off: f32| {
+        let mut other = line(off);
+        let reach = (2 + (off.abs() * lean) as i32) * parts;
         // On a level or upright line, the other line at its own threshold when it has the
         // contrast of bars: the soft rows at the ends of blurred bars are lighter than the
         // middle ones. (Such reads are boxed by their bars, so two reads of one code are one;
@@ -411,14 +430,32 @@ pub(crate) fn bars_hold(v: &[u8], w: u32, h: u32, points: &[(f32, f32)]) -> bool
         } else {
             t
         };
-        (-2i32..=2).any(|shift| {
+        if lean > 0.0 {
+            let bar = |p: &Option<u8>| p.is_some_and(|p| p <= t);
+            let (first, last) = (other.iter().position(bar), other.iter().rposition(bar));
+            let (first, last) = (first.unwrap_or(0), last.unwrap_or(0));
+            if (last - first) as f32 >= other.len() as f32 * LEAN_FILL {
+                other[..first].fill(None);
+                other[last + 1..].fill(None);
+            }
+        }
+        (-reach..=reach).any(|shift| {
             let (mut same, mut n) = (0usize, 0usize);
             for (k, mine) in dark.iter().enumerate() {
-                let j = k as i32 + shift;
+                let j = k as i32 + shift.div_euclid(parts);
                 if j < 0 || j as usize >= other.len() {
                     continue;
                 }
-                if let (Some(m), Some(o)) = (mine, other[j as usize]) {
+                let (j, part) = (j as usize, shift.rem_euclid(parts));
+                let there = if part == 0 {
+                    other[j]
+                } else {
+                    let next = other.get(j + 1).copied().flatten();
+                    other[j].zip(next).map(|(p, q)| {
+                        ((i32::from(p) * (parts - part) + i32::from(q) * part) / parts) as u8
+                    })
+                };
+                if let (Some(m), Some(o)) = (mine, there) {
                     n += 1;
                     same += usize::from(*m == (o <= t));
                 }
@@ -426,16 +463,230 @@ pub(crate) fn bars_hold(v: &[u8], w: u32, h: u32, points: &[(f32, f32)]) -> bool
             n >= 8 && same * 100 >= n * 85
         })
     };
-    if agrees(&line(d)) || agrees(&line(-d)) {
+    if agrees(d) || agrees(-d) {
         return true;
     }
-    // Bars shorter than that: the lines close by on both sides show the same bars, and the
-    // lines at `d` on both sides are paper (light, or off the picture).
+    // Read in the middle of low bars: two lines as far from each other.
+    if agrees(d / 2.0) && agrees(-d / 2.0) {
+        return true;
+    }
+    // Bars shorter than that: the lines close by show the same bars, and the lines at `d` on
+    // both sides are paper (light, or off the picture).
     let paper = |other: &[Option<u8>]| {
         let known: Vec<u8> = other.iter().flatten().copied().collect();
         known.iter().filter(|&&p| p > t).count() * 100 >= known.len() * 90
     };
-    agrees(&line(2.0)) && agrees(&line(-2.0)) && paper(&line(d)) && paper(&line(-d))
+    // The line that was read may be any of five, not only the middle one.
+    let near = |off: u8| agrees(f32::from(off)) || off == 0;
+    let far = |off: u8| agrees(-f32::from(off)) || off == 0;
+    let five = (0..=4).any(|k| near(k) && far(4 - k));
+    five && paper(&line(d)) && paper(&line(-d))
+}
+
+/// Whether the padded picture `v` (`w` pixels wide, `pad` on each side) has anything to read
+/// inside its paddings and outside the boxes `found`. rxing takes a picture whose pixels differ
+/// by no more than [`FLAT`] for blank.
+pub(crate) fn has_marks(v: &[u8], w: u32, pad: u32, found: &[[i64; 4]]) -> bool {
+    let high = v.len() as u64 / u64::from(w.max(1));
+    let (from, to) = (i64::from(pad), i64::from(w) - i64::from(pad));
+    let (mut lo, mut hi) = (255u8, 0u8);
+    for y in i64::from(pad)..high as i64 - i64::from(pad) {
+        let row = &v[(y * i64::from(w)) as usize..][..w as usize];
+        // The stretches of the row that no box covers.
+        let mut boxes: Vec<(i64, i64)> = found
+            .iter()
+            .filter(|b| b[1] <= y && y < b[3])
+            .map(|b| (b[0], b[2]))
+            .collect();
+        boxes.sort_unstable();
+        boxes.push((to, to));
+        let mut x = from;
+        for (start, end) in boxes {
+            for &p in &row[x as usize..start.clamp(x, to.max(x)) as usize] {
+                (lo, hi) = (lo.min(p), hi.max(p));
+            }
+            x = x.max(end.min(to));
+        }
+        if hi.saturating_sub(lo) > FLAT {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether anything can be read in the box `b` of the picture `v` of `w` by `h` pixels.
+pub(crate) fn marks_in(v: &[u8], w: u32, h: u32, b: [i64; 4]) -> bool {
+    let at = |v: i64, max: u32| v.clamp(0, i64::from(max)) as usize;
+    let (x0, x1) = (at(b[0], w), at(b[2], w));
+    let (mut lo, mut hi) = (255u8, 0u8);
+    for y in at(b[1], h)..at(b[3], h) {
+        for &p in &v[y * w as usize..][x0..x1.max(x0)] {
+            (lo, hi) = (lo.min(p), hi.max(p));
+        }
+    }
+    hi.saturating_sub(lo) > FLAT
+}
+
+/// The most gray levels between the pixels of a picture that is blank to rxing: its
+/// `HybridBinarizer` takes a block with less for paper (`MIN_DYNAMIC_RANGE`).
+const FLAT: u8 = 24;
+
+/// The first and last dark pixel of a Code 39 in `v` (`w` by `h` pixels) on the line of the
+/// hit's `points`.
+///
+/// rxing 0.9.4 gives the middle of the start pattern as the first point, which is right. Its
+/// second point is wrong: `(start + size) / 2` where `start + size / 2` is meant, so it stands
+/// halfway between the start of the row and the end of the code, for a code read backwards or
+/// upright on that side of it. The bars themselves say where it ends: from the start pattern
+/// out to the last bar before a light run of more than [`QUIET_MODULES`] modules. `None` when
+/// no start pattern stands at the first point.
+pub(crate) fn code39_ends(
+    v: &[u8],
+    w: u32,
+    h: u32,
+    points: &[(f32, f32)],
+) -> Option<Vec<(f32, f32)>> {
+    let (&a, &b) = (points.first()?, points.last()?);
+    let (dx, dy) = ((b.0 - a.0).abs(), (b.1 - a.1).abs());
+    // The wrong point can fall on the first one: then the line may run either way.
+    let ways: &[bool] = match dx.partial_cmp(&dy)? {
+        std::cmp::Ordering::Greater => &[true],
+        std::cmp::Ordering::Less => &[false],
+        std::cmp::Ordering::Equal => &[true, false],
+    };
+    ways.iter().find_map(|&level| {
+        let (len, wide) = if level { (w, h) } else { (h, w) };
+        let (t, s) = if level { a } else { (a.1, a.0) };
+        let (t, s) = (t.round(), s.floor());
+        if !(0.0..len as f32).contains(&t) || !(0.0..wide as f32).contains(&s) {
+            return None;
+        }
+        let (t, s) = (t as u32, s as u32);
+        let at = |t: u32| {
+            let (x, y) = if level { (t, s) } else { (s, t) };
+            v[(y * w + x) as usize]
+        };
+        let (first, last) = around_start39(len, t, &at)?;
+        let point = |t: u32| {
+            if level {
+                (t as f32, a.1)
+            } else {
+                (a.0, t as f32)
+            }
+        };
+        Some(vec![point(first), point(last)])
+    })
+}
+
+/// The bars of a start pattern of Code 39 and the spaces between them, by the definition of the
+/// code.
+const START39_RUNS: usize = 9;
+
+/// The first and last dark pixel of the Code 39 along a line `at` of `len` pixels whose start
+/// pattern has its middle at `mid`.
+fn around_start39(len: u32, mid: u32, at: &dyn Fn(u32) -> u8) -> Option<(u32, u32)> {
+    // A stretch around the point, twice as long each time, until it holds the whole pattern: the
+    // threshold is that of the pattern and not of what else stands on the line.
+    let side = START39_RUNS / 2;
+    let mut half = 8u32;
+    let (threshold, module) = loop {
+        let (from, to) = (mid.saturating_sub(half), (mid + half).min(len - 1));
+        let part: Vec<u8> = (from..=to).map(at).collect();
+        let (threshold, _) = otsu(&part);
+        let found = runs(part.iter().map(|&p| p <= threshold));
+        let k = found
+            .iter()
+            .position(|r| (r.0..r.0 + r.1).contains(&(mid - from)))?;
+        // The middle of the pattern is its middle bar; rounding can put it on a space beside.
+        let near = [Some(k), k.checked_sub(1), Some(k + 1)];
+        let pattern = near.into_iter().flatten().find_map(|k| {
+            let runs = found.get(k.checked_sub(side + 1)? + 1..k + side + 1)?;
+            (runs[side].2 && k + side + 1 < found.len()).then_some(runs)
+        });
+        if let Some(runs) = pattern {
+            let narrowest = |d: bool| runs.iter().filter(|r| r.2 == d).map(|r| r.1).min();
+            break (
+                threshold,
+                (narrowest(true)? + narrowest(false)?).div_ceil(2),
+            );
+        }
+        if from == 0 && to == len - 1 {
+            return None;
+        }
+        half *= 2;
+    };
+    let dark = |t: u32| at(t) <= threshold;
+    let quiet = QUIET_MODULES * module;
+    Some((
+        reach(len, mid, -1, quiet, &dark),
+        reach(len, mid, 1, quiet, &dark),
+    ))
+}
+
+/// The bars of a pair of digits of an ITF code, and those of its start or stop pattern.
+const ITF_PAIR_BARS: usize = 5;
+const ITF_GUARD_BARS: usize = 2;
+
+/// Whether the bars of an ITF code in `v` go on past the start or the end that was read, by a
+/// pair of digits or more: the number is a piece of a longer one.
+///
+/// An ITF code has no check digit and its start and stop patterns also stand inside its digits.
+/// rxing looks for more codes in crops of the picture, and a crop that goes through an ITF code
+/// has no pixels where the quiet zone should be, which it takes for quiet. One bar is left for the
+/// rounding of the points; a frame around the code is one or two bars.
+pub(crate) fn itf_goes_on(v: &[u8], w: u32, h: u32, points: &[(f32, f32)]) -> bool {
+    let (Some(&a), Some(&b)) = (points.first(), points.last()) else {
+        return false;
+    };
+    let level = (b.0 - a.0).abs() >= (b.1 - a.1).abs();
+    let (len, wide) = if level { (w, h) } else { (h, w) };
+    let (t0, t1, s) = if level {
+        (a.0.min(b.0), a.0.max(b.0), a.1)
+    } else {
+        (a.1.min(b.1), a.1.max(b.1), a.0)
+    };
+    if t0 < 0.0 || s < 0.0 || t1 >= len as f32 || s >= wide as f32 || t1 - t0 <= 8.0 {
+        return false;
+    }
+    let (t0, t1, s) = (t0 as u32, t1 as u32, s as u32);
+    let at = |t: u32| {
+        let (x, y) = if level { (t, s) } else { (s, t) };
+        v[(y * w + x) as usize]
+    };
+    let (threshold, _) = otsu(&(t0..=t1).map(at).collect::<Vec<u8>>());
+    let dark = |t: u32| at(t) <= threshold;
+    let inside = runs((t0..=t1).map(dark));
+    let inner = inside.get(1..inside.len().saturating_sub(1)).unwrap_or(&[]);
+    let narrowest = |d: bool| inner.iter().filter(|r| r.2 == d).map(|r| r.1).min();
+    let (Some(bar), Some(space)) = (narrowest(true), narrowest(false)) else {
+        return false;
+    };
+    let quiet = QUIET_MODULES * (bar + space).div_ceil(2);
+    let bars = |from: u32, to: u32| runs((from..=to).map(dark)).iter().filter(|r| r.2).count();
+    let most = ITF_GUARD_BARS + ITF_PAIR_BARS - 1;
+    bars(reach(len, t0, -1, quiet, &dark), t0) >= most
+        || bars(t1, reach(len, t1, 1, quiet, &dark)) >= most
+}
+
+/// From `from` along a line of `len` pixels by `step`: the last dark pixel before a light run
+/// longer than `quiet`, or `from`.
+fn reach(len: u32, from: u32, step: i64, quiet: u32, dark: &dyn Fn(u32) -> bool) -> u32 {
+    let (mut edge, mut light, mut t) = (from, 0u32, i64::from(from));
+    loop {
+        t += step;
+        if t < 0 || t >= i64::from(len) {
+            return edge;
+        }
+        if dark(t as u32) {
+            edge = t as u32;
+            light = 0;
+        } else {
+            light += 1;
+            if light > quiet {
+                return edge;
+            }
+        }
+    }
 }
 
 /// Gray levels between dark and light, at least, for a pixel to be told dark or light against
@@ -504,25 +755,11 @@ pub(crate) fn bars_box(v: &[u8], w: u32, h: u32, points: &[(f32, f32)]) -> Optio
     };
     let quiet = QUIET_MODULES * module;
     // Out from the points along the line: past dark pixels and light runs up to `quiet`.
-    let reach = |from: u32, step: i64| -> u32 {
-        let (mut edge, mut light, mut t) = (from, 0u32, i64::from(from));
-        loop {
-            t += step;
-            if t < 0 || t >= i64::from(len) {
-                return edge;
-            }
-            if dark(t as u32, s0) {
-                edge = t as u32;
-                light = 0;
-            } else {
-                light += 1;
-                if light > quiet {
-                    return edge;
-                }
-            }
-        }
-    };
-    let (first, last) = (reach(t0, -1), reach(t1, 1));
+    let on_line = |t: u32| dark(t, s0);
+    let (first, last) = (
+        reach(len, t0, -1, quiet, &on_line),
+        reach(len, t1, 1, quiet, &on_line),
+    );
     // Across: each line on either side that shows the same bars as the line read; a line of
     // little contrast is paper.
     let span = |s: u32| -> Vec<u8> { (first..=last).map(|t| at(t, s)).collect() };
@@ -565,9 +802,13 @@ pub(crate) fn bars_box(v: &[u8], w: u32, h: u32, points: &[(f32, f32)]) -> Optio
         // with the threshold. Each line at its own threshold (the soft rows at the ends of
         // blurred bars), or each pixel against its neighbours (bars over a darker picture).
         let agrees = |row: Vec<bool>, other: Vec<bool>| {
-            let core: Vec<usize> = (1..row.len().saturating_sub(1))
+            let mut core: Vec<usize> = (1..row.len().saturating_sub(1))
                 .filter(|&k| row[k - 1] == row[k] && row[k] == row[k + 1])
                 .collect();
+            // Modules of a pixel leave no such pixel: then every pixel counts.
+            if core.is_empty() {
+                core = (0..row.len()).collect();
+            }
             let agree = core.iter().filter(|&&k| other[k] == row[k]).count();
             !core.is_empty() && agree * 100 >= core.len() * 90
         };
@@ -722,6 +963,230 @@ mod tests {
             }
         }
         assert!(crate::MAX_SIDE + 1 + 2 * crate::PAD > u32::from(u16::MAX) / 2);
+    }
+
+    #[test]
+    fn marks_are_what_differs_outside_the_boxes() {
+        // 20 by 12 pixels with a padding of 2.
+        let page = |marks: &[(usize, usize, u8)]| {
+            let mut v = vec![200u8; 20 * 12];
+            for &(x, y, p) in marks {
+                v[y * 20 + x] = p;
+            }
+            v
+        };
+        let marks = |v: &[u8], found: &[[i64; 4]]| has_marks(v, 20, 2, found);
+        assert!(!marks(&page(&[]), &[]));
+        // As much as rxing takes for paper, and one more.
+        assert!(!marks(&page(&[(5, 5, 200 - 24)]), &[]));
+        assert!(marks(&page(&[(5, 5, 199 - 24)]), &[]));
+        // In the padding, and at the corners inside of it.
+        assert!(!marks(
+            &page(&[(1, 5, 0), (18, 5, 0), (5, 1, 0), (5, 10, 0)]),
+            &[]
+        ));
+        assert!(marks(&page(&[(2, 2, 0)]), &[]));
+        assert!(marks(&page(&[(17, 9, 0)]), &[]));
+        // In a box, beside it, and between two that overlap.
+        let one = [4, 4, 8, 8];
+        assert!(!marks(&page(&[(4, 4, 0), (7, 7, 0)]), &[one]));
+        assert!(marks(&page(&[(8, 7, 0)]), &[one]));
+        assert!(marks(&page(&[(7, 8, 0)]), &[one]));
+        let v = page(&[(5, 5, 0), (9, 5, 0)]);
+        assert!(!marks(&v, &[[-3, 0, 12, 30], [4, 4, 6, 8]]));
+        assert!(marks(&v, &[[6, 4, 30, 8]]));
+    }
+
+    /// The bars of an ITF code past the points that were read, with a frame around it.
+    #[test]
+    fn an_itf_code_goes_on_past_a_pair_of_digits() {
+        // Bars and spaces of one and three pixels: the start pattern, pairs, the stop pattern.
+        let pair = [1, 3, 1, 1, 3, 1, 3, 1, 1, 3];
+        let draw = |pairs: usize, frame: bool| {
+            let mut widths = vec![1, 1, 1, 1];
+            for _ in 0..pairs {
+                widths.extend(pair);
+            }
+            widths.extend([3, 1, 1]);
+            let mut line = vec![255u8; 20];
+            if frame {
+                // Two lines, closer than the quiet zone.
+                for k in [12, 13, 16, 17] {
+                    line[k] = 0;
+                }
+            }
+            for (k, w) in widths.iter().enumerate() {
+                line.extend(std::iter::repeat_n(if k % 2 == 0 { 0 } else { 255 }, *w));
+            }
+            line.extend([255u8; 20]);
+            line
+        };
+        let pair_len: usize = pair.iter().sum();
+        // The points of rxing: the end of the start pattern and the start of the stop pattern.
+        let goes_on = |line: &[u8], from: usize, to: usize| {
+            let w = line.len() as u32;
+            let v: Vec<u8> = line.repeat(5);
+            let level = itf_goes_on(&v, w, 5, &[(from as f32, 2.0), (to as f32, 2.0)]);
+            let up: Vec<u8> = line.iter().flat_map(|&p| [p; 5]).collect();
+            let upright = itf_goes_on(&up, 5, w, &[(2.0, to as f32), (2.0, from as f32)]);
+            assert_eq!(level, upright);
+            level
+        };
+        for frame in [false, true] {
+            let line = draw(5, frame);
+            let (from, to) = (24, 24 + 5 * pair_len);
+            assert!(!goes_on(&line, from, to));
+            // A pixel off, as for a code read backwards.
+            assert!(!goes_on(&line, from - 1, to - 1));
+            // A pair less at the end, and at the start.
+            assert!(goes_on(&line, from, to - pair_len));
+            assert!(goes_on(&line, from + pair_len, to));
+        }
+    }
+
+    /// Bars of five rows hold on whichever of them the code was read, bars of four on none.
+    #[test]
+    fn low_bars_hold_on_every_row() {
+        let (w, h) = (400u32, 45u32);
+        for high in [4, 5] {
+            let bars: Vec<u8> = (0..w * h)
+                .map(|i| (i % w, i / w))
+                .map(|(x, y)| (20..20 + high).contains(&y) && [0, 1, 4].contains(&(x % 7)))
+                .map(|dark| if dark { 0 } else { 255 })
+                .collect();
+            for y in 20..20 + high {
+                let line = [(2.0, y as f32), (397.0, y as f32)];
+                assert_eq!(bars_hold(&bars, w, h, &line, 0.0), high == 5, "{high} {y}");
+            }
+        }
+    }
+
+    /// Bars that move from row to row hold up to the lean that is given, seen at the lines
+    /// nearest the one read: 25 pixels on each side for a line of 1,000.
+    #[test]
+    fn leaning_bars_hold_up_to_the_lean_of_a_turned_code() {
+        let (w, h) = (1_100u32, 140u32);
+        let holds = |moved: f32, lean: f32| {
+            let bars: Vec<u8> = (0..w * h)
+                .map(|i| (i % w) as f32 + ((i / w) as f32 - 70.0) * moved)
+                // Runs of no steady rhythm, so that only the right shift fits.
+                .map(|x| ((x + 200.0) as u32 / 6).wrapping_mul(2_654_435_761) >> 31 == 0)
+                .map(|dark| if dark { 0 } else { 255 })
+                .collect();
+            bars_hold(&bars, w, h, &[(50.0, 70.0), (1_050.0, 70.0)], lean)
+        };
+        assert!(holds(0.0, 0.0) && holds(0.0, LEAN39));
+        assert!(!holds(0.36, 0.0));
+        assert!(holds(0.36, LEAN39) && holds(-0.36, LEAN39));
+        assert!(!holds(0.4, LEAN39) && !holds(-0.4, LEAN39));
+    }
+
+    /// The lines beside the one read leave a leaning code at one end: that paper does not
+    /// count, but a line whose bars fill two thirds of it only is no second line of the code.
+    #[test]
+    fn paper_past_leaning_bars_does_not_count_up_to_a_quarter() {
+        let (w, h) = (1_100u32, 140u32);
+        let holds = |fill: f32| {
+            // Three quarters of the runs are ink, so paper that counts is a clear difference.
+            let ink = |x: u32| (x / 6).wrapping_mul(2_654_435_761) >> 30 != 0;
+            let bars: Vec<u8> = (0..w * h)
+                .map(|i| (i % w, i / w))
+                .map(|(x, y)| ink(x) && (y == 70 || (x as f32) < 50.0 + 1_000.0 * fill))
+                .map(|dark| if dark { 0 } else { 255 })
+                .collect();
+            bars_hold(&bars, w, h, &[(50.0, 70.0), (1_050.0, 70.0)], LEAN39)
+        };
+        assert!(holds(1.0) && holds(0.78));
+        assert!(!holds(0.68));
+    }
+
+    /// Soft bars of two and four pixels that move by one and a half to the line beside: at
+    /// whole pixels every edge is half a pixel off.
+    #[test]
+    fn leaning_bars_are_followed_by_parts_of_a_pixel() {
+        let (w, h) = (1_100u32, 140u32);
+        let bars: Vec<u8> = (0..w * h)
+            .map(|i| (i % w, i / w))
+            // In quarters of a pixel: all rows but the one read are moved by six.
+            .map(|(x, y)| (4 * x + 400 - 6 * u32::from(y != 70)) as usize)
+            .map(|quarters| {
+                let dark = |q: &usize| (q / 4 + q / 28) % 6 < 2;
+                (255 - 60 * (quarters..quarters + 4).filter(dark).count()) as u8
+            })
+            .collect();
+        let points = [(50.0, 70.0), (1_050.0, 70.0)];
+        assert!(bars_hold(&bars, w, h, &points, LEAN39));
+        assert!(!bars_hold(&bars, w, h, &points, 0.0));
+    }
+
+    /// The start pattern of a Code 39 has nine bars and spaces. rxing's wrong end can fall on
+    /// its middle, and then nothing says which way the line runs.
+    #[test]
+    fn code_39_ends_need_the_whole_start_pattern() {
+        // `runs` bars and spaces of one and three pixels with the middle of a bar in their middle.
+        let line = |runs: usize| {
+            let mut v = vec![255u8; 30];
+            for k in 0..runs {
+                let dark = k % 2 == runs / 2 % 2;
+                v.extend(vec![
+                    if dark { 0 } else { 255 };
+                    if k % 3 == 0 { 3 } else { 1 }
+                ]);
+            }
+            let end = v.len();
+            v.extend([255u8; 30]);
+            (v, end)
+        };
+        let ends = |runs: usize, level: bool| {
+            let (v, end) = line(runs);
+            let mid: usize = 30
+                + (0..runs / 2)
+                    .map(|k| if k % 3 == 0 { 3 } else { 1 })
+                    .sum::<usize>();
+            let len = v.len() as u32;
+            let (v, w, h) = if level {
+                (v.repeat(3), len, 3)
+            } else {
+                (v.iter().flat_map(|&p| [p; 3]).collect(), 3, len)
+            };
+            let turn = |t: usize| {
+                if level {
+                    (t as f32, 1.0)
+                } else {
+                    (1.0, t as f32)
+                }
+            };
+            let found = code39_ends(&v, w, h, &[turn(mid), turn(mid)]);
+            (found, vec![turn(30), turn(end - 1)])
+        };
+        for level in [true, false] {
+            let (found, want) = ends(9, level);
+            assert_eq!(found, Some(want), "level {level}");
+            // Five of them (the outer two of seven are light) are something else.
+            assert_eq!(ends(7, level).0, None, "level {level}");
+        }
+    }
+
+    /// A line read in a matrix code is no code of its own, one larger than the matrix is.
+    #[test]
+    fn a_code_larger_than_the_matrix_code_is_not_inside() {
+        let code = |symbology, bounds| Code {
+            symbology,
+            payload: crate::Payload::Text("x".into()),
+            bytes: 1,
+            bounds,
+            placed: true,
+        };
+        // Grown by 15 on each side: 85 to 215 both ways.
+        let matrix = [code(crate::Symbology::Pdf417, [100, 100, 200, 200])];
+        let inside = |b: [u32; 4]| inside_2d(&code(crate::Symbology::Code39, b), &matrix);
+        assert!(inside([110, 140, 190, 160]));
+        assert!(inside([85, 85, 215, 215]));
+        assert!(!inside([85, 140, 216, 160]));
+        assert!(!inside([140, 85, 160, 216]));
+        // Beside it, and with an end in it.
+        assert!(!inside([216, 140, 300, 160]));
+        assert!(inside([200, 140, 300, 160]));
     }
 
     #[test]
