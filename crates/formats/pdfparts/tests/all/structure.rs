@@ -140,6 +140,12 @@ fn role_map_applied() {
     );
     assert_eq!(pdf.role_of(1, 0), Some(tree.roots[0]));
     assert_eq!(pdf.role_of(1, 1), Some(tree.roots[1]));
+    // The same row by its key, and no row or no number.
+    assert_eq!(pdf.struct_parents(1), Some(0));
+    assert_eq!(pdf.struct_parents(2), None);
+    assert_eq!(pdf.role_at(0, 1), Some(tree.roots[1]));
+    assert_eq!(pdf.role_at(0, 2), None);
+    assert_eq!(pdf.role_at(1, 0), None);
     assert_eq!(tree.elems[tree.roots[1]].mcids, [1]);
 }
 

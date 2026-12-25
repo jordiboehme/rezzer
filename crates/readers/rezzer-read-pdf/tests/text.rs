@@ -530,90 +530,11 @@ fn a_parted_word_in_a_ruled_row_never_tears_the_table() {
     }
 }
 
-/// Marked content inside a form XObject has numbers of its own: a form names its elements by a
-/// `/StructParents` key of its own, and a form taken over from another file may still hold
-/// numbers that meet those of the page. Such text never takes the element of the page with
-/// that number. A form without a key whose number the page itself does not use, and which is
-/// drawn once, holds the page's content: its text keeps the element.
-#[test]
-fn text_inside_a_form_takes_no_element_of_the_page_by_its_number() {
-    // The page draws number 0, a heading, and the form `forms` times with `number` in it.
-    let page = |key: &str, number: usize, forms: usize| {
-        let mut b = common::Builder::default();
-        let catalog = b.reserve();
-        let tree = b.reserve();
-        let page = b.reserve();
-        let root = b.reserve();
-        let (head, more, own) = (b.reserve(), b.reserve(), b.reserve());
-        let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
-        let fonts = format!("/Resources << /Font << /F1 {font} 0 R >>");
-        let form = b.stream(
-            &format!("/Type /XObject /Subtype /Form /BBox [0 0 595 842] {key} {fonts} >>"),
-            format!(
-                "/P <</MCID {number}>> BDC BT /F1 10 Tf 56 700 Td (The lamp stands in the hall.) \
-                 Tj ET EMC"
-            )
-            .as_bytes(),
-        );
-        let content = b.stream(
-            "",
-            format!(
-                "/H1 <</MCID 0>> BDC BT /F1 10 Tf 56 760 Td (The old harbour) Tj ET EMC\n{}",
-                "/Fm Do\n".repeat(forms)
-            )
-            .as_bytes(),
-        );
-        b.set(
-            page,
-            format!(
-                "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] /StructParents 0 \
-                 /Contents {content} 0 R {fonts} /XObject << /Fm {form} 0 R >> >> >>"
-            ),
-        );
-        b.set(
-            tree,
-            format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"),
-        );
-        b.set(
-            root,
-            format!(
-                "<< /Type /StructTreeRoot /K [{head} 0 R {more} 0 R {own} 0 R] /ParentTree \
-                 << /Nums [0 [{head} 0 R {more} 0 R] 5 [{own} 0 R {own} 0 R]] >> >>"
-            ),
-        );
-        let elem = |kind: &str, kids: &str| {
-            format!("<< /Type /StructElem /S /{kind} /P {root} 0 R /Pg {page} 0 R /K {kids} >>")
-        };
-        b.set(head, elem("H1", "0"));
-        b.set(more, elem("H2", "1"));
-        let mcr = format!("<< /Type /MCR /Stm {form} 0 R /MCID {number} >>");
-        b.set(own, elem("P", &mcr));
-        b.set(
-            catalog,
-            format!(
-                "<< /Type /Catalog /Pages {tree} 0 R /MarkInfo << /Marked true >> \
-                 /StructTreeRoot {root} 0 R >>"
-            ),
-        );
-        let t = common::markdown(&read(&b.finish(catalog)));
-        assert!(t.contains("# The old harbour\n"), "{t}");
-        assert!(t.contains("The lamp stands in the hall."), "{t}");
-        t.contains("# The lamp stands")
-    };
-    // The form has its own key; its number is one the page draws too, or one it does not.
-    assert!(!page("/StructParents 5", 0, 1));
-    assert!(!page("/StructParents 5", 1, 1));
-    // No key: the page draws the number itself, or the form is drawn twice.
-    assert!(!page("", 0, 1));
-    assert!(!page("", 1, 2));
-    assert!(page("", 1, 1));
-}
-
 /// The tags of the file decide how two columns go on past a frame, against the words and
 /// where these are a tie: by the order of the tree, not by the one the content is drawn in.
 /// Tags that mix the two orders decide nothing, nor do tags that run up the page (the lines from
 /// last to first, in elements of their own, in one element or by sections). The unsure order is
-/// told in a tagged file too.
+/// told in a tagged file too. Tags inside a form with a key of its own count the same.
 #[test]
 fn the_tags_decide_how_two_columns_go_on_past_a_frame() {
     let over = [
@@ -637,6 +558,7 @@ fn the_tags_decide_how_two_columns_go_on_past_a_frame() {
         for (order, joined, unsure) in [
             (each(&bands), false, false),
             (each(&columns), true, false),
+            (vec![vec![columns.clone()]], true, false),
             (each(&mixed), by_words, !by_words),
             (each(&up), by_words, !by_words),
             (vec![vec![up.clone()]], by_words, !by_words),
@@ -658,20 +580,27 @@ fn the_tags_decide_how_two_columns_go_on_past_a_frame() {
                 }
             }
             let frame = "q 0.5 w 56 600 484 120 re S Q\n";
-            let out = read(&common::tagged_paragraphs_over(&[lines], frame, &order));
-            let t = all_text(&out);
-            let place = |s: &str| t.find(s).unwrap_or_else(|| panic!("{s} in {t}"));
-            assert_eq!(
-                place("dle went on") < place(&right[0][4..]),
-                joined,
-                "{order:?}: {t}"
-            );
-            assert_eq!(
-                says_order_unsure(&out),
-                unsure,
-                "{order:?}: {:?}",
-                out.document.losses
-            );
+            for in_forms in [false, true] {
+                let out = read(&common::tagged_paragraphs_over(
+                    &[lines.clone()],
+                    frame,
+                    &order,
+                    in_forms,
+                ));
+                let t = all_text(&out);
+                let place = |s: &str| t.find(s).unwrap_or_else(|| panic!("{s} in {t}"));
+                assert_eq!(
+                    place("dle went on") < place(&right[0][4..]),
+                    joined,
+                    "{order:?} {in_forms}: {t}"
+                );
+                assert_eq!(
+                    says_order_unsure(&out),
+                    unsure,
+                    "{order:?} {in_forms}: {:?}",
+                    out.document.losses
+                );
+            }
         }
     }
 }
@@ -708,7 +637,12 @@ fn tags_that_leave_out_a_line_decide_nothing() {
         RIGHT_OVER[2]
     );
     let order = vec![(0..lines.len()).map(|k| vec![k]).collect()];
-    let out = read(&common::tagged_paragraphs_over(&[lines], &bare, &order));
+    let out = read(&common::tagged_paragraphs_over(
+        &[lines],
+        &bare,
+        &order,
+        false,
+    ));
     let t = all_text(&out);
     assert!(t.contains("back on the shelf and"), "{t}");
     assert!(says_order_unsure(&out), "{:?}\n{t}", out.document.losses);

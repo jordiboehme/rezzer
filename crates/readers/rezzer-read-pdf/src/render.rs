@@ -3788,26 +3788,49 @@ pub(crate) fn apply_codes(scans: Option<Scans>, places: Vec<(usize, Places)>, ou
 /// A Figure of the tag tree with an alt text: the text, and the marked content ids of its
 /// own content on its page.
 pub(crate) struct Figure {
+    /// Its place in the tag tree.
+    elem: usize,
     pub alt: String,
     pub mcids: Vec<u32>,
 }
 
-/// The Figures with an alt text of each page, in the order of the tag tree.
+/// The Figures with an alt text of each page, in the order of the tag tree. An element lists
+/// its content in forms by number too: a number that the page gives to another element is none
+/// of the page's content.
 pub(crate) fn page_figures(pdf: &Pdf) -> HashMap<u32, Vec<Figure>> {
     let mut out: HashMap<u32, Vec<Figure>> = HashMap::new();
     if let Some(tree) = pdf.struct_tree() {
-        for e in &tree.elems {
+        for (elem, e) in tree.elems.iter().enumerate() {
             if let (true, Some(page), Some(alt)) = (e.role == "Figure", e.page, e.alt.as_ref())
                 && !alt.trim().is_empty()
             {
+                let own = |id: &u32| pdf.role_of(page, *id).is_none_or(|of| of == elem);
                 out.entry(page).or_default().push(Figure {
+                    elem,
                     alt: alt.clone(),
-                    mcids: e.mcids.clone(),
+                    mcids: e.mcids.iter().copied().filter(own).collect(),
                 });
             }
         }
     }
     out
+}
+
+/// Adds to the `figures` of a page their content inside forms (see [`crate::text::IN_FORM`]).
+pub(crate) fn figures_in_forms(figures: &mut [Figure], in_forms: &[crate::text::InForm]) {
+    if in_forms.is_empty() {
+        return;
+    }
+    let of: HashMap<usize, usize> = figures
+        .iter()
+        .enumerate()
+        .map(|(k, f)| (f.elem, k))
+        .collect();
+    for (k, content) in in_forms.iter().enumerate() {
+        if let Some(&f) = of.get(&content.elem) {
+            figures[f].mcids.push(crate::text::IN_FORM + k as u32);
+        }
+    }
 }
 
 #[cfg(test)]

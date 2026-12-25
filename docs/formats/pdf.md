@@ -73,7 +73,7 @@ Reading order:
 - Some pages run their columns on past the frame. Rezzer reads such a page column by column when its words prove it. The last word over the frame in the left column is cut by a hyphen, and the rest of it stands under the frame in the same column. The paragraph that goes on under the frame ends with a sentence. The right column goes on from its own text over the frame. Then the text in the frame comes after both columns
 - When a word is cut like this and the words do not prove one of the two orders, the bands stay. A note says that the order is unsure
 - In a tagged PDF the order of the tags decides such a page. The words decide where the tags do not cover the text, mix the two orders or do not run down the columns
-- The tags of a page never apply to text in an embedded form (a form XObject) that has tag numbers of its own
+- Text in an embedded form (a form XObject) takes the tags that the form names by a key of its own. A form without such a key takes the tags of the page, when nothing else on the page uses the same tag numbers. Else its text reads as text without tags
 - Columns that go on past a frame without a word cut by a hyphen are still read in bands, without a note. Three columns, and columns that go on past two frames, are read in bands too, with a note when a word is cut there
 - A page read in bands can be taken for columns when a word is cut before a capital, a digit, a quote or a bracket and a sentence under the frame starts with a small letter
 - A picture between the two halves of a cut word stands after the paragraph with the word, also without a frame. This holds only when the line under the picture is a line of the same column. A caption keeps its picture

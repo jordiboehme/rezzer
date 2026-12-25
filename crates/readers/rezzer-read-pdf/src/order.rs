@@ -676,7 +676,13 @@ fn pieces_in(frags: &[Frag], ids: &[usize], head: &[usize], base: usize) -> (Vec
         let mut kept: Vec<usize> = Vec::with_capacity(row.len());
         for i in row {
             let from = kept.len().saturating_sub(TWIN_LOOK);
-            if kept[from..].iter().any(|&k| copy_of(&frags[k], &frags[i])) {
+            if let Some(k) = (from..kept.len()).find(|&k| copy_of(&frags[kept[k]], &frags[i])) {
+                // Of two whole copies the one that the tags name stays.
+                let first = &frags[kept[k]];
+                let named = first.mcid.is_none() && frags[i].mcid.is_some();
+                if named && first.text.trim() == frags[i].text.trim() {
+                    kept[k] = i;
+                }
                 continue;
             }
             // Every cut copy kept before the whole goes (a head and a tail both drawn first).

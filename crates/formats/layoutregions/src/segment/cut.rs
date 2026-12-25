@@ -1305,7 +1305,8 @@ impl Cutter<'_> {
     /// both sides (the rows of a table, or a column that goes on past two frames), nor does a
     /// rule stand right over the upper one and another right under the lower one (the frame of
     /// a table of two rows; `ruled_in` tells whether a rule across the gutter stands between two
-    /// heights). Else it is a tie. So a band is joined to one other at most, and each piece is looked at twice.
+    /// heights). Else it is a tie. So a band is joined to one other at most, and each piece is
+    /// looked at twice.
     fn read_on(
         &self,
         parts: Vec<Stand>,
@@ -5010,6 +5011,28 @@ mod tests {
         };
         let cut = xy_cut_ruled(&ps, &ruled, &Limits::default(), &|| false);
         assert_eq!(cut.groups, plain.groups);
+    }
+
+    /// The rule over a block of rows parts what stands over it, not the text under the block
+    /// a second time: only a rule under the block that goes across the gutter does.
+    #[test]
+    fn the_rule_over_a_block_of_rows_does_not_part_the_text_under_it() {
+        for (to, split) in [(150.0, Split::Gutter), (560.0, Split::Rule)] {
+            let (ps, mut rules, firsts) = rows_between_rules_at(&[700.0, 680.0, 660.0, 640.0]);
+            rules[1].to = to;
+            let (joints, joined) = ruled_rows(&rules);
+            let ruled = Ruled {
+                rules: &rules,
+                joined: &joined,
+                joints: &joints,
+            };
+            let cut = xy_cut_ruled(&ps, &ruled, &Limits::default(), &|| false);
+            assert_whole(&cut, ps.len());
+            assert!(rows_read_whole(&cut, &firsts), "{:?}", cut.groups);
+            let under = firsts[3] + 4;
+            let group = cut.groups.iter().position(|g| g.contains(&under)).unwrap();
+            assert_eq!(cut.splits[group - 1], split, "{:?}", cut.groups);
+        }
     }
 
     /// One row under its header between two rules (an item table with one

@@ -1039,17 +1039,20 @@ pub type TaggedLine<'a> = (f32, f32, f32, bool, &'a str);
 /// pieces of each page (A4, Helvetica and Helvetica-Bold).
 pub fn tagged_paragraphs(pages: &[Vec<TaggedLine<'_>>]) -> Vec<u8> {
     let order = (0..pages.iter().map(Vec::len).sum()).map(|k| vec![k]);
-    tagged_paragraphs_over(pages, "", &[order.collect()])
+    tagged_paragraphs_over(pages, "", &[order.collect()], false)
 }
 
 /// As [`tagged_paragraphs`], with `art` drawn on each page as no content of the tree. The tree
 /// holds `sections` in their order, each a list of paragraphs, and each of those the pieces it
 /// holds, by their count over all pages (the pieces of one paragraph stand on one page). One
-/// section alone has no element of its own.
+/// section alone has no element of its own. With `in_forms` each page draws its content as one
+/// form with a `/StructParents` key of its own; under the key of the page the numbers name the
+/// elements the other way round.
 pub fn tagged_paragraphs_over(
     pages: &[Vec<TaggedLine<'_>>],
     art: &str,
     sections: &[Vec<Vec<usize>>],
+    in_forms: bool,
 ) -> Vec<u8> {
     let mut b = Builder::default();
     let catalog = b.reserve();
@@ -1087,12 +1090,28 @@ pub fn tagged_paragraphs_over(
             own.push(owner[drawn.len()]);
             drawn.push((i, kid));
         }
+        let fonts = format!("/Font << /F1 {font} 0 R /F2 {bold} 0 R >>");
+        let mut draws = String::new();
+        if in_forms {
+            let key = pages.len() + n;
+            let form = b.stream(
+                &format!(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 595 842] /StructParents {key} \
+                     /Resources << {fonts} >>"
+                ),
+                c.as_bytes(),
+            );
+            nums += &format!("{key} [{}] ", refs(&own));
+            own.reverse();
+            draws = format!("/XObject << /Fm {form} 0 R >>");
+            c = "/Fm Do\n".into();
+        }
         let cs = b.stream("", c.as_bytes());
         b.set(
             kid,
             format!(
                 "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] /StructParents {n} \
-                 /Resources << /Font << /F1 {font} 0 R /F2 {bold} 0 R >> >> /Contents {cs} 0 R >>"
+                 /Resources << {fonts} {draws} >> /Contents {cs} 0 R >>"
             ),
         );
         nums += &format!("{n} [{}] ", refs(&own));

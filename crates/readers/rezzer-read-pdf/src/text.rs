@@ -91,6 +91,9 @@ pub(crate) struct PageItems {
     /// For each of `images`, the marked content id it was drawn in, if any: what ties it to a
     /// Figure of the tag tree.
     pub images_mcid: Vec<Option<u32>>,
+    /// The marked content of forms that name their elements themselves, by the ids from
+    /// [`IN_FORM`] on (see [`role_of`]).
+    pub in_forms: Vec<InForm>,
     /// Straight lines and rectangles the page draws, in the frame of the runs, for finding
     /// ruled tables.
     pub rules: Vec<Rule>,
@@ -230,6 +233,28 @@ impl Widgets {
     }
 }
 
+/// The first id of marked content inside a form with elements of its own: the number of such
+/// content can be one of the page too, so it stands under an id no number of a file reaches
+/// (these are signed), this one plus its place in [`PageItems::in_forms`].
+pub(crate) const IN_FORM: u32 = 1 << 31;
+
+/// Marked content inside a form that names its elements by a `/StructParents` key of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InForm {
+    /// Its number in the form.
+    pub number: u32,
+    /// Its element, an index into [`pdfparts::StructTree::elems`].
+    pub elem: usize,
+}
+
+/// The element of marked content `id` of page `page`: of a form in `in_forms`, or of the page.
+pub(crate) fn role_of(pdf: &Pdf, page: u32, in_forms: &[InForm], id: u32) -> Option<usize> {
+    match id.checked_sub(IN_FORM) {
+        Some(at) => in_forms.get(at as usize).map(|f| f.elem),
+        None => pdf.role_of(page, id),
+    }
+}
+
 impl PageItems {
     /// Whether the page gave any text, visible or not.
     pub(crate) fn has_text(&self) -> bool {
@@ -284,6 +309,7 @@ impl PageItems {
         self.marks.shrink_to_fit();
         self.shapes.shrink_to_fit();
         self.boxes.shrink_to_fit();
+        self.in_forms.shrink_to_fit();
         self.fields.shrink_to_fit();
         self.field_labels.shrink_to_fit();
         total
@@ -294,6 +320,7 @@ impl PageItems {
                 .sum::<u64>()
             + (std::mem::size_of::<[f32; 4]>() * self.boxes.len()) as u64
             + (std::mem::size_of::<FieldBox>() * self.fields.len()) as u64
+            + (std::mem::size_of::<InForm>() * self.in_forms.len()) as u64
             + 25 * self.images.len() as u64
             + (std::mem::size_of::<Rule>() * self.rules.len()) as u64
             + CELL_BYTES * (self.marks.len() + self.shapes.len()) as u64
@@ -715,14 +742,30 @@ struct Mark {
     mcid: Option<i32>,
     /// The MCID of the sequence in the file, kept when the walk rewrote it.
     own_mcid: Option<i32>,
-    /// The form XObject it stands in, by the count of the forms drawn on the page and whether
-    /// the form names its elements itself; `None` in the content of the page.
-    form: Option<(u32, bool)>,
-    /// Its MCID is none of the page (see [`foreign_numbers`]).
-    foreign: bool,
+    /// The content stream it stands in: a form XObject, or `None` for the page.
+    place: Option<ObjectIdentifier>,
+    /// The `/StructParents` key of the form that names its element, `None` for the page's.
+    key: Option<i64>,
+    /// The key is the one of its own content stream.
+    own_key: bool,
+    /// Text or a picture is shown in it.
+    shows: bool,
+    /// What its MCID stands for (see [`name_content`]).
+    content: Content,
     actual: Option<Rc<str>>,
     /// The switched-off layer this sequence opens, when the walk rewrote it to be drawn.
     layer: Option<usize>,
+}
+
+/// What the MCID of a marked content sequence stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Content {
+    /// Content of the page by that number.
+    Page,
+    /// Content of a form with elements of its own, by its id (see [`IN_FORM`]).
+    Form(u32),
+    /// No content that the tags name.
+    Unnamed,
 }
 
 /// The glyph tables of embedded font programs, shared by every font dictionary that uses a
@@ -860,6 +903,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
         let Walked {
             cut,
             marks,
+            in_forms,
             rewrites,
             layers,
             notes: walk_notes,
@@ -910,7 +954,10 @@ impl<'p, 'a> PageReader<'p, 'a> {
                  page {n} not read"
             )));
         }
-        let use_marks = marks.iter().any(|m| m.actual.is_some() || m.foreign) || !layers.is_empty();
+        let use_marks = marks
+            .iter()
+            .any(|m| m.actual.is_some() || m.content != Content::Page)
+            || !layers.is_empty();
         let crop = page.intersected_crop_box();
         let origin = Affine::translate((-crop.x0, -crop.y0));
         let bbox = kurbo::Rect::new(0.0, 0.0, crop.x1 - crop.x0, crop.y1 - crop.y0);
@@ -970,6 +1017,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
             calls: 0,
             cap: self.caps.max_glyphs.max(1),
             last: None,
+            last_from: 0,
             unmapped: 0,
             unmapped_visible: 0,
             mapped: 0,
@@ -1293,7 +1341,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
             &dev.rules,
             &|| {
                 let ids = dev.glyphs.iter().filter_map(|g| g.mcid).collect();
-                told_order(self.origin, n, ids)
+                told_order(self.origin, n, &in_forms, ids)
             },
         );
         drop(boxes);
@@ -1370,6 +1418,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
         self.origin.release_copy(dev.cells_held);
         items.images_id = std::mem::take(&mut dev.images_id);
         items.images_mcid = std::mem::take(&mut dev.images_mcid);
+        items.in_forms = in_forms;
         items.rules = std::mem::take(&mut dev.rules);
         items.marks = std::mem::take(&mut dev.drawn_marks);
         items.shapes = std::mem::take(&mut dev.shapes);
@@ -1555,6 +1604,7 @@ fn edit(
 struct Walked {
     cut: Option<(usize, String)>,
     marks: Vec<Mark>,
+    in_forms: Vec<InForm>,
     rewrites: HashMap<usize, Rewrite>,
     layers: Vec<String>,
     notes: Vec<Note>,
@@ -1596,6 +1646,8 @@ struct Walk<'w> {
     glyphs: u64,
     /// Marked content sequences in the order the interpreter meets them.
     marks: Vec<Mark>,
+    /// The open sequences and forms, a sequence by its place in `marks`.
+    open: Vec<Option<usize>>,
     rewrites: HashMap<usize, Rewrite>,
     /// Names of the switched-off layers met, by index.
     layers: Vec<String>,
@@ -1610,9 +1662,8 @@ struct Walk<'w> {
     /// Forms being walked: the unpacked bytes they hold.
     held: u64,
     depth: usize,
-    /// The forms being walked (see [`Mark::form`]), and how many the page has drawn so far.
-    forms: Vec<(u32, bool)>,
-    drawn_forms: u32,
+    /// The forms being walked, each with its `/StructParents` key.
+    forms: Vec<(ObjectIdentifier, Option<i64>)>,
     gs: Vec<Gs>,
     /// Whether the interpreter draws what is shown here.
     visible: Vec<bool>,
@@ -1637,6 +1688,7 @@ impl<'w> Walk<'w> {
             work: 0,
             glyphs: 0,
             marks: Vec::new(),
+            open: Vec::new(),
             rewrites: HashMap::new(),
             layers: Vec::new(),
             notes: Vec::new(),
@@ -1647,7 +1699,6 @@ impl<'w> Walk<'w> {
             held: 0,
             depth: 0,
             forms: Vec::new(),
-            drawn_forms: 0,
             gs: vec![Gs::default()],
             visible: Vec::new(),
             layer: Vec::new(),
@@ -1658,10 +1709,11 @@ impl<'w> Walk<'w> {
     }
 
     fn finish(mut self, cut: Option<(usize, String)>) -> Walked {
-        foreign_numbers(&mut self.marks);
+        let in_forms = name_content(self.origin, &mut self.marks);
         Walked {
             cut,
             marks: self.marks,
+            in_forms,
             rewrites: self.rewrites,
             layers: self.layers,
             notes: self.notes,
@@ -1687,6 +1739,18 @@ impl<'w> Walk<'w> {
         self.over.is_none()
     }
 
+    /// Text or a picture is shown: the open sequences hold it.
+    fn shown(&mut self) {
+        for at in self.open.iter().rev().flatten() {
+            match self.marks.get_mut(*at) {
+                // What is open around it was told then.
+                Some(m) if m.shows => break,
+                Some(m) => m.shows = true,
+                None => {}
+            }
+        }
+    }
+
     /// Charges a text show of `bytes` bytes: its glyphs when the interpreter draws them, a
     /// count of unread text when its layer is off.
     fn show(&mut self, bytes: usize, top: bool) -> bool {
@@ -1707,6 +1771,9 @@ impl<'w> Walk<'w> {
                 None => self.unread_hidden.push((name, 1)),
             }
             return true;
+        }
+        if bytes > 0 {
+            self.shown();
         }
         let gs = self.gs.last().copied().unwrap_or_default();
         if !top && gs.mode == 7 {
@@ -1917,13 +1984,18 @@ impl<'w> Walk<'w> {
                 self.visible.push(outer);
                 let layer = self.layer.last().copied().flatten();
                 self.layer.push(layer);
+                self.open
+                    .push((self.skipping == 0).then_some(self.marks.len()));
                 if self.skipping == 0 {
                     self.marks.push(Mark {
                         tag: tag_hash(bmc.0),
                         mcid: None,
                         own_mcid: None,
-                        form: None,
-                        foreign: false,
+                        place: None,
+                        key: None,
+                        own_key: false,
+                        shows: false,
+                        content: Content::Page,
                         actual: None,
                         layer: None,
                     });
@@ -1933,6 +2005,7 @@ impl<'w> Walk<'w> {
             TypedInstruction::EndMarkedContent(_) => {
                 self.visible.pop();
                 self.layer.pop();
+                self.open.pop();
                 true
             }
             TypedInstruction::XObject(x) => {
@@ -1943,6 +2016,9 @@ impl<'w> Walk<'w> {
                 match dict.get::<Name<'_>>(b"Subtype").as_deref() {
                     Some(b"Form") => self.run_form(&s, &dict, res),
                     Some(b"Image") => {
+                        if self.is_visible() {
+                            self.shown();
+                        }
                         let mask = dict
                             .get::<bool>(b"ImageMask")
                             .or_else(|| dict.get::<bool>(b"IM"))
@@ -1966,6 +2042,9 @@ impl<'w> Walk<'w> {
                 }
             }
             TypedInstruction::InlineImage(i) => {
+                if self.is_visible() {
+                    self.shown();
+                }
                 self.charge(i.0.raw_data().len() as u64 / BYTES_PER_UNIT)
             }
             TypedInstruction::Shading(s) => {
@@ -2035,6 +2114,8 @@ impl<'w> Walk<'w> {
         }
         self.visible.push(visible);
         self.layer.push(layer);
+        self.open
+            .push((self.skipping == 0).then_some(self.marks.len()));
         if self.skipping > 0 {
             return true;
         }
@@ -2055,16 +2136,61 @@ impl<'w> Walk<'w> {
                 return false;
             }
         }
+        let Some((key, own_key)) = self.naming_key(own_mcid) else {
+            return false;
+        };
         self.marks.push(Mark {
             tag: tag_hash(&tag_bytes),
             mcid: if rewritten { None } else { own_mcid },
             own_mcid,
-            form: self.forms.last().copied(),
-            foreign: false,
+            place: self.forms.last().map(|f| f.0),
+            key,
+            own_key,
+            shows: false,
+            content: Content::Page,
             actual,
             layer: if rewritten { layer } else { None },
         });
         true
+    }
+
+    /// The `/StructParents` key that names the element of marked content `number` drawn here
+    /// (`None` for the page's), and whether it is the key of the content stream itself. The
+    /// innermost open form whose key names an element of this page for the number counts, else
+    /// the page. A key without one is stale (a form copied from another page or file, or drawn
+    /// again on a later page), and so is one whose element does not say its page. `None` when
+    /// the page is over its bound.
+    fn naming_key(&mut self, number: Option<i32>) -> Option<(Option<i64>, bool)> {
+        let Some(own) = self.forms.last() else {
+            return Some((None, true));
+        };
+        let number = number.and_then(|m| u32::try_from(m).ok());
+        let (Origin::Canonical(pdf), Some(number)) = (self.origin, number) else {
+            return Some((None, false));
+        };
+        let of_page = pdf.struct_parents(self.page);
+        if own.1.is_some() && own.1 == of_page {
+            return Some((None, true));
+        }
+        let mut looked = 0;
+        let mut found = None;
+        for (k, form) in self.forms.iter().rev().enumerate() {
+            let Some(key) = form.1 else { continue };
+            if Some(key) == of_page {
+                break;
+            }
+            looked += 1;
+            let elem = pdf
+                .role_at(key, number)
+                .and_then(|e| pdf.struct_tree()?.elems.get(e));
+            if elem.is_some_and(|e| e.page == Some(self.page)) {
+                found = Some((key, k == 0));
+                break;
+            }
+        }
+        crate::work::add(looked);
+        self.charge(looked)
+            .then(|| found.map_or((None, false), |(key, own)| (Some(key), own)))
     }
 
     /// The ActualText of a sequence's properties: inline, or a named entry of `/Properties`,
@@ -2184,20 +2310,19 @@ impl<'w> Walk<'w> {
         self.gs.push(gs);
         self.visible.push(!hidden);
         self.layer.push(layer);
+        self.open.push(None);
         if hidden {
             self.skipping += 1;
         }
         let (visible_depth, layer_depth) = (self.visible.len(), self.layer.len());
-        self.drawn_forms = self.drawn_forms.saturating_add(1);
-        // A form inside one that names its elements itself is no part of the page either.
-        let keyed =
-            self.forms.last().is_some_and(|f| f.1) || dict.get::<i64>(b"StructParents").is_some();
-        self.forms.push((self.drawn_forms, keyed));
+        self.forms
+            .push((s.obj_id(), dict.get::<i64>(b"StructParents")));
         let ok = self.form(&data, own.as_ref().unwrap_or(res));
         self.forms.pop();
         // A form's unbalanced marked content ends with the form.
         self.visible.truncate(visible_depth - 1);
         self.layer.truncate(layer_depth - 1);
+        self.open.truncate(visible_depth - 1);
         if hidden {
             self.skipping -= 1;
         }
@@ -2992,32 +3117,55 @@ pub(crate) struct Gl {
     pub link: Option<u32>,
 }
 
-/// Finds the marks inside forms whose MCID is none of the page. The numbers of a form are its
-/// own: the page's elements list them by the `/StructParents` key of the form, or not at all
-/// (a form taken over from another file that kept its numbers). Looked up as numbers of the
-/// page they would give the text the element and the place of other text. A number stays the
-/// page's only where the file leaves no doubt: the form has no key, and nothing else on the page
-/// has the number (some writers put the content of the page into one form).
-fn foreign_numbers(marks: &mut [Mark]) {
+/// Says what each MCID of the `marks` stands for, and gives the content of the forms that name
+/// their elements themselves, by id (see [`IN_FORM`]). An MCID is a number inside its content
+/// stream: the page and a form may use the same one for different content, and the key of the
+/// stream tells whose elements it means (see [`Walk::naming_key`]). A form without a key of
+/// its own may hold numbers of what it is drawn in (some writers put the content of the page
+/// into one form), or numbers of another file. They count only where nothing else shows text
+/// or a picture under the same number: the stream with the key is always meant, and two forms
+/// leave a doubt. One form drawn twice is one content.
+fn name_content(origin: Origin<'_>, marks: &mut [Mark]) -> Vec<InForm> {
+    let mut in_forms = Vec::new();
+    // The bytes the fallback parser reads have no tag tree.
+    let Origin::Canonical(pdf) = origin else {
+        return in_forms;
+    };
+    if marks.iter().all(|m| m.place.is_none()) {
+        return in_forms;
+    }
     crate::work::add(2 * marks.len() as u64);
-    // The one place each number stands in: the page's content, or one drawn form.
-    let mut places: HashMap<i32, Option<Option<u32>>> = HashMap::new();
-    for m in marks.iter() {
+    // For each number under a key, the one content stream that shows it (`Some(None)` for the
+    // page), `None` when several do.
+    type Shown = Option<Option<ObjectIdentifier>>;
+    let mut shown: HashMap<(Option<i64>, i32), Shown> = HashMap::new();
+    for m in marks.iter().filter(|m| m.shows) {
         let Some(number) = m.own_mcid else { continue };
-        let place = m.form.map(|f| f.0);
-        places
-            .entry(number)
-            .and_modify(|p| *p = p.filter(|p| *p == place))
-            .or_insert(Some(place));
+        let one = shown.entry((m.key, number)).or_insert(Some(m.place));
+        if *one != Some(m.place) {
+            *one = None;
+        }
     }
+    let mut ids: HashMap<(i64, i32), Content> = HashMap::new();
     for m in marks {
-        m.foreign = match (m.own_mcid, m.form) {
-            (Some(number), Some((_, keyed))) => {
-                keyed || places.get(&number).copied().flatten().is_none()
-            }
-            _ => false,
-        };
+        let Some(number) = m.own_mcid else { continue };
+        let one = shown.get(&(m.key, number));
+        if !m.own_key && one.is_some_and(|one| *one != Some(m.place)) {
+            m.content = Content::Unnamed;
+        } else if let Some(key) = m.key {
+            m.content = *ids.entry((key, number)).or_insert_with(|| {
+                let number = u32::try_from(number).ok();
+                match number.and_then(|n| Some((n, pdf.role_at(key, n)?))) {
+                    Some((number, elem)) => {
+                        in_forms.push(InForm { number, elem });
+                        Content::Form(IN_FORM + (in_forms.len() - 1) as u32)
+                    }
+                    None => Content::Unnamed,
+                }
+            });
+        }
     }
+    in_forms
 }
 
 /// How a sequence the interpreter opens matches the marks of the walk.
@@ -3455,6 +3603,8 @@ struct TextDevice<'d> {
     /// The key (glyphs and place on the page) of the glyph run drawn last, to read a run that
     /// is filled and then stroked once.
     last: Option<u64>,
+    /// The first glyph of that run.
+    last_from: usize,
     unmapped: u64,
     unmapped_visible: u64,
     mapped: u64,
@@ -4540,9 +4690,16 @@ impl<'a> Device<'a> for TextDevice<'_> {
         if self.last == Some(key) {
             // Fill and stroke of one text show, or the same glyphs drawn twice in one place.
             // A copy drawn a little apart (a fake bold) is kept here and dropped in order.rs.
+            // The tags may name the content of the second draw only.
+            let mcid = self.open.iter().rev().find_map(|o| o.mcid);
+            let same = self.glyphs.get_mut(self.last_from..).unwrap_or_default();
+            if mcid.is_some() && same.first().is_some_and(|g| g.mcid.is_none()) {
+                same.iter_mut().for_each(|g| g.mcid = mcid);
+            }
             return;
         }
         self.last = Some(key);
+        self.last_from = self.glyphs.len();
         let layer = self.open.iter().rev().find_map(|o| o.layer);
         let invisible = matches!(mode, DrawMode::Invisible) || layer.is_some();
         // A run whose glyphs are all bars may print a code: whether it does is decided when
@@ -4721,7 +4878,8 @@ impl<'a> Device<'a> for TextDevice<'_> {
         let want = tag_hash(tag);
         let mut actual = None;
         let mut layer = None;
-        let mut own_mcid = mcid;
+        let id = |mcid: Option<i32>| mcid.and_then(|m| u32::try_from(m).ok());
+        let mut own_id = id(mcid);
         match match_mark(self.marks, self.next_mark, want, mcid) {
             MarkMatch::Found { at, skipped_actual } => {
                 let m = &self.marks[at];
@@ -4729,7 +4887,11 @@ impl<'a> Device<'a> for TextDevice<'_> {
                 // A layer comes only from the sequence the walk rewrote, never from a tag
                 // that only looks the same.
                 layer = m.layer;
-                own_mcid = own_mcid.or(m.own_mcid).filter(|_| !m.foreign);
+                own_id = match m.content {
+                    Content::Page => own_id.or(id(m.own_mcid)),
+                    Content::Form(id) => Some(id),
+                    Content::Unnamed => None,
+                };
                 self.next_mark = at + 1;
                 // The marks passed over are never matched again: their ActualText is not used.
                 self.out_of_step += skipped_actual;
@@ -4746,7 +4908,7 @@ impl<'a> Device<'a> for TextDevice<'_> {
             (tag == b"Tx").then(|| (self.clips.last().copied().flatten(), self.glyphs.len()));
         self.open.push(Open {
             field,
-            mcid: own_mcid.and_then(|m| u32::try_from(m).ok()),
+            mcid: own_id,
             layer,
             actual,
             used: false,
@@ -4953,11 +5115,12 @@ fn page_turn<'g>(visible: impl Iterator<Item = &'g Gl>) -> Turn {
         .unwrap_or(Turn::None)
 }
 
-/// The order that the tags of the file state for the marked content `ids` of page `n`: by the
+/// The order that the tags of the file state for the marked content `ids` of page `n`, those of
+/// `in_forms` among them: by the
 /// elements in tree order and, inside one element, by its own order. Content of an element
 /// that holds other elements too shares one place with all that they hold: the tree does not
 /// keep how the two follow each other.
-fn told_order(origin: Origin<'_>, n: u32, ids: BTreeSet<u32>) -> Told {
+fn told_order(origin: Origin<'_>, n: u32, in_forms: &[InForm], ids: BTreeSet<u32>) -> Told {
     let mut told = Told::new();
     let Origin::Canonical(pdf) = origin else {
         return told;
@@ -4968,7 +5131,7 @@ fn told_order(origin: Origin<'_>, n: u32, ids: BTreeSet<u32>) -> Told {
     // The ids by the highest element over them that has content of its own.
     let mut held: BTreeMap<usize, BTreeSet<u32>> = BTreeMap::new();
     for id in ids {
-        let Some(own) = pdf.role_of(n, id) else {
+        let Some(own) = role_of(pdf, n, in_forms, id) else {
             continue;
         };
         let mut top = own;
@@ -4987,9 +5150,20 @@ fn told_order(origin: Origin<'_>, n: u32, ids: BTreeSet<u32>) -> Told {
     for (e, ids) in held {
         let elem = &tree.elems[e];
         if elem.children.is_empty() {
+            // An element lists the numbers of its content. One that the page and a form, or two
+            // forms, both show in it stands for neither: it has no place.
+            let mut by_number: HashMap<u32, Option<u32>> = HashMap::new();
+            for id in ids {
+                let of_form = id.checked_sub(IN_FORM);
+                let form = of_form.and_then(|at| in_forms.get(at as usize));
+                by_number
+                    .entry(form.map_or(id, |f| f.number))
+                    .and_modify(|one| *one = None)
+                    .or_insert(Some(id));
+            }
             crate::work::add(elem.mcids.len() as u64);
-            for id in elem.mcids.iter().filter(|id| ids.contains(id)) {
-                told.entry(*id).or_insert(place);
+            for id in elem.mcids.iter().filter_map(|m| *by_number.get(m)?) {
+                told.entry(id).or_insert(place);
                 place += 1;
             }
         } else {
@@ -5491,12 +5665,30 @@ mod tests {
             open(&b.finish(catalog))
         };
         let pdf = file(true);
-        let told = told_order(Origin::Canonical(&pdf), 1, (0..6).collect());
+        let told = told_order(Origin::Canonical(&pdf), 1, &[], (0..6).collect());
         let mut places: Vec<(u32, u32)> = told.into_iter().collect();
         places.sort_unstable();
         assert_eq!(places, [(0, 2), (1, 2), (2, 2), (3, 1), (4, 0)]);
+        // Paragraph `one` holds content of a form by its number too: in the order of the
+        // element, and with no place for a number that the page and the form both show.
+        let form = |number| InForm { number, elem: 0 };
+        let in_forms = [form(4), form(3)];
+        for (ids, want) in [
+            (
+                [IN_FORM + 1, IN_FORM].as_slice(),
+                [(IN_FORM, 0), (IN_FORM + 1, 1)].as_slice(),
+            ),
+            (&[3, IN_FORM], &[(3, 1), (IN_FORM, 0)]),
+            (&[3, 4, IN_FORM], &[(3, 0)]),
+        ] {
+            let ids = ids.iter().copied().collect();
+            let told = told_order(Origin::Canonical(&pdf), 1, &in_forms, ids);
+            let mut places: Vec<(u32, u32)> = told.into_iter().collect();
+            places.sort_unstable();
+            assert_eq!(places, want);
+        }
         let plain = file(false);
-        assert!(told_order(Origin::Canonical(&plain), 1, (0..6).collect()).is_empty());
+        assert!(told_order(Origin::Canonical(&plain), 1, &[], (0..6).collect()).is_empty());
     }
 
     fn corpus(name: &str) -> Pdf {
@@ -5771,8 +5963,11 @@ mod tests {
             tag: tag_hash(tag),
             mcid,
             own_mcid: mcid,
-            form: None,
-            foreign: false,
+            place: None,
+            key: None,
+            own_key: true,
+            shows: true,
+            content: Content::Page,
             actual: actual.map(Rc::from),
             layer: None,
         };

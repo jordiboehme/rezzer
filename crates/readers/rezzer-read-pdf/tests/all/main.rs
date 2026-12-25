@@ -27,4 +27,5 @@ mod raised_markers;
 mod running_colons;
 mod scorecard;
 mod tables;
+mod tags_in_forms;
 mod vision;

@@ -57,7 +57,7 @@ pub struct StructElem {
 #[derive(Debug, Default)]
 pub(crate) struct Built {
     tree: StructTree,
-    /// `/StructParents` key of a page to the element of each marked content id.
+    /// `/StructParents` key of a page or a form to the element of each marked content id.
     parents: HashMap<i64, Vec<Option<usize>>>,
 }
 
@@ -104,7 +104,22 @@ impl Pdf {
     /// The element that holds marked content `mcid` of page `page`, as an index into
     /// [`StructTree::elems`], found through the ParentTree.
     pub fn role_of(&self, page: u32, mcid: u32) -> Option<usize> {
-        let built = self.built_structure()?;
+        self.role_at(self.struct_parents(page)?, mcid)
+    }
+
+    /// The element that holds marked content `mcid` of the page or form XObject whose
+    /// `/StructParents` is `key`, as an index into [`StructTree::elems`].
+    pub fn role_at(&self, key: i64, mcid: u32) -> Option<usize> {
+        self.built_structure()?
+            .parents
+            .get(&key)?
+            .get(mcid as usize)
+            .copied()
+            .flatten()
+    }
+
+    /// The `/StructParents` key of page `page`.
+    pub fn struct_parents(&self, page: u32) -> Option<i64> {
         let node = self
             .pages
             .get(usize::try_from(page).ok()?.checked_sub(1)?)?;
@@ -113,13 +128,7 @@ impl Pdf {
             .objects
             .get(&node.id)
             .and_then(|o| dict(&self.doc, o))?;
-        let key = get_int(&self.doc, pd, b"StructParents")?;
-        built
-            .parents
-            .get(&key)?
-            .get(mcid as usize)
-            .copied()
-            .flatten()
+        get_int(&self.doc, pd, b"StructParents")
     }
 
     fn built_structure(&self) -> Option<&Built> {
