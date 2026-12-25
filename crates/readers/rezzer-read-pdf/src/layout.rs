@@ -1191,6 +1191,9 @@ struct Places {
     /// The decisions, ascending, that stand between the two halves of a word and are read
     /// after the columns they part (see [`layoutregions::SourceOrder::past`]).
     past: Vec<usize>,
+    /// The run each part starts with that goes on with a word past a picture (see
+    /// [`parted_at`]).
+    word: Vec<Option<usize>>,
     /// The places of the page's flow: a place in reading order is `rank * width + place`.
     width: usize,
 }
@@ -1220,6 +1223,8 @@ impl Places {
         let mut decision_of: Vec<usize> = Vec::new();
         // The parts of text set across the page's direction of reading.
         let mut across: Vec<usize> = Vec::new();
+        // The run of each part that goes on with a word past a picture.
+        let mut word: Vec<Option<usize>> = Vec::new();
         // The runs that go on with a word past a picture. None on most pages.
         let parted = parted_at(page, decided);
         // The baseline of the last run with ink.
@@ -1238,8 +1243,10 @@ impl Places {
                 let (y, size) = (page.texts[id].y, page.texts[id].size);
                 let column = parted.first().is_some_and(|&first| id > first) && y > height + size;
                 height = y;
-                if last != Some(key) || column || parted.binary_search(&id).is_ok() {
+                let goes_on = parted.binary_search(&id).is_ok();
+                if last != Some(key) || column || goes_on {
                     decision_of.push(d as usize);
+                    word.push(goes_on.then_some(id));
                     current = Some(decision_of.len() - 1);
                     if off {
                         across.push(decision_of.len() - 1);
@@ -1362,6 +1369,7 @@ impl Places {
             },
             decision_of,
             part_of,
+            word,
         }
     }
 
@@ -1447,8 +1455,19 @@ impl Places {
         media
             .into_iter()
             .map(|(prim, at, d)| {
-                let at = block_at(at);
                 let rank = self.of_decision.get(d).copied().unwrap_or(0) as usize;
+                // A picture read right after the part that goes on with the word it parts
+                // stands after the block that holds the rest of the word: the part may hold
+                // the next paragraphs of the column too.
+                let past = self.past.binary_search(&d).is_ok();
+                let rest = (0..rank)
+                    .rev()
+                    .find(|&r| written[r].is_some())
+                    .filter(|_| past)
+                    .and_then(|r| self.word.get(self.by_rank[r]).copied().flatten())
+                    .and_then(|id| run_blocks.get(id).copied())
+                    .filter(|&b| b != u32::MAX);
+                let at = rest.map_or_else(|| block_at(at), |b| b as usize + 1);
                 let before = before
                     .get(rank)
                     .copied()
@@ -1463,7 +1482,7 @@ impl Places {
                     prim,
                     at,
                     near: before..after,
-                    past: self.past.binary_search(&d).is_ok(),
+                    past,
                 }
             })
             .collect()
@@ -1471,12 +1490,11 @@ impl Places {
 }
 
 /// The runs of the page, by id and ascending, that go on with a word past a picture: the line
-/// before one in the page's flow ends with a hyphen after a letter, the run starts its own
-/// line with a small letter further down, and a decision without text (a picture, a code)
-/// has its middle between the two lines. Such a picture is read inside the word if its place
-/// is asked of the runs nearest to it.
+/// before one in the page's flow ends inside a word, the run starts its own line and goes on
+/// with the word in the same column (see [`layoutregions::segment::cut::NextLine::goes_on`]),
+/// and a decision without text (a picture, a code) has its middle between the two lines. Such
+/// a picture is read inside the word if its place is asked of the runs nearest to it.
 fn parted_at(page: &layoutregions::PageIn, decided: &decide::Decided) -> Vec<usize> {
-    use layoutregions::segment::cut::{First, Last, Wording};
     let inked = |id: usize| !page.texts[id].text.trim().is_empty();
     let mut texted = vec![false; decided.decisions.len()];
     for (id, &d) in decided.of_run.iter().enumerate() {
@@ -1495,30 +1513,48 @@ fn parted_at(page: &layoutregions::PageIn, decided: &decide::Decided) -> Vec<usi
         return Vec::new();
     }
     mids.sort_by(f32::total_cmp);
+    let ids: Vec<usize> = (0..page.texts.len()).filter(|&id| inked(id)).collect();
+    parted_words(page, &ids, &mids)
+}
+
+/// The runs of `ids` (the runs with ink, in the page's flow) that go on with a word past one
+/// of the heights `mids`, ascending (see [`parted_at`]).
+fn parted_words(page: &layoutregions::PageIn, ids: &[usize], mids: &[f32]) -> Vec<usize> {
+    use layoutregions::segment::cut::NextLine;
     let mut out = Vec::new();
-    // The last two runs with ink: a hyphen may stand in a run of its own.
-    let mut before: [Option<usize>; 2] = [None; 2];
-    for id in (0..page.texts.len()).filter(|&id| inked(id)) {
+    // The least and the greatest left edge of the lines of the column so far: a line that
+    // starts higher than the one before it starts a column.
+    let mut edges = (f32::MAX, f32::MIN);
+    for (k, &id) in ids.iter().enumerate() {
         let t = &page.texts[id];
-        if let Some(last) = before[1] {
-            let l = &page.texts[last];
-            let k = mids.partition_point(|m| *m <= t.y + t.size);
-            if l.line != t.line && mids.get(k).is_some_and(|m| *m < l.y) {
-                let word = before.iter().flatten().map(|&i| &page.texts[i]);
-                let mut end = f32::MAX;
-                let ends = Wording::of(word.filter(|r| r.line == l.line).map(|r| {
-                    let apart = r.x - end > layoutregions::line::TOUCH * r.size;
-                    end = r.x + r.w;
-                    (r.text.as_str(), apart)
-                }));
-                if ends.last == Last::Hyphen
-                    && Wording::of([(t.text.as_str(), false)]).first == First::Small
-                {
+        let before = k.checked_sub(1).map(|b| &page.texts[ids[b]]);
+        if let Some(l) = before {
+            if l.line == t.line {
+                continue;
+            }
+            let mid = mids.partition_point(|m| *m <= t.y + t.size);
+            if mids.get(mid).is_some_and(|m| *m < l.y) {
+                // A word or its hyphen may be set in runs of their own.
+                let line = |ids: &[usize], line: u32| -> Vec<&layoutregions::TextRun> {
+                    let runs = ids.iter().map(|&i| &page.texts[i]);
+                    runs.filter(|r| r.line == line).collect()
+                };
+                let last = layoutregions::wording_of(&line(&ids[k.saturating_sub(3)..k], l.line));
+                let first = layoutregions::wording_of(&line(&ids[k..ids.len().min(k + 3)], t.line));
+                let next = NextLine {
+                    first: first.first,
+                    size: t.size,
+                    x0: t.x,
+                };
+                if next.goes_on(last.last, l.size, edges) {
                     out.push(id);
                 }
             }
+            if t.y > l.y {
+                edges = (f32::MAX, f32::MIN);
+            }
         }
-        before = [before[1], Some(id)];
+        edges = (edges.0.min(t.x), edges.1.max(t.x));
     }
     out
 }
@@ -6561,6 +6597,62 @@ mod tests {
         width: 595.0,
         body_size: 10.0,
     };
+
+    /// A word goes on past a picture in its own column only: in one text size, at a left edge
+    /// of the lines of the column over it (the first one may be set in), and in no other
+    /// column. A word may be set in a run apart from its hyphen.
+    #[test]
+    fn a_word_goes_on_past_a_picture_in_its_column() {
+        // The lines (left edge, baseline, size, text) of a page with a picture at 650.
+        let ask = |lines: &[(f32, f32, f32, &str)]| {
+            let mut page = layoutregions::PageIn {
+                page: 0,
+                size: [595.0, 842.0],
+                turn: 0,
+                texts: Vec::new(),
+                rules: Vec::new(),
+                boxes: Vec::new(),
+                pictures: Vec::new(),
+                codes: Vec::new(),
+                given: Vec::new(),
+                face: layoutregions::FaceIn::Unjudged,
+            };
+            for (n, &(x, y, size, text)) in lines.iter().enumerate() {
+                page.texts.push(crate::engine::text_run(&Run {
+                    x,
+                    ..run(text, n as u32, y, size)
+                }));
+            }
+            let ids: Vec<usize> = (0..page.texts.len()).collect();
+            parted_words(&page, &ids, &[650.0])
+        };
+        let first = (72.0, 712.0, 10.0, "the clerk read");
+        let end = (72.0, 700.0, 10.0, "by the light of the can-");
+        let next = |x, size, text| (x, 600.0, size, text);
+        assert_eq!(ask(&[first, end, next(72.0, 10.0, "dle went on")]), [2]);
+        for other in [
+            next(72.0, 10.0, "fig. 3 the hall"),
+            next(72.0, 10.0, "Dle went on"),
+            next(72.0, 8.0, "dle went on"),
+            next(120.0, 10.0, "dle went on"),
+        ] {
+            assert_eq!(ask(&[first, end, other]), [0usize; 0], "{other:?}");
+        }
+        // The first line of the column set in; the same line in the column before it.
+        let set_in = (120.0, 712.0, 10.0, "the clerk read");
+        assert_eq!(ask(&[set_in, end, next(120.0, 10.0, "dle went")]), [2]);
+        let left = (20.0, 500.0, 10.0, "the end of the column");
+        assert_eq!(ask(&[left, first, end, next(72.0, 10.0, "dle went")]), [3]);
+        assert_eq!(
+            ask(&[left, first, end, next(20.0, 10.0, "dle went")]),
+            [0usize; 0]
+        );
+        // No picture between the two lines.
+        assert_eq!(
+            ask(&[first, end, (72.0, 688.0, 10.0, "dle went on")]),
+            [0usize; 0]
+        );
+    }
 
     fn run(text: &str, line: u32, y: f32, size: f32) -> Run {
         Run {

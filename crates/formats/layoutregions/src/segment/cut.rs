@@ -54,6 +54,9 @@ pub struct Piece {
     /// How the text of the piece starts and ends (see [`Wording`]): whether it can go on
     /// from the text before it, and whether it goes on after its end.
     pub wording: Wording,
+    /// The first and the last place of the text of the piece in an order the file states (the
+    /// tags of a PDF), when it states one for all of its text.
+    pub told: Option<(u32, u32)>,
     /// The piece stands in for a drawn box (the index of the box): its text is read whole
     /// where it stands, and `rows` counts its rows.
     pub boxed: Option<usize>,
@@ -79,9 +82,17 @@ impl Piece {
 /// The first sign of a text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum First {
-    /// A small letter: the text can go on from a word or a sentence before it. The mark of a
-    /// list item (`a)`, `b.`) is none.
+    /// A word that starts with a small letter: the text can go on from a word or a sentence
+    /// before it.
     Small,
+    /// A small letter that may be the end of a parted word or the start of something new: a
+    /// short word with a full stop (`fig. 3`, `mung. Then`). Or a letter of a script that
+    /// starts no sentence with a capital.
+    Unsure,
+    /// A small letter that starts no word of running text: a list mark (`a)`, `ii)`, `iv.`,
+    /// `o`), a term with a colon (`foto:`), a formula (`v = s / t`), an address
+    /// (`www.example.org`).
+    Mark,
     /// A capital letter: the text can start a sentence.
     Capital,
     /// A digit.
@@ -94,24 +105,123 @@ pub enum First {
 /// The end of a text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Last {
-    /// A hyphen right after a letter: the text ends inside a word. A soft hyphen (U+00AD)
-    /// there is one too.
+    /// A hyphen after two letters or more, the last one small: the text ends inside a word. A
+    /// soft hyphen (U+00AD) there is one too. After one letter or a capital (`E-`, `AB-`) the
+    /// hyphen joins what is no parted word.
     Hyphen,
-    /// The end of a sentence (`.`, `!`, `?`), a closing quote or bracket after it included.
+    /// The end of a sentence (`.`, `!`, `?`), a closing quote or bracket after the full stop
+    /// included.
     Sentence,
-    /// A full stop that ends a sentence or an abbreviation (`usw.`, `approx.`, `3.`): one
-    /// after a word of at most [`ABBREVIATION`] letters, or after no letter.
+    /// The end of a sentence, or a sign inside one: a full stop that can be the one of an
+    /// abbreviation (see [`shortens`]), or a `!` or `?` before a closing quote or bracket
+    /// (`"Where to?" asked the clerk`).
     Stop,
     /// Anything else, or no text.
     #[default]
     Other,
 }
 
-/// The most letters of a word that is an abbreviation when a full stop stands after it. The
-/// common ones have two to four (`Nr.`, `ca.`, `etc.`, `bzw.`), the longest of them six
-/// (`approx.`). A sentence that ends in a word as short is no proof of its end then: that costs
-/// a proof, a sentence that goes on after its abbreviation taken as ended costs a wrong order.
+/// A full stop after a word of at most this many letters can be the one of an abbreviation.
+/// Most have two to four (`Nr.`, `ca.`, `etc.`, `bzw.`), some six (`approx.`). There are longer
+/// ones: those made of a whole word and a short end are known by it (see [`shortens`]), any
+/// other is taken for the end of a sentence. A sentence that ends in a word as short as this is
+/// no proof of its end: that costs a proof, a sentence taken as ended after its abbreviation
+/// costs a wrong order.
 const ABBREVIATION: usize = 6;
+
+/// Whether a full stop after a word can be the one of an abbreviation: the word has `letters`
+/// letters (none: a number or a sign), and `tail` are its last four, small. `str` and `schl`
+/// end no word of their own: they are short for a street and for `including` (`Hauptstr.`,
+/// `einschl.`), whatever stands before them.
+fn shortens(letters: usize, tail: [char; 4]) -> bool {
+    letters <= ABBREVIATION || tail == ['s', 'c', 'h', 'l'] || tail[1..] == ['s', 't', 'r']
+}
+
+/// Whether `c` is a small letter that a sentence or a word at its start would set as a
+/// capital: it has one. Without one (`\u{aa}`, the letters of formulas) it says nothing, nor
+/// does a sign with a letter in it (`\u{2170}`, `\u{24d0}`). The letters of Georgian are small ones
+/// by their class and have capitals, but a sentence never starts with one: of all letters
+/// of Unicode they alone are their own title form.
+fn small(c: char) -> bool {
+    c.is_lowercase()
+        && !c.is_numeric()
+        && c.to_uppercase().ne([c])
+        && !matches!(c, '\u{10d0}'..='\u{10ff}' | '\u{24d0}'..='\u{24e9}')
+}
+
+/// How far the first word of a text that starts with a small letter is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Word {
+    /// Inside it: after how many letters, and whether all of them are digits of small roman
+    /// numbers (`iv`).
+    In(usize, bool),
+    /// After its full stop.
+    Stop(usize, bool),
+    /// White space ended it.
+    Over,
+    /// What the text starts with is known.
+    Known(First),
+}
+
+impl Word {
+    fn new(c: char) -> Word {
+        Word::In(1, Word::roman(c))
+    }
+
+    fn roman(c: char) -> bool {
+        matches!(c, 'i' | 'v' | 'x')
+    }
+
+    /// The word after the sign `c`, with white space before it when `apart`.
+    fn then(self, c: char, apart: bool) -> Word {
+        match self {
+            Word::Known(_) => self,
+            // The sign of a term or of a formula, set apart from its word.
+            Word::Over if matches!(c, ':' | '=' | ')') => Word::Known(First::Mark),
+            Word::Over => Word::Known(First::Small),
+            // A single letter is no part of a parted word: it is a mark or a sign (`o`, `v`).
+            Word::In(n, _) if apart && n > 1 => Word::Over.then(c, false),
+            Word::Stop(..) if apart => Word::Known(self.first()),
+            Word::In(n, roman) if !apart && c.is_alphabetic() => {
+                Word::In(n + 1, roman && Word::roman(c))
+            }
+            // Signs inside a word: a hyphen, an apostrophe.
+            Word::In(..)
+                if !apart
+                    && matches!(
+                        c,
+                        '-' | '\u{ad}' | '\u{2010}' | '\u{2011}' | '\'' | '\u{2019}'
+                    ) =>
+            {
+                self
+            }
+            Word::In(n, roman) if n > 1 && c == '.' => Word::Stop(n, roman),
+            Word::In(n, _)
+                if n > 1
+                    && matches!(
+                        c,
+                        ',' | ';' | '!' | '?' | '"' | '\u{bb}' | '\u{ab}' | '\u{201c}' | '\u{201d}'
+                    ) =>
+            {
+                Word::Known(First::Small)
+            }
+            _ => Word::Known(First::Mark),
+        }
+    }
+
+    /// What the text starts with when it ends here.
+    fn first(self) -> First {
+        match self {
+            Word::Known(first) => first,
+            Word::Over => First::Small,
+            Word::In(n, _) if n > 1 => First::Small,
+            // The word is too long for a short form: it ends a sentence.
+            Word::Stop(n, _) if n > ABBREVIATION => First::Small,
+            Word::Stop(_, false) => First::Unsure,
+            Word::In(..) | Word::Stop(..) => First::Mark,
+        }
+    }
+}
 
 /// How a text starts and ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -126,20 +236,16 @@ impl Wording {
     /// several (`Bran` and `-` set as two runs that touch end inside a word, `Bran` and `-`
     /// a word space apart do not). One walk over the runs, which a caller counts with its own.
     pub fn of<'a>(runs: impl IntoIterator<Item = (&'a str, bool)>) -> Wording {
-        // The first three signs, a stretch of white space as one blank; the last sign with
-        // ink and the sign before it.
-        let mut head: [Option<char>; 3] = [None; 3];
-        let mut n = 0;
+        // The first sign and the word it starts; the last sign with ink and the sign before it.
+        let mut head: Option<(char, Word)> = None;
         let (mut before, mut last) = (' ', ' ');
         let mut gap = true;
-        // The letters of the word at the end so far, and of the word before the last full stop.
-        let (mut letters, mut word) = (0usize, 0usize);
-        let mut push = |c: char| {
-            if n < head.len() {
-                head[n] = Some(c);
-                n += 1;
-            }
-        };
+        // The letters of the word at the end so far and its last four, small; and whether the
+        // last full stop can be the one of an abbreviation.
+        let (mut letters, mut tail) = (0usize, [' '; 4]);
+        let mut short = false;
+        // The letters of the word before the last sign that is no letter.
+        let mut parted = 0usize;
         for (text, apart) in runs {
             gap |= apart;
             for c in text.chars() {
@@ -147,18 +253,26 @@ impl Wording {
                     gap = true;
                     continue;
                 }
-                if gap && last != ' ' {
-                    push(' ');
+                // An accent set as a sign of its own belongs to the letter before it.
+                if matches!(c, '\u{300}'..='\u{36f}') {
+                    continue;
                 }
-                push(c);
+                head = Some(match head {
+                    None => (c, Word::new(c)),
+                    Some((first, word)) => (first, word.then(c, gap)),
+                });
                 if gap {
                     letters = 0;
                 }
                 if c.is_alphabetic() {
                     letters += 1;
-                } else if c == '.' {
-                    (letters, word) = (0, letters);
+                    tail.rotate_left(1);
+                    tail[3] = c.to_lowercase().next().unwrap_or(c);
                 } else {
+                    if c == '.' {
+                        short = shortens(letters, tail);
+                    }
+                    parted = letters;
                     letters = 0;
                 }
                 before = if gap { ' ' } else { last };
@@ -166,11 +280,11 @@ impl Wording {
                 gap = false;
             }
         }
-        let marker = matches!(head[1], Some(')' | '.')) && matches!(head[2], None | Some(' '));
-        let first = match head[0] {
-            Some(c) if c.is_lowercase() && !marker => First::Small,
-            Some(c) if c.is_uppercase() => First::Capital,
-            Some(c) if c.is_numeric() => First::Digit,
+        let first = match head {
+            Some((c, word)) if small(c) => word.first(),
+            Some((c, _)) if c.is_uppercase() => First::Capital,
+            Some((c, _)) if c.is_numeric() => First::Digit,
+            Some((c, _)) if c.is_alphabetic() => First::Unsure,
             _ => First::Other,
         };
         let ends = |c: char| matches!(c, '.' | '!' | '?');
@@ -179,15 +293,11 @@ impl Wording {
             ')' | ']' | '"' | '\'' | '\u{bb}' | '\u{ab}' | '\u{201c}' | '\u{201d}' | '\u{2019}'
         );
         let last = match last {
-            '-' | '\u{ad}' | '\u{2010}' | '\u{2011}' if before.is_alphabetic() => Last::Hyphen,
-            c if ends(c) || closes && ends(before) => {
-                let stop = if ends(c) { c } else { before };
-                if stop == '.' && word <= ABBREVIATION {
-                    Last::Stop
-                } else {
-                    Last::Sentence
-                }
-            }
+            '-' | '\u{ad}' | '\u{2010}' | '\u{2011}' if parted > 1 && small(before) => Last::Hyphen,
+            '.' if short => Last::Stop,
+            c if ends(c) => Last::Sentence,
+            _ if closes && before == '.' && !short => Last::Sentence,
+            _ if closes && ends(before) => Last::Stop,
             _ => Last::Other,
         };
         Wording { first, last }
@@ -252,6 +362,9 @@ pub struct Cut {
     /// over it may follow (see `column_flows_past`). The bands are read there, and a caller
     /// that reports what it is unsure of says so.
     pub ties: usize,
+    /// The places where two columns are read on past a drawn rule, as the words of the page or
+    /// an order the file states prove it.
+    pub joined: usize,
 }
 
 /// The joints of the rules `rules`, sorted by height then place: the height and the place
@@ -467,6 +580,7 @@ pub fn xy_cut_ruled(
         breaks: out.breaks,
         cells: out.cells,
         ties: out.ties,
+        joined: out.joined,
     }
 }
 
@@ -508,6 +622,8 @@ struct Out {
     pending: Option<Split>,
     cells: Vec<usize>,
     ties: usize,
+    /// As [`Cut::joined`].
+    joined: usize,
 }
 
 impl Out {
@@ -1124,10 +1240,7 @@ impl Cutter<'_> {
                 }
             }
             close(&mut band, &mut parts);
-            // The rows of a table are no columns of text: none of them goes on in the next.
-            if !rows {
-                parts = self.read_on(parts, fills_gutter, out);
-            }
+            let parts = self.read_on(parts, out);
             for part in parts {
                 match part {
                     Stand::Rule => out.cut(Split::Rule),
@@ -1167,22 +1280,43 @@ impl Cutter<'_> {
     /// read down the left column and then down the right one, and what stands between them
     /// (the text of a drawn frame, a line across the columns) is read after them, so that no
     /// sentence of a column holds it. A band of blanks, or of drawn boxes only, is no band of
-    /// the columns: it is part of what stands between. A band with a row that is read whole,
-    /// or that has no gutter of its own (`fills_gutter`), is no pair of columns and joins
-    /// none. Each tie is counted.
-    fn read_on(
-        &self,
-        parts: Vec<Stand>,
-        fills_gutter: impl Fn(&[Placed]) -> bool,
-        out: &mut Out,
-    ) -> Vec<Stand> {
+    /// the columns: it is part of what stands between. A band with a row that is read whole
+    /// is no pair of columns and joins none.
+    ///
+    /// Two bands are joined only where the page is as simple as the proof: each side is one
+    /// column (the gutter is the first one of the page, a second one on a side would leave
+    /// its columns in bands), and no rule parts either band from a third one with text on
+    /// both sides (the rows of a table, or a column that goes on past two frames). Else it is
+    /// a tie. So a band is joined to one other at most, and each piece is looked at twice.
+    fn read_on(&self, parts: Vec<Stand>, out: &mut Out) -> Vec<Stand> {
         let p = self.p;
+        let is_text = |b: &[Placed]| b.iter().any(|&(i, _)| p[i].inked && p[i].boxed.is_none());
+        // The bands of text, each with whether a rule parts it from the band over it, and
+        // whether both of its sides have text.
+        let mut bands: Vec<(bool, bool)> = Vec::new();
+        let mut ruled = false;
+        for part in &parts {
+            match part {
+                Stand::Rule => ruled = true,
+                Stand::Band(b) if is_text(b) => {
+                    work::add(b.len() as u64);
+                    let has = |left: bool| b.iter().any(|q| on_left(q) == left && p[q.0].inked);
+                    bands.push((ruled, has(true) && has(false)));
+                    ruled = false;
+                }
+                // No band goes on past a block of rows.
+                Stand::Block(_) => {
+                    bands.push((false, false));
+                    ruled = false;
+                }
+                _ => {}
+            }
+        }
         let mut read: Vec<Stand> = Vec::with_capacity(parts.len());
         // The band that may go on, what is read after it as it went on past it already, and
-        // what stands under it so far, with whether a rule is among that.
+        // what stands under it so far.
         let mut open: Option<Vec<Placed>> = None;
         let (mut passed, mut under): (Vec<Stand>, Vec<Stand>) = (Vec::new(), Vec::new());
-        let mut ruled = false;
         let end = |open: &mut Option<Vec<Placed>>,
                    passed: &mut Vec<Stand>,
                    under: &mut Vec<Stand>,
@@ -1191,54 +1325,55 @@ impl Cutter<'_> {
             read.append(passed);
             read.append(under);
         };
+        // The place in `bands` of the part.
+        let mut k = 0;
         for part in parts {
             let band = match part {
-                Stand::Band(b) if b.iter().any(|&(i, _)| p[i].inked && p[i].boxed.is_none()) => b,
+                Stand::Band(b) if is_text(&b) => b,
                 Stand::Block(_) => {
                     end(&mut open, &mut passed, &mut under, &mut read);
                     read.push(part);
-                    ruled = false;
+                    k += 1;
                     continue;
                 }
                 part => {
-                    ruled |= matches!(part, Stand::Rule);
                     under.push(part);
                     continue;
                 }
             };
-            let past = match &open {
-                Some(over) if ruled => {
-                    let side = |band: &[Placed], left: bool| -> Vec<&Piece> {
-                        band.iter()
-                            .filter(|b| matches!(b.1, Goes::Left | Goes::HeadLeft) == left)
-                            .map(|b| &p[b.0])
-                            .filter(|q| q.inked)
-                            .collect()
-                    };
-                    let past = column_flows_past(
-                        &side(over, true),
-                        &side(over, false),
-                        &side(&band, true),
-                        &side(&band, false),
-                    );
-                    let columns = |band: &[Placed]| {
-                        band.iter().all(|b| b.1 != Goes::Row) && !fills_gutter(band)
-                    };
-                    if past != Past::Band && columns(over) && columns(&band) {
-                        past
-                    } else {
-                        Past::Band
-                    }
+            let mut past = Past::Band;
+            if let Some(over) = open.as_ref().filter(|_| bands[k].0) {
+                let whole = |b: &[Placed]| b.iter().any(|q| q.1 == Goes::Row);
+                if !whole(over) && !whole(&band) {
+                    past = column_flows_past(&Columns::of(p, over), &Columns::of(p, &band));
                 }
-                _ => Past::Band,
-            };
-            if debug_cut() && ruled {
-                eprintln!(
-                    "CUT   past the rules over line {}: {past:?}",
-                    p[band[0].0].line
-                );
+                // `bands[k - 1]` is the open band.
+                let third = k > 1 && bands[k - 1].0 && bands[k - 2].1
+                    || bands.get(k + 1).is_some_and(|b| b.0 && b.1);
+                let several = || {
+                    [over, &band].into_iter().any(|b| {
+                        [true, false].into_iter().any(|left| {
+                            let side: Vec<usize> = b
+                                .iter()
+                                .filter(|q| on_left(q) == left)
+                                .map(|q| q.0)
+                                .collect();
+                            gutter(p, &side, false).is_some()
+                        })
+                    })
+                };
+                if past == Past::Column && (third || several()) {
+                    past = Past::Tie;
+                }
+                if debug_cut() {
+                    eprintln!(
+                        "CUT   past the rules over line {}: {past:?}",
+                        p[band[0].0].line
+                    );
+                }
             }
             out.ties += usize::from(past == Past::Tie);
+            out.joined += usize::from(past == Past::Column);
             match &mut open {
                 Some(over) if past == Past::Column => {
                     over.extend(band);
@@ -1249,7 +1384,7 @@ impl Cutter<'_> {
                     open = Some(band);
                 }
             }
-            ruled = false;
+            k += 1;
         }
         end(&mut open, &mut passed, &mut under, &mut read);
         read
@@ -2802,6 +2937,43 @@ enum Stand {
     Block(Vec<usize>),
 }
 
+/// Whether a piece goes to the left side of its region.
+fn on_left(q: &Placed) -> bool {
+    matches!(q.1, Goes::Left | Goes::HeadLeft)
+}
+
+/// The pieces with ink of a band of two columns, by side, each sorted by row.
+struct Columns<'a> {
+    left: Vec<&'a Piece>,
+    right: Vec<&'a Piece>,
+}
+
+impl<'a> Columns<'a> {
+    fn of(p: &'a [Piece], band: &[Placed]) -> Columns<'a> {
+        work::add(band.len() as u64);
+        let (left, right): (Vec<&Placed>, Vec<&Placed>) = band
+            .iter()
+            .filter(|q| p[q.0].inked)
+            .partition(|q| on_left(q));
+        let pieces = |side: Vec<&Placed>| side.into_iter().map(|q| &p[q.0]).collect();
+        Columns {
+            left: pieces(left),
+            right: pieces(right),
+        }
+    }
+}
+
+/// The rows of a side whose pieces are sorted by row.
+fn rows_of(side: &[&Piece]) -> usize {
+    side.chunk_by(|a, b| a.line == b.line).count()
+}
+
+/// The fewest rows of a column of running text, as [`pitch_of`] knows a line pitch from three
+/// rows on: of one or two rows nothing tells that they follow each other as the lines of a
+/// column do. The cells of a ruled table have one or two rows, and a word parted at the end
+/// of one goes on in the cell under it as little as in the cell beside it.
+const COLUMN_ROWS: usize = 3;
+
 /// Where the text of the left column over a rule or a frame across two columns goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Past {
@@ -2814,80 +2986,162 @@ enum Past {
     Tie,
 }
 
-/// Where the left column over a rule across two columns (`over_left`) goes on: in the right
-/// column over the rule (`over_right`) or in the left column under it (`under_left`, beside
-/// `under_right`). Each holds the pieces with ink of that part, sorted by row. Two-column reports with a figure
+/// The line that may go on from a line over it: how its text starts, its text size and its
+/// left edge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NextLine {
+    pub first: First,
+    pub size: f32,
+    pub x0: f32,
+}
+
+impl NextLine {
+    /// Whether it is a line of the column over it: in the text size of the column's last line
+    /// (`size`) and at a left edge within those of its lines (`edges`, the least and the
+    /// greatest one), within [`ROW_EDGE`] of its size. A paragraph's first line may be set in,
+    /// so the edges have a spread. A caption, or a side that holds columns of its own, has
+    /// another edge or size.
+    pub fn in_column(&self, size: f32, edges: (f32, f32)) -> bool {
+        let slack = ROW_EDGE * self.size;
+        size.max(self.size) < SIZE_STEP * size.min(self.size)
+            && self.x0 >= edges.0 - slack
+            && self.x0 <= edges.1 + slack
+    }
+
+    /// Whether it goes on with the word that the line over it, which ends with `last`, ends
+    /// inside of: a hyphen, then a small letter, in one column (see [`NextLine::in_column`]).
+    pub fn goes_on(&self, last: Last, size: f32, edges: (f32, f32)) -> bool {
+        last == Last::Hyphen && self.first == First::Small && self.in_column(size, edges)
+    }
+}
+
+/// Where the left column over a rule across two columns (`over`) goes on: in the right column
+/// over the rule or in the left column under it (`under`). Two-column reports with a figure
 /// across the page read in bands, other pages run their columns past the figure, and the
-/// layout of the two is the same: only the words tell them apart. Column flow needs all of:
+/// layout of the two is the same: only the words tell them apart, or an order that the file
+/// states.
 ///
-/// - the last line of the left column over the rule ends inside a word: a hyphen right after a
-///   letter. The end of a line inside a sentence (`the quill and`) is no such proof: labels
-///   and names in the boxes of a form end like that too (traced on a public form, where the
-///   labels of boxes side by side changed places);
-/// - the first line of the left column under the rule goes on that word: it starts with a
-///   small letter, in the text size of that line, stands over or under a part of it, and its
-///   left edge lies within the left edges of the lines of the column over the rule, within
-///   [`ROW_EDGE`] of its size (a paragraph's first line may be set in, so the edges have a
-///   spread). A side that holds columns of its own has other edges beside that line and
-///   proves nothing;
-/// - the band order is ruled out, and column by column is not. The words rule an order out
-///   where it sets a part that starts small after a part that ends a sentence: in bands the
-///   left part under the rule follows the right one over it, and the right part under it the
-///   left one under it; column by column the right part over it follows the left one under it,
-///   and the right part under it the right one over it. A full stop that can be the one of
-///   an abbreviation ([`Last::Stop`]) does not rule the bands out, but the columns. A capital or a digit after the hyphen
-///   rules nothing out: a word can be parted at its joint before one (`Nord-` and `Ostsee`).
-///   Without a right part over the rule both orders read the left column on.
+/// The question is asked only where the left column over the rule ends inside a word, and
+/// the line under the rule is a line of that column (see [`NextLine::in_column`]). The end of a
+/// line inside a sentence (`the quill and`) is no such sign: labels and names in the boxes of
+/// a form end like that too (traced on a public form, where the labels of boxes side by side
+/// changed places). Both columns over the rule have at least [`COLUMN_ROWS`] rows.
 ///
-/// When only the last one fails, the words do not tell the two orders apart: a tie.
+/// The right column over the rule goes on with the word and the left one under it cannot: the
+/// bands are read. Else an order that the file states for both decides. Else the columns flow
+/// past the rule when all of this holds:
 ///
-/// Cost if wrong: a page of bands whose left part under the rule is a text that starts small
-/// though no sentence goes on in it (a caption, a name set small) reads column by column: the
-/// columns are whole then, only their halves change places.
-fn column_flows_past(
-    over_left: &[&Piece],
-    over_right: &[&Piece],
-    under_left: &[&Piece],
-    under_right: &[&Piece],
-) -> Past {
-    work::add((over_left.len() + over_right.len() + under_left.len() + under_right.len()) as u64);
-    let (Some(last), Some(next)) = (over_left.last(), under_left.first()) else {
+/// - the left column under the rule goes on with the word, and the right one over it cannot
+///   (both can: a tie. Neither can, as a word may be parted at its joint before a capital,
+///   `Nord-` and `Ostsee`: a tie);
+/// - read column by column, every part goes on from the one before it. The left column under
+///   the rule ends its paragraph with a sentence (see [`paragraph`]) before the right one starts, and the right column over the rule
+///   ends a sentence where the part under the rule starts anew, or ends inside one where that
+///   part starts small. In bands one of the parts would then start small after the end of a
+///   sentence.
+///
+/// A full stop that can be the one of an abbreviation ([`Last::Stop`]) and a start that does not
+/// tell ([`First::Unsure`]) prove nothing: a tie. What starts with a mark ([`First::Mark`]) goes
+/// on with no word, and is no proof either where it starts the right column.
+///
+/// Cost if wrong: a page of bands with a word parted at its joint before a capital at the end
+/// of the left column, and under the rule a whole sentence that starts small in the text's own
+/// size (`links steht der Wagen.`), reads column by column: nothing on such a page differs from
+/// a page of columns but the sense of its words.
+fn column_flows_past(over: &Columns<'_>, under: &Columns<'_>) -> Past {
+    work::add((over.left.len() + over.right.len()) as u64);
+    let (Some(last), Some(next)) = (over.left.last(), under.left.first()) else {
         return Past::Band;
     };
-    let goes_on = last.wording.last == Last::Hyphen && next.wording.first == First::Small;
-    let one_size = last.size.max(next.size) < SIZE_STEP * last.size.min(next.size);
-    let meets = next.bounds.x0 < last.ink_end() && next.ink_end() > last.bounds.x0;
     // The left edges of the lines over the rule: the first piece of each row.
-    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-    let mut row = None;
-    for q in over_left {
-        if row != Some(q.line) {
-            (lo, hi) = (lo.min(q.bounds.x0), hi.max(q.bounds.x0));
-            row = Some(q.line);
-        }
-    }
-    let slack = ROW_EDGE * next.size;
-    let at_edge = next.bounds.x0 >= lo - slack && next.bounds.x0 <= hi + slack;
-    if !(goes_on && one_size && meets && at_edge) {
+    let edges = over
+        .left
+        .chunk_by(|a, b| a.line == b.line)
+        .map(|row| row[0].bounds.x0)
+        .fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    let line = NextLine {
+        first: next.wording.first,
+        size: next.size,
+        x0: next.bounds.x0,
+    };
+    let meets = next.bounds.x0 < last.ink_end() && next.ink_end() > last.bounds.x0;
+    if last.wording.last != Last::Hyphen
+        || !line.in_column(last.size, edges)
+        || !meets
+        || rows_of(&over.left) < COLUMN_ROWS
+        || rows_of(&over.right) < COLUMN_ROWS
+    {
         return Past::Band;
     }
-    if over_right.is_empty() {
-        return Past::Column;
+    let start = |side: &[&Piece]| side.first().map(|q| q.wording.first);
+    let end = |side: &[&Piece]| side.last().map(|q| q.wording.last);
+    let goes_on = line.goes_on(last.wording.last, last.size, edges);
+    // Whether a start can be the rest of the word.
+    let fits = |first: Option<First>| matches!(first, Some(First::Small | First::Unsure));
+    let right = start(&over.right);
+    if fits(right) && !fits(Some(line.first)) {
+        return Past::Band;
     }
-    // Whether `b` starts small after `a` ended a sentence, for sure or maybe.
-    let broken = |a: &[&Piece], b: &[&Piece], maybe: bool| {
-        a.last().is_some_and(|q| match q.wording.last {
-            Last::Sentence => true,
-            Last::Stop => maybe,
-            _ => false,
-        }) && b.first().is_some_and(|q| q.wording.first == First::Small)
-    };
-    let bands = broken(over_right, under_left, false) || broken(under_left, under_right, false);
-    let columns = broken(under_left, over_right, true) || broken(over_right, under_right, true);
-    if bands && !columns {
+    match told_first(&over.right, &under.left) {
+        Some(true) => return Past::Band,
+        Some(false) => return Past::Column,
+        None => {}
+    }
+    let left_ends = end(paragraph(&over.left, &under.left)) == Some(Last::Sentence);
+    let right_goes_on = matches!(
+        (end(&over.right), start(&under.right)),
+        (
+            Some(Last::Sentence),
+            Some(First::Capital | First::Digit | First::Other)
+        ) | (Some(Last::Hyphen | Last::Other), Some(First::Small))
+    );
+    if goes_on && !fits(right) && right != Some(First::Mark) && left_ends && right_goes_on {
         Past::Column
     } else {
         Past::Tie
+    }
+}
+
+/// The pieces at the start of `under`, sorted by row, that are lines of one paragraph at the
+/// line pitch of the column `over`: down to the first step wider than the pitch by more than
+/// [`LONE_PITCH`] of it. What stands under that (the next paragraph, a block of the whole
+/// page in the same band) says nothing of how the paragraph ends.
+fn paragraph<'a, 'b>(over: &[&Piece], under: &'b [&'a Piece]) -> &'b [&'a Piece] {
+    work::add((over.len() + under.len()) as u64);
+    let mut ys: Vec<f32> = over
+        .chunk_by(|a, b| a.line == b.line)
+        .map(|row| row[0].baseline)
+        .collect();
+    ys.reverse();
+    let Some(pitch) = pitch_of(&ys) else {
+        return under;
+    };
+    let wide = |w: &[&Piece]| {
+        w[0].line != w[1].line && w[0].baseline - w[1].baseline > (1.0 + LONE_PITCH) * pitch
+    };
+    match under.windows(2).position(wide) {
+        Some(last) => &under[..=last],
+        None => under,
+    }
+}
+
+/// Whether an order that the file states reads all of `a` before all of `b` (`Some(true)`) or
+/// all of `b` before all of `a`; `None` when it states no place for a part of them, or mixes
+/// the two.
+fn told_first(a: &[&Piece], b: &[&Piece]) -> Option<bool> {
+    work::add((a.len() + b.len()) as u64);
+    let span = |side: &[&Piece]| {
+        side.iter().try_fold((u32::MAX, 0u32), |(lo, hi), q| {
+            q.told.map(|t| (lo.min(t.0), hi.max(t.1)))
+        })
+    };
+    let (a, b) = (span(a)?, span(b)?);
+    if a.1 < b.0 {
+        Some(true)
+    } else if b.1 < a.0 {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -4142,6 +4396,7 @@ mod tests {
             date: false,
             number: None,
             wording: Wording::default(),
+            told: None,
             boxed: None,
             rows: 1,
             trail: 0.0,
@@ -4525,6 +4780,7 @@ mod tests {
             date: false,
             number: None,
             wording: Wording::default(),
+            told: None,
             boxed: None,
             rows: 1,
             trail: 0.0,
@@ -7918,14 +8174,28 @@ mod tests {
             ("Bran\u{ad}", First::Capital, Last::Hyphen),
             ("Bran\u{2010} ", First::Capital, Last::Hyphen),
             (" 12 lanterns.", First::Digit, Last::Sentence),
-            ("he said \u{201e}no!\u{201c}", First::Small, Last::Sentence),
+            ("he said \u{201e}no!\u{201c}", First::Small, Last::Stop),
             ("(so it is)", First::Other, Last::Other),
+            ("rung, die Ware", First::Small, Last::Other),
+            ("qu'il y a", First::Small, Last::Other),
+            ("cafe\u{301}s et bars-", First::Small, Last::Hyphen),
             // A full stop after a short word or a digit can end an abbreviation: up to six
             // letters, not seven. An exclamation mark cannot.
             ("ink, quills usw.", First::Small, Last::Stop),
             ("ink approx.", First::Small, Last::Stop),
             ("ink lantern.", First::Small, Last::Sentence),
             ("the ink (u. a.)", First::Small, Last::Stop),
+            // Short ends of long words, and a word that only looks like one.
+            ("ink in der Hauptstr.", First::Small, Last::Stop),
+            ("ink einschl.", First::Small, Last::Stop),
+            ("ink register.", First::Small, Last::Sentence),
+            // A question inside the sentence of the one who tells it.
+            ("\u{201c}Where to?\u{201d}", First::Other, Last::Stop),
+            (
+                "said \u{201c}by the lantern.\u{201d}",
+                First::Small,
+                Last::Sentence,
+            ),
             ("the lanterns (all.)", First::Small, Last::Stop),
             ("on the 24.", First::Small, Last::Stop),
             ("the end!", First::Small, Last::Sentence),
@@ -7933,10 +8203,35 @@ mod tests {
             ("the quill -", First::Small, Last::Other),
             ("12-", First::Digit, Last::Other),
             ("- item", First::Other, Last::Other),
-            // The mark of a list item is no word that goes on.
-            ("a) the ink", First::Other, Last::Other),
-            ("b. the ink", First::Other, Last::Other),
-            ("a.m. it", First::Small, Last::Other),
+            // One letter or a capital before the hyphen: no parted word.
+            ("the new E-", First::Small, Last::Other),
+            ("the model AB-", First::Small, Last::Other),
+            ("the model Ab-", First::Small, Last::Hyphen),
+            // What starts small and is no plain word: list marks, short forms, terms, formulas,
+            // addresses.
+            ("a) the ink", First::Mark, Last::Other),
+            ("ii) the ink", First::Mark, Last::Other),
+            ("iv. the ink", First::Mark, Last::Other),
+            ("o the ink", First::Mark, Last::Other),
+            ("ob the ink", First::Small, Last::Other),
+            ("\u{2171} the ink", First::Digit, Last::Other),
+            ("a.m. it", First::Mark, Last::Other),
+            ("fig. 3: the ink", First::Unsure, Last::Other),
+            // The end of a parted word at the end of a sentence; a longer one is no short form.
+            ("mung. Then", First::Unsure, Last::Other),
+            ("lement. Then", First::Unsure, Last::Other),
+            ("element. Then", First::Small, Last::Other),
+            ("ink-wells. Then", First::Small, Last::Other),
+            ("foto: the ink", First::Mark, Last::Other),
+            ("photo : the ink", First::Mark, Last::Other),
+            ("vt = s / t", First::Mark, Last::Other),
+            ("www.example.org", First::Mark, Last::Other),
+            // Georgian has small letters that start its sentences.
+            (
+                "\u{10d3}\u{10d8}\u{10da}\u{10d0}\u{10e1}-",
+                First::Unsure,
+                Last::Other,
+            ),
             ("", First::Other, Last::Other),
             ("-", First::Other, Last::Other),
         ] {
@@ -7952,6 +8247,14 @@ mod tests {
             Last::Sentence
         );
         assert_eq!(Wording::of([("a", false), (")", false)]), one("a)"));
+        assert_eq!(
+            Wording::of([("o", false), ("the", true)]).first,
+            First::Mark
+        );
+        assert_eq!(
+            Wording::of([("o", false), ("the", false)]).first,
+            First::Small
+        );
     }
 
     /// The words at the ends of the parts of two columns with a frame across them: how the
@@ -8008,8 +8311,7 @@ mod tests {
         let (ps, rules) = framed(GOES_ON);
         assert_eq!(order_of(&ps, &rules), (IN_COLUMNS.to_vec(), 0));
         for words in [
-            // The right column ends a sentence over the frame: the small letter under it does
-            // not go on from there, whatever the right column starts with.
+            // The right column ends a sentence over the frame and starts anew under it.
             (
                 L::Hyphen,
                 (F::Capital, L::Sentence),
@@ -8019,20 +8321,19 @@ mod tests {
             (
                 L::Hyphen,
                 (F::Digit, L::Sentence),
-                (F::Small, L::Other),
-                F::Capital,
-            ),
-            (
-                L::Hyphen,
                 (F::Small, L::Sentence),
-                (F::Small, L::Other),
-                F::Capital,
+                F::Other,
             ),
-            // The left column ends a sentence under the frame: the small letter beside it goes
-            // on from the right column over the frame.
+            // It ends inside a sentence, or inside a word, and goes on small.
             (
                 L::Hyphen,
                 (F::Digit, L::Other),
+                (F::Small, L::Sentence),
+                F::Small,
+            ),
+            (
+                L::Hyphen,
+                (F::Other, L::Hyphen),
                 (F::Small, L::Sentence),
                 F::Small,
             ),
@@ -8044,92 +8345,69 @@ mod tests {
         assert_eq!(order_of(&ps, &rules[..1]).0, IN_COLUMNS);
     }
 
-    /// Nothing in the words rules the band order out, or the words rule out the columns too:
-    /// the band order stays, and the tie is told. A capital after the hyphen is no proof: the
-    /// word can be parted at its joint (`Nord-` and `Ostsee`).
+    /// The words do not prove that the columns flow past the frame: the band order stays, and
+    /// the tie is told. A capital after the hyphen is no proof: the word can be parted at its
+    /// joint (`Nord-` and `Ostsee`).
     #[test]
     fn a_tie_keeps_the_band_order_with_a_note() {
         use {First as F, Last as L};
+        // The words of columns that flow past, one of them changed at a time.
+        let whole = |right: (F, L), left: (F, L), under: F| (L::Hyphen, right, left, under);
+        let (right, left) = ((F::Capital, L::Sentence), (F::Small, L::Sentence));
         for words in [
-            (
-                L::Hyphen,
-                (F::Small, L::Other),
-                (F::Small, L::Sentence),
+            // The right column over the frame goes on with the word too, or may do so.
+            whole((F::Small, L::Sentence), left, F::Capital),
+            whole((F::Unsure, L::Sentence), left, F::Capital),
+            whole(
+                (F::Unsure, L::Sentence),
+                (F::Unsure, L::Sentence),
                 F::Capital,
             ),
-            (
-                L::Hyphen,
-                (F::Other, L::Other),
-                (F::Small, L::Other),
-                F::Small,
-            ),
-            (
-                L::Hyphen,
-                (F::Capital, L::Other),
+            whole(
                 (F::Small, L::Sentence),
+                (F::Unsure, L::Sentence),
                 F::Capital,
             ),
-            (
-                L::Hyphen,
-                (F::Digit, L::Other),
-                (F::Small, L::Other),
-                F::Small,
-            ),
-            // The full stop at the end of the right column over the frame, or of the left one
-            // under it, can be the one of an abbreviation.
-            (
-                L::Hyphen,
-                (F::Capital, L::Stop),
-                (F::Small, L::Other),
-                F::Capital,
-            ),
-            (
-                L::Hyphen,
-                (F::Capital, L::Other),
-                (F::Small, L::Stop),
-                F::Small,
-            ),
-            (
-                L::Hyphen,
-                (F::Small, L::Sentence),
-                (F::Small, L::Stop),
-                F::Capital,
-            ),
-            // The right column starts small after the end of a sentence in the one order, the
-            // left one in the other.
-            (
-                L::Hyphen,
-                (F::Small, L::Sentence),
-                (F::Small, L::Sentence),
-                F::Capital,
-            ),
-            (
-                L::Hyphen,
-                (F::Capital, L::Sentence),
-                (F::Small, L::Sentence),
-                F::Small,
-            ),
+            whole((F::Mark, L::Sentence), left, F::Capital),
+            // Neither goes on with the word.
+            whole(right, (F::Capital, L::Sentence), F::Capital),
+            whole(right, (F::Unsure, L::Sentence), F::Capital),
+            whole(right, (F::Mark, L::Sentence), F::Capital),
+            whole(right, (F::Digit, L::Sentence), F::Capital),
+            whole(right, (F::Other, L::Sentence), F::Capital),
+            // The left column under the frame ends no sentence (a caption), or only maybe.
+            whole(right, (F::Small, L::Other), F::Capital),
+            whole(right, (F::Small, L::Stop), F::Capital),
+            // The right column does not go on from its end over the frame, or only maybe.
+            whole(right, left, F::Small),
+            whole(right, left, F::Unsure),
+            whole((F::Capital, L::Other), left, F::Capital),
+            whole((F::Capital, L::Stop), left, F::Capital),
+            whole((F::Capital, L::Stop), left, F::Small),
         ] {
             let (ps, rules) = framed(words);
             assert_eq!(order_of(&ps, &rules), (IN_BANDS.to_vec(), 1), "{words:?}");
         }
+        let (ps, rules) = framed(whole(right, left, F::Capital));
+        assert_eq!(order_of(&ps, &rules), (IN_COLUMNS.to_vec(), 0));
     }
 
     /// The left column ends a sentence over the frame, or its last line ends with no sign of
-    /// a word that goes on; or a dash item, a capital or a digit stands under the frame: the
-    /// bands stay, and nothing is unsure.
+    /// a word that goes on; or a dash item, a capital or a list mark stands under the frame
+    /// and the right column goes on with the word: the bands stay, and nothing is unsure.
     #[test]
     fn a_sentence_end_or_a_new_start_at_a_frame_keeps_the_band_order() {
-        for (end, start) in [
-            (Last::Sentence, First::Small),
-            (Last::Other, First::Small),
-            (Last::Hyphen, First::Other),
-            (Last::Hyphen, First::Capital),
-            (Last::Hyphen, First::Digit),
+        for (end, right, start) in [
+            (Last::Sentence, First::Capital, First::Small),
+            (Last::Other, First::Capital, First::Small),
+            (Last::Hyphen, First::Small, First::Other),
+            (Last::Hyphen, First::Small, First::Capital),
+            (Last::Hyphen, First::Small, First::Mark),
+            (Last::Hyphen, First::Unsure, First::Mark),
         ] {
             let words = (
                 end,
-                (First::Capital, Last::Sentence),
+                (right, Last::Sentence),
                 (start, Last::Sentence),
                 First::Capital,
             );
@@ -8202,41 +8480,250 @@ mod tests {
         }
     }
 
-    /// Two frames down the page: the column goes on past each one its own words prove.
+    /// Three rows of the two columns under those of [`framed`], with a rule over them.
+    fn third_band(ps: &mut Vec<Piece>, rules: &mut Vec<Line>) {
+        for k in 0..3u32 {
+            let y = 500.0 - 12.0 * k as f32;
+            ps.push(text(50.0, 160.0, 6 + k, y, 10.0, 24));
+            ps.push(text(320.0, 430.0, 6 + k, y, 10.0, 25));
+        }
+        rules.push(Line {
+            at: 540.0,
+            from: 40.0,
+            to: 440.0,
+        });
+    }
+
+    /// A rule parts the two bands from a third one with text on both sides: rows of a table,
+    /// or columns past two frames. The proof is for one frame, so the bands stay, with a
+    /// tie, whichever two bands it stands between. A third band with text on one side only
+    /// (a page number under a line) changes nothing.
     #[test]
-    fn a_column_goes_on_past_two_frames() {
-        for second in [First::Small, First::Capital] {
-            let (mut ps, mut rules) = framed((
+    fn a_third_band_of_two_columns_keeps_the_band_order() {
+        let in_three: Vec<usize> = (0..3)
+            .flat_map(|b| [0, 2, 4, 1, 3, 5].map(|k| 6 * b + k))
+            .collect();
+        let (mut ps, mut rules) = framed(GOES_ON);
+        third_band(&mut ps, &mut rules);
+        assert_eq!(order_of(&ps, &rules), (in_three.clone(), 1));
+        // The proof between the second and the third band.
+        let mut low = ps.clone();
+        for k in 0..6 {
+            low[k].wording = Wording::default();
+            low[6 + k].wording = ps[k].wording;
+            low[12 + k].wording = ps[6 + k].wording;
+        }
+        assert_eq!(order_of(&low, &rules), (in_three, 1));
+        ps.truncate(13);
+        let (got, ties) = order_of(&ps, &rules);
+        assert_eq!((&got[..12], ties), (&IN_COLUMNS[..], 0));
+    }
+
+    /// The end that counts is that of the paragraph the word goes on in, at the line pitch of
+    /// the column over the frame (12): a line under it a pitch of 13.8 or less away is one of
+    /// its lines, one further away is another block.
+    #[test]
+    fn the_paragraph_under_a_frame_ends_at_a_wider_step() {
+        for (step, joined) in [(12.0, 0), (13.5, 0), (14.5, 1), (30.0, 1)] {
+            let (mut ps, rules) = framed(GOES_ON);
+            ps.push(text(50.0, 160.0, 6, ps[10].baseline - step, 10.0, 24));
+            let cut = cut_of(&ps, &rules);
+            assert_whole(&cut, ps.len());
+            assert_eq!((cut.joined, cut.ties), (joined, 1 - joined), "{step}");
+        }
+    }
+
+    /// Each side has at least three rows over the frame: a word parted in a ruled table with
+    /// cells of one or two rows goes on in no other cell.
+    #[test]
+    fn one_or_two_rows_over_a_rule_are_no_column() {
+        for (left, right, whole) in [(3, 3, true), (2, 3, false), (3, 2, false), (1, 1, false)] {
+            let (ps, rules) = framed(GOES_ON);
+            // The last rows of the side are kept: the first one starts it.
+            let keep = |i: usize| {
+                let (row, side) = (i / 2, i % 2);
+                row >= 3 || row >= 3 - if side == 0 { left } else { right }
+            };
+            let mut some: Vec<Piece> = Vec::new();
+            for (i, q) in ps.iter().enumerate().filter(|(i, _)| keep(*i)) {
+                some.push(q.clone());
+                if i % 2 == 1 && (i / 2) == 3 - right.min(3) {
+                    some.last_mut().unwrap().wording.first = First::Capital;
+                }
+            }
+            let cut = cut_of(&some, &rules);
+            assert_eq!(
+                (cut.joined, cut.ties),
+                (usize::from(whole), 0),
+                "{left} {right}"
+            );
+        }
+    }
+
+    /// A side that holds two columns of its own: past the frame only the first gutter would
+    /// be joined, and the columns of the other one would stay in bands. The bands stay, with
+    /// a tie.
+    #[test]
+    fn three_columns_past_a_frame_keep_the_band_order() {
+        for left in [false, true] {
+            let (mut ps, _) = framed(GOES_ON);
+            // A third column right of the two, or left of them.
+            for k in 0..6u32 {
+                let y = ps[2 * k as usize].baseline;
+                let (x0, x1) = if left {
+                    (-220.0, -110.0)
+                } else {
+                    (590.0, 700.0)
+                };
+                ps.push(text(x0, x1, k, y, 10.0, 24));
+            }
+            let rules: Vec<Line> = [665.0, 600.0]
+                .map(|at| Line {
+                    at,
+                    from: -230.0,
+                    to: 710.0,
+                })
+                .to_vec();
+            let cut = cut_of(&ps, &rules);
+            assert_eq!(cut.joined, 0, "{left}");
+            let got = cut.groups.concat();
+            let place = |i: usize| got.iter().position(|g| *g == i).unwrap();
+            assert!(
+                (0..6).all(|a| (6..12).all(|b| place(a) < place(b))),
+                "{got:?}"
+            );
+        }
+    }
+
+    /// An order that the file states decides where the words raise the question: for the
+    /// bands against the proof of the words, and for the columns where they are a tie. An
+    /// order stated for a part of the text only, or one that mixes the two, decides nothing.
+    #[test]
+    fn an_order_the_file_states_decides_between_bands_and_columns() {
+        let tie = (
+            Last::Hyphen,
+            (First::Small, Last::Sentence),
+            (First::Small, Last::Sentence),
+            First::Capital,
+        );
+        let ask = |words: Ends, order: &[usize]| {
+            let (mut ps, rules) = framed(words);
+            for (place, &i) in order.iter().enumerate() {
+                ps[i].told = Some((place as u32, place as u32));
+            }
+            let (order, ties) = order_of(&ps, &rules);
+            (order == IN_COLUMNS, ties)
+        };
+        for words in [GOES_ON, tie] {
+            assert_eq!(ask(words, &IN_BANDS), (false, 0));
+            assert_eq!(ask(words, &IN_COLUMNS), (true, 0));
+            let by_words = ask(words, &[]);
+            assert_eq!(by_words, (words == GOES_ON, usize::from(words == tie)));
+            assert_eq!(ask(words, &IN_BANDS[..8]), by_words);
+            assert_eq!(ask(words, &(0..12).collect::<Vec<_>>()), (false, 0));
+            assert_eq!(ask(words, &[1, 6, 3, 8, 5, 10]), by_words);
+        }
+        // The words raise no question: the order of the bands is not asked again.
+        let none = (Last::Sentence, GOES_ON.1, GOES_ON.2, GOES_ON.3);
+        assert_eq!(ask(none, &IN_COLUMNS), (false, 0));
+    }
+
+    /// What parts the two bands is a rule: a title across the columns parts them for good.
+    /// Drawn boxes side by side in the frame, one on each side, are what stands in it, and no
+    /// band of the columns.
+    #[test]
+    fn only_a_rule_and_what_stands_in_a_frame_are_read_past() {
+        let (mut ps, rules) = framed(GOES_ON);
+        for q in &mut ps[6..] {
+            q.line += 1;
+        }
+        let mut titled = ps.clone();
+        titled.push(text(50.0, 430.0, 3, 640.0, 10.0, 60));
+        let (got, ties) = order_of(&titled, &[]);
+        assert_eq!(ties, 0);
+        assert_eq!(got[..7], [0, 2, 4, 1, 3, 5, 12]);
+        for (x0, x1) in [(60.0, 150.0), (330.0, 420.0)] {
+            let mut q = text(x0, x1, 3, 640.0, 10.0, 20);
+            q.boxed = Some(ps.len());
+            ps.push(q);
+        }
+        let (got, ties) = order_of(&ps, &rules);
+        assert_eq!((&got[..12], ties), (&IN_COLUMNS[..], 0));
+    }
+
+    /// Words in the white space between two columns that leave no way free between them: a row
+    /// with a word far from both columns is read whole. A band with such a row is no pair of
+    /// columns, and nothing goes on past the frame, whether it stands over it or under it.
+    #[test]
+    fn a_band_with_a_whole_row_is_no_pair_of_columns() {
+        // From the left column to the right one, the middle one far from both.
+        let words = [(165.0, 235.0), (200.0, 280.0), (245.0, 315.0)];
+        for (from, words, joined) in [(0, &words[..0], 1), (0, &words[..], 0), (3, &words[..], 0)] {
+            let (mut ps, rules) = framed(GOES_ON);
+            for q in &mut ps {
+                q.line += 40;
+            }
+            for (k, &(x0, x1)) in words.iter().enumerate() {
+                let beside = &ps[2 * (from + k) + 1];
+                let (line, y, wording) = (beside.line, beside.baseline, beside.wording);
+                ps.push(Piece {
+                    wording,
+                    ..text(x0, x1, line, y, 10.0, 3)
+                });
+            }
+            // Many rows over them: a few words in the gutter leave it standing.
+            for k in 0..40u32 {
+                let y = 1180.0 - 12.0 * k as f32;
+                ps.push(text(50.0, 160.0, k, y, 10.0, 24));
+                ps.push(text(320.0, 430.0, k, y, 10.0, 25));
+            }
+            let first = ps.len() - 79;
+            ps[first].wording.first = First::Capital;
+            let cut = cut_of(&ps, &rules);
+            assert_whole(&cut, ps.len());
+            assert_eq!((cut.joined, cut.ties), (joined, 0), "{from} {words:?}");
+        }
+    }
+
+    /// The work of a page of many bands grows with its pieces: no band is read again for each
+    /// rule under it.
+    #[test]
+    fn many_bands_with_parted_words_cost_their_pieces() {
+        let steps = |n: usize| {
+            let (mut ps, mut rules) = (Vec::new(), Vec::new());
+            let (one, _) = framed((
                 Last::Hyphen,
                 (First::Capital, Last::Sentence),
-                (First::Small, Last::Hyphen),
+                (First::Small, Last::Sentence),
                 First::Capital,
             ));
-            ps[11].wording.last = Last::Sentence;
-            for k in 0..3u32 {
-                let y = 500.0 - 12.0 * k as f32;
-                ps.push(text(50.0, 160.0, 6 + k, y, 10.0, 24));
-                ps.push(text(320.0, 430.0, 6 + k, y, 10.0, 25));
+            let top = 80.0 * n as f32;
+            for b in 0..n {
+                let shift = top - 60.0 * b as f32 - 700.0;
+                for q in &one[..6] {
+                    let mut q = q.clone();
+                    q.line += 3 * b as u32;
+                    q.baseline += shift;
+                    (q.bounds.y0, q.bounds.y1) = (q.bounds.y0 + shift, q.bounds.y1 + shift);
+                    q.wording.first = one[6].wording.first;
+                    ps.push(q);
+                }
+                rules.push(Line {
+                    at: top - 60.0 * b as f32 - 42.0,
+                    from: 40.0,
+                    to: 440.0,
+                });
             }
-            ps[12].wording.first = second;
-            rules.push(Line {
-                at: 540.0,
-                from: 40.0,
-                to: 440.0,
-            });
-            let got = order_of(&ps, &rules).0;
-            let side = |s: usize, rows: std::ops::Range<usize>| rows.map(move |k| 2 * k + s);
-            let want: Vec<usize> = if second == First::Small {
-                side(0, 0..9).chain(side(1, 0..9)).collect()
-            } else {
-                IN_COLUMNS
-                    .into_iter()
-                    .chain(side(0, 6..9))
-                    .chain(side(1, 6..9))
-                    .collect()
-            };
-            assert_eq!(got, want, "{second:?}");
-        }
+            let before = work::work_steps().expect("the steps are counted");
+            let cut = cut_of(&ps, &rules);
+            assert_whole(&cut, ps.len());
+            work::work_steps().expect("the steps are counted") - before
+        };
+        let (few, many) = (steps(100), steps(800));
+        assert!(
+            many <= 10 * few,
+            "{few} steps for 100 bands, {many} for 800"
+        );
     }
 
     /// Lines of one column in blocks, `gaps` points of white space between the blocks.

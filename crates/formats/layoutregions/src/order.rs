@@ -40,7 +40,7 @@ use crate::input::{PageIn, PrimId};
 use crate::limits::Limits;
 use crate::line::TOUCH;
 use crate::region::{Bounds, Certainty, Kind, Region, RegionId};
-use crate::segment::cut::{First, Last, SIZE_STEP, Wording};
+use crate::segment::cut::{NextLine, SIZE_STEP, Wording};
 use crate::work;
 
 /// A drawn rule across this share of a set's width or more parts the set into above and below
@@ -239,8 +239,8 @@ struct Info {
     /// What all of `content` spans, for looks that can then leave the region out; `None`
     /// without content.
     span: Option<Span>,
-    /// How its text starts and ends; only in the source order, as `content`.
-    wording: Wording,
+    /// The first line and the end of its text; only in the source order, as `content`.
+    ends: Option<Ends>,
 }
 
 /// The boxes of one class of width in the content of a region (see `Info::content`): those
@@ -460,45 +460,59 @@ impl Info {
             drawn: b.is_some_and(|b| framed(page, r, b, em) || frames.frame(b)),
             given: given.get(&r.id).copied(),
             content,
-            wording: if follow {
-                wording(page, r)
-            } else {
-                Wording::default()
-            },
+            ends: if follow { Ends::of(page, r) } else { None },
         }
     }
 }
 
-/// How the text of the region `r` starts and ends, by its first and its last runs with ink in
-/// the order of its primitives. Three runs hold the first or the last word of a line whose
-/// signs stand in runs of their own (the letter, the mark after it, a blank).
-fn wording(page: &PageIn, r: &Region) -> Wording {
-    const RUNS: usize = 3;
-    let texts = || {
-        r.prims
-            .iter()
-            .filter_map(|p| match p {
-                PrimId::Text(i) => page.texts.get(*i as usize),
-                _ => None,
-            })
-            .filter(|t| !t.text.trim().is_empty())
-    };
-    let read = |runs: &[&crate::TextRun]| {
-        let mut before: Option<&crate::TextRun> = None;
-        Wording::of(runs.iter().map(|t| {
-            let apart =
-                before.is_some_and(|b| b.line != t.line || t.x - (b.x + b.w) > TOUCH * t.size);
-            before = Some(t);
-            (t.text.as_str(), apart)
-        }))
-    };
-    let first: Vec<_> = texts().take(RUNS).collect();
-    let mut last: Vec<_> = texts().rev().take(RUNS).collect();
-    last.reverse();
-    Wording {
-        first: read(&first).first,
-        last: read(&last).last,
+/// How the text of a region starts and ends.
+#[derive(Debug, Clone, Copy)]
+struct Ends {
+    first: NextLine,
+    last: Wording,
+    /// The text size of the last run.
+    size: f32,
+}
+
+impl Ends {
+    /// By the first and the last runs with ink of the region `r`, in the order of its
+    /// primitives. Three runs hold the first or the last word of a line whose signs stand in
+    /// runs of their own (the letter, the mark after it, a blank).
+    fn of(page: &PageIn, r: &Region) -> Option<Ends> {
+        const RUNS: usize = 3;
+        let texts = || {
+            r.prims
+                .iter()
+                .filter_map(|p| match p {
+                    PrimId::Text(i) => page.texts.get(*i as usize),
+                    _ => None,
+                })
+                .filter(|t| !t.text.trim().is_empty())
+        };
+        let start: Vec<_> = texts().take(RUNS).collect();
+        let mut last: Vec<_> = texts().rev().take(RUNS).collect();
+        last.reverse();
+        Some(Ends {
+            first: NextLine {
+                first: wording_of(&start).first,
+                size: start.first()?.size,
+                x0: start.first()?.x,
+            },
+            last: wording_of(&last),
+            size: last.last()?.size,
+        })
     }
+}
+
+/// How the text of `runs`, which follow each other, starts and ends. A run on another line
+/// than the one before it, or further from it than [`TOUCH`] of its size, starts a word.
+pub fn wording_of(runs: &[&crate::TextRun]) -> Wording {
+    let mut before: Option<&crate::TextRun> = None;
+    Wording::of(runs.iter().map(|&t| {
+        let apart = before.is_some_and(|b| b.line != t.line || t.x - (b.x + b.w) > TOUCH * t.size);
+        before = Some(t);
+        (t.text.as_str(), apart)
+    }))
 }
 
 /// A word the source reads on past what stands between its two halves: the region before
@@ -1578,19 +1592,19 @@ impl Cx<'_> {
     }
 
     /// The words the source order `sourced` reads on past something (see [`Parted`]): a region
-    /// ends with a hyphen after a letter, and the next one starts with a small letter under
-    /// its foot.
+    /// ends inside a word, and the next one starts with a line that goes on with it in its
+    /// column (see [`NextLine::goes_on`]). The left edges of the lines of the region are the
+    /// one of the region and the one of its first line, which may be set in.
     fn parted(&self, sourced: &[usize]) -> Vec<Parted> {
         work::add(sourced.len() as u64);
         let mut out: Vec<Parted> = Vec::new();
         for (i, w) in sourced.windows(2).enumerate() {
             let (over, under) = (self.b(w[0]), self.b(w[1]));
-            if self.boxes[w[0]].wording.last == Last::Hyphen
-                && self.boxes[w[1]].wording.first == First::Small
-                && over.y0 > under.y1
-                && over.x0 < under.x1
-                && over.x1 > under.x0
-            {
+            let (Some(end), Some(next)) = (self.boxes[w[0]].ends, self.boxes[w[1]].ends) else {
+                continue;
+            };
+            let edges = (over.x0, over.x0.max(end.first.x0));
+            if next.first.goes_on(end.last.last, end.size, edges) {
                 out.push(Parted {
                     at: i + 1,
                     from: under.y1,
@@ -1667,10 +1681,10 @@ impl Cx<'_> {
                 // The column goes on under the thing, or the region reaches past it.
                 (end, over, down) = (i, false, true);
             } else if down {
-                // The next region of the column: under the one before it, in its width and
-                // clear of the column the word stands in.
+                // The next region of the column: in the width of the one before it and clear of
+                // the column the word stands in.
                 let last = self.b(sourced[end]);
-                down = shares(b, last) && b.y1 <= last.y1 && b.x0 >= first.x1;
+                down = shares(b, last) && b.x0 >= first.x1;
                 if down {
                     end = i;
                 }

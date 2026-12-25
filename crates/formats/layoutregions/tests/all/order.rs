@@ -1075,6 +1075,57 @@ fn a_loose_figure_never_stands_inside_a_word_of_the_columns_it_parts() {
     assert_eq!(ask(true, false, 60.0, 260.0), 1);
 }
 
+/// What stands under the figure starts small and is no line of the column over it: in another
+/// size, at another edge, or a short form. No word is parted there, and the figure stays over
+/// it. A first line set in opens the edge for the line under the figure.
+#[test]
+fn a_caption_under_a_loose_figure_goes_on_with_no_word() {
+    let ask = |x: f32, indent: f32, size: f32, start: &str| {
+        let mut p = Page::new();
+        let l1 = p.lines(50.0, 760.0, 4, 44, BODY);
+        p.page.texts[0].x += indent;
+        p.page.texts[0].w -= indent;
+        p.page.texts[3].text = format!("{}Bran-", "x".repeat(39));
+        let l1 = p.region(Kind::Paragraph, l1);
+        let l2 = p.lines(x, 580.0, 4, 40, size);
+        p.page.texts[4].text = start.to_owned();
+        let l2 = p.region(Kind::Paragraph, l2);
+        let pic = p.picture(60.0, 620.0, 260.0, 690.0);
+        let figure = p.region(Kind::Figure, vec![pic]);
+        let regions = p.scrambled();
+        let got = source_order(&p.page, &regions, &[l1, l2]);
+        assert_once(&regions, &got.order);
+        assert!(got.order == [l1, l2, figure] || got.order == [l1, figure, l2]);
+        assert_eq!(got.past.is_empty(), got.order[1] == figure);
+        got.order[1] == l2
+    };
+    assert!(ask(50.0, 0.0, BODY, "dle went on"));
+    assert!(!ask(50.0, 0.0, BODY, "fig. 3 the oil"));
+    assert!(!ask(50.0, 0.0, BODY, "Dle went on"));
+    assert!(!ask(50.0, 0.0, 8.0, "dle went on"));
+    assert!(!ask(80.0, 0.0, BODY, "dle went on"));
+    assert!(ask(80.0, 30.0, BODY, "dle went on"));
+}
+
+/// Two narrow columns stand under the right one: the figure stands after the first of them,
+/// which goes on from the column over the figure, and not after the second, which shares no
+/// width with it.
+#[test]
+fn a_loose_figure_past_a_column_stands_before_the_next_one() {
+    let mut p = Page::new();
+    let l1 = p.para(50.0, 760.0, 4, 44);
+    let l2 = p.para(50.0, 580.0, 4, 44);
+    let r1 = p.para(320.0, 760.0, 4, 44);
+    let r2 = p.para(320.0, 580.0, 4, 18);
+    let r3 = p.para(440.0, 510.0, 4, 18);
+    p.page.texts[3].text = format!("{}Bran-", "x".repeat(39));
+    let pic = p.picture(150.0, 620.0, 450.0, 690.0);
+    let figure = p.region(Kind::Figure, vec![pic]);
+    let regions = p.scrambled();
+    let got = order_by_source(&p.page, &regions, &[l1, l2, r1, r2, r3]);
+    assert_eq!(got, [l1, l2, r1, r2, figure, r3]);
+}
+
 /// The same with the right column as one region over and under the figure: the figure stands
 /// after it. [`source_order`] names the figure as one the text reads past, and only where a
 /// word is parted.

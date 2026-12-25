@@ -1279,7 +1279,7 @@ fn lay_out(
                             Severity::Warning,
                         );
                     }
-                    notes(n, &items, tree.is_some(), out);
+                    notes(n, &items, out);
                     links.free(items.kept);
                     let height = frame_height(info, Some(&items));
                     read_pages.insert(n);
@@ -2064,7 +2064,7 @@ fn lay_out(
                 plain = true;
                 plain_written += 1;
                 if !tried {
-                    notes(n, &items, tree.is_some(), out);
+                    notes(n, &items, out);
                     links.free(items.kept);
                     symbols += items.symbol;
                     // The quotes of the page's annotations are taken as on a page laid out:
@@ -2761,17 +2761,17 @@ fn failures(failed: &[Failure], out: &mut Out) {
     }
 }
 
-/// What the text parser could not read on a page, where the order of two columns is unsure
-/// (not in a tagged file: its tags give the order), and the glyphs without a Unicode mapping.
-fn notes(page: u32, items: &PageItems, tagged: bool, out: &mut Out) {
-    if items.ties > 0 && !tagged {
+/// What the text parser could not read on a page, where the order of two columns is unsure,
+/// and the glyphs without a Unicode mapping.
+fn notes(page: u32, items: &PageItems, out: &mut Out) {
+    if items.ties > 0 {
         out.loss(
             format!("p{page}"),
             format!(
                 "the order of two columns on page {page} is unsure at a drawn frame or rule \
-                 across them: a word is parted at the end of the left column over it, and the \
-                 text beside it and the text under it can both go on from there; the text over it \
-                 is read first"
+                 across them: a word is parted at the end of the left column over it, and nothing \
+                 tells whether it goes on in the right column or under the frame or rule; the \
+                 text over it is read first"
             ),
             LossReason::Uncertain,
             Severity::Info,

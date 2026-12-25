@@ -11,7 +11,7 @@
 //! the page, cut there, into a text [`Device`] that keeps every glyph with its position. The
 //! glyphs become runs and lines in reading order with Rezzer's own rules, in `order.rs`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::panic::{self, AssertUnwindSafe};
 use std::rc::Rc;
@@ -35,7 +35,7 @@ use skrifa::{FontRef, MetadataProvider};
 
 use crate::fallback::Raw;
 use crate::layout::{Run, UriTarget};
-use crate::order::{Turn, runs_in, runs_of};
+use crate::order::{Told, Turn, runs_in, runs_of};
 use crate::quote::{Marked, Quote, Quoting};
 use crate::regions;
 use crate::tables::{Rule, RuleKind};
@@ -1286,6 +1286,10 @@ impl<'p, 'a> PageReader<'p, 'a> {
             &layers,
             &boxes,
             &dev.rules,
+            &|| {
+                let ids = dev.glyphs.iter().filter_map(|g| g.mcid).collect();
+                told_order(self.origin, n, ids)
+            },
         );
         drop(boxes);
         if let Some(why) = &unsearched {
@@ -4900,6 +4904,52 @@ fn page_turn<'g>(visible: impl Iterator<Item = &'g Gl>) -> Turn {
         .unwrap_or(Turn::None)
 }
 
+/// The order that the tags of the file state for the marked content `ids` of page `n`: by the elements in tree order and, inside one element, by its own order. Content
+/// of an element that holds other elements too shares one place with all that they hold: the
+/// tree does not keep how the two follow each other.
+fn told_order(origin: Origin<'_>, n: u32, ids: BTreeSet<u32>) -> Told {
+    let mut told = Told::new();
+    let Origin::Canonical(pdf) = origin else {
+        return told;
+    };
+    let Some(tree) = pdf.tagged().then(|| pdf.struct_tree()).flatten() else {
+        return told;
+    };
+    // The ids by the highest element over them that has content of its own.
+    let mut held: BTreeMap<usize, BTreeSet<u32>> = BTreeMap::new();
+    for id in ids {
+        let Some(own) = pdf.role_of(n, id) else {
+            continue;
+        };
+        let mut top = own;
+        let mut at = Some(own);
+        // The tree has no loops: a parent stands before its children.
+        while let Some(e) = at.and_then(|e| tree.elems.get(e)) {
+            crate::work::add(1);
+            if !e.mcids.is_empty() {
+                top = at.unwrap_or(top);
+            }
+            at = e.parent.filter(|p| at.is_some_and(|e| *p < e));
+        }
+        held.entry(top).or_default().insert(id);
+    }
+    let mut place = 0u32;
+    for (e, ids) in held {
+        let elem = &tree.elems[e];
+        if elem.children.is_empty() {
+            crate::work::add(elem.mcids.len() as u64);
+            for id in elem.mcids.iter().filter(|id| ids.contains(id)) {
+                told.entry(*id).or_insert(place);
+                place += 1;
+            }
+        } else {
+            told.extend(ids.into_iter().map(|id| (id, place)));
+            place += 1;
+        }
+    }
+    told
+}
+
 /// From the glyphs of a page to its items. Coordinates are already in the visible page box;
 /// `x0`, `y0` move user space links into it; `width` and `height` are its size.
 #[allow(clippy::too_many_arguments)]
@@ -4912,6 +4962,7 @@ fn lay_out(
     layers: &[String],
     boxes: &[[f32; 4]],
     rules: &[Rule],
+    told: &dyn Fn() -> Told,
 ) -> PageItems {
     let mut by_layer: Vec<Vec<Gl>> = vec![Vec::new(); layers.len()];
     let mut rest: Vec<Gl> = Vec::with_capacity(glyphs.len());
@@ -4936,7 +4987,16 @@ fn lay_out(
         items.links_cut = !link_glyphs(&mut visible, text, links, x0, y0);
     }
     let linked = !items.links_cut && !links.is_empty();
-    let ordered = runs_in(page, &visible, text, turn, links, boxes, rules);
+    let order = |told: &Told| runs_in(page, &visible, text, turn, links, boxes, rules, told);
+    let mut ordered = order(&Told::new());
+    // The tags are asked only where the words had to say how two columns go on: on most pages
+    // of tagged files they need not be read here.
+    if ordered.ties + ordered.joined > 0 {
+        let told = told();
+        if !told.is_empty() {
+            ordered = order(&told);
+        }
+    }
     (items.runs, items.boxes_unused) = (ordered.runs, ordered.boxes_unused);
     items.ties = ordered.ties;
     if linked {
@@ -5329,6 +5389,64 @@ mod tests {
 
     fn open(bytes: &[u8]) -> Pdf {
         Pdf::open(bytes, None, &pdfparts::Limits::default(), &|| false).expect("opens")
+    }
+
+    /// The places the tags state: by the tree, not by the numbers of the content. All that an
+    /// element with content of its own holds shares its place, and content that no element
+    /// names has none. A file without tags states nothing.
+    #[test]
+    fn the_tags_state_an_order_by_the_tree() {
+        let file = |marked: bool| {
+            let mut b = crate::fixtures::Builder::default();
+            let catalog = b.reserve();
+            let tree = b.reserve();
+            let page = b.reserve();
+            let root = b.reserve();
+            let (one, two, inner) = (b.reserve(), b.reserve(), b.reserve());
+            let content = b.stream("", b"");
+            b.set(
+                page,
+                format!(
+                    "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+                     /StructParents 0 /Contents {content} 0 R >>"
+                ),
+            );
+            b.set(
+                tree,
+                format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"),
+            );
+            // Paragraph `one` holds 4 and 3; `two` holds 0, an element with 1, and 2.
+            b.set(
+                root,
+                format!(
+                    "<< /Type /StructTreeRoot /K [{one} 0 R {two} 0 R] /ParentTree << /Nums \
+                     [0 [{two} 0 R {inner} 0 R {two} 0 R {one} 0 R {one} 0 R]] >> >>"
+                ),
+            );
+            let elem = |up: u32, kind: &str, kids: String| {
+                format!("<< /Type /StructElem /S /{kind} /P {up} 0 R /Pg {page} 0 R /K {kids} >>")
+            };
+            b.set(one, elem(root, "P", "[4 3]".into()));
+            b.set(two, elem(root, "P", format!("[0 {inner} 0 R 2]")));
+            b.set(inner, elem(two, "Span", "1".into()));
+            let tags = if marked {
+                format!("/MarkInfo << /Marked true >> /StructTreeRoot {root} 0 R")
+            } else {
+                String::new()
+            };
+            b.set(
+                catalog,
+                format!("<< /Type /Catalog /Pages {tree} 0 R {tags} >>"),
+            );
+            open(&b.finish(catalog))
+        };
+        let pdf = file(true);
+        let told = told_order(Origin::Canonical(&pdf), 1, (0..6).collect());
+        let mut places: Vec<(u32, u32)> = told.into_iter().collect();
+        places.sort_unstable();
+        assert_eq!(places, [(0, 2), (1, 2), (2, 2), (3, 1), (4, 0)]);
+        let plain = file(false);
+        assert!(told_order(Origin::Canonical(&plain), 1, (0..6).collect()).is_empty());
     }
 
     fn corpus(name: &str) -> Pdf {

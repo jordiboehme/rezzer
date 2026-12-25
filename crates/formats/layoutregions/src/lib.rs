@@ -75,7 +75,7 @@ pub use input::{
 pub use limits::Limits;
 #[doc(hidden)]
 pub use order::with_place_work;
-pub use order::{SourceOrder, order, order_by_source, source_order};
+pub use order::{SourceOrder, order, order_by_source, source_order, wording_of};
 pub use region::{
     Alternative, Bounds, Candidate, Certainty, Issue, IssueKind, Kind, PageRegions, Region,
     RegionId, Score, Signal,

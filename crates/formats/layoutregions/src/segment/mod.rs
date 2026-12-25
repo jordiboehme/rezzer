@@ -1914,6 +1914,7 @@ fn piece(r: &TextRun) -> Piece {
         number: cut::whole_number(&r.text),
         // Read from all runs of the piece (see `pieces_of`).
         wording: cut::Wording::default(),
+        told: None,
         boxed: None,
         rows: 1,
         // A run stands where the host says its text stands: a host that hands the advance

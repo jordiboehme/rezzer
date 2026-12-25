@@ -1038,6 +1038,17 @@ pub type TaggedLine<'a> = (f32, f32, f32, bool, &'a str);
 /// in the order given, which is also the order the content draws them in: `pages` holds the
 /// pieces of each page (A4, Helvetica and Helvetica-Bold).
 pub fn tagged_paragraphs(pages: &[Vec<TaggedLine<'_>>]) -> Vec<u8> {
+    let order: Vec<usize> = (0..pages.iter().map(Vec::len).sum()).collect();
+    tagged_paragraphs_over(pages, "", &order)
+}
+
+/// As [`tagged_paragraphs`], with `art` drawn on each page as no content of the tree, and the
+/// elements in the tree in the order `order` (of all pieces of all pages).
+pub fn tagged_paragraphs_over(
+    pages: &[Vec<TaggedLine<'_>>],
+    art: &str,
+    order: &[usize],
+) -> Vec<u8> {
     let mut b = Builder::default();
     let catalog = b.reserve();
     let tree = b.reserve();
@@ -1051,7 +1062,11 @@ pub fn tagged_paragraphs(pages: &[Vec<TaggedLine<'_>>]) -> Vec<u8> {
     let mut nums = String::new();
     for (n, lines) in pages.iter().enumerate() {
         let kid = b.reserve();
-        let mut c = String::new();
+        let mut c = if art.is_empty() {
+            String::new()
+        } else {
+            format!("/Artifact BMC\n{art}EMC\n")
+        };
         let mut own = Vec::with_capacity(lines.len());
         for (i, (x, y, size, heavy, text)) in lines.iter().enumerate() {
             let f = if *heavy { "F2" } else { "F1" };
@@ -1072,6 +1087,7 @@ pub fn tagged_paragraphs(pages: &[Vec<TaggedLine<'_>>]) -> Vec<u8> {
         elems.extend(own);
         kids.push(kid);
     }
+    let elems: Vec<u32> = order.iter().map(|&k| elems[k]).collect();
     b.set(
         doc,
         format!(
