@@ -91,7 +91,7 @@ pub enum First {
     Unsure,
     /// A small letter that starts no word of running text: a list mark (`a)`, `ii)`, `iv.`,
     /// `o`), a term with a colon (`foto:`), a formula (`v = s / t`), an address
-    /// (`www.example.org`).
+    /// (`www.example.org`), a name or a unit with a capital inside (`iPhone`, `pH`).
     Mark,
     /// A capital letter: the text can start a sentence.
     Capital,
@@ -172,16 +172,21 @@ impl Word {
         matches!(c, 'i' | 'v' | 'x')
     }
 
-    /// The word after the sign `c`, with white space before it when `apart`.
-    fn then(self, c: char, apart: bool) -> Word {
+    /// The word after the sign `c`, which stands after the sign `before`, with white space
+    /// between them when `apart`.
+    fn then(self, before: char, c: char, apart: bool) -> Word {
         match self {
             Word::Known(_) => self,
             // The sign of a term or of a formula, set apart from its word.
             Word::Over if matches!(c, ':' | '=' | ')') => Word::Known(First::Mark),
             Word::Over => Word::Known(First::Small),
             // A single letter is no part of a parted word: it is a mark or a sign (`o`, `v`).
-            Word::In(n, _) if apart && n > 1 => Word::Over.then(c, false),
+            Word::In(n, _) if apart && n > 1 => Word::Over.then(before, c, false),
             Word::Stop(..) if apart => Word::Known(self.first()),
+            // A capital right after a small letter: a name or a unit (`iPhone`, `pH`).
+            Word::In(..) if !apart && before.is_lowercase() && c.is_uppercase() => {
+                Word::Known(First::Mark)
+            }
             Word::In(n, roman) if !apart && c.is_alphabetic() => {
                 Word::In(n + 1, roman && Word::roman(c))
             }
@@ -259,7 +264,7 @@ impl Wording {
                 }
                 head = Some(match head {
                     None => (c, Word::new(c)),
-                    Some((first, word)) => (first, word.then(c, gap)),
+                    Some((first, word)) => (first, word.then(last, c, gap)),
                 });
                 if gap {
                     letters = 0;
@@ -500,7 +505,9 @@ pub fn joined(rules: &[Line], uprights: &[Line]) -> (Vec<Line>, Vec<(f32, f32)>)
 }
 
 /// The rules of `sorted`, which are sorted by height, between the lowest and the highest of
-/// `pieces`: the cut of those pieces looks at no other rule (see [`xy_cut_ruled`]). The cut
+/// `pieces` and up to [`BLOCK_PITCH`] of their largest size over and under them (the frame of a
+/// table stands around its rows, see [`Cutter::read_on`]): the cut of those pieces looks at no
+/// other rule (see [`xy_cut_ruled`]). The cut
 /// sorts the rules it gets on every call, so a caller that cuts many parts of one page (once
 /// for each of its boxes) sorts the rules of the page once and hands each cut its stretch;
 /// its work then grows with the page, not with the boxes times the rules. The cut keeps the
@@ -510,8 +517,9 @@ pub fn at_heights<'a>(sorted: &'a [Line], pieces: &[Piece]) -> &'a [Line] {
     let (bottom, top) = pieces.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
         (lo.min(p.bounds.y0), hi.max(p.bounds.y1))
     });
-    let from = sorted.partition_point(|r| r.at < bottom);
-    let to = sorted.partition_point(|r| r.at <= top).max(from);
+    let around = BLOCK_PITCH * pieces.iter().map(|p| p.size).fold(0.0, f32::max);
+    let from = sorted.partition_point(|r| r.at < bottom - around);
+    let to = sorted.partition_point(|r| r.at <= top + around).max(from);
     &sorted[from..to]
 }
 
@@ -1132,14 +1140,15 @@ impl Cutter<'_> {
                 let to = sorted.partition_point(|r| at(r) <= top);
                 &sorted[from..to.max(from)]
             }
-            let wide = |rules: &[Line]| -> Vec<f32> {
-                let own = within(rules, |r| r.at, (bottom, top));
+            let wide_in = |rules: &[Line], heights: (f32, f32)| -> Vec<f32> {
+                let own = within(rules, |r| r.at, heights);
                 work::add(own.len() as u64);
                 own.iter()
                     .filter(|r| r.from < g0 && r.to > g1 && r.to - r.from >= WIDE_RULE * (hi - lo))
                     .map(|r| r.at)
                     .collect()
             };
+            let wide = |rules: &[Line]| wide_in(rules, (bottom, top));
             // The bands are parted by the rules as the caller has them, not by the rules
             // joined from their pieces: a rule drawn in pieces parts
             // the bands only where one piece alone is wide enough. Parting them by the joined
@@ -1197,6 +1206,7 @@ impl Cutter<'_> {
                 }
             };
             let mut next = 0;
+            // The foot of what was placed last: a rule over that parts nothing any more.
             let mut low = f32::MAX;
             let mut at = 0;
             while at < ids.len() {
@@ -1215,8 +1225,9 @@ impl Cutter<'_> {
                     };
                     close(&mut band, &mut parts);
                     block.extend_from_slice(&ids[at..end]);
+                    let foot = |i: &usize| p[*i].bounds.y0;
+                    low = block.iter().map(foot).fold(f32::MAX, f32::min);
                     parts.push(Stand::Block(block));
-                    low = f32::MAX;
                     at = end;
                     continue;
                 }
@@ -1231,7 +1242,7 @@ impl Cutter<'_> {
                     Goes::Across => {
                         close(&mut band, &mut parts);
                         parts.push(Stand::Across(id));
-                        low = f32::MAX;
+                        low = p[id].bounds.y0;
                     }
                     goes => {
                         band.push((id, goes));
@@ -1240,7 +1251,12 @@ impl Cutter<'_> {
                 }
             }
             close(&mut band, &mut parts);
-            let parts = self.read_on(parts, out);
+            let ruled_in = |heights: (f32, f32)| {
+                [&self.rules, &self.joined]
+                    .into_iter()
+                    .any(|rules| !wide_in(rules, heights).is_empty())
+            };
+            let parts = self.read_on(parts, ruled_in, out);
             for part in parts {
                 match part {
                     Stand::Rule => out.cut(Split::Rule),
@@ -1286,9 +1302,16 @@ impl Cutter<'_> {
     /// Two bands are joined only where the page is as simple as the proof: each side is one
     /// column (the gutter is the first one of the page, a second one on a side would leave
     /// its columns in bands), and no rule parts either band from a third one with text on
-    /// both sides (the rows of a table, or a column that goes on past two frames). Else it is
-    /// a tie. So a band is joined to one other at most, and each piece is looked at twice.
-    fn read_on(&self, parts: Vec<Stand>, out: &mut Out) -> Vec<Stand> {
+    /// both sides (the rows of a table, or a column that goes on past two frames), nor does a
+    /// rule stand right over the upper one and another right under the lower one (the frame of
+    /// a table of two rows; `ruled_in` tells whether a rule across the gutter stands between two
+    /// heights). Else it is a tie. So a band is joined to one other at most, and each piece is looked at twice.
+    fn read_on(
+        &self,
+        parts: Vec<Stand>,
+        ruled_in: impl Fn((f32, f32)) -> bool,
+        out: &mut Out,
+    ) -> Vec<Stand> {
         let p = self.p;
         let is_text = |b: &[Placed]| b.iter().any(|&(i, _)| p[i].inked && p[i].boxed.is_none());
         // The bands of text, each with whether a rule parts it from the band over it, and
@@ -1362,7 +1385,14 @@ impl Cutter<'_> {
                         })
                     })
                 };
-                if past == Past::Column && (third || several()) {
+                // Right over and under: within the white space that lines of one block have.
+                let framed = || {
+                    let (first, last) = (&p[over[0].0], &p[band[band.len() - 1].0]);
+                    let (top, foot) = (first.baseline, last.baseline);
+                    ruled_in((top, top + BLOCK_PITCH * first.size))
+                        && ruled_in((foot - BLOCK_PITCH * last.size, foot))
+                };
+                if past == Past::Column && (third || framed() || several()) {
                     past = Past::Tie;
                 }
                 if debug_cut() {
@@ -3028,17 +3058,17 @@ impl NextLine {
 /// changed places). Both columns over the rule have at least [`COLUMN_ROWS`] rows.
 ///
 /// The right column over the rule goes on with the word and the left one under it cannot: the
-/// bands are read. Else an order that the file states for both decides. Else the columns flow
-/// past the rule when all of this holds:
+/// bands are read. Else an order that the file states decides (see [`told_past`]). Else the
+/// columns flow past the rule when all of this holds:
 ///
 /// - the left column under the rule goes on with the word, and the right one over it cannot
 ///   (both can: a tie. Neither can, as a word may be parted at its joint before a capital,
 ///   `Nord-` and `Ostsee`: a tie);
 /// - read column by column, every part goes on from the one before it. The left column under
-///   the rule ends its paragraph with a sentence (see [`paragraph`]) before the right one starts, and the right column over the rule
-///   ends a sentence where the part under the rule starts anew, or ends inside one where that
-///   part starts small. In bands one of the parts would then start small after the end of a
-///   sentence.
+///   the rule ends its paragraph with a sentence (see [`paragraph`]) before the right one
+///   starts, and the right column over the rule ends a sentence where the part under the rule
+///   starts anew, or ends inside one where that part starts small. In bands one of the parts
+///   would then start small after the end of a sentence.
 ///
 /// A full stop that can be the one of an abbreviation ([`Last::Stop`]) and a start that does not
 /// tell ([`First::Unsure`]) prove nothing: a tie. What starts with a mark ([`First::Mark`]) goes
@@ -3082,10 +3112,9 @@ fn column_flows_past(over: &Columns<'_>, under: &Columns<'_>) -> Past {
     if fits(right) && !fits(Some(line.first)) {
         return Past::Band;
     }
-    match told_first(&over.right, &under.left) {
-        Some(true) => return Past::Band,
-        Some(false) => return Past::Column,
-        None => {}
+    match told_past(over, under) {
+        Past::Tie => {}
+        told => return told,
     }
     let left_ends = end(paragraph(&over.left, &under.left)) == Some(Last::Sentence);
     let right_goes_on = matches!(
@@ -3125,9 +3154,24 @@ fn paragraph<'a, 'b>(over: &[&Piece], under: &'b [&'a Piece]) -> &'b [&'a Piece]
     }
 }
 
+/// The way that an order the file states reads on from the left column over a rule: the bands,
+/// or the columns past it. Such an order is asked only when it is a reading order in itself:
+/// each column over the rule before its part under it. An order that runs up a column (the
+/// content listed as it was drawn, from last to first) tells nothing of what is read after
+/// what: a tie, as an order that leaves out a part or mixes two.
+fn told_past(over: &Columns<'_>, under: &Columns<'_>) -> Past {
+    let reads_down = told_first(&over.left, &under.left) == Some(true)
+        && told_first(&over.right, &under.right) == Some(true);
+    match told_first(&over.right, &under.left).filter(|_| reads_down) {
+        Some(true) => Past::Band,
+        Some(false) => Past::Column,
+        None => Past::Tie,
+    }
+}
+
 /// Whether an order that the file states reads all of `a` before all of `b` (`Some(true)`) or
 /// all of `b` before all of `a`; `None` when it states no place for a part of them, or mixes
-/// the two.
+/// the two. A side without text is read after any other.
 fn told_first(a: &[&Piece], b: &[&Piece]) -> Option<bool> {
     work::add((a.len() + b.len()) as u64);
     let span = |side: &[&Piece]| {
@@ -8205,6 +8249,8 @@ mod tests {
             ("- item", First::Other, Last::Other),
             // One letter or a capital before the hyphen: no parted word.
             ("the new E-", First::Small, Last::Other),
+            ("the axis x-", First::Small, Last::Other),
+            ("the axis ab-", First::Small, Last::Hyphen),
             ("the model AB-", First::Small, Last::Other),
             ("the model Ab-", First::Small, Last::Hyphen),
             // What starts small and is no plain word: list marks, short forms, terms, formulas,
@@ -8216,6 +8262,9 @@ mod tests {
             ("ob the ink", First::Small, Last::Other),
             ("\u{2171} the ink", First::Digit, Last::Other),
             ("a.m. it", First::Mark, Last::Other),
+            ("iPhone and ink", First::Mark, Last::Other),
+            ("pH and ink", First::Mark, Last::Other),
+            ("ink-Wells and", First::Small, Last::Other),
             ("fig. 3: the ink", First::Unsure, Last::Other),
             // The end of a parted word at the end of a sentence; a longer one is no short form.
             ("mung. Then", First::Unsure, Last::Other),
@@ -8519,6 +8568,102 @@ mod tests {
         assert_eq!((&got[..12], ties), (&IN_COLUMNS[..], 0));
     }
 
+    /// Three rows of the two columns over those of [`framed`].
+    fn first_band(ps: &mut Vec<Piece>) {
+        for q in ps.iter_mut() {
+            q.line += 4;
+        }
+        for k in 0..3u32 {
+            let y = 780.0 - 12.0 * k as f32;
+            ps.push(text(50.0, 160.0, k, y, 10.0, 24));
+            ps.push(text(320.0, 430.0, k, y, 10.0, 25));
+        }
+    }
+
+    /// What is no row of the same table keeps no column from going on: a third band that a
+    /// title parts from the pair, over it or under it, and one over it, under a rule, with text
+    /// on one side only.
+    #[test]
+    fn a_third_band_counts_only_past_a_rule_and_with_two_sides() {
+        let rule = |at: f32| Line {
+            at,
+            from: 40.0,
+            to: 440.0,
+        };
+        let title = |line: u32, y: f32| text(50.0, 430.0, line, y, 10.0, 60);
+        for (over, ruled, sides, joined) in [
+            (true, false, 2, 1),
+            (true, true, 1, 1),
+            (true, true, 2, 0),
+            (false, false, 2, 1),
+            (false, true, 2, 0),
+        ] {
+            let (mut ps, mut rules) = framed(GOES_ON);
+            let (line, y) = if over {
+                first_band(&mut ps);
+                (3, 728.0)
+            } else {
+                let mut unused = Vec::new();
+                third_band(&mut ps, &mut unused);
+                for q in ps.iter_mut().filter(|q| q.line >= 6) {
+                    q.line += 1;
+                }
+                (6, 530.0)
+            };
+            if sides == 1 {
+                ps.retain(|q| q.line >= 4 || q.bounds.x0 < 300.0);
+            }
+            if ruled {
+                rules.push(rule(y));
+            } else {
+                ps.push(title(line, y));
+            }
+            let cut = cut_of(&ps, &rules);
+            assert_whole(&cut, ps.len());
+            assert_eq!(
+                (cut.joined, cut.ties),
+                (joined, 1 - joined),
+                "{over} {ruled} {sides}"
+            );
+        }
+    }
+
+    /// A rule right over the upper band and one right under the lower one: the frame of a table
+    /// of two rows, with cells of three lines. One of them alone, or one further away than the
+    /// lines of a block stand from each other (4 sizes), frames nothing.
+    #[test]
+    fn rules_over_and_under_two_bands_are_the_frame_of_a_table() {
+        for (over, under, joined) in [
+            (Some(15.0), Some(10.0), 0),
+            (Some(15.0), None, 1),
+            (None, Some(10.0), 1),
+            (Some(39.0), Some(39.0), 0),
+            (Some(41.0), Some(39.0), 1),
+            (Some(39.0), Some(41.0), 1),
+        ] {
+            let (ps, mut rules) = framed(GOES_ON);
+            let heights = [
+                over.map(|d: f32| ps[0].baseline + d),
+                under.map(|d: f32| ps[10].baseline - d),
+            ];
+            rules.extend(heights.into_iter().flatten().map(|at| Line {
+                at,
+                from: 40.0,
+                to: 440.0,
+            }));
+            let cut = cut_of(&ps, &rules);
+            assert_eq!(
+                (cut.joined, cut.ties),
+                (joined, 1 - joined),
+                "{over:?} {under:?}"
+            );
+            // The rules a caller hands over by the heights of its pieces hold the frame.
+            rules.sort_by(|a, b| a.at.total_cmp(&b.at));
+            let kept = cut_of(&ps, at_heights(&rules, &ps));
+            assert_eq!(kept.joined, joined, "{over:?} {under:?}");
+        }
+    }
+
     /// The end that counts is that of the paragraph the word goes on in, at the line pitch of
     /// the column over the frame (12): a line under it a pitch of 13.8 or less away is one of
     /// its lines, one further away is another block.
@@ -8622,7 +8767,36 @@ mod tests {
             assert_eq!(ask(words, &IN_BANDS[..8]), by_words);
             assert_eq!(ask(words, &(0..12).collect::<Vec<_>>()), (false, 0));
             assert_eq!(ask(words, &[1, 6, 3, 8, 5, 10]), by_words);
+            // The right column over the rule has no place: it is not taken for the first text.
+            assert_eq!(ask(words, &[0, 2, 4, 6, 8, 10, 7, 9, 11]), by_words);
+            // The four parts in every order: it counts when it reads down both columns.
+            let parts: [[usize; 3]; 4] = [[0, 2, 4], [1, 3, 5], [6, 8, 10], [7, 9, 11]];
+            for n in 0..256usize {
+                let order = [n / 64, n / 16 % 4, n / 4 % 4, n % 4];
+                let at = |part: usize| order.iter().position(|k| *k == part);
+                let (Some(lo), Some(ro), Some(lu), Some(ru)) = (at(0), at(1), at(2), at(3)) else {
+                    continue;
+                };
+                let want = match (lo < lu && ro < ru, ro < lu) {
+                    (true, true) => (false, 0),
+                    (true, false) => (true, 0),
+                    (false, _) => by_words,
+                };
+                let pieces: Vec<usize> = order.iter().flat_map(|&k| parts[k]).collect();
+                assert_eq!(ask(words, &pieces), want, "{order:?}");
+            }
+            // Down the page from the last piece to the first.
+            let up: Vec<usize> = IN_BANDS.iter().rev().copied().collect();
+            assert_eq!(ask(words, &up), by_words);
         }
+        // Without a right part under the rule the left column alone has to read down.
+        let (mut ps, rules) = framed(tie);
+        ps.retain(|q| q.line < 3 || q.bounds.x0 < 300.0);
+        for (place, i) in [0, 2, 4, 6, 7, 8, 1, 3, 5].into_iter().enumerate() {
+            ps[i].told = Some((place as u32, place as u32));
+        }
+        let cut = cut_of(&ps, &rules);
+        assert_eq!((cut.joined, cut.ties), (1, 0));
         // The words raise no question: the order of the bands is not asked again.
         let none = (Last::Sentence, GOES_ON.1, GOES_ON.2, GOES_ON.3);
         assert_eq!(ask(none, &IN_COLUMNS), (false, 0));

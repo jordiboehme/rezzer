@@ -1038,16 +1038,18 @@ pub type TaggedLine<'a> = (f32, f32, f32, bool, &'a str);
 /// in the order given, which is also the order the content draws them in: `pages` holds the
 /// pieces of each page (A4, Helvetica and Helvetica-Bold).
 pub fn tagged_paragraphs(pages: &[Vec<TaggedLine<'_>>]) -> Vec<u8> {
-    let order: Vec<usize> = (0..pages.iter().map(Vec::len).sum()).collect();
-    tagged_paragraphs_over(pages, "", &order)
+    let order = (0..pages.iter().map(Vec::len).sum()).map(|k| vec![k]);
+    tagged_paragraphs_over(pages, "", &[order.collect()])
 }
 
-/// As [`tagged_paragraphs`], with `art` drawn on each page as no content of the tree, and the
-/// elements in the tree in the order `order` (of all pieces of all pages).
+/// As [`tagged_paragraphs`], with `art` drawn on each page as no content of the tree. The tree
+/// holds `sections` in their order, each a list of paragraphs, and each of those the pieces it
+/// holds, by their count over all pages (the pieces of one paragraph stand on one page). One
+/// section alone has no element of its own.
 pub fn tagged_paragraphs_over(
     pages: &[Vec<TaggedLine<'_>>],
     art: &str,
-    order: &[usize],
+    sections: &[Vec<Vec<usize>>],
 ) -> Vec<u8> {
     let mut b = Builder::default();
     let catalog = b.reserve();
@@ -1058,8 +1060,19 @@ pub fn tagged_paragraphs_over(
     let doc = b.reserve();
     let refs = |ids: &[u32]| -> String { ids.iter().map(|r| format!("{r} 0 R ")).collect() };
     let mut kids = Vec::new();
-    let mut elems = Vec::new();
     let mut nums = String::new();
+    // The number of each piece on its page, with the page, and the element that holds it.
+    let mut drawn: Vec<(usize, u32)> = Vec::new();
+    let mut owner = vec![0u32; pages.iter().map(Vec::len).sum()];
+    let parts: Vec<Vec<u32>> = sections
+        .iter()
+        .map(|s| s.iter().map(|_| b.reserve()).collect())
+        .collect();
+    for (section, ids) in sections.iter().zip(&parts) {
+        for (pieces, id) in section.iter().zip(ids) {
+            pieces.iter().for_each(|&k| owner[k] = *id);
+        }
+    }
     for (n, lines) in pages.iter().enumerate() {
         let kid = b.reserve();
         let mut c = if art.is_empty() {
@@ -1071,9 +1084,8 @@ pub fn tagged_paragraphs_over(
         for (i, (x, y, size, heavy, text)) in lines.iter().enumerate() {
             let f = if *heavy { "F2" } else { "F1" };
             c += &format!("/P <</MCID {i}>> BDC BT /{f} {size} Tf {x} {y} Td ({text}) Tj ET EMC\n");
-            own.push(b.add(format!(
-                "<< /Type /StructElem /S /P /P {doc} 0 R /Pg {kid} 0 R /K {i} >>"
-            )));
+            own.push(owner[drawn.len()]);
+            drawn.push((i, kid));
         }
         let cs = b.stream("", c.as_bytes());
         b.set(
@@ -1084,10 +1096,29 @@ pub fn tagged_paragraphs_over(
             ),
         );
         nums += &format!("{n} [{}] ", refs(&own));
-        elems.extend(own);
         kids.push(kid);
     }
-    let elems: Vec<u32> = order.iter().map(|&k| elems[k]).collect();
+    let mut elems = Vec::new();
+    for (section, ids) in sections.iter().zip(&parts) {
+        let mut up = doc;
+        if sections.len() > 1 {
+            up = b.add(format!(
+                "<< /Type /StructElem /S /Sect /P {doc} 0 R /K [{}] >>",
+                refs(ids)
+            ));
+            elems.push(up);
+        } else {
+            elems.extend(ids);
+        }
+        for (pieces, id) in section.iter().zip(ids) {
+            let kid = drawn[pieces[0]].1;
+            let numbers: String = pieces.iter().map(|&k| format!("{} ", drawn[k].0)).collect();
+            b.set(
+                *id,
+                format!("<< /Type /StructElem /S /P /P {up} 0 R /Pg {kid} 0 R /K [{numbers}] >>"),
+            );
+        }
+    }
     b.set(
         doc,
         format!(

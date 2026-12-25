@@ -715,6 +715,11 @@ struct Mark {
     mcid: Option<i32>,
     /// The MCID of the sequence in the file, kept when the walk rewrote it.
     own_mcid: Option<i32>,
+    /// The form XObject it stands in, by the count of the forms drawn on the page and whether
+    /// the form names its elements itself; `None` in the content of the page.
+    form: Option<(u32, bool)>,
+    /// Its MCID is none of the page (see [`foreign_numbers`]).
+    foreign: bool,
     actual: Option<Rc<str>>,
     /// The switched-off layer this sequence opens, when the walk rewrote it to be drawn.
     layer: Option<usize>,
@@ -905,7 +910,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
                  page {n} not read"
             )));
         }
-        let use_marks = marks.iter().any(|m| m.actual.is_some()) || !layers.is_empty();
+        let use_marks = marks.iter().any(|m| m.actual.is_some() || m.foreign) || !layers.is_empty();
         let crop = page.intersected_crop_box();
         let origin = Affine::translate((-crop.x0, -crop.y0));
         let bbox = kurbo::Rect::new(0.0, 0.0, crop.x1 - crop.x0, crop.y1 - crop.y0);
@@ -1605,6 +1610,9 @@ struct Walk<'w> {
     /// Forms being walked: the unpacked bytes they hold.
     held: u64,
     depth: usize,
+    /// The forms being walked (see [`Mark::form`]), and how many the page has drawn so far.
+    forms: Vec<(u32, bool)>,
+    drawn_forms: u32,
     gs: Vec<Gs>,
     /// Whether the interpreter draws what is shown here.
     visible: Vec<bool>,
@@ -1638,6 +1646,8 @@ impl<'w> Walk<'w> {
             font_bytes: 0,
             held: 0,
             depth: 0,
+            forms: Vec::new(),
+            drawn_forms: 0,
             gs: vec![Gs::default()],
             visible: Vec::new(),
             layer: Vec::new(),
@@ -1647,7 +1657,8 @@ impl<'w> Walk<'w> {
         }
     }
 
-    fn finish(self, cut: Option<(usize, String)>) -> Walked {
+    fn finish(mut self, cut: Option<(usize, String)>) -> Walked {
+        foreign_numbers(&mut self.marks);
         Walked {
             cut,
             marks: self.marks,
@@ -1911,6 +1922,8 @@ impl<'w> Walk<'w> {
                         tag: tag_hash(bmc.0),
                         mcid: None,
                         own_mcid: None,
+                        form: None,
+                        foreign: false,
                         actual: None,
                         layer: None,
                     });
@@ -2046,6 +2059,8 @@ impl<'w> Walk<'w> {
             tag: tag_hash(&tag_bytes),
             mcid: if rewritten { None } else { own_mcid },
             own_mcid,
+            form: self.forms.last().copied(),
+            foreign: false,
             actual,
             layer: if rewritten { layer } else { None },
         });
@@ -2173,7 +2188,13 @@ impl<'w> Walk<'w> {
             self.skipping += 1;
         }
         let (visible_depth, layer_depth) = (self.visible.len(), self.layer.len());
+        self.drawn_forms = self.drawn_forms.saturating_add(1);
+        // A form inside one that names its elements itself is no part of the page either.
+        let keyed =
+            self.forms.last().is_some_and(|f| f.1) || dict.get::<i64>(b"StructParents").is_some();
+        self.forms.push((self.drawn_forms, keyed));
         let ok = self.form(&data, own.as_ref().unwrap_or(res));
+        self.forms.pop();
         // A form's unbalanced marked content ends with the form.
         self.visible.truncate(visible_depth - 1);
         self.layer.truncate(layer_depth - 1);
@@ -2969,6 +2990,34 @@ pub(crate) struct Gl {
     pub actual: Option<u32>,
     /// The URI link whose box holds the glyph's middle, an index into the page's links.
     pub link: Option<u32>,
+}
+
+/// Finds the marks inside forms whose MCID is none of the page. The numbers of a form are its
+/// own: the page's elements list them by the `/StructParents` key of the form, or not at all
+/// (a form taken over from another file that kept its numbers). Looked up as numbers of the
+/// page they would give the text the element and the place of other text. A number stays the
+/// page's only where the file leaves no doubt: the form has no key, and nothing else on the page
+/// has the number (some writers put the content of the page into one form).
+fn foreign_numbers(marks: &mut [Mark]) {
+    crate::work::add(2 * marks.len() as u64);
+    // The one place each number stands in: the page's content, or one drawn form.
+    let mut places: HashMap<i32, Option<Option<u32>>> = HashMap::new();
+    for m in marks.iter() {
+        let Some(number) = m.own_mcid else { continue };
+        let place = m.form.map(|f| f.0);
+        places
+            .entry(number)
+            .and_modify(|p| *p = p.filter(|p| *p == place))
+            .or_insert(Some(place));
+    }
+    for m in marks {
+        m.foreign = match (m.own_mcid, m.form) {
+            (Some(number), Some((_, keyed))) => {
+                keyed || places.get(&number).copied().flatten().is_none()
+            }
+            _ => false,
+        };
+    }
 }
 
 /// How a sequence the interpreter opens matches the marks of the walk.
@@ -4680,7 +4729,7 @@ impl<'a> Device<'a> for TextDevice<'_> {
                 // A layer comes only from the sequence the walk rewrote, never from a tag
                 // that only looks the same.
                 layer = m.layer;
-                own_mcid = own_mcid.or(m.own_mcid);
+                own_mcid = own_mcid.or(m.own_mcid).filter(|_| !m.foreign);
                 self.next_mark = at + 1;
                 // The marks passed over are never matched again: their ActualText is not used.
                 self.out_of_step += skipped_actual;
@@ -4904,9 +4953,10 @@ fn page_turn<'g>(visible: impl Iterator<Item = &'g Gl>) -> Turn {
         .unwrap_or(Turn::None)
 }
 
-/// The order that the tags of the file state for the marked content `ids` of page `n`: by the elements in tree order and, inside one element, by its own order. Content
-/// of an element that holds other elements too shares one place with all that they hold: the
-/// tree does not keep how the two follow each other.
+/// The order that the tags of the file state for the marked content `ids` of page `n`: by the
+/// elements in tree order and, inside one element, by its own order. Content of an element
+/// that holds other elements too shares one place with all that they hold: the tree does not
+/// keep how the two follow each other.
 fn told_order(origin: Origin<'_>, n: u32, ids: BTreeSet<u32>) -> Told {
     let mut told = Told::new();
     let Origin::Canonical(pdf) = origin else {
@@ -5721,6 +5771,8 @@ mod tests {
             tag: tag_hash(tag),
             mcid,
             own_mcid: mcid,
+            form: None,
+            foreign: false,
             actual: actual.map(Rc::from),
             layer: None,
         };
