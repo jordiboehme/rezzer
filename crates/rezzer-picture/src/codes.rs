@@ -29,7 +29,7 @@
 
 use std::io::Cursor;
 use std::panic::AssertUnwindSafe;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rezzer_model::Barcode;
 
@@ -139,6 +139,11 @@ pub struct Scanned {
     /// The picture was decoded and scanned, but its data ends without its end marker, so it
     /// may be cut (a JPEG decoder fills missing data with gray).
     pub may_be_cut: bool,
+    /// The picture is very long, and the time for reading it again in shorter parts was used up
+    /// ([`ScanClock::parts`]): a code may be missing.
+    pub parts_left_out: bool,
+    /// What those parts took, for [`ScanClock::spent_on_parts`].
+    pub parts_time: Duration,
 }
 
 impl Scanned {
@@ -156,12 +161,23 @@ impl Scanned {
 /// scan at most min(10 s, the read's time / 12), never more than the scan time left. The
 /// picture's decode comes before its scan and is not part of that time; the data floor and
 /// the memory room bound it.
+///
+/// A very long picture is read a second time in shorter parts. These have a time of their own
+/// for the whole read, [`PARTS_SHARE`] of the read's time. What they take moves the end of the
+/// scan time, so no picture has less time for its own scan than without them. The scan time
+/// ends an eighth before the read does, which is more than the parts can take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScanClock {
     max: Duration,
     until: Duration,
     per_picture: Duration,
+    parts: Duration,
 }
+
+/// The parts of very long pictures get this share of the read's time: 5 s of 120 s. It is enough
+/// for one or two strips of 65,535 pixels full of codes, and a third of the eighth that is left
+/// after the scan time.
+pub const PARTS_SHARE: u32 = 24;
 
 impl ScanClock {
     /// The scan time of a read of `max` whose first scan starts at `elapsed`.
@@ -171,7 +187,20 @@ impl ScanClock {
             max,
             until: elapsed + (max / 4).min(left),
             per_picture: PER_PICTURE.min(max / 12),
+            parts: max / PARTS_SHARE,
         }
+    }
+
+    /// The time that is left for the parts of very long pictures.
+    pub fn parts(&self) -> Duration {
+        self.parts
+    }
+
+    /// Notes that the parts of a picture took `time`: it is taken from theirs and from no scan
+    /// after it.
+    pub fn spent_on_parts(&mut self, time: Duration) {
+        self.parts = self.parts.saturating_sub(time);
+        self.until = (self.until + time).min(self.max);
     }
 
     /// The time the next picture's scan may take at `elapsed`, or why no scan runs: `time`
@@ -254,6 +283,7 @@ pub(crate) fn scan_gated(
         return Scanned::stopped(ScanStop::NotScanned(kind), 0);
     }
     let mut held = 0u64;
+    let started = Instant::now();
     let decoded = rezzer_limits::contain(AssertUnwindSafe(|| match mime {
         "image/png" => png_gray(bytes, gate, &mut held),
         "image/gif" => formats::gif_gray(bytes, gate, &mut held),
@@ -271,8 +301,14 @@ pub(crate) fn scan_gated(
         width: picture.width,
         height: picture.height,
     };
+    // The decode is outside the scan time. What it took is not there for the parts, so that they
+    // end before the read does.
+    let limits = barcodes::Limits {
+        parts_time: gate.limits.parts_time.saturating_sub(started.elapsed()),
+        ..*gate.limits
+    };
     let read = rezzer_limits::contain(AssertUnwindSafe(|| {
-        barcodes::decode_until(&scan, gate.limits, stop)
+        barcodes::decode_until(&scan, &limits, stop)
     }));
     let (found, s) = match read.unwrap_or(Err(barcodes::Stop::Internal)) {
         Ok(s) => (s, None),
@@ -291,6 +327,8 @@ pub(crate) fn scan_gated(
         first_frame_only: picture.first_frame_only,
         one_layer_only: picture.one_layer_only,
         may_be_cut: picture.may_be_cut,
+        parts_left_out: found.parts_left_out,
+        parts_time: found.parts_time,
     }
 }
 

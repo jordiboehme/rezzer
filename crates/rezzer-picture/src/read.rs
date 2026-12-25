@@ -65,6 +65,9 @@ pub struct PictureRead {
     pub may_be_cut: bool,
     /// The picture holds more codes than the limit; the rest are not in `codes`.
     pub capped: bool,
+    /// The picture is very long, and the time for reading it again in shorter parts was used up:
+    /// a code may be missing.
+    pub parts_left_out: bool,
 }
 
 /// Reads one picture: `None` when `bytes` do not start as a picture of a known type.
@@ -73,8 +76,9 @@ pub struct PictureRead {
 /// size, and the memory against the room. The size is that of the header, or else the one the
 /// decoder goes by. The gray pixels of a decode count as unpacked bytes of `budget`; a picture
 /// that does not fit is not decoded and takes nothing. A search that the time or a cancel cut
-/// short is noted in `budget`, since its result depends on the machine's load.
-pub fn read_picture(bytes: &[u8], limits: &ScanLimits, budget: &Budget) -> Option<PictureRead> {
+/// short is noted in `budget`, since its result depends on the machine's load. `limits` keep what
+/// the parts of very long pictures took.
+pub fn read_picture(bytes: &[u8], limits: &mut ScanLimits, budget: &Budget) -> Option<PictureRead> {
     let kind = pictureinfo::sniff(bytes)?;
     let header = pictureinfo::header(bytes, kind);
     work::add(bytes.len() as u64 / BYTES_PER_STEP);
@@ -110,11 +114,18 @@ pub fn read_picture(bytes: &[u8], limits: &ScanLimits, budget: &Budget) -> Optio
         one_layer_only: s.one_layer_only,
         may_be_cut: s.may_be_cut,
         capped: s.capped,
+        parts_left_out: s.parts_left_out,
     })
 }
 
 /// Searches the codes of a picture of pixels, or says why not.
-fn search(bytes: &[u8], kind: Kind, sized: bool, limits: &ScanLimits, budget: &Budget) -> Scanned {
+fn search(
+    bytes: &[u8],
+    kind: Kind,
+    sized: bool,
+    limits: &mut ScanLimits,
+    budget: &Budget,
+) -> Scanned {
     let mime = kind.mime();
     if let Some(name) = kind_not_scanned(mime) {
         return Scanned::stopped(ScanStop::NotScanned(name), 0);
@@ -135,6 +146,7 @@ fn search(bytes: &[u8], kind: Kind, sized: bool, limits: &ScanLimits, budget: &B
     };
     let codes = barcodes::Limits {
         time,
+        parts_time: limits.clock.parts(),
         ..limits.codes
     };
     let gate = Gate {
@@ -144,7 +156,8 @@ fn search(bytes: &[u8], kind: Kind, sized: bool, limits: &ScanLimits, budget: &B
         take: &|n| budget.unpacked_left() >= n && budget.add_unpacked(n).is_ok(),
     };
     let s = codes::scan_gated(bytes, mime, &gate, &|| budget.is_cancelled());
-    if matches!(s.stop, Some(ScanStop::Time | ScanStop::CancelledDuring)) {
+    limits.clock.spent_on_parts(s.parts_time);
+    if s.parts_left_out || matches!(s.stop, Some(ScanStop::Time | ScanStop::CancelledDuring)) {
         budget.note_time_stop();
     }
     s
@@ -156,6 +169,7 @@ fn outcome(s: &Scanned) -> CodeScan {
     let why = match &s.stop {
         Some(stop) => stop_words(stop),
         None if !s.codes.is_empty() => return CodeScan::Read { cover: s.cover },
+        None if s.parts_left_out => "the time for very long pictures was used up".to_string(),
         None if s.one_layer_only => "only one layer of the picture was read".to_string(),
         None if s.may_be_cut => "the picture may be cut".to_string(),
         None if s.first_frame_only => "only the first frame was scanned".to_string(),
@@ -195,6 +209,17 @@ fn colour(c: Colour) -> PixelColour {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A very long picture that was not read again in parts never says that it has no code.
+    #[test]
+    fn parts_left_out_are_not_no_code() {
+        let s = Scanned {
+            parts_left_out: true,
+            ..Scanned::default()
+        };
+        let why = "the time for very long pictures was used up".to_string();
+        assert_eq!(outcome(&s), CodeScan::NotScanned { why });
+    }
 
     /// Every stop has its words, and none of them is empty.
     #[test]

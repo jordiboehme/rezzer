@@ -481,13 +481,14 @@ pub(crate) struct Found {
 }
 
 /// What one asset's barcode scan tells for the losses: why it did not run or did not end,
-/// whether only the first frame of an animated picture was scanned, and whether the picture
-/// may be cut.
+/// whether only the first frame of an animated picture was scanned, whether the picture may be
+/// cut, and whether the shorter parts of a very long picture were left out.
 #[derive(Debug, Clone, Default)]
 struct ScanNote {
     stop: Option<ScanStop>,
     first_frame_only: bool,
     may_be_cut: bool,
+    parts_left_out: bool,
 }
 
 impl ScanNote {
@@ -1326,7 +1327,7 @@ impl<'a> Pictures<'a> {
         }
         let budget = self.budget;
         let elapsed = budget.elapsed();
-        let clock = *self
+        let clock = self
             .scan_clock
             .get_or_insert_with(|| codes::ScanClock::new(budget.limits().max_time, elapsed));
         let time = if budget.is_cancelled() {
@@ -1345,11 +1346,16 @@ impl<'a> Pictures<'a> {
         };
         let limits = barcodes::Limits {
             time,
+            parts_time: clock.parts(),
             ..self.code_limits
         };
         let found = codes::scan_with(bytes, mime, &limits, self.code_room, &|| {
             budget.is_cancelled()
         });
+        clock.spent_on_parts(found.parts_time);
+        if found.parts_left_out {
+            budget.note_time_stop();
+        }
         match found.stop {
             Some(ScanStop::Time) => budget.note_time_stop(),
             Some(ScanStop::Stopped(limit)) => self.scan_stopped = Some(limit),
@@ -1365,6 +1371,7 @@ impl<'a> Pictures<'a> {
             stop: found.stop,
             first_frame_only: found.first_frame_only,
             may_be_cut: found.may_be_cut,
+            parts_left_out: found.parts_left_out,
         }
     }
 
@@ -1427,6 +1434,7 @@ impl<'a> Pictures<'a> {
         let mut kinds: Vec<(&'static str, Vec<usize>)> = Vec::new();
         let mut stops: Vec<(&'static str, Vec<usize>)> = Vec::new();
         let mut animated: Vec<usize> = Vec::new();
+        let mut long: Vec<usize> = Vec::new();
         let group =
             |list: &mut Vec<(&'static str, Vec<usize>)>, key: &'static str, i: usize| match list
                 .iter_mut()
@@ -1438,6 +1446,9 @@ impl<'a> Pictures<'a> {
         for (i, note) in self.scans.iter().enumerate() {
             if note.first_frame_only {
                 animated.push(i);
+            }
+            if note.parts_left_out {
+                long.push(i);
             }
             if note.may_be_cut {
                 l.info(
@@ -1555,6 +1566,18 @@ impl<'a> Pictures<'a> {
                 ),
             };
             l.info(&place(list[0]), what, LossReason::Limit);
+        }
+        if let Some(&first) = long.first() {
+            l.info(
+                &place(first),
+                format!(
+                    "{} ({}): scanned for codes as a whole; the time for scanning very long \
+                     pictures again in shorter parts was used up, so codes may be missing",
+                    count_of(long.len(), "very long picture"),
+                    self.numbers(&long)
+                ),
+                LossReason::Limit,
+            );
         }
         if let Some(&first) = animated.first() {
             l.info(
@@ -1951,6 +1974,55 @@ mod tests {
             assert_eq!(detected(bytes, kind), want, "{what} as {kind:?}");
         }
         sniffed
+    }
+
+    /// A picture of 32,736 by 20 pixels with bars all over it, as PNG.
+    fn long_png() -> Vec<u8> {
+        let (w, h) = (32_736u32, 20u32);
+        let bars: Vec<u8> = (0..w * h)
+            .map(|i| if (i % w) % 40 < 4 { 0 } else { 255 })
+            .collect();
+        let mut out = Vec::new();
+        let mut e = png::Encoder::new(&mut out, w, h);
+        e.set_color(png::ColorType::Grayscale);
+        e.set_depth(png::BitDepth::Eight);
+        let mut writer = e.write_header().expect("header");
+        writer.write_image_data(&bars).expect("pixels");
+        writer.finish().expect("end");
+        out
+    }
+
+    /// When the time for the parts of very long pictures is used up, the pictures are scanned as
+    /// a whole, one loss names them, and what the read gives is not kept.
+    #[test]
+    fn parts_left_out_are_one_loss_with_the_pictures() {
+        let budget = Budget::new(rezzer_limits::Limits::default());
+        let caps = Caps::default();
+        let mut p = Pictures::new(None, &caps, &budget, "", false, 1);
+        let mut clock = codes::ScanClock::new(budget.limits().max_time, budget.elapsed());
+        let (pool, png) = (clock.parts(), long_png());
+        p.scan_clock = Some(clock);
+        p.scan_codes(0, "image/png", &png);
+        let left = p.scan_clock.expect("a clock").parts();
+        assert!(left < pool, "what the parts take is noted");
+        clock.spent_on_parts(pool);
+        p.scan_clock = Some(clock);
+        for n in [1, 2] {
+            let note = p.scan_codes(0, "image/png", &png);
+            assert!(note.stop.is_none() && note.parts_left_out, "{note:?}");
+            p.scans.push(note);
+            p.first_note.push(Some(n));
+        }
+        assert!(budget.time_stopped());
+        let mut l = Losses::new("");
+        p.code_losses(&mut l);
+        let told = format!("{l:?}");
+        assert_eq!(told.matches("very long pictures (").count(), 1, "{told}");
+        assert!(
+            told.contains("2 very long pictures (pictures 1, 2)"),
+            "{told}"
+        );
+        assert!(told.contains("shorter parts was used up"), "{told}");
     }
 
     #[test]

@@ -356,6 +356,80 @@ fn scan_clock_follows_the_read() {
     assert_eq!(c.next(Duration::from_nanos(1)), Err("time"));
 }
 
+/// The parts of very long pictures take no time from any scan: every picture of a read gets the
+/// time it gets without them, however much they take, and all of it ends before the read does.
+#[test]
+fn the_parts_of_long_pictures_take_nothing_from_later_scans() {
+    let s = Duration::from_secs;
+    // What each picture's own scan and its parts would take, in seconds.
+    let pictures = [
+        (3, 9),
+        (4, 2),
+        (9, 30),
+        (1, 0),
+        (6, 6),
+        (4, 4),
+        (2, 1),
+        (5, 0),
+        (3, 1),
+    ];
+    let read = |with_parts: bool, start: u64| {
+        let max = s(120);
+        let mut clock = ScanClock::new(max, s(start));
+        let mut at = s(start);
+        let mut in_parts = Duration::ZERO;
+        let mut given = Vec::new();
+        for (own, parts) in pictures {
+            let time = clock.next(at);
+            given.push(time);
+            let Ok(time) = time else { continue };
+            at += time.min(s(own));
+            if with_parts {
+                let took = s(parts).min(clock.parts());
+                clock.spent_on_parts(took);
+                at += took;
+                in_parts += took;
+            }
+        }
+        (given, at, in_parts)
+    };
+    for start in [0, 70, 88, 100] {
+        let (alone, end, _) = read(false, start);
+        let (given, later, in_parts) = read(true, start);
+        assert_eq!(given, alone, "first scan at {start} s");
+        assert_eq!(in_parts, s(5), "a 24th of the read");
+        assert_eq!(later, end + in_parts);
+        assert!(later < s(120), "{later:?}");
+    }
+    assert!(read(false, 0).0.contains(&Err("scan time")), "not used up");
+    // Never past the read's own end, whatever a last call took.
+    let mut clock = ScanClock::new(s(120), s(100));
+    clock.spent_on_parts(s(60));
+    assert_eq!(clock.parts(), Duration::ZERO);
+    assert_eq!(clock.next(s(120)), Err("scan time"));
+}
+
+/// A very long picture whose parts have no time is read as a whole, and says that they are
+/// missing; the time of the read holds what they took.
+#[test]
+fn a_long_picture_without_time_for_its_parts_says_so() {
+    let (w, h) = (32_736u32, 20u32);
+    let bars: Vec<u8> = (0..w * h)
+        .map(|i| if (i % w) % 40 < 4 { 0 } else { 255 })
+        .collect();
+    let png = png_of(png::ColorType::Grayscale, &bars, w, h);
+    let limits = |parts: u64| barcodes::Limits {
+        time: Duration::from_secs(60),
+        parts_time: Duration::from_secs(parts),
+        ..barcodes::Limits::default()
+    };
+    let s = scan(&png, "image/png", &limits(0));
+    assert_eq!((s.stop, s.parts_left_out), (None, true));
+    let s = scan(&png, "image/png", &limits(60));
+    assert_eq!((s.stop, s.parts_left_out), (None, false));
+    assert!(s.parts_time > Duration::ZERO);
+}
+
 /// Finding 2: a cancel reaches a running scan through the stop the decoder asks for.
 #[test]
 fn a_cancel_stops_a_running_scan() {

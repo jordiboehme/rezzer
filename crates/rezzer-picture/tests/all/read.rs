@@ -16,7 +16,7 @@ use rezzer_picture::{PictureRead, ScanLimits, read_picture};
 use crate::pictures::*;
 
 fn read_with(bytes: &[u8], budget: &Budget) -> PictureRead {
-    read_picture(bytes, &ScanLimits::for_budget(budget), budget).expect("a picture")
+    read_picture(bytes, &mut ScanLimits::for_budget(budget), budget).expect("a picture")
 }
 
 fn read(bytes: &[u8]) -> PictureRead {
@@ -176,9 +176,9 @@ fn an_svg_is_not_searched_and_other_bytes_are_no_picture() {
     assert_eq!(p.facts.codes, CodeScan::NotTried);
     assert_eq!(p.stop, None);
     let budget = Budget::new(Limits::default());
-    let limits = ScanLimits::for_budget(&budget);
-    assert_eq!(read_picture(b"plain words", &limits, &budget), None);
-    assert_eq!(read_picture(b"", &limits, &budget), None);
+    let mut limits = ScanLimits::for_budget(&budget);
+    assert_eq!(read_picture(b"plain words", &mut limits, &budget), None);
+    assert_eq!(read_picture(b"", &mut limits, &budget), None);
 }
 
 #[test]
@@ -290,11 +290,11 @@ fn a_layer_is_checked_like_a_picture() {
     assert_eq!(sized(0xffff), "over the pixel limit");
     assert_eq!(sized(9_000), "the picture does not decode");
     let budget = Budget::new(Limits::default());
-    let limits = ScanLimits {
+    let mut limits = ScanLimits {
         room: 1000,
         ..ScanLimits::for_budget(&budget)
     };
-    let p = read_picture(&layer, &limits, &budget).expect("a picture");
+    let p = read_picture(&layer, &mut limits, &budget).expect("a picture");
     assert_eq!(why(&p), "over the memory limit");
 }
 
@@ -447,19 +447,19 @@ fn a_time_stop_is_said_and_noted() {
 
     // The time of the read is over before the picture.
     let over = timed(second, second);
-    let limits = ScanLimits::for_budget(&over);
-    let p = read_picture(&png, &limits, &over).expect("a picture");
+    let mut limits = ScanLimits::for_budget(&over);
+    let p = read_picture(&png, &mut limits, &over).expect("a picture");
     assert_eq!(why(&p), "time limit");
     assert_eq!(p.facts.width, Some(116), "the facts stay");
     assert!(over.time_stopped());
 
     // The time of all scans is a quarter of 12 s: the second picture is past it.
     let shared = timed(12 * second, second);
-    let limits = ScanLimits::for_budget(&shared);
-    let p = read_picture(&png, &limits, &shared).expect("a picture");
+    let mut limits = ScanLimits::for_budget(&shared);
+    let p = read_picture(&png, &mut limits, &shared).expect("a picture");
     assert_eq!(p.codes.len(), 1);
     assert!(!shared.time_stopped());
-    let p = read_picture(&png, &limits, &shared).expect("a picture");
+    let p = read_picture(&png, &mut limits, &shared).expect("a picture");
     assert_eq!(why(&p), "time limit for code scans");
     assert!(shared.time_stopped());
 
@@ -538,7 +538,7 @@ fn more_codes_than_the_limit_are_said() {
     let png = gray_png(&pair, 2 * w, h);
     let budget = Budget::new(Limits::default());
     let mut limits = ScanLimits::for_budget(&budget);
-    let p = read_picture(&png, &limits, &budget).expect("a picture");
+    let p = read_picture(&png, &mut limits, &budget).expect("a picture");
     assert_eq!((p.codes.len(), p.capped), (2, false));
     let c = cover(&p);
     assert!(
@@ -546,7 +546,7 @@ fn more_codes_than_the_limit_are_said() {
         "both codes count: {c:?}"
     );
     limits.codes.max_codes = 1;
-    let p = read_picture(&png, &limits, &budget).expect("a picture");
+    let p = read_picture(&png, &mut limits, &budget).expect("a picture");
     assert_eq!((p.codes.len(), p.capped), (1, true));
 }
 
@@ -560,3 +560,29 @@ fn identity_is_the_sha256_of_the_bytes() {
 
 const GIF89A_SHA256: &str =
     "sha256:610f5ae4d76e332636a17bd357fd6ce99029316a99d320280d4d77a746bf29e8";
+
+/// The parts of very long pictures take their time from the read's own small pool. When it is
+/// used up the picture is not said to have no code, and the read is noted as cut by time.
+#[test]
+fn a_very_long_picture_uses_the_pool_of_the_read() {
+    let (w, h) = (32_736u32, 20u32);
+    let bars: Vec<u8> = (0..w * h)
+        .map(|i| if (i % w) % 40 < 4 { 0 } else { 255 })
+        .collect();
+    let png = gray_png(&bars, w, h);
+    // Time enough for the parts on any machine.
+    let budget = Budget::new(Limits {
+        max_time: Duration::from_secs(2_400),
+        ..Limits::default()
+    });
+    let mut limits = ScanLimits::for_budget(&budget);
+    let pool = limits.clock.parts();
+    let p = read_picture(&png, &mut limits, &budget).expect("a picture");
+    assert!(!p.parts_left_out && !budget.time_stopped());
+    let left = limits.clock.parts();
+    assert!(left < pool);
+    limits.clock.spent_on_parts(left);
+    let p = read_picture(&png, &mut limits, &budget).expect("a picture");
+    assert!(p.parts_left_out && budget.time_stopped());
+    assert_eq!(why(&p), "the time for very long pictures was used up");
+}
