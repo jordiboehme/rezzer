@@ -15,6 +15,11 @@ pub(crate) struct Rect {
     pub h: u32,
 }
 
+/// The longest side of a tile, in pixels. Reason: rxing counts the pixels of a row or column in
+/// 16 bits and compares a run with twice another one, so twice a padded side must fit; and a
+/// tile may be read at twice its size.
+pub(crate) const MAX_SIDE: u32 = (u16::MAX as u32 / 2 - 2 * crate::PAD) / 2;
+
 /// The starts of tiles of `size` along a side of `len` pixels, `step` apart; the last tile
 /// ends at the side's end.
 pub(crate) fn starts(len: u32, size: u32, step: u32) -> Vec<u32> {
@@ -32,16 +37,19 @@ pub(crate) fn starts(len: u32, size: u32, step: u32) -> Vec<u32> {
 }
 
 /// The tiles of a picture of `w` by `h` pixels: the whole picture when it is no larger than
-/// one tile, else overlapping tiles of at most [`Limits::tile_pixels`] each.
+/// one tile, else overlapping tiles of at most [`Limits::tile_pixels`] and [`MAX_SIDE`] each.
 pub(crate) fn tiles(w: u32, h: u32, limits: &Limits) -> Vec<Rect> {
     let max = limits.tile_pixels.max(1);
-    if u64::from(w) * u64::from(h) <= max {
+    if u64::from(w) * u64::from(h) <= max && w.max(h) <= MAX_SIDE {
         return vec![Rect { x: 0, y: 0, w, h }];
     }
     // A step of at least half a tile, so a small tile size cannot make the tiles too many.
     let step = |size: u32| size.saturating_sub(limits.overlap).max(size / 2).max(1);
     let grid = |tw: u32, th: u32| {
-        let (tw, th) = (tw.clamp(1, w), th.clamp(1, h));
+        let (tw, th) = (
+            tw.min(MAX_SIDE).clamp(1, w.max(1)),
+            th.min(MAX_SIDE).clamp(1, h.max(1)),
+        );
         let mut out = Vec::new();
         for y in starts(h, th, step(th)) {
             for x in starts(w, tw, step(tw)) {
@@ -55,11 +63,12 @@ pub(crate) fn tiles(w: u32, h: u32, limits: &Limits) -> Vec<Rect> {
     // Square tiles, or strips as wide or as high as the picture: the layout that reads the
     // fewest pixels.
     let mut layouts = vec![grid(side, side)];
-    if fit(w) > limits.overlap {
-        layouts.push(grid(w, fit(w)));
+    let (long, high) = (w.min(MAX_SIDE), h.min(MAX_SIDE));
+    if fit(long) > limits.overlap.min(h.saturating_sub(1)) {
+        layouts.push(grid(long, fit(long)));
     }
-    if fit(h) > limits.overlap {
-        layouts.push(grid(fit(h), h));
+    if fit(high) > limits.overlap.min(w.saturating_sub(1)) {
+        layouts.push(grid(fit(high), high));
     }
     let read = |t: &Vec<Rect>| {
         t.iter()
@@ -624,6 +633,35 @@ pub(crate) fn bullseyes(v: &[u8], w: u32, h: u32) -> Vec<(u32, u32, f32)> {
 mod tests {
     use super::*;
 
+    /// No tile is longer than what rxing can count, with its padding and doubled, both ways.
+    #[test]
+    fn no_side_of_a_tile_is_longer_than_rxing_counts() {
+        let limits = Limits::default();
+        let twice = |side: u32| 2 * (2 * side + 2 * crate::PAD);
+        assert!(twice(MAX_SIDE) <= u32::from(u16::MAX));
+        assert!(twice(MAX_SIDE + 1) > u32::from(u16::MAX));
+        assert_eq!(tiles(MAX_SIDE, 50, &limits).len(), 1);
+        assert_eq!(tiles(50, MAX_SIDE, &limits).len(), 1);
+        for (w, h) in [
+            (MAX_SIDE + 1, 50),
+            (50, MAX_SIDE + 1),
+            (400_000, 9),
+            (9, 400_000),
+        ] {
+            let t = tiles(w, h, &limits);
+            assert!(t.len() > 1, "{w} by {h}");
+            assert!(t.iter().all(|r| r.w.max(r.h) <= MAX_SIDE), "{w} by {h}");
+            // They reach the end, and neighbours share the overlap.
+            let last = t.last().unwrap();
+            assert_eq!((last.x + last.w, last.y + last.h), (w, h));
+            for pair in t.windows(2) {
+                let shared = (pair[0].x + pair[0].w).saturating_sub(pair[1].x)
+                    + (pair[0].y + pair[0].h).saturating_sub(pair[1].y);
+                assert!(shared >= limits.overlap, "{w} by {h}: {shared}");
+            }
+        }
+    }
+
     #[test]
     fn a_large_picture_is_cut_into_overlapping_tiles() {
         let limits = Limits::default();
@@ -641,7 +679,7 @@ mod tests {
         }
         // A long thin picture keeps its tiles under the cap.
         let thin = tiles(100, 1_000_000, &limits);
-        assert!(thin.iter().all(|r| r.w == 100 && r.h == 40_000));
+        assert!(thin.iter().all(|r| r.w == 100 && r.h == MAX_SIDE));
         // An A4 page at 300 dpi is read in strips, not in six square tiles.
         let page = tiles(2481, 3508, &limits);
         assert_eq!(page.len(), 3, "{page:?}");
@@ -649,6 +687,8 @@ mod tests {
             page.iter()
                 .all(|r| u64::from(r.w) * u64::from(r.h) <= 4_000_000)
         );
+        // Nor when it lies on its side.
+        assert_eq!(tiles(3508, 2481, &limits).len(), 3);
     }
 
     #[test]

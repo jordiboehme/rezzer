@@ -3949,6 +3949,7 @@ mod tests {
             payload: barcodes::Payload::Text(t.to_string()),
             bytes: t.len(),
             bounds: [0, top, 100, top + 2],
+            placed: true,
         };
         use barcodes::Symbology::{Code128, QrCode};
         assert_eq!(distinct_codes(&[]), 0);
@@ -4119,6 +4120,7 @@ mod tests {
             payload: barcodes::Payload::Text(t.to_string()),
             bytes: t.len(),
             bounds: [0, 0, 100, 20],
+            placed: true,
         };
         use barcodes::Symbology::{Code39, Code128};
         let known = [value_hash("4006381333931"), value_hash("2026004711"), 0, 0];

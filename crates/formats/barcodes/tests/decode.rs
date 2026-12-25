@@ -1041,3 +1041,62 @@ fn a_stop_asked_for_ends_the_scan() {
     assert_eq!(s.codes.len(), 1);
     assert_eq!(s.codes[0].payload, Payload::Text("stop here".into()));
 }
+
+/// `code` pasted into a white picture of `w` by `h` pixels with its corner at `at`.
+fn pasted(code: &(Vec<u8>, u32, u32), (w, h): (u32, u32), at: (u32, u32)) -> Vec<u8> {
+    let (g, gw, gh) = code;
+    let mut page = vec![255u8; (w * h) as usize];
+    for row in 0..*gh {
+        let to = ((at.1 + row) * w + at.0) as usize;
+        page[to..to + *gw as usize]
+            .copy_from_slice(&g[(row * gw) as usize..((row + 1) * gw) as usize]);
+    }
+    page
+}
+
+/// rxing counts pixels of a row in 16 bits, and twice a run of them. A strip wider or higher
+/// than that is read in tiles, and a code at the seam of two tiles lies whole in one of them.
+#[test]
+fn a_code_anywhere_in_a_very_long_strip_is_read() {
+    let m = modules(Symbology::QrCode, "strip", None);
+    let code = m.gray(2, 4, 0);
+    let (cw, ch) = (code.1, code.2);
+    // The start, a seam of tiles of 16,367 pixels, the end; the last strip stands upright.
+    for (len, at, upright) in [
+        (40_000u32, 0, false),
+        (40_000, 16_340, false),
+        (66_000, 66_000 - cw, false),
+        (40_000, 16_340, true),
+    ] {
+        let mut page = pasted(&code, (len, ch), (at, 0));
+        let (mut w, mut h) = (len, ch);
+        if upright {
+            page = (0..len)
+                .flat_map(|x| (0..ch).map(move |y| (y * len + x) as usize))
+                .map(|i| page[i])
+                .collect();
+            (w, h) = (ch, len);
+        }
+        let picture = Picture {
+            pixels: Pixels::Gray(&page),
+            width: w,
+            height: h,
+        };
+        let scan = decode(&picture, &unhurried());
+        let codes = scan.as_ref().map_or(0, |s| s.codes.len());
+        assert_eq!(codes, 1, "{w} by {h}, code at {at}: {scan:?}");
+    }
+}
+
+/// rxing gives no points for a Data Matrix of one pixel a module. The box is then the part of
+/// the picture that was read, and the code says that its place is not known.
+#[test]
+fn a_code_without_a_place_says_so() {
+    let m = modules(Symbology::DataMatrix, "AB12", None);
+    for (px, placed) in [(1, false), (2, true)] {
+        let page = pasted(&m.gray(px, 2, 0), (800, 600), (500, 400));
+        let scan = scan_gray(&page, 800, 600);
+        assert_eq!(scan.codes.len(), 1, "{px} pixels a module");
+        assert_eq!(scan.codes[0].placed, placed, "{px} pixels a module");
+    }
+}

@@ -155,6 +155,9 @@ pub struct Code {
     /// code read along a level or upright line is boxed by its bars; read along a slanted
     /// line, the box is that line, a little widened.
     pub bounds: [u32; 4],
+    /// Whether the decoder said where the code lies. It does not for some very small codes:
+    /// `bounds` is then the whole part of the picture that was read.
+    pub placed: bool,
 }
 
 /// The codes of one picture.
