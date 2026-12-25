@@ -9,7 +9,9 @@ use crate::common::{Builder, assert_steps_within, counted, markdown, read, read_
 use rezzer_model::ReadOutcome;
 
 /// A structure element: its role, the element over it, the numbers of its content and more
-/// keys. Its page is the first one.
+/// keys. Its page is the first one, unless the keys have a `/Pg`. After a `/K` in the keys stand
+/// more entries of its content. `P1`, `P2`, `X0` and `X1` there stand for references to the
+/// pages and forms.
 struct Elem(&'static str, Option<usize>, &'static [usize], &'static str);
 
 /// The elements of [`all_kinds`] and what they hold: headings, paragraphs, a list, a table and
@@ -87,7 +89,7 @@ fn file_of(
     let mut b = Builder::default();
     let (catalog, tree, root) = (b.reserve(), b.reserve(), b.reserve());
     let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
-    let [picture, other] = [120, 30].map(|grey| {
+    let [picture, other, third] = [120, 30, 200].map(|grey| {
         b.stream(
             "/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray \
              /BitsPerComponent 8",
@@ -101,7 +103,8 @@ fn file_of(
         .map(|(k, id)| format!("/X{k} {id} 0 R "))
         .collect();
     let resources = b.add(format!(
-        "<< /Font << /F1 {font} 0 R >> /XObject << /Im {picture} 0 R /In {other} 0 R {names} >> >>"
+        "<< /Font << /F1 {font} 0 R >> /XObject << /Im {picture} 0 R /In {other} 0 R \
+         /Jm {third} 0 R {names} >> >>"
     ));
     for (id, (keys, content)) in ids.iter().zip(forms) {
         let len = content.len();
@@ -140,11 +143,24 @@ fn file_of(
     for (k, Elem(role, up, numbers, more)) in elems.iter().enumerate() {
         let up = up.map_or(root, |u| at[u]);
         let numbers: String = numbers.iter().map(|m| format!("{m} ")).collect();
+        let mut more = more.to_string();
+        for (name, ids) in [("P", &kids), ("X", &ids)] {
+            for (i, id) in ids.iter().enumerate() {
+                let i = if name == "P" { i + 1 } else { i };
+                more = more.replace(&format!("{name}{i} "), &format!("{id} 0 R "));
+            }
+        }
+        let (more, entries) = more.split_once("/K").unwrap_or((&more, ""));
+        let page = if more.contains("/Pg") {
+            String::new()
+        } else {
+            format!("/Pg {} 0 R", kids[0])
+        };
         b.set(
             at[k],
             format!(
-                "<< /Type /StructElem /S /{role} /P {up} 0 R /Pg {} 0 R {more} /K [{numbers}{}] >>",
-                kids[0],
+                "<< /Type /StructElem /S /{role} /P {up} 0 R {page} {more} \
+                 /K [{numbers}{entries}{}] >>",
                 refs(&below(Some(k)))
             ),
         );
@@ -501,14 +517,399 @@ fn a_figure_in_a_form_leaves_the_picture_of_the_page_alone() {
     );
     let form = picture("Im", 300);
     let out = read(&file_of(&PARTS, &[(PAGE, &page)], &[(FORM, &form)], rows));
-    let caption = |place: &str| {
-        let of = |a: &&rezzer_model::Asset| a.alt.as_deref().is_some_and(|t| t.contains(place));
-        let asset = out.document.assets.iter().find(of);
-        let asset = asset.unwrap_or_else(|| panic!("{place}: {:?}", out.document.assets));
-        asset.caption.as_deref()
+    assert_eq!(caption(&out, "box 56, 400"), None);
+    assert_eq!(caption(&out, "box 300, 400"), Some("A chart of the lamps."));
+}
+
+/// The caption of the picture whose box starts at `place`.
+fn caption<'a>(out: &'a ReadOutcome, place: &str) -> Option<&'a str> {
+    let of = |a: &&rezzer_model::Asset| a.alt.as_deref().is_some_and(|t| t.contains(place));
+    let asset = out.document.assets.iter().find(of);
+    let asset = asset.unwrap_or_else(|| panic!("{place}: {:?}", out.document.assets));
+    asset.caption.as_deref()
+}
+
+/// Marked content `number` with a picture whose box starts at `x`, 400.
+fn drawn(number: usize, name: &str, x: u32) -> String {
+    format!("/Span <</MCID {number}>> BDC q 60 0 0 40 {x} 400 cm /{name} Do Q EMC\n")
+}
+
+const LAMPS: &str = "BT /F1 12 Tf 72 700 Td (Lamps.) Tj ET\n";
+
+/// A parent tree that gives the number of a picture to the element around its Figure, or to
+/// the wrong Figure, takes no alternative text away: the Figure lists the number itself, and no
+/// form is there that could hold it.
+#[test]
+fn a_figure_keeps_its_picture_when_the_parent_tree_names_another_element() {
+    const PARTS: [Elem; 3] = [
+        Elem("Sect", None, &[], ""),
+        Elem("Figure", Some(0), &[1], "/Alt (The bell)"),
+        Elem("Figure", Some(0), &[0], "/Alt (The lamp)"),
+    ];
+    let page = format!("{LAMPS}{}{}", drawn(0, "Im", 56), drawn(1, "In", 300));
+    for row in [[2, 1], [0, 0], [1, 2]] {
+        let out = read(&file_of(&PARTS, &[(PAGE, &page)], &[], &[(0, &row)]));
+        assert_eq!(caption(&out, "box 56, 400"), Some("The lamp"), "{row:?}");
+        assert_eq!(caption(&out, "box 300, 400"), Some("The bell"), "{row:?}");
+        assert!(!markdown(&out).contains("not matched"), "{row:?}");
+    }
+    // The bell stands in a form: its reference says so, and the parent tree gives the number
+    // 0 of the page to the section around the lamp only.
+    const IN_FORM: [Elem; 3] = [
+        Elem("Sect", None, &[], ""),
+        Elem(
+            "Figure",
+            Some(0),
+            &[],
+            "/Alt (The bell) /K <</Type /MCR /Stm X0 /MCID 0>>",
+        ),
+        Elem("Figure", Some(0), &[0], "/Alt (The lamp)"),
+    ];
+    let page = format!("{LAMPS}{}/X0 Do\n", drawn(0, "Im", 56));
+    let form = drawn(0, "In", 300);
+    for row in [[2], [0]] {
+        let rows: &[(i64, &[usize])] = &[(0, &row), (5, &[1])];
+        let out = read(&file_of(&IN_FORM, &[(PAGE, &page)], &[(FORM, &form)], rows));
+        assert_eq!(caption(&out, "box 56, 400"), Some("The lamp"), "{row:?}");
+        assert_eq!(caption(&out, "box 300, 400"), Some("The bell"), "{row:?}");
+    }
+    // Both stand in the form, and its row of the parent tree is wrong.
+    const BOTH: [Elem; 3] = [
+        Elem("Sect", None, &[], ""),
+        Elem(
+            "Figure",
+            Some(0),
+            &[],
+            "/Alt (The bell) /K <</Type /MCR /Stm X0 /MCID 1>>",
+        ),
+        Elem(
+            "Figure",
+            Some(0),
+            &[],
+            "/Alt (The lamp) /K <</Type /MCR /Stm X0 /MCID 0>>",
+        ),
+    ];
+    let both = format!("{}{}", drawn(0, "Im", 56), drawn(1, "In", 300));
+    let page_draws = format!("{LAMPS}/X0 Do\n");
+    for row in [[2, 1], [0, 0], [1, 2]] {
+        let pages = [(PAGE, &page_draws[..])];
+        let out = read(&file_of(&BOTH, &pages, &[(FORM, &both)], &[(5, &row)]));
+        assert_eq!(caption(&out, "box 56, 400"), Some("The lamp"), "{row:?}");
+        assert_eq!(caption(&out, "box 300, 400"), Some("The bell"), "{row:?}");
+    }
+    // The form of the bell is not drawn: its number does not take a picture of the page.
+    const HIDDEN: [Elem; 2] = [
+        Elem("P", None, &[0, 1], ""),
+        Elem(
+            "Figure",
+            None,
+            &[],
+            "/Alt (The bell) /K <</Type /MCR /Stm X0 /MCID 0>>",
+        ),
+    ];
+    let undrawn = format!("{LAMPS}{both}");
+    let rows: &[(i64, &[usize])] = &[(0, &[0, 0]), (5, &[1])];
+    let pages = [(PAGE, &undrawn[..])];
+    let out = read(&file_of(&HIDDEN, &pages, &[(FORM, &form)], rows));
+    assert_eq!(caption(&out, "box 56, 400"), None);
+    assert_eq!(caption(&out, "box 300, 400"), None);
+    // The same without the reference to the form: the page gives its number 0 to a paragraph
+    // around the lamp, which does not list it. The number stays with the Figures that do.
+    const PLAIN: [Elem; 3] = [
+        Elem("P", None, &[], ""),
+        Elem("Figure", Some(0), &[0], "/Alt (The lamp)"),
+        Elem("P", None, &[1], ""),
+    ];
+    let page = format!("{LAMPS}{}/X0 Do\n", drawn(0, "Im", 56));
+    let rows: &[(i64, &[usize])] = &[(0, &[0]), (5, &[1])];
+    let out = read(&file_of(&PLAIN, &[(PAGE, &page)], &[(FORM, &form)], rows));
+    assert_eq!(caption(&out, "box 56, 400"), Some("The lamp"));
+}
+
+/// The page of a reference wins over the page of its element: a Figure of the first page with
+/// its picture on the second one, and one with pictures on both.
+#[test]
+fn a_figure_stands_on_the_pages_of_its_references() {
+    let second = "/StructParents 1";
+    let first = format!("{LAMPS}{}", drawn(0, "Im", 56));
+    let bare = LAMPS.to_string();
+    let next = drawn(0, "In", 300);
+    let bell = |more: &'static str, own: &'static [usize]| {
+        [
+            Elem("Figure", None, own, more),
+            Elem("Figure", None, &[], "/Alt (The clock) /Pg P2 /K 1"),
+        ]
     };
-    assert_eq!(caption("box 56, 400"), None);
-    assert_eq!(caption("box 300, 400"), Some("A chart of the lamps."));
+    let clock = drawn(1, "Jm", 100);
+    let on_page = "/Alt (The bell) /K <</Type /MCR /Pg P2 /MCID 0>>";
+    let in_form = "/Alt (The bell) /K <</Type /MCR /Pg P2 /Stm X0 /MCID 0>>";
+    for (more, key, content) in [
+        (on_page, "", format!("{next}{clock}")),
+        (in_form, FORM, format!("{clock}/X0 Do\n")),
+        // A form without a key: its number is one of the page.
+        (in_form, "", format!("{clock}/X0 Do\n")),
+    ] {
+        let content = format!("{LAMPS}{content}");
+        let rows: &[(i64, &[usize])] = &[(0, &[0]), (1, &[0, 1]), (5, &[0])];
+        for (own, page) in [(&[][..], &bare), (&[0][..], &first)] {
+            let pages = [(PAGE, &page[..]), (second, &content[..])];
+            let out = read(&file_of(&bell(more, own), &pages, &[(key, &next)], rows));
+            assert_eq!(caption(&out, "box 300, 400"), Some("The bell"), "{more}");
+            assert_eq!(caption(&out, "box 100, 400"), Some("The clock"), "{more}");
+            if !own.is_empty() {
+                assert_eq!(caption(&out, "box 56, 400"), Some("The bell"), "{more}");
+            }
+            assert!(!markdown(&out).contains("not matched"), "{more}");
+        }
+    }
+    // The second page shows nothing of the Figure: its text is said once, on its own page, and
+    // a picture without a tag there does not take it.
+    let pages = [(PAGE, &bare[..]), (second, &drawn(7, "In", 300)[..])];
+    let out = read(&file_of(&bell(on_page, &[0]), &pages, &[], &[(0, &[0])]));
+    let t = markdown(&out);
+    assert_eq!(t.matches("The bell").count(), 1, "{t}");
+    assert_eq!(caption(&out, "box 300, 400"), Some("The clock"));
+    // With no other Figure for it, that picture stays without a caption.
+    let alone = [Elem("Figure", None, &[0], on_page)];
+    let out = read(&file_of(&alone, &pages, &[], &[(0, &[0])]));
+    assert_eq!(caption(&out, "box 300, 400"), None);
+    // So it is on a page without a picture, and on one that is shown whole: its own Figure
+    // comes first there, and the one of the first page is not said again.
+    let whole = "q 595 0 0 842 0 0 cm /In Do Q\n";
+    for content in [LAMPS, whole] {
+        let pages = [(PAGE, &bare[..]), (second, content)];
+        let out = read(&file_of(&bell(on_page, &[0]), &pages, &[], &[(0, &[0])]));
+        let t = markdown(&out);
+        assert_eq!(t.matches("The bell").count(), 1, "{t}");
+        assert!(t.contains("The clock"), "{t}");
+    }
+}
+
+/// The rows of a table: the cells of page 1, then four of page 2, placed by their references.
+macro_rules! long_table {
+    ($entry:literal) => {
+        [
+            Elem("H1", None, &[4], ""),
+            Elem("Table", None, &[], ""),
+            Elem("TR", Some(1), &[], "/Pg null"),
+            Elem("TH", Some(2), &[0], "/Pg null"),
+            Elem("TH", Some(2), &[1], "/Pg null"),
+            Elem("TR", Some(1), &[], "/Pg null"),
+            Elem("TD", Some(5), &[], concat!("/Pg null /K ", $entry, "0>>")),
+            Elem("TD", Some(5), &[], concat!("/Pg null /K ", $entry, "1>>")),
+            Elem("TR", Some(1), &[], "/Pg null"),
+            Elem("TD", Some(8), &[], concat!("/Pg null /K ", $entry, "2>>")),
+            Elem("TD", Some(8), &[], concat!("/Pg null /K ", $entry, "3>>")),
+            Elem("TR", Some(1), &[], "/Pg null"),
+            Elem("TD", Some(11), &[], concat!("/Pg null /K ", $entry, "4>>")),
+            Elem("TD", Some(11), &[], concat!("/Pg null /K ", $entry, "5>>")),
+            Elem("P", None, &[5], concat!("/K ", $entry, "6>>")),
+            Elem("H2", None, &[], concat!("/K ", $entry, "7>>")),
+        ]
+    };
+}
+const ON_PAGE: [Elem; 16] = long_table!("<</Type /MCR /Pg P2 /MCID ");
+const IN_X0: [Elem; 16] = long_table!("<</Type /MCR /Pg P2 /Stm X0 /MCID ");
+
+/// Content of an element that begins on an earlier page, or whose section only has a page:
+/// the references say where it stands, and the key of a form is taken there and only there.
+/// The cells on the second page are none of the first one, whose few cells stay a table.
+#[test]
+fn content_in_a_form_belongs_to_the_page_of_its_reference() {
+    let first: String = [
+        line(4, 56.0, 780.0, "The old harbour"),
+        line(0, 56.0, 740.0, "Ware"),
+        line(1, 300.0, 740.0, "Place"),
+        line(5, 56.0, 100.0, "The clerk took the lamp"),
+    ]
+    .concat();
+    let cells = |shown: &[usize]| -> String {
+        let names = ["Ink", "Cellar", "Quills", "Drawer", "Oil", "Shelf"];
+        let cell = |(k, name): (usize, &&str)| {
+            let name = if shown.contains(&k) { name } else { "" };
+            let (x, y) = (56.0 + 244.0 * (k % 2) as f32, 780.0 - 16.0 * (k / 2) as f32);
+            line(k, x, y, name)
+        };
+        names.iter().enumerate().map(cell).collect()
+    };
+    let more = [
+        line(6, 56.0, 700.0, "and went home in the evening with the oil."),
+        line(7, 56.0, 660.0, "In the store"),
+    ]
+    .concat();
+    let own: &[usize] = &[3, 4, 3, 3, 0, 14];
+    let next: &[usize] = &[6, 7, 9, 10, 12, 13, 14, 15];
+    let second = "/StructParents 1";
+    let content = format!("{}{more}", cells(&[0, 1, 2, 3, 4, 5]));
+    let pages = [(PAGE, &first[..]), (second, &content[..])];
+    let plain = shape(&read(&file_of(
+        &ON_PAGE,
+        &pages,
+        &[],
+        &[(0, own), (1, next)],
+    )));
+    for part in [
+        "# The old harbour\n",
+        "| Ware | Place |",
+        "| Oil | Shelf |",
+        "## In the store\n",
+    ] {
+        assert!(plain.0.contains(part), "{part:?} in {}", plain.0);
+    }
+    for (draw, rows) in [
+        ("/X0 Do\n", vec![(0, own), (1, &[][..]), (5, next)]),
+        // The first page names other elements for the numbers.
+        ("/X0 Do\n", vec![(0, own), (1, own), (5, next)]),
+    ] {
+        let pages = [(PAGE, &first[..]), (second, draw)];
+        let out = shape(&read(&file_of(&IN_X0, &pages, &[(FORM, &content)], &rows)));
+        assert_eq!(out, plain);
+    }
+    // The same form on the first page too: there it is no part of the elements.
+    let both = format!("{first}q 1 0 0 1 0 -200 cm /X0 Do Q\n");
+    let pages = [(PAGE, &both[..]), (second, "/X0 Do\n")];
+    let rows: &[(i64, &[usize])] = &[(0, own), (5, next)];
+    let t = markdown(&read(&file_of(&IN_X0, &pages, &[(FORM, &content)], rows)));
+    assert_eq!(t.matches("| Oil | Shelf |").count(), 1, "{t}");
+    assert_eq!(t.matches("## In the store\n").count(), 1, "{t}");
+    assert!(!t.contains("Ink Ink"), "{t}");
+    // Few of the cells on the second page have a text: their columns stay.
+    let content = format!("{}{more}", cells(&[0, 3]));
+    let pages = [(PAGE, &first[..]), (second, &content[..])];
+    let t = markdown(&read(&file_of(
+        &ON_PAGE,
+        &pages,
+        &[],
+        &[(0, own), (1, next)],
+    )));
+    assert!(
+        t.contains("| Ink |  |") && t.contains("|  | Drawer |"),
+        "{t}"
+    );
+}
+
+/// Two forms with one key that both show a number: the file does not say which one the element
+/// means, so neither is it. One form drawn twice is one content, and a form that shows nothing
+/// under the number takes nothing away.
+#[test]
+fn two_forms_with_one_key_leave_the_element_open() {
+    let lamp = line(0, 56.0, 700.0, "The lamp stands in the hall.");
+    let bell = line(0, 56.0, 600.0, "The bell of the tower");
+    let last = line(1, 56.0, 500.0, "The clerk went home");
+    let empty = "/Span <</MCID 0>> BDC EMC\n";
+    let rows: &[(i64, &[usize])] = &[(0, &[]), (5, &[0, 1])];
+    let t = |page: &str, forms: &[&str]| {
+        let forms: Vec<(&str, &str)> = forms.iter().map(|f| (FORM, *f)).collect();
+        markdown(&read(&file_of(&TWO, &[(PAGE, page)], &forms, rows)))
+    };
+    let (both, beside) = ("/X0 Do /X1 Do\n", format!("{bell}{last}"));
+    let out = t(both, &[&lamp, &beside]);
+    assert_eq!((level(&out, "The lamp"), level(&out, "The bell")), (0, 0));
+    // The number that only one of them shows is not in doubt.
+    assert!(level(&out, "The clerk") > 0, "{out}");
+    let out = t(both, &[&lamp, empty]);
+    assert_eq!(level(&out, "The lamp"), 1);
+    let out = t("/X0 Do q 1 0 0 1 0 -300 cm /X0 Do Q\n", &[&lamp]);
+    assert_eq!(level(&out, "The lamp"), 1);
+    // A form without a key in one of them shows the number too: the one with the key is meant.
+    let forms = [(FORM, &format!("{lamp}/X1 Do\n")[..]), ("", &bell[..])];
+    let out = markdown(&read(&file_of(&TWO, &[(PAGE, "/X0 Do\n")], &forms, rows)));
+    assert_eq!((level(&out, "The lamp"), level(&out, "The bell")), (1, 0));
+}
+
+/// A form without a key whose number the page or another form shows too: a reference that names
+/// the form settles whose content it is. Two references that name it for two elements do not.
+#[test]
+fn a_reference_that_names_the_form_settles_a_doubt() {
+    const NAMED: [Elem; 4] = [
+        Elem("H1", None, &[0], ""),
+        Elem("H2", None, &[], "/K <</Type /MCR /Stm X0 /MCID 0>>"),
+        Elem("H3", None, &[], "/K <</Type /MCR /Pg P1 /Stm X1 /MCID 0>>"),
+        Elem(
+            "Figure",
+            None,
+            &[],
+            "/Alt (The clock) /K <</Type /MCR /Stm X1 /MCID 1>>",
+        ),
+    ];
+    const TWICE: [Elem; 3] = [
+        Elem("H1", None, &[0], ""),
+        Elem("H2", None, &[], "/K <</Type /MCR /Stm X0 /MCID 0>>"),
+        Elem("H3", None, &[], "/K <</Type /MCR /Stm X0 /MCID 0>>"),
+    ];
+    let head = line(0, 56.0, 780.0, "The old harbour");
+    let lamp = line(0, 56.0, 700.0, "The lamp stands in the hall.");
+    let more = format!(
+        "{}{}",
+        line(0, 56.0, 600.0, "The bell of the tower"),
+        drawn(1, "Im", 300)
+    );
+    let page = format!("{head}{}/X0 Do /X1 Do\n", drawn(1, "In", 56));
+    let forms = [("", &lamp[..]), ("/StructParents 77", &more[..])];
+    let out = read(&file_of(&NAMED, &[(PAGE, &page)], &forms, &[(0, &[0])]));
+    let t = markdown(&out);
+    let levels = ["The old", "The lamp", "The bell"].map(|text| level(&t, text));
+    assert_eq!(levels, [1, 2, 3], "{t}");
+    assert_eq!(caption(&out, "box 300, 400"), Some("The clock"));
+    assert_eq!(caption(&out, "box 56, 400"), None);
+    // Content that a reference names leaves no doubt about the other form, which holds the
+    // numbers of the page.
+    let of_page = line(0, 56.0, 600.0, "The bell of the tower");
+    let forms_too = [("", &lamp[..]), ("", &of_page[..])];
+    const ONE: [Elem; 2] = [
+        Elem("H1", None, &[0], ""),
+        Elem("H2", None, &[], "/K <</Type /MCR /Stm X0 /MCID 0>>"),
+    ];
+    let pages = [(PAGE, "/X0 Do /X1 Do\n")];
+    let t = markdown(&read(&file_of(&ONE, &pages, &forms_too, &[(0, &[0])])));
+    assert_eq!(
+        (level(&t, "The bell"), level(&t, "The lamp")),
+        (1, 2),
+        "{t}"
+    );
+    // The same number in a form without a key inside one with a key, whose content a reference
+    // names: it is still the one of the form around it.
+    let outer = format!("{lamp}/X1 Do\n");
+    let nested = [(FORM, &outer[..]), ("", &of_page[..])];
+    let pages = [(PAGE, "/X0 Do\n")];
+    let t = markdown(&read(&file_of(&ONE, &pages, &nested, &[(5, &[1])])));
+    assert_eq!(level(&t, "The bell"), 0, "{t}");
+    assert!(level(&t, "The lamp") > 0, "{t}");
+    // A reference counts on its own page only.
+    const LATER: [Elem; 2] = [
+        Elem("H1", None, &[0], ""),
+        Elem("H2", None, &[], "/K <</Type /MCR /Pg P2 /Stm X0 /MCID 0>>"),
+    ];
+    let first = format!("{head}/X0 Do\n");
+    let pages = [(PAGE, &first[..]), ("/StructParents 1", "/X0 Do\n")];
+    let forms_later = [("", &lamp[..])];
+    let t = markdown(&read(&file_of(&LATER, &pages, &forms_later, &[(0, &[0])])));
+    assert_eq!(t.matches("# The lamp stands").count(), 1, "{t}");
+    assert_eq!(t.matches("The lamp stands").count(), 2, "{t}");
+    // The page gives the number 1, which it does not show, to a paragraph that lists it: the
+    // reference of the Figure still names the picture in the form.
+    let pages = [(PAGE, &format!("{head}{LAMPS}/X1 Do\n")[..])];
+    const LISTED: [Elem; 3] = [
+        Elem("H1", None, &[0], ""),
+        Elem("P", None, &[1], ""),
+        Elem(
+            "Figure",
+            None,
+            &[],
+            "/Alt (The clock) /K <</Type /MCR /Stm X1 /MCID 1>>",
+        ),
+    ];
+    let out = read(&file_of(&LISTED, &pages, &forms, &[(0, &[0, 1])]));
+    assert_eq!(caption(&out, "box 300, 400"), Some("The clock"));
+    let page = format!("{head}/X0 Do\n");
+    let forms = [("", &lamp[..])];
+    let t = markdown(&read(&file_of(
+        &TWICE,
+        &[(PAGE, &page)],
+        &forms,
+        &[(0, &[0])],
+    )));
+    assert_eq!((level(&t, "The old"), level(&t, "The lamp")), (1, 0), "{t}");
 }
 
 /// The parent tree of a hostile file: one that holds itself, and one with far more rows than
@@ -580,6 +981,24 @@ fn the_lookups_by_the_keys_of_forms_are_counted() {
         let more = deep.saturating_sub(one);
         assert!((156_039..180_000).contains(&more), "{one} {deep}");
     }
+    // One element with all the content of a keyed form on the second page, asked for each
+    // number: its list is read once.
+    let long = |n: usize| {
+        let list: String = (0..n)
+            .map(|m| format!("<</Type /MCR /Pg P2 /Stm X0 /MCID {m}>> "))
+            .collect();
+        let list: &'static str = Box::leak(format!("/K {list}").into_boxed_str());
+        let elems = [Elem("P", None, &[], list)];
+        let form: String = (0..n)
+            .map(|m| format!("/P <</MCID {m}>> BDC EMC\n"))
+            .collect();
+        let form = format!("{form}{}", line(0, 56.0, 700.0, "The lamp"));
+        let row = vec![0; n];
+        let pages = [(PAGE, LAMPS), ("/StructParents 1", "/X0 Do\n")];
+        steps(&file_of(&elems, &pages, &[(FORM, &form)], &[(5, &row)]))
+    };
+    let (half, all) = (long(2_000), long(4_000));
+    assert_steps_within("4,000 numbers against 2,000", all, half, 3, 10_000);
     let beside = |n: usize| {
         let forms: Vec<(String, String)> = (0..n)
             .map(|k| {

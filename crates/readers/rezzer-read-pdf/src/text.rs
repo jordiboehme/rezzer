@@ -35,6 +35,7 @@ use skrifa::{FontRef, MetadataProvider};
 
 use crate::fallback::Raw;
 use crate::layout::{Run, UriTarget};
+use crate::listed::Listed;
 use crate::order::{Told, Turn, runs_in, runs_of};
 use crate::quote::{Marked, Quote, Quoting};
 use crate::regions;
@@ -1621,6 +1622,8 @@ struct Known {
     fonts: HashMap<u128, FontInfo>,
     properties: HashMap<ObjectIdentifier, Option<Rc<str>>>,
     off: HashSet<ObjectIdentifier>,
+    /// What the elements of the tag tree list, for the content of forms.
+    listed: Listed,
 }
 
 /// The parts of the graphics state the walk follows.
@@ -1709,7 +1712,8 @@ impl<'w> Walk<'w> {
     }
 
     fn finish(mut self, cut: Option<(usize, String)>) -> Walked {
-        let in_forms = name_content(self.origin, &mut self.marks);
+        let listed = &mut self.known.listed;
+        let in_forms = name_content(self.origin, self.page, &mut self.marks, listed);
         Walked {
             cut,
             marks: self.marks,
@@ -2158,8 +2162,9 @@ impl<'w> Walk<'w> {
     /// (`None` for the page's), and whether it is the key of the content stream itself. The
     /// innermost open form whose key names an element of this page for the number counts, else
     /// the page. A key without one is stale (a form copied from another page or file, or drawn
-    /// again on a later page), and so is one whose element does not say its page. `None` when
-    /// the page is over its bound.
+    /// again on a later page), and so is one whose element does not say its page. The page is
+    /// the one of the content: an element can begin on an earlier page. `None` when the page
+    /// is over its bound.
     fn naming_key(&mut self, number: Option<i32>) -> Option<(Option<i64>, bool)> {
         let Some(own) = self.forms.last() else {
             return Some((None, true));
@@ -2180,10 +2185,11 @@ impl<'w> Walk<'w> {
                 break;
             }
             looked += 1;
-            let elem = pdf
-                .role_at(key, number)
-                .and_then(|e| pdf.struct_tree()?.elems.get(e));
-            if elem.is_some_and(|e| e.page == Some(self.page)) {
+            let here = |e: usize| {
+                let listed = &mut self.known.listed;
+                Some(listed.on_page(pdf.struct_tree()?, e, number, self.page))
+            };
+            if pdf.role_at(key, number).and_then(here) == Some(true) {
                 found = Some((key, k == 0));
                 break;
             }
@@ -3124,8 +3130,15 @@ pub(crate) struct Gl {
 /// its own may hold numbers of what it is drawn in (some writers put the content of the page
 /// into one form), or numbers of another file. They count only where nothing else shows text
 /// or a picture under the same number: the stream with the key is always meant, and two forms
-/// leave a doubt. One form drawn twice is one content.
-fn name_content(origin: Origin<'_>, marks: &mut [Mark]) -> Vec<InForm> {
+/// leave a doubt. One form drawn twice is one content. Two forms with one key of their own that
+/// both show a number leave that doubt too. Without it the element whose reference names the
+/// form is the one, before the element of the parent tree, which can be wrong.
+fn name_content(
+    origin: Origin<'_>,
+    page: u32,
+    marks: &mut [Mark],
+    listed: &mut Listed,
+) -> Vec<InForm> {
     let mut in_forms = Vec::new();
     // The bytes the fallback parser reads have no tag tree.
     let Origin::Canonical(pdf) = origin else {
@@ -3134,23 +3147,60 @@ fn name_content(origin: Origin<'_>, marks: &mut [Mark]) -> Vec<InForm> {
     if marks.iter().all(|m| m.place.is_none()) {
         return in_forms;
     }
-    crate::work::add(2 * marks.len() as u64);
+    crate::work::add(4 * marks.len() as u64);
     // For each number under a key, the one content stream that shows it (`Some(None)` for the
     // page), `None` when several do.
     type Shown = Option<Option<ObjectIdentifier>>;
-    let mut shown: HashMap<(Option<i64>, i32), Shown> = HashMap::new();
-    for m in marks.iter().filter(|m| m.shows) {
-        let Some(number) = m.own_mcid else { continue };
-        let one = shown.entry((m.key, number)).or_insert(Some(m.place));
-        if *one != Some(m.place) {
-            *one = None;
+    fn show(all: &mut HashMap<(Option<i64>, i32), Shown>, m: &Mark) {
+        let Some(number) = m.own_mcid.filter(|_| m.shows) else {
+            return;
+        };
+        let one = all.entry((m.key, number)).or_insert(Some(m.place));
+        *one = one.filter(|place| *place == m.place);
+    }
+    // First of the forms with a key of their own.
+    let mut by_owners = HashMap::new();
+    let owner = |m: &Mark| m.own_key && m.key.is_some();
+    marks
+        .iter()
+        .filter(|m| owner(m))
+        .for_each(|m| show(&mut by_owners, m));
+    for m in marks.iter_mut().filter(|m| owner(m)) {
+        let one = m.own_mcid.and_then(|n| by_owners.get(&(m.key, n)));
+        if one == Some(&None) {
+            m.content = Content::Unnamed;
         }
     }
+    let open = |m: &Mark| m.content == Content::Page;
+    // Then what the references name.
+    let mut of_streams: HashMap<(ObjectIdentifier, u32), Option<Content>> = HashMap::new();
+    for m in marks
+        .iter_mut()
+        .filter(|m| open(m) && (owner(m) || !m.own_key))
+    {
+        let number = m.own_mcid.and_then(|n| u32::try_from(n).ok());
+        let Some((place, number)) = m.place.zip(number) else {
+            continue;
+        };
+        let content = *of_streams.entry((place, number)).or_insert_with(|| {
+            let elem = listed.in_stream(pdf.struct_tree()?, object_id(place)?, number, page)?;
+            in_forms.push(InForm { number, elem });
+            Some(Content::Form(IN_FORM + (in_forms.len() - 1) as u32))
+        });
+        m.content = content.unwrap_or(m.content);
+    }
+    // Of the forms without a key, those with a reference are told apart already.
+    let mut shown = HashMap::new();
+    marks
+        .iter()
+        .filter(|m| m.own_key || open(m))
+        .for_each(|m| show(&mut shown, m));
     let mut ids: HashMap<(i64, i32), Content> = HashMap::new();
-    for m in marks {
+    for m in marks.iter_mut().filter(|m| open(m)) {
         let Some(number) = m.own_mcid else { continue };
         let one = shown.get(&(m.key, number));
-        if !m.own_key && one.is_some_and(|one| *one != Some(m.place)) {
+        let doubt = !m.own_key && one.is_some_and(|one| *one != Some(m.place));
+        if doubt {
             m.content = Content::Unnamed;
         } else if let Some(key) = m.key {
             m.content = *ids.entry((key, number)).or_insert_with(|| {
@@ -3166,6 +3216,14 @@ fn name_content(origin: Origin<'_>, marks: &mut [Mark]) -> Vec<InForm> {
         }
     }
     in_forms
+}
+
+/// The object number and generation of `id`, as the tag tree names a stream.
+fn object_id(id: ObjectIdentifier) -> Option<(u32, u16)> {
+    Some((
+        id.obj_number.try_into().ok()?,
+        id.gen_number.try_into().ok()?,
+    ))
 }
 
 /// How a sequence the interpreter opens matches the marks of the walk.
@@ -5116,10 +5174,9 @@ fn page_turn<'g>(visible: impl Iterator<Item = &'g Gl>) -> Turn {
 }
 
 /// The order that the tags of the file state for the marked content `ids` of page `n`, those of
-/// `in_forms` among them: by the
-/// elements in tree order and, inside one element, by its own order. Content of an element
-/// that holds other elements too shares one place with all that they hold: the tree does not
-/// keep how the two follow each other.
+/// `in_forms` among them: by the elements in tree order and, inside one element, by its own
+/// order. Content of an element that holds other elements too shares one place with all that
+/// they hold: the tree does not keep how the two follow each other.
 fn told_order(origin: Origin<'_>, n: u32, in_forms: &[InForm], ids: BTreeSet<u32>) -> Told {
     let mut told = Told::new();
     let Origin::Canonical(pdf) = origin else {
@@ -5162,7 +5219,19 @@ fn told_order(origin: Origin<'_>, n: u32, in_forms: &[InForm], ids: BTreeSet<u32
                     .or_insert(Some(id));
             }
             crate::work::add(elem.mcids.len() as u64);
-            for id in elem.mcids.iter().filter_map(|m| *by_number.get(m)?) {
+            // The element can list a number for each of its pages: the entry of this one counts,
+            // else the first.
+            let mut listed: HashMap<u32, (bool, usize)> = HashMap::new();
+            for (k, (m, at)) in elem.content().enumerate() {
+                if let Some(id) = by_number.get(&m).copied().flatten() {
+                    let entry = (at.page != Some(n), k);
+                    let first = listed.entry(id).or_insert(entry);
+                    *first = entry.min(*first);
+                }
+            }
+            let mut listed: Vec<(usize, u32)> = listed.iter().map(|(id, e)| (e.1, *id)).collect();
+            listed.sort_unstable();
+            for (_, id) in listed {
                 told.entry(id).or_insert(place);
                 place += 1;
             }
@@ -5627,6 +5696,11 @@ mod tests {
             let page = b.reserve();
             let root = b.reserve();
             let (one, two, inner) = (b.reserve(), b.reserve(), b.reserve());
+            let next = b.reserve();
+            b.set(
+                next,
+                format!("<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] >>"),
+            );
             let content = b.stream("", b"");
             b.set(
                 page,
@@ -5637,9 +5711,10 @@ mod tests {
             );
             b.set(
                 tree,
-                format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"),
+                format!("<< /Type /Pages /Kids [{page} 0 R {next} 0 R] /Count 2 >>"),
             );
-            // Paragraph `one` holds 4 and 3; `two` holds 0, an element with 1, and 2.
+            // Paragraph `one` holds 4 and 3, after the number 3 of the next page; `two` holds
+            // 0, an element with 1, and 2.
             b.set(
                 root,
                 format!(
@@ -5650,7 +5725,8 @@ mod tests {
             let elem = |up: u32, kind: &str, kids: String| {
                 format!("<< /Type /StructElem /S /{kind} /P {up} 0 R /Pg {page} 0 R /K {kids} >>")
             };
-            b.set(one, elem(root, "P", "[4 3]".into()));
+            let later = format!("<< /Type /MCR /Pg {next} 0 R /MCID 3 >>");
+            b.set(one, elem(root, "P", format!("[{later} 4 3]")));
             b.set(two, elem(root, "P", format!("[0 {inner} 0 R 2]")));
             b.set(inner, elem(two, "Span", "1".into()));
             let tags = if marked {

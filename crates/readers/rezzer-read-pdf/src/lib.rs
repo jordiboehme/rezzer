@@ -24,6 +24,7 @@ mod forms;
 mod found;
 mod geometry;
 mod layout;
+mod listed;
 mod marks;
 mod meta;
 mod objects;
@@ -1726,7 +1727,9 @@ fn lay_out(
                         }
                     }
                     let here = figures.get_mut(&n).map_or(&mut [][..], Vec::as_mut_slice);
-                    render::figures_in_forms(here, &in_forms);
+                    if let Some(pdf) = pdf {
+                        render::figures_in_forms(pdf, n, here, &in_forms);
+                    }
                     let here = &*here;
                     // The Figure alt texts no picture took as its caption, with where they go.
                     let mut unmatched: Vec<(usize, String)> = Vec::new();
@@ -1734,12 +1737,13 @@ fn lay_out(
                         Some(render::Seen::Page(mut v)) => {
                             // The page's first Figure is the page picture's caption; the others stay
                             // as page text at the picture.
-                            let caption = here.first().map(|f| f.alt.clone());
+                            let caption = here.first().map(|f| f.alt.to_string());
                             let regions = std::mem::take(&mut v.regions);
                             let spot = whole_past
                                 .or(spots.first().copied())
                                 .unwrap_or(blocks.len());
-                            unmatched.extend(here.iter().skip(1).map(|f| (spot, f.alt.clone())));
+                            let more = here.iter().skip(1).filter(|f| !f.again);
+                            unmatched.extend(more.map(|f| (spot, f.alt.to_string())));
                             let charged = budget.add_elements(1).and_then(|()| {
                                 budget.charge_text(
                                     v.alt.len() + caption.as_ref().map_or(0, String::len),
@@ -1820,7 +1824,8 @@ fn lay_out(
                             }
                         }
                         None => {
-                            unmatched.extend(here.iter().map(|f| (blocks.len(), f.alt.clone())))
+                            let own = here.iter().filter(|f| !f.again);
+                            unmatched.extend(own.map(|f| (blocks.len(), f.alt.to_string())))
                         }
                     }
                     // Each picture of a table cell goes into its cell; where the cell is not there (a
@@ -2431,7 +2436,7 @@ impl Pictures {
                     let asset = self.assets[at].0;
                     if let Some(f) = figure {
                         // The same alt text as the asset's caption is said already.
-                        if out.doc.assets[asset].caption.as_deref() == Some(&figures[f].alt) {
+                        if out.doc.assets[asset].caption.as_deref() == Some(&*figures[f].alt) {
                             taken[f] = true;
                         } else {
                             marks[f].get_or_insert(spots[i]);
@@ -2443,7 +2448,7 @@ impl Pictures {
                     let asset = out.doc.assets.len();
                     let caption = figure.map(|f| {
                         taken[f] = true;
-                        figures[f].alt.clone()
+                        figures[f].alt.to_string()
                     });
                     out.doc.assets.push(render::picture_asset(
                         name,
@@ -2497,9 +2502,10 @@ impl Pictures {
         // A Figure that marks no picture: the page's only new picture takes the first one.
         if let [only] = new.as_slice()
             && out.doc.assets[*only].caption.is_none()
-            && let Some(f) = (0..figures.len()).find(|&f| !taken[f] && marks[f].is_none())
+            && let Some(f) =
+                (0..figures.len()).find(|&f| !taken[f] && marks[f].is_none() && !figures[f].again)
         {
-            out.doc.assets[*only].caption = Some(figures[f].alt.clone());
+            out.doc.assets[*only].caption = Some(figures[f].alt.to_string());
             taken[f] = true;
         }
         let first = order
@@ -2508,8 +2514,9 @@ impl Pictures {
             .map(|&i| spots[i])
             // Only page furniture: the end of the page, as on a page without pictures.
             .unwrap_or(usize::MAX);
-        for (f, figure) in figures.iter().enumerate().filter(|(f, _)| !taken[*f]) {
-            unmatched.push((marks[f].unwrap_or(first), figure.alt.clone()));
+        let own = |(f, figure): &(usize, &render::Figure)| !taken[*f] && !figure.again;
+        for (f, figure) in figures.iter().enumerate().filter(own) {
+            unmatched.push((marks[f].unwrap_or(first), figure.alt.to_string()));
         }
         crops
     }

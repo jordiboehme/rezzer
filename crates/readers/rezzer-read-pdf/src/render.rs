@@ -33,7 +33,7 @@ mod headers;
 mod inline;
 mod stencils;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::panic::{self, AssertUnwindSafe};
 use std::time::{Duration, Instant};
@@ -3790,46 +3790,118 @@ pub(crate) fn apply_codes(scans: Option<Scans>, places: Vec<(usize, Places)>, ou
 pub(crate) struct Figure {
     /// Its place in the tag tree.
     elem: usize,
-    pub alt: String,
+    /// Shared by the entries of its pages.
+    pub alt: std::rc::Rc<str>,
     pub mcids: Vec<u32>,
+    /// The first of `mcids` that a reference puts into a form (`/Stm`): they and those after
+    /// them are numbers of forms.
+    of_forms: usize,
+    /// The Figure has another page of its own, where its alt text is said when it has no
+    /// picture there: here it only names the pictures it marks.
+    pub again: bool,
 }
 
-/// The Figures with an alt text of each page, in the order of the tag tree. An element lists
-/// its content in forms by number too: a number that the page gives to another element is none
-/// of the page's content.
+/// The Figures with an alt text of each page, in the order of the tag tree. A Figure with
+/// content on several pages stands on each of them, on the later ones after the page's own.
 pub(crate) fn page_figures(pdf: &Pdf) -> HashMap<u32, Vec<Figure>> {
     let mut out: HashMap<u32, Vec<Figure>> = HashMap::new();
-    if let Some(tree) = pdf.struct_tree() {
-        for (elem, e) in tree.elems.iter().enumerate() {
-            if let (true, Some(page), Some(alt)) = (e.role == "Figure", e.page, e.alt.as_ref())
-                && !alt.trim().is_empty()
-            {
-                let own = |id: &u32| pdf.role_of(page, *id).is_none_or(|of| of == elem);
-                out.entry(page).or_default().push(Figure {
-                    elem,
-                    alt: alt.clone(),
-                    mcids: e.mcids.iter().copied().filter(own).collect(),
-                });
+    let mut again: Vec<(u32, Figure)> = Vec::new();
+    let Some(tree) = pdf.struct_tree() else {
+        return out;
+    };
+    for (elem, e) in tree.elems.iter().enumerate() {
+        let Some(alt) = e.alt.as_ref().filter(|a| !a.trim().is_empty()) else {
+            continue;
+        };
+        if e.role != "Figure" {
+            continue;
+        }
+        let alt: std::rc::Rc<str> = alt.as_str().into();
+        // The page of the element, or the first one of its content when it has none there.
+        let has_some = |page: Option<u32>| e.content().any(|(_, at)| at.page == page);
+        let first = || e.content().find_map(|(_, at)| at.page);
+        let home = e.page.filter(|p| has_some(Some(*p))).or_else(first);
+        let Some(home) = home.or(e.page) else {
+            continue;
+        };
+        // The numbers in the content of each page, then those in forms.
+        let mut on: BTreeMap<u32, [Vec<u32>; 2]> = BTreeMap::new();
+        on.entry(home).or_default();
+        for (m, at) in e.content() {
+            let page = on.entry(at.page.unwrap_or(home)).or_default();
+            page[usize::from(at.stream.is_some())].push(m);
+        }
+        for (page, [mut mcids, in_forms]) in on {
+            let of_forms = mcids.len();
+            mcids.extend(in_forms);
+            let figure = Figure {
+                elem,
+                alt: alt.clone(),
+                mcids,
+                of_forms,
+                again: page != home,
+            };
+            if figure.again {
+                again.push((page, figure));
+            } else {
+                out.entry(page).or_default().push(figure);
             }
         }
+    }
+    for (page, figure) in again {
+        out.entry(page).or_default().push(figure);
     }
     out
 }
 
-/// Adds to the `figures` of a page their content inside forms (see [`crate::text::IN_FORM`]).
-pub(crate) fn figures_in_forms(figures: &mut [Figure], in_forms: &[crate::text::InForm]) {
-    if in_forms.is_empty() {
+/// Gives the `figures` of page `page` their content inside forms (see
+/// [`crate::text::IN_FORM`]). An element lists its content in forms by number too, and such a
+/// number is none of the page's: where the reference names the form, or where the page gives
+/// the number to another element that lists it itself. A parent tree that only names the
+/// element around a Figure, or a wrong one, takes nothing from it.
+pub(crate) fn figures_in_forms(
+    pdf: &Pdf,
+    page: u32,
+    figures: &mut [Figure],
+    in_forms: &[crate::text::InForm],
+) {
+    if in_forms.is_empty() && figures.iter().all(|f| f.of_forms == f.mcids.len()) {
         return;
     }
-    let of: HashMap<usize, usize> = figures
-        .iter()
-        .enumerate()
-        .map(|(k, f)| (f.elem, k))
-        .collect();
+    let Some(tree) = pdf.struct_tree() else {
+        return;
+    };
+    let mut of: HashMap<usize, Vec<usize>> = HashMap::new();
     for (k, content) in in_forms.iter().enumerate() {
-        if let Some(&f) = of.get(&content.elem) {
-            figures[f].mcids.push(crate::text::IN_FORM + k as u32);
-        }
+        of.entry(content.elem).or_default().push(k);
+    }
+    // What each element lists that the page names for a number of a Figure, read once.
+    let mut listed: HashMap<usize, HashSet<u32>> = HashMap::new();
+    let mut others = |number: u32, elem: usize| {
+        let Some(other) = pdf.role_of(page, number).filter(|o| *o != elem) else {
+            return false;
+        };
+        let own = listed.entry(other).or_insert_with(|| {
+            let mcids = tree.elems.get(other).map_or(&[][..], |e| &e.mcids);
+            crate::work::add(mcids.len() as u64);
+            mcids.iter().copied().collect()
+        });
+        own.contains(&number)
+    };
+    for f in figures {
+        let ids = of.get(&f.elem).map_or(&[][..], Vec::as_slice);
+        let shown: HashSet<u32> = ids.iter().map(|&k| in_forms[k].number).collect();
+        crate::work::add((f.mcids.len() + ids.len()) as u64);
+        let mcids = std::mem::take(&mut f.mcids).into_iter().enumerate();
+        f.mcids = mcids
+            .filter(|&(k, m)| {
+                let (of_form, shown) = (k >= f.of_forms, shown.contains(&m));
+                !(of_form && shown || (of_form || shown) && others(m, f.elem))
+            })
+            .map(|(_, m)| m)
+            .chain(ids.iter().map(|&k| crate::text::IN_FORM + k as u32))
+            .collect();
+        f.of_forms = f.mcids.len();
     }
 }
 

@@ -506,7 +506,9 @@ fn cut_addition(
     }
 }
 
-/// The pages a cell has marked content on, from its element and the elements below it.
+/// The pages a cell has marked content on, from its element and the elements below it. Content
+/// that a reference puts on another page than its element is not counted for the page of the
+/// element, nor for the other one: a sparse table that goes on there keeps its columns.
 fn content_pages(tree: &StructTree, cell: usize) -> HashSet<u32> {
     let mut pages: HashSet<u32> = HashSet::new();
     let mut stack = vec![cell];
@@ -517,8 +519,8 @@ fn content_pages(tree: &StructTree, cell: usize) -> HashSet<u32> {
             break;
         }
         let Some(e) = tree.elems.get(i) else { continue };
-        if !e.mcids.is_empty()
-            && let Some(p) = e.page
+        if let Some(p) = e.page
+            && e.content().any(|(_, at)| at.page == Some(p))
         {
             pages.insert(p);
         }
