@@ -42,6 +42,10 @@ const LINKED_BOXES: f64 = 0.75;
 /// draws its steps alike and only some boxes larger, like a decision. The buildings of a map,
 /// also joined by paths, all have their own size.
 const LIKE_BOXES: f64 = 0.5;
+/// At most this share of the boxes has a wall in common with another one. A chart leaves paper
+/// between its steps; the rooms of a plan stand wall to wall. Some charts have a pair of steps
+/// drawn as one block.
+const SHARED_WALLS: f64 = 0.25;
 /// Connectors are at least this share of the strokes that are not box walls. Charts measured
 /// 1.00; plans, plots and maps 0.30 and less, a map of buildings on one road 0.90.
 const CONNECTOR_INK: f64 = 0.95;
@@ -68,6 +72,8 @@ pub struct Evidence {
     pub linked: usize,
     /// The most boxes with one common height.
     pub alike: usize,
+    /// Boxes that have a wall in common with another box.
+    pub shared: usize,
     /// The most boxes that one connector touches.
     pub widest: usize,
     /// The share of the strokes outside the box walls that are connectors.
@@ -83,6 +89,7 @@ impl Evidence {
             && self.boxed as f64 >= BOXED_LABELS * self.labels as f64
             && self.linked as f64 >= LINKED_BOXES * self.boxes as f64
             && self.alike as f64 >= LIKE_BOXES * self.boxes as f64
+            && self.shared as f64 <= SHARED_WALLS * self.boxes as f64
             // One line that ties most of the boxes together is a road or a pipe. The line from a
             // head to its teams ties some of them.
             && self.widest <= (self.boxes / 2).max(2)
@@ -131,6 +138,16 @@ pub fn evidence(gray: &Gray, area: Rect, lines: &[Rect]) -> Evidence {
     // A box takes its wall. Twice the stroke width also covers a slanted or a heavy wall.
     let wall = 2 * stroke + 1;
     grow_through(&mut node, w, wall, |i| ink.bits[i]);
+    let mut shared = BTreeSet::new();
+    for i in (0..w * h).filter(|&i| node[i] > 0) {
+        // A box is a closed area, so its wall never reaches the right or the lower border.
+        for j in [i + 1, i + w] {
+            if j < w * h && node[j] > 0 && node[j] != node[i] {
+                shared.extend([node[i], node[j]]);
+            }
+        }
+    }
+    found.shared = shared.len();
 
     let rest = Mask {
         width: ink.width,
@@ -551,13 +568,14 @@ mod tests {
             boxes: 20,
             linked: 20,
             alike: 20,
+            shared: 0,
             widest: 2,
             connector_ink: 1.,
             level_ink: 1.,
         };
         assert!(good.is_chart());
         type Change = fn(&mut Evidence);
-        let limits: [(&str, Change, Change); 7] = [
+        let limits: [(&str, Change, Change); 8] = [
             (
                 "MIN_BOXES",
                 |e| (e.boxes, e.linked) = (3, 3),
@@ -566,6 +584,7 @@ mod tests {
             ("BOXED_LABELS", |e| e.boxed = 10, |e| e.boxed = 9),
             ("LINKED_BOXES", |e| e.linked = 15, |e| e.linked = 14),
             ("LIKE_BOXES", |e| e.alike = 10, |e| e.alike = 9),
+            ("SHARED_WALLS", |e| e.shared = 5, |e| e.shared = 6),
             ("widest", |e| e.widest = 10, |e| e.widest = 11),
             (
                 "CONNECTOR_INK",
@@ -653,6 +672,28 @@ mod tests {
         // 10 columns left: 2 of 10 touch. 8 left: 2 of 8.
         assert_eq!(bar(10 + 10), 3);
         assert_eq!(bar(8 + 10), 0);
+    }
+
+    #[test]
+    fn rooms_beside_a_row_of_halls_are_no_chart() {
+        // The walls between the halls join each room to the one below, like connectors.
+        let mut p = Page::new();
+        p.walls(500, 350, [804, 504], 4);
+        p.fill([100, 200, 900, 204]);
+        p.fill([100, 500, 900, 504]);
+        for x in [300, 500, 700] {
+            p.fill([x - 2, 100, x + 2, 600]);
+        }
+        for x in [200, 400, 600, 800] {
+            p.word(x, 150);
+            p.word(x, 550);
+        }
+        let e = p.evidence();
+        assert_eq!((e.boxes, e.shared), (8, 8));
+        assert!(!e.is_chart(), "{e:?}");
+        assert!(Evidence { shared: 0, ..e }.is_chart(), "{e:?}");
+        // The boxes of a chart stand apart.
+        assert_eq!(chart(0).evidence().shared, 0);
     }
 
     #[test]
