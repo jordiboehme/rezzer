@@ -254,13 +254,7 @@ pub(crate) fn code_of(
         let m = (x1 - x0).max(y1 - y0) * 0.1;
         (m, m)
     } else {
-        // Across the line, which may stand upright.
-        let across = ((x1 - x0).max(y1 - y0) / 8.0).max(2.0);
-        if x1 - x0 >= y1 - y0 {
-            (0.0, across)
-        } else {
-            (across, 0.0)
-        }
+        (0.0, ((x1 - x0) / 8.0).max(2.0))
     };
     let clamp = |v: f32, max: u32| v.clamp(0.0, max as f32).round() as u32;
     let (payload, bytes) = payload(hit, max_payload);
@@ -281,23 +275,6 @@ pub(crate) fn code_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Without bars to measure, a linear code is widened across its line and not along it.
-    #[test]
-    fn a_line_is_widened_across() {
-        let boxed = |points: [(f32, f32); 2]| {
-            let hit = Hit {
-                symbology: Symbology::Code39,
-                text: "1".into(),
-                bytes: None,
-                points: points.to_vec(),
-            };
-            let code = code_of(&hit, &|x, y| (x, y), (400, 400), [0, 0, 400, 400], 100);
-            code.expect("a code").bounds
-        };
-        assert_eq!(boxed([(100.0, 50.0), (180.0, 50.0)]), [100, 40, 180, 60]);
-        assert_eq!(boxed([(50.0, 100.0), (50.0, 180.0)]), [40, 100, 60, 180]);
-    }
 
     fn hit(text: &str, bytes: Option<&[u8]>) -> Hit {
         Hit {

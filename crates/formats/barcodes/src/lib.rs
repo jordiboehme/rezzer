@@ -160,6 +160,7 @@ pub struct Code {
     /// About where it lies, in pixels of the picture: left, top, right and bottom. A linear
     /// code read along a level or upright line is boxed by its bars; read along a slanted
     /// line, the box is that line, a little widened.
+    /// The box of a Code 39 can reach past its bars, onto codes beside it.
     pub bounds: [u32; 4],
     /// Whether the decoder said where the code lies. It does not for some very small codes:
     /// `bounds` is then the whole part of the picture that was read.
@@ -577,8 +578,6 @@ fn read_tile(
     };
     let mut long_doubled = false;
     let mut found_any = false;
-    // The codes of earlier tiles.
-    let known = out.codes.len();
     for &attempt in attempts {
         // Only a small picture is doubled, and only when the result stays a tile.
         let double = w.min(h) < 400
@@ -630,10 +629,8 @@ fn read_tile(
         // Reads that are not taken: a part of a code only.
         let mut cut: Vec<Code> = Vec::new();
         let (mut left, mut short_rounds) = (rounds, ROUNDS);
-        // Short reads not painted over yet, and what stands beside a Code 39 (see below).
+        // Short reads not painted over yet (see below).
         let mut short: Vec<[u32; 4]> = Vec::new();
-        let mut beside: Vec<[i64; 4]> = Vec::new();
-        let mut hidden = false;
         while left > 0 {
             let job = read::Job {
                 gray: padded.clone(),
@@ -658,45 +655,8 @@ fn read_tile(
                 )
             };
             let mut added = Vec::new();
-            // Codes of earlier tiles: painted over with the new ones, but no reason to look
-            // again.
-            let mut again: Vec<[u32; 4]> = Vec::new();
-            // With a part hidden, bars are measured in the picture itself, without the codes
-            // that are found: a code may be hidden in part.
-            let whole = (hidden && !hits.is_empty()).then(|| {
-                let mut whole = prep::pad(&image, iw, ih, PAD);
-                for c in out.codes.iter().filter(|c| c.placed) {
-                    if prep::touches(tile, &c.bounds) {
-                        prep::paint(&mut whole, pw, ph, cover_box(c.bounds));
-                    }
-                }
-                whole
-            });
-            let seen = whole.as_ref().unwrap_or(&padded);
-            for mut hit in hits {
-                if hit.symbology == Symbology::Code39
-                    && let Some(ends) = prep::code39_ends(&padded, pw, ph, &hit.points)
-                {
-                    if let Some(b) = prep::bars_box(&padded, pw, ph, &ends)
-                        && let Some(&(x, y)) = hit.points.last()
-                    {
-                        let (x, y) = (x as i64, y as i64);
-                        let b = b.map(i64::from);
-                        beside.push([
-                            b[0].min(x) - FRINGE,
-                            b[1].min(y) - FRINGE,
-                            b[2].max(x) + FRINGE,
-                            b[3].max(y) + FRINGE,
-                        ]);
-                    }
-                    hit.points = ends;
-                }
-                let lean = if hit.symbology == Symbology::Code39 {
-                    prep::LEAN39
-                } else {
-                    0.0
-                };
-                if !hit.symbology.two_d() && !prep::bars_hold(&padded, pw, ph, &hit.points, lean) {
+            for hit in hits {
+                if !hit.symbology.two_d() && !prep::bars_hold(&padded, pw, ph, &hit.points) {
                     continue;
                 }
                 let tile_box = [tile.x, tile.y, tile.x + tile.w, tile.y + tile.h];
@@ -706,28 +666,17 @@ fn read_tile(
                     continue;
                 };
                 // A linear code is boxed by its bars, not by the line it was read on.
+                // rxing 0.9.4 ends a Code 39 at the wrong place: `(start + size) / 2` where
+                // `start + size / 2` is meant, so halfway between the start of the row and the end
+                // of the code. The box reaches there and hides what stands in it. That is kept: a
+                // box cut to the bars changes what the next rounds see, and codes are lost.
                 if !code.symbology.two_d()
-                    && let Some(b) = prep::bars_box(seen, pw, ph, &hit.points)
+                    && let Some(b) = prep::bars_box(&padded, pw, ph, &hit.points)
                 {
                     let (x0, y0) = map(b[0] as f32, b[1] as f32);
                     let (x1, y1) = map(b[2] as f32, b[3] as f32);
                     let clamp = |v: f32, max: u32| v.clamp(0.0, max as f32).round() as u32;
                     code.bounds = [clamp(x0, w), clamp(y0, h), clamp(x1, w), clamp(y1, h)];
-                }
-                // An earlier tile can hold only some rows of a linear code: its box grows with
-                // what this one sees, or a third tile takes the rest for another code.
-                if !code.symbology.two_d()
-                    && let Some(c) = out.codes[..known].iter_mut().find(|c| prep::same(c, &code))
-                {
-                    let (a, b) = (c.bounds, code.bounds);
-                    c.bounds = [
-                        a[0].min(b[0]),
-                        a[1].min(b[1]),
-                        a[2].max(b[2]),
-                        a[3].max(b[3]),
-                    ];
-                    again.push(code.bounds);
-                    continue;
                 }
                 if out.codes.iter().chain(&cut).any(|c| prep::same(c, &code))
                     || (!code.symbology.two_d() && prep::inside_2d(&code, &out.codes))
@@ -737,7 +686,7 @@ fn read_tile(
                 // The bars go on: a shorter number out of the middle of the code. It may read
                 // whole once other codes are gone.
                 if code.symbology == Symbology::Itf
-                    && (prep::itf_goes_on(seen, pw, ph, &hit.points)
+                    && (prep::itf_goes_on(&padded, pw, ph, &hit.points)
                         || goes_on_past(picture, tile, attempt, &hit.points, &map))
                 {
                     short.push(code.bounds);
@@ -771,24 +720,11 @@ fn read_tile(
                 short_rounds -= 1;
                 added.extend(short.drain(..).map(|b| (b, true)));
             } else {
-                // Two ITF codes in a row hide each other: rxing takes the start of the first
-                // and the end of the last. For one more look the picture is hidden from each
-                // Code 39 to the wrong end rxing gives it, so that one of them may go. 0.2.1
-                // took that for the box of the code and found the other one.
-                beside.retain(|b| prep::marks_in(&padded, pw, ph, *b));
-                if beside.is_empty() {
-                    break;
-                }
-                for b in beside.drain(..) {
-                    prep::paint(&mut padded, pw, ph, b);
-                }
-                hidden = true;
-                left -= 1;
+                break;
             }
             // Paint over what was found and look again. The box of a code without a place is
             // the whole tile: painting it would hide every other code.
-            let placed = added.into_iter().filter(|a| a.1).map(|a| a.0);
-            for b in placed.chain(again) {
+            for (b, _) in added.into_iter().filter(|a| a.1) {
                 prep::paint(&mut padded, pw, ph, cover_box(b));
             }
         }
@@ -1146,43 +1082,6 @@ mod tests {
         assert_eq!(second, Some(0));
     }
 
-    /// rxing ends a Code 39 at the wrong place. What stands between the code and that place is
-    /// hidden for one more look when nothing more is found, and only when something stands there.
-    #[test]
-    fn what_stands_beside_a_code_39_is_hidden_last() {
-        // The bars of a Code 39 with the middle of its start pattern at 218, and others beside
-        // it. rxing's wrong end is at 60. The decoder gives the Code 39, then nothing, and the
-        // second code once the other bars are gone.
-        let look = |other: (u32, u32)| {
-            let mut calls = 0;
-            let bars = [(200, 268), other];
-            let (scan, _) = script((600, 60), &bars, &Limits::default(), |job| {
-                if job.aztec_only || job.width != 600 + 2 * PAD || seen(job, 590, 30) < 128 {
-                    return Ok(Vec::new());
-                }
-                calls += 1;
-                let dark = |x: u32| seen(job, x, 30) < 128;
-                let at = |x: u32| ((PAD + x) as f32, (PAD + 30) as f32);
-                Ok(if dark(200) && !dark(204) {
-                    vec![hit(Symbology::Code39, "39", &[at(218), at(60)])]
-                } else if dark(other.0) {
-                    Vec::new()
-                } else {
-                    let points = [(420.0, 20.0), (440.0, 20.0), (420.0, 40.0)];
-                    vec![hit(Symbology::QrCode, "shown", &points)]
-                })
-            });
-            (scan.expect("a scan").codes.len(), calls)
-        };
-        let (codes, near) = look((96, 140));
-        assert_eq!(codes, 2);
-        // Past the wrong end: not hidden, and no call for nothing.
-        let (codes, far) = look((16, 52));
-        assert_eq!(codes, 1);
-        // The call that finds the code and the one after it.
-        assert_eq!((far, near), (2, 4));
-    }
-
     /// Stripes of four pixels in each box (left, top, right, bottom) of a picture.
     fn striped((w, h): (u32, u32), boxes: &[[u32; 4]]) -> Vec<u8> {
         (0..w * h)
@@ -1199,37 +1098,6 @@ mod tests {
     fn plain(job: &read::Job, w: u32) -> bool {
         let corner = seen(job, 0, 0);
         !job.aztec_only && job.width == w + 2 * PAD && corner > 128
-    }
-
-    /// While a part of the picture is hidden, a code is measured in the picture itself: it is
-    /// boxed whole, and a number whose bars go on under the hidden part is not given.
-    #[test]
-    fn a_code_beside_a_hidden_part_is_measured_whole() {
-        let size = (600, 120);
-        // An ITF code and a lower Code 39 whose wrong end is at 200: the part between is hidden.
-        let gray = striped(size, &[[96, 20, 300, 100], [400, 40, 468, 60]]);
-        let look = |line: [(f32, f32); 2]| {
-            let (scan, _) = script_on(&gray, size, &Limits::default(), |job| {
-                if !plain(job, 600) {
-                    return Ok(Vec::new());
-                }
-                let at = |(x, y): (f32, f32)| (x + PAD as f32, y + PAD as f32);
-                Ok(if seen(job, 400, 50) < 128 {
-                    let line = [at((418.0, 50.0)), at((200.0, 50.0))];
-                    vec![hit(Symbology::Code39, "39", &line)]
-                } else if seen(job, 248, 50) < 128 {
-                    Vec::new()
-                } else {
-                    vec![hit(Symbology::Itf, "2 of 5", &line.map(at))]
-                })
-            });
-            let codes = scan.expect("a scan").codes;
-            let itf = codes.iter().find(|c| c.symbology == Symbology::Itf);
-            itf.map(|c| c.bounds)
-        };
-        let b = look([(97.0, 30.0), (290.0, 30.0)]).expect("the ITF code");
-        assert!(b[1] <= 21 && b[3] >= 99, "{b:?}");
-        assert_eq!(look([(113.0, 50.0), (190.0, 50.0)]), None);
     }
 
     /// A short ITF read is painted over when nothing else is left, also when it was seen in a
@@ -1261,19 +1129,18 @@ mod tests {
         }
     }
 
-    /// A code of an earlier tile is painted over in a later one too, with the first new code.
+    /// The box of a Code 39 reaches to rxing's wrong end, over a code beside it. A later tile that
+    /// has the Code 39 again does not paint it over, so the code beside it is read there.
     #[test]
-    fn a_code_of_an_earlier_tile_hides_nothing_in_the_next() {
+    fn a_code_39_of_an_earlier_tile_does_not_hide_its_neighbour() {
         let size = (700, 1_400);
-        // `a` in the first two tiles, `b` not in the first, and a mark that stands by `a`.
-        let gray = striped(
-            size,
-            &[
-                [96, 360, 200, 460],
-                [296, 800, 400, 900],
-                [600, 360, 604, 460],
-            ],
-        );
+        // The neighbour and the Code 39 in the first two tiles, `b` not in the first.
+        let boxes = [
+            [96, 360, 200, 460],
+            [296, 360, 400, 460],
+            [496, 800, 600, 900],
+        ];
+        let gray = striped(size, &boxes);
         let limits = Limits {
             tile_pixels: 490_000,
             ..Limits::default()
@@ -1283,30 +1150,32 @@ mod tests {
             if !plain(job, 700) {
                 return Ok(Vec::new());
             }
-            // The middle of the dark rows of a column.
-            let row = |x: u32| {
+            // A line in the middle of the dark rows of a column.
+            let line = |kind, text: &str, column: u32, from: f32, to: f32| {
                 let rows: Vec<u32> = (0..job.height - 2 * PAD)
-                    .filter(|&y| seen(job, x, y) < 128)
+                    .filter(|&y| seen(job, column, y) < 128)
                     .collect();
-                rows.get(rows.len() / 2).map(|&y| y as f32)
+                let y = *rows.get(rows.len() / 2)? as f32 + PAD as f32;
+                let points = [(from + PAD as f32, y), (to + PAD as f32, y)];
+                Some(hit(kind, text, &points))
             };
-            let at = |x: f32, y: f32| (x + PAD as f32, y + PAD as f32);
-            let line =
-                |t: &str, x: f32, y: f32| hit(Symbology::Code128, t, &[at(x, y), at(x + 100.0, y)]);
-            let (a, b) = (row(96), row(296));
-            if a.is_none() && b.is_none() && b_seen && row(600).is_some() {
-                let points = [at(500.0, 20.0), at(520.0, 20.0), at(500.0, 40.0)];
-                return Ok(vec![hit(Symbology::QrCode, "shown", &points)]);
+            let mut hits = vec![line(Symbology::Code39, "39", 296, 314.0, 100.0)];
+            let b = line(Symbology::Code128, "b", 496, 497.0, 597.0);
+            // It is read only when `b` is gone.
+            if b.is_none() && b_seen {
+                hits.push(line(Symbology::Code128, "neighbour", 96, 97.0, 197.0));
             }
             b_seen |= b.is_some();
-            let a = a.map(|y| line("a", 97.0, y));
-            Ok(a.into_iter()
-                .chain(b.map(|y| line("b", 297.0, y)))
-                .collect())
+            hits.push(b);
+            Ok(hits.into_iter().flatten().collect())
         });
         let codes = scan.expect("a scan").codes;
-        let shown = |c: &Code| c.payload == Payload::Text("shown".into());
-        assert!(codes.iter().any(shown), "{codes:?}");
+        let count = |t: &str| {
+            let of = |c: &&Code| c.payload == Payload::Text(t.into());
+            codes.iter().filter(of).count()
+        };
+        let counts = [count("39"), count("b"), count("neighbour")];
+        assert_eq!(counts, [1, 1, 1], "{codes:?}");
     }
 
     /// A code without a place leaves an Aztec finder in the pixels its window is cut from.

@@ -1234,70 +1234,6 @@ fn a_code_without_a_place_says_so() {
     }
 }
 
-/// `page` (`w` by `h` pixels) turned half around.
-fn reversed(page: &[u8]) -> Vec<u8> {
-    page.iter().rev().copied().collect()
-}
-
-/// rxing gives a wrong end for a Code 39. Its box is that of its bars wherever it stands, lying,
-/// upright and both ways round, also where the wrong end falls on the right start.
-#[test]
-fn a_code_39_is_boxed_by_its_bars_wherever_it_stands() {
-    let code = modules(Symbology::Code39, "K36M", None).gray(2, 10, 20);
-    let bars = code.1 - 40;
-    let (w, h) = (900, 100);
-    for at in [0, 60, bars, bars + 7, 400, w - code.1] {
-        let page = pasted(&code, (w, h), (at, 10));
-        let (from, to) = (at + 20, at + 20 + bars);
-        let lying = |f, t| [f, 10, t, 10 + code.2];
-        let up = |f, t| [10, f, 10 + code.2, t];
-        for (name, page, w, h, want) in [
-            ("lying", page.clone(), w, h, lying(from, to)),
-            ("reversed", reversed(&page), w, h, lying(w - to, w - from)),
-            ("upright", upright(&page, w, h), h, w, up(from, to)),
-            (
-                "upright, reversed",
-                reversed(&upright(&page, w, h)),
-                h,
-                w,
-                up(w - to, w - from),
-            ),
-        ] {
-            let scan = scan_gray(&page, w, h);
-            let what = format!("{name} at {at}: {:?}, want {want:?}", scan.codes);
-            assert_eq!(scan.codes.len(), 1, "{what}");
-            let b = scan.codes[0].bounds;
-            let along = usize::from(h > w);
-            assert!(b[along].abs_diff(want[along]) <= 2, "{what}");
-            assert!(b[along + 2].abs_diff(want[along + 2]) <= 2, "{what}");
-        }
-    }
-}
-
-/// The box of a Code 39 is painted over: a code beside it is still read.
-#[test]
-fn a_code_39_hides_no_code_beside_it() {
-    let a = modules(Symbology::Code39, "K36M", None).gray(2, 10, 20);
-    let b = modules(Symbology::Code128, "NEIGHBOUR 12345", None).gray(2, 10, 20);
-    let (w, h) = (3_000, a.2.max(b.2) + 6);
-    let mut page = pasted(&a, (w, h), (1_200, 0));
-    // Its bars are a little shorter, so the first rows read show only the Code 39.
-    let mut low = b.clone();
-    low.0[..(b.1 * 24) as usize].fill(255);
-    for (p, q) in page.iter_mut().zip(pasted(&low, (w, h), (1_100 - b.1, 0))) {
-        *p = (*p).min(q);
-    }
-    for (page, w, h) in [(page.clone(), w, h), (upright(&page, w, h), h, w)] {
-        let mut kinds: Vec<Symbology> = scan_gray(&page, w, h)
-            .codes
-            .iter()
-            .map(|c| c.symbology)
-            .collect();
-        kinds.sort();
-        assert_eq!(kinds, [Symbology::Code128, Symbology::Code39]);
-    }
-}
-
 /// rxing looks for more codes in crops beside one it has found, and a crop can go through an ITF
 /// code. The piece reads as a shorter number, which is not given.
 #[test]
@@ -1366,97 +1302,6 @@ fn an_itf_code_cut_by_a_tile_is_not_read_short() {
     assert_eq!(whole, places);
 }
 
-/// A code with modules of one pixel has no bar with a pixel inside it. It is one code all the
-/// same, boxed by its bars.
-#[test]
-fn a_code_of_one_pixel_modules_is_one_code() {
-    for (kind, text) in [
-        (Symbology::Code39, "K15M"),
-        (Symbology::Code128, "C1289R7"),
-        (Symbology::Itf, "45064671173495"),
-    ] {
-        let code = modules(kind, text, None).gray(1, 10, 80);
-        let (w, h) = (700, code.2 + 40);
-        let page = pasted(&code, (w, h), (300, 20));
-        for (name, page, w, h, along) in [
-            ("lying", page.clone(), w, h, 0),
-            ("upright", upright(&page, w, h), h, w, 1),
-        ] {
-            let scan = scan_gray(&page, w, h);
-            let what = format!("{kind:?} {name}: {:?}", scan.codes);
-            assert_eq!(scan.codes.len(), 1, "{what}");
-            let b = scan.codes[0].bounds;
-            assert!(b[along].abs_diff(310) <= 2, "{what}");
-            assert!(b[along + 2].abs_diff(290 + code.1) <= 2, "{what}");
-            let across = b[3 - along] - b[1 - along];
-            // Without the ten rows of paper on each side.
-            assert!(across.abs_diff(code.2 - 20) <= 2, "{what}");
-        }
-    }
-}
-
-/// rxing takes the first start and the last end of a row for one ITF code, so two in a row hide
-/// each other. A last look hides what stands beside a Code 39, here a few rows of the second ITF
-/// code: the first one is read there, and boxed by all of its bars.
-#[test]
-fn a_code_beside_a_part_that_is_hidden_is_boxed_whole() {
-    let first = modules(Symbology::Itf, "640027873789", None).gray(2, 10, 120);
-    let second = modules(Symbology::Itf, "192261905194", None).gray(2, 10, 120);
-    let low = modules(Symbology::Code39, "K36M", None).gray(2, 10, 16);
-    let (w, h) = (1_700, first.2);
-    let mut page = pasted(&first, (w, h), (60, 0));
-    // The wrong end of the Code 39 is at half of its right end, left of the second code.
-    let (at, start) = (560, 900);
-    for (code, at) in [(&second, (at, 0)), (&low, (start, 60))] {
-        for (p, q) in page.iter_mut().zip(pasted(code, (w, h), at)) {
-            *p = (*p).min(q);
-        }
-    }
-    let scan = scan_gray(&page, w, h);
-    let what = format!("{:?}", scan.codes);
-    assert_eq!(scan.codes.len(), 3, "{what}");
-    for c in scan.codes.iter().filter(|c| c.symbology == Symbology::Itf) {
-        assert!(
-            c.bounds[1].abs_diff(20) <= 2 && c.bounds[3].abs_diff(h - 20) <= 2,
-            "{what}"
-        );
-    }
-}
-
-/// Tiles overlap by more than half, so three of them can see a part of one linear code: the
-/// first its upper rows, the last its lower ones. It is one code with one box.
-#[test]
-fn a_linear_code_over_three_tiles_is_one_code() {
-    let code = modules(Symbology::Itf, "640027873789", None).gray(2, 10, 200);
-    let (w, h) = (1_000, 1_000);
-    let limits = Limits {
-        tile_pixels: 500_000,
-        ..unhurried()
-    };
-    for top in [370, 400, 430, 460] {
-        let page = pasted(&code, (w, h), (100, top));
-        for (name, page, across) in [
-            ("lying", page.clone(), 1),
-            ("upright", upright(&page, w, h), 0),
-        ] {
-            let picture = Picture {
-                pixels: Pixels::Gray(&page),
-                width: w,
-                height: h,
-            };
-            let codes = decode(&picture, &limits).expect("scan").codes;
-            let what = format!("{name} at {top}: {codes:?}");
-            assert_eq!(codes.len(), 1, "{what}");
-            let b = codes[0].bounds;
-            assert!(
-                b[across + 2] - b[across] + 4 >= code.2 - 40,
-                "{what}, {} high",
-                code.2
-            );
-        }
-    }
-}
-
 /// A Code 39 of two pixels a module, turned by 8 degrees, with the soft edges of a scan: its
 /// bars move by a part of a pixel from line to line.
 #[test]
@@ -1501,5 +1346,46 @@ fn a_leaning_code_39_is_read() {
             let whole = |c: &barcodes::Code| c.payload == Payload::Text("ABC-12".into());
             assert!(codes.iter().any(whole), "{what}");
         }
+    }
+}
+
+/// A read along a level line crosses the bars of a Code 39 turned by a degree at a slant. It is
+/// taken all the same, also upright and for low bars.
+#[test]
+fn a_low_code_39_turned_a_little_is_read() {
+    let (g, gw, gh) = modules(Symbology::Code39, "K36M", None).gray(2, 10, 30);
+    for degrees in [-1.0, 1.0, 89.0, 91.0] {
+        let (page, w, h) = turned(&g, gw, gh, degrees);
+        let codes = texts(&scan_gray(&page, w, h));
+        let want = (Symbology::Code39, "K36M".to_string());
+        assert!(codes.contains(&want), "{degrees} degrees: {codes:?}");
+    }
+}
+
+/// Two ITF codes on a row hide each other: rxing takes the start of the first and the end of the
+/// last for one code. Its wrong end of a Code 39 between them (see `read_tile`) lies on the first
+/// one, which is painted over with the Code 39, and the second one is read.
+#[test]
+fn an_itf_code_past_a_code_39_is_read() {
+    for (first, between, second) in [
+        ("05635609", vec!["K7041"], "07876197"),
+        ("68128280", vec!["K2539", "K2539"], "88756974"),
+    ] {
+        let draw = |kind, text: &str| modules(kind, text, None).gray(2, 10, 60);
+        let mut row = vec![draw(Symbology::Itf, first)];
+        row.extend(between.iter().map(|t| draw(Symbology::Code39, t)));
+        row.push(draw(Symbology::Itf, second));
+        let margin = 40;
+        let (w, h) = (margin + row.iter().map(|c| c.1).sum::<u32>(), row[0].2);
+        let (mut page, mut at) = (vec![255u8; (w * h) as usize], margin);
+        for code in &row {
+            for (p, q) in page.iter_mut().zip(pasted(code, (w, h), (at, 0))) {
+                *p = (*p).min(q);
+            }
+            at += code.1;
+        }
+        let codes = texts(&scan_gray(&page, w, h));
+        let want = (Symbology::Itf, second.to_string());
+        assert!(codes.contains(&want), "{codes:?}");
     }
 }
