@@ -505,6 +505,39 @@ fn read_layout(
     Ok(again)
 }
 
+/// Whether an ITF code read in `tile` goes on where the tile ends: the tile shows a piece of it.
+/// Seen on the line of the read (`points`, put into the picture by `map`) in the whole picture.
+fn goes_on_past(
+    picture: &Picture<'_>,
+    tile: prep::Rect,
+    attempt: Attempt,
+    points: &[(f32, f32)],
+    map: &dyn Fn(f32, f32) -> (f32, f32),
+) -> bool {
+    let (w, h) = (picture.width, picture.height);
+    // A colour channel sees bars that the gray line may not show.
+    if (tile.w, tile.h) == (w, h) || attempt == Attempt::Channel {
+        return false;
+    }
+    let (Some(a), Some(b)) = (points.first(), points.last()) else {
+        return false;
+    };
+    let (a, b) = (map(a.0, a.1), map(b.0, b.1));
+    let level = (b.0 - a.0).abs() >= (b.1 - a.1).abs();
+    let (rect, ends) = if level {
+        let y = (a.1.max(0.0) as u32).min(h - 1);
+        (prep::Rect { x: 0, y, w, h: 1 }, [(a.0, 0.0), (b.0, 0.0)])
+    } else {
+        let x = (a.0.max(0.0) as u32).min(w - 1);
+        (prep::Rect { x, y: 0, w: 1, h }, [(0.0, a.1), (0.0, b.1)])
+    };
+    let mut line = prep::Tile::cut(picture, rect).luma;
+    if attempt == Attempt::Inverted {
+        line.iter_mut().for_each(|v| *v = 255 - *v);
+    }
+    prep::itf_goes_on(&line, rect.w, rect.h, &ends)
+}
+
 /// Reads one tile in its attempts and adds the codes to `out`.
 fn read_tile(
     picture: &Picture<'_>,
@@ -703,7 +736,9 @@ fn read_tile(
                 }
                 // The bars go on: a shorter number out of the middle of the code. It may read
                 // whole once other codes are gone.
-                if code.symbology == Symbology::Itf && prep::itf_goes_on(seen, pw, ph, &hit.points)
+                if code.symbology == Symbology::Itf
+                    && (prep::itf_goes_on(seen, pw, ph, &hit.points)
+                        || goes_on_past(picture, tile, attempt, &hit.points, &map))
                 {
                     short.push(code.bounds);
                     cut.push(code);

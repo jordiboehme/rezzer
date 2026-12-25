@@ -1322,6 +1322,50 @@ fn an_itf_code_cut_by_a_crop_is_not_read_short() {
     assert!(whole > 0);
 }
 
+/// A tile that ends inside an ITF code shows a piece of it, and the piece may read as a shorter
+/// number. The line in the whole picture shows that the bars go on.
+#[test]
+fn an_itf_code_cut_by_a_tile_is_not_read_short() {
+    let text = "94974035545616221936";
+    let itf = modules(Symbology::Itf, text, None).gray(3, 10, 20);
+    let limits = Limits {
+        tile_pixels: 900 * 900,
+        time: Duration::from_secs(600),
+        ..Limits::default()
+    };
+    let (w, h) = (1_500, 700);
+    let (mut whole, mut places) = (0, 0);
+    for at in [450, 612, 700] {
+        let mut page = pasted(&itf, (w, h), (at, 300));
+        // Lines past the quiet zone are no bars of the code.
+        for (i, p) in page.iter_mut().enumerate() {
+            let x = i as u32 % w;
+            if x > at + itf.1 && x % 40 < 6 {
+                *p = 0;
+            }
+        }
+        let light: Vec<u8> = page.iter().map(|p| 255 - p).collect();
+        for (name, page, w, h) in [
+            ("lying", page.clone(), w, h),
+            ("upright", upright(&page, w, h), h, w),
+            ("light on dark", light, w, h),
+        ] {
+            let picture = Picture {
+                pixels: Pixels::Gray(&page),
+                width: w,
+                height: h,
+            };
+            let scan = decode(&picture, &limits).expect("scan");
+            places += 1;
+            for c in scan.codes {
+                assert_eq!(c.payload, Payload::Text(text.into()), "{name} at {at}");
+                whole += 1;
+            }
+        }
+    }
+    assert_eq!(whole, places);
+}
+
 /// A code with modules of one pixel has no bar with a pixel inside it. It is one code all the
 /// same, boxed by its bars.
 #[test]
