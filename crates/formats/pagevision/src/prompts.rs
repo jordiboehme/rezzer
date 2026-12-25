@@ -8,9 +8,9 @@
 /// Asks whether a drawn region is a diagram or a sketch, in one word.
 pub const CLASSIFY: &str = "Look at this hand-drawn picture. Answer with one word. Answer \"diagram\" if it is made of boxes, shapes or words connected by arrows or lines, like a flowchart, a graph or a sequence of steps. Answer \"sketch\" for anything else, like a drawing of an object, a machine part, a person or a scene.";
 
-/// Reads the text of a whole page whose drawings are blanked white: the whole-page prompt of
-/// the content test without its diagram sentence.
-pub const PAGE_TEXT: &str = "Transcribe this handwritten note page into Markdown. Copy the handwritten words exactly; do not invent or correct text. Keep headings, lists and line breaks. Output only the Markdown.";
+/// Reads the text of a whole page whose drawings are blanked white. It does not speak of a
+/// handwritten note page: with that wording the model invented text around a lone title.
+pub const PAGE_TEXT: &str = "Transcribe the text in this image into Markdown. Copy the words exactly; do not invent or correct text. Keep headings, lists and line breaks. Output only the Markdown.";
 
 /// Reads a whole page with its diagrams: the whole-page prompt of the content test. Only its
 /// Mermaid blocks are used. The wording of the arrow sentence won the content test; a stricter
@@ -40,10 +40,7 @@ mod tests {
         assert!(!PAGE_TEXT.contains("diagram"));
         assert!(PAGE.contains("```mermaid"));
         assert!(!PAGE.contains("never translate"));
-        // The text prompt is the page prompt without its diagram sentence.
-        let cut = PAGE.find(" If the page contains a diagram").unwrap();
-        let end = PAGE.find(" Output only the Markdown.").unwrap();
-        assert_eq!(format!("{}{}", &PAGE[..cut], &PAGE[end..]), PAGE_TEXT);
+        assert!(!PAGE_TEXT.contains("handwritten"));
     }
 
     #[test]
