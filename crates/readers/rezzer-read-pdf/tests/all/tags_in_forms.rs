@@ -70,7 +70,8 @@ fn all_kinds(parts: std::ops::Range<usize>) -> String {
         .collect()
 }
 
-/// A tagged file with [`ELEMS`]: `pages` and `forms` (`/X0`, `/X1` ..., which every page and form can draw)
+/// A tagged file with [`ELEMS`]: `pages` and `forms` (`/X0`, `/X1` ..., which every page and
+/// form can draw)
 /// each with their keys and content, and the rows of the parent tree by their key: the element
 /// of each number, by its place in `elems`.
 fn file(pages: &[(&str, &str)], forms: &[(&str, &str)], rows: &[(i64, &[usize])]) -> Vec<u8> {

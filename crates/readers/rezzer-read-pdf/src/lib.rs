@@ -1609,9 +1609,9 @@ fn lay_out(
                             (m.prim, (at(m.at), at(m.near.start)..at(m.near.end), m.past))
                         })
                         .collect();
-                    // The one picture of a page shown whole stands for all of its pictures: when the
-                    // text reads past one of them inside a word, it stands after the columns that
-                    // one parts too.
+                    // The one picture of a page shown whole stands for all of its pictures: when
+                    // the text reads past one of them inside a word, it stands after the columns
+                    // that one parts too.
                     let whole_past = engine_spots.values().filter(|s| s.2).map(|s| s.0).max();
                     // The table cell of each picture that stands in one.
                     let cell_spots: CellSpots = laid
