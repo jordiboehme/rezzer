@@ -15,11 +15,6 @@ pub(crate) struct Rect {
     pub h: u32,
 }
 
-/// The longest side of a tile, in pixels. Reason: rxing counts the pixels of a row or column in
-/// 16 bits and compares a run with twice another one, so twice a padded side must fit; and a
-/// tile may be read at twice its size.
-pub(crate) const MAX_SIDE: u32 = (u16::MAX as u32 / 2 - 2 * crate::PAD) / 2;
-
 /// The starts of tiles of `size` along a side of `len` pixels, `step` apart; the last tile
 /// ends at the side's end.
 pub(crate) fn starts(len: u32, size: u32, step: u32) -> Vec<u32> {
@@ -37,19 +32,16 @@ pub(crate) fn starts(len: u32, size: u32, step: u32) -> Vec<u32> {
 }
 
 /// The tiles of a picture of `w` by `h` pixels: the whole picture when it is no larger than
-/// one tile, else overlapping tiles of at most [`Limits::tile_pixels`] and [`MAX_SIDE`] each.
+/// one tile, else overlapping tiles of at most [`Limits::tile_pixels`] each.
 pub(crate) fn tiles(w: u32, h: u32, limits: &Limits) -> Vec<Rect> {
     let max = limits.tile_pixels.max(1);
-    if u64::from(w) * u64::from(h) <= max && w.max(h) <= MAX_SIDE {
+    if u64::from(w) * u64::from(h) <= max {
         return vec![Rect { x: 0, y: 0, w, h }];
     }
     // A step of at least half a tile, so a small tile size cannot make the tiles too many.
     let step = |size: u32| size.saturating_sub(limits.overlap).max(size / 2).max(1);
     let grid = |tw: u32, th: u32| {
-        let (tw, th) = (
-            tw.min(MAX_SIDE).clamp(1, w.max(1)),
-            th.min(MAX_SIDE).clamp(1, h.max(1)),
-        );
+        let (tw, th) = (tw.clamp(1, w), th.clamp(1, h));
         let mut out = Vec::new();
         for y in starts(h, th, step(th)) {
             for x in starts(w, tw, step(tw)) {
@@ -63,12 +55,11 @@ pub(crate) fn tiles(w: u32, h: u32, limits: &Limits) -> Vec<Rect> {
     // Square tiles, or strips as wide or as high as the picture: the layout that reads the
     // fewest pixels.
     let mut layouts = vec![grid(side, side)];
-    let (long, high) = (w.min(MAX_SIDE), h.min(MAX_SIDE));
-    if fit(long) > limits.overlap.min(h.saturating_sub(1)) {
-        layouts.push(grid(long, fit(long)));
+    if fit(w) > limits.overlap {
+        layouts.push(grid(w, fit(w)));
     }
-    if fit(high) > limits.overlap.min(w.saturating_sub(1)) {
-        layouts.push(grid(fit(high), high));
+    if fit(h) > limits.overlap {
+        layouts.push(grid(fit(h), h));
     }
     let read = |t: &Vec<Rect>| {
         t.iter()
@@ -76,6 +67,45 @@ pub(crate) fn tiles(w: u32, h: u32, limits: &Limits) -> Vec<Rect> {
             .sum::<u64>()
     };
     layouts.into_iter().min_by_key(read).unwrap_or_default()
+}
+
+/// The parts of `tile`, none longer than `side`, cut along the sides that are longer.
+///
+/// Two neighbours share half their length, so a code up to `side / 2` pixels long lies whole in
+/// one of them: 16,367 pixels for parts at the picture's own size and 8,183 for doubled ones. A
+/// linear code of 80 characters (Code 128, about 900 modules) fits at 9 pixels a module.
+/// The step is as small as it can be without reading a pixel more than twice.
+pub(crate) fn parts(tile: Rect, side: u32) -> Vec<Rect> {
+    let (w, h) = (tile.w.min(side), tile.h.min(side));
+    let step = side.div_ceil(2);
+    let mut out = Vec::new();
+    for y in starts(tile.h, h, step) {
+        for x in starts(tile.w, w, step) {
+            out.push(Rect {
+                x: tile.x + x,
+                y: tile.y + y,
+                w,
+                h,
+            });
+        }
+    }
+    out
+}
+
+/// Whether the box `b` reaches into `tile`.
+pub(crate) fn touches(tile: Rect, b: &[u32; 4]) -> bool {
+    b[0] < tile.x + tile.w && b[2] > tile.x && b[1] < tile.y + tile.h && b[3] > tile.y
+}
+
+/// Whether the box `b` reaches an end of `tile`, along its longer side, where the picture (`w` by
+/// `h` pixels) goes on. Two pixels of room: the box of a doubled code is rounded.
+pub(crate) fn at_a_cut(tile: Rect, (w, h): (u32, u32), b: &[u32; 4]) -> bool {
+    let (from, to, len, low, high) = if tile.w >= tile.h {
+        (tile.x, tile.x + tile.w, w, b[0], b[2])
+    } else {
+        (tile.y, tile.y + tile.h, h, b[1], b[3])
+    };
+    (from > 0 && low <= from + 2) || (to < len && high + 2 >= to)
 }
 
 /// Rec. 709 luma of a color already put onto white.
@@ -299,13 +329,15 @@ pub(crate) fn same(a: &Code, b: &Code) -> bool {
 }
 
 /// Whether the linear code `c` lies in one of the two-dimensional `codes` (a box grown by
-/// 15 % of its larger side): a stacked or matrix code read as a line by mistake.
+/// 15 % of its larger side): a stacked or matrix code read as a line by mistake. A code without
+/// a place has no box to be in.
 pub(crate) fn inside_2d(c: &Code, codes: &[Code]) -> bool {
     let mid = (
         (c.bounds[0] + c.bounds[2]) / 2,
         (c.bounds[1] + c.bounds[3]) / 2,
     );
-    codes.iter().filter(|o| o.symbology.two_d()).any(|o| {
+    let placed = codes.iter().filter(|o| o.placed && o.symbology.two_d());
+    placed.into_iter().any(|o| {
         let b = o.bounds;
         let m = (b[2] - b[0]).max(b[3] - b[1]) * 15 / 100;
         let grown = [
@@ -633,33 +665,89 @@ pub(crate) fn bullseyes(v: &[u8], w: u32, h: u32) -> Vec<(u32, u32, f32)> {
 mod tests {
     use super::*;
 
-    /// No tile is longer than what rxing can count, with its padding and doubled, both ways.
+    /// The layouts of 0.2.1, also for long pictures: what it read stays read.
     #[test]
-    fn no_side_of_a_tile_is_longer_than_rxing_counts() {
+    fn long_pictures_keep_their_layout() {
         let limits = Limits::default();
-        let twice = |side: u32| 2 * (2 * side + 2 * crate::PAD);
-        assert!(twice(MAX_SIDE) <= u32::from(u16::MAX));
-        assert!(twice(MAX_SIDE + 1) > u32::from(u16::MAX));
-        assert_eq!(tiles(MAX_SIDE, 50, &limits).len(), 1);
-        assert_eq!(tiles(50, MAX_SIDE, &limits).len(), 1);
+        let all =
+            |t: Vec<Rect>| -> Vec<[u32; 4]> { t.iter().map(|r| [r.x, r.y, r.w, r.h]).collect() };
         for (w, h) in [
-            (MAX_SIDE + 1, 50),
-            (50, MAX_SIDE + 1),
+            (16_368, 100),
+            (32_736, 100),
+            (65_535, 61),
+            (100, 40_000),
             (400_000, 9),
-            (9, 400_000),
         ] {
-            let t = tiles(w, h, &limits);
-            assert!(t.len() > 1, "{w} by {h}");
-            assert!(t.iter().all(|r| r.w.max(r.h) <= MAX_SIDE), "{w} by {h}");
-            // They reach the end, and neighbours share the overlap.
-            let last = t.last().unwrap();
-            assert_eq!((last.x + last.w, last.y + last.h), (w, h));
-            for pair in t.windows(2) {
-                let shared = (pair[0].x + pair[0].w).saturating_sub(pair[1].x)
-                    + (pair[0].y + pair[0].h).saturating_sub(pair[1].y);
-                assert!(shared >= limits.overlap, "{w} by {h}: {shared}");
+            assert_eq!(all(tiles(w, h, &limits)), [[0, 0, w, h]]);
+        }
+        assert_eq!(all(tiles(4_800, 220, &limits)), [[0, 0, 4_800, 220]]);
+        let wide = all(tiles(25_000, 220, &limits));
+        assert_eq!(wide.len(), 18);
+        assert_eq!(
+            (wide[1], wide[17]),
+            ([1_400, 0, 2_000, 220], [23_000, 0, 2_000, 220])
+        );
+        // Upright, the strip is as wide as the picture and cut along its height.
+        assert_eq!(all(tiles(220, 25_000, &limits))[1], [0, 1_400, 220, 2_000]);
+    }
+
+    /// The parts of a long tile fit what they are cut for, both ways, and half of each lies in
+    /// the next one.
+    #[test]
+    fn the_parts_of_a_long_tile_share_half_their_length() {
+        for (side, padded) in [
+            (crate::MAX_SIDE, crate::MAX_SIDE + 2 * crate::PAD),
+            (crate::MAX_DOUBLED, 2 * crate::MAX_DOUBLED + 2 * crate::PAD),
+        ] {
+            assert!(2 * padded <= u32::from(u16::MAX));
+            let rect = |w, h| Rect { x: 7, y: 9, w, h };
+            assert_eq!(parts(rect(side, 60), side), [rect(side, 60)]);
+            for turned in [false, true] {
+                let len = 3 * side;
+                let tile = if turned { rect(60, len) } else { rect(len, 60) };
+                let along = |r: &Rect| {
+                    if turned {
+                        (r.y - 9, r.h)
+                    } else {
+                        (r.x - 7, r.w)
+                    }
+                };
+                let all = parts(tile, side);
+                assert!(all.iter().all(|r| r.w.min(r.h) == 60 && along(r).1 == side));
+                assert_eq!(along(&all[0]).0, 0);
+                assert_eq!(along(&all[all.len() - 1]).0 + side, len);
+                for pair in all.windows(2) {
+                    assert!(along(&pair[0]).0 + side - along(&pair[1]).0 >= side / 2);
+                }
             }
         }
+        assert!(crate::MAX_SIDE + 1 + 2 * crate::PAD > u32::from(u16::MAX) / 2);
+    }
+
+    #[test]
+    fn a_box_at_a_cut_is_told_from_one_at_the_picture_edge() {
+        let tile = |x, y, w, h| Rect { x, y, w, h };
+        let size = (300, 20);
+        assert!(at_a_cut(tile(100, 0, 100, 20), size, &[102, 0, 150, 20]));
+        assert!(!at_a_cut(tile(100, 0, 100, 20), size, &[103, 0, 197, 20]));
+        assert!(at_a_cut(tile(100, 0, 100, 20), size, &[103, 0, 198, 20]));
+        assert!(!at_a_cut(tile(0, 0, 100, 20), size, &[0, 0, 97, 20]));
+        assert!(!at_a_cut(tile(200, 0, 100, 20), size, &[203, 0, 300, 20]));
+        assert!(at_a_cut(
+            tile(0, 100, 20, 100),
+            (20, 300),
+            &[0, 150, 20, 198]
+        ));
+        assert!(at_a_cut(
+            tile(0, 100, 20, 100),
+            (20, 300),
+            &[0, 102, 20, 150]
+        ));
+        assert!(!at_a_cut(
+            tile(0, 200, 20, 100),
+            (20, 300),
+            &[0, 203, 20, 300]
+        ));
     }
 
     #[test]
@@ -679,7 +767,7 @@ mod tests {
         }
         // A long thin picture keeps its tiles under the cap.
         let thin = tiles(100, 1_000_000, &limits);
-        assert!(thin.iter().all(|r| r.w == 100 && r.h == MAX_SIDE));
+        assert!(thin.iter().all(|r| r.w == 100 && r.h == 40_000));
         // An A4 page at 300 dpi is read in strips, not in six square tiles.
         let page = tiles(2481, 3508, &limits);
         assert_eq!(page.len(), 3, "{page:?}");

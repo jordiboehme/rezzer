@@ -252,6 +252,36 @@ const ROUNDS: usize = 8;
 /// code has none.
 const PAD: u32 = 16;
 
+/// The longest side of a picture given to rxing that it counts right, in pixels. Reason: it
+/// counts the pixels of a row or column in 16 bits and compares a run with twice another one
+/// (rxing 0.9.4, `FindPattern` of the QR reader).
+const RXING_SIDE: u32 = u16::MAX as u32 / 2;
+
+/// The longest side of a tile that rxing counts right, with its quiet zone.
+const MAX_SIDE: u32 = RXING_SIDE - 2 * PAD;
+
+/// The longest side of a tile that rxing counts right when it is doubled.
+const MAX_DOUBLED: u32 = MAX_SIDE / 2;
+
+/// How a tile is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// A tile of the layout, with all attempts.
+    Layout,
+    /// A part of a tile longer than [`MAX_SIDE`], with the attempts at its own size.
+    Long,
+    /// A part of a tile longer than [`MAX_DOUBLED`], doubled.
+    Doubled,
+}
+
+/// What became of a tile.
+enum End {
+    /// Read to its end. `undoubled`: doubling it was due, and it is too long for that.
+    Read { undoubled: bool },
+    /// The most codes are found.
+    Full,
+}
+
 /// How many modules a window around an Aztec finder reaches out on each side: the largest
 /// Aztec code has 151 modules.
 const WINDOW_MODULES: f32 = 80.0;
@@ -269,7 +299,7 @@ fn aztec_windows(
 ) -> Result<(), Stop> {
     let r = tile.rect;
     let mut gray = tile.luma.clone();
-    for c in &out.codes {
+    for c in out.codes.iter().filter(|c| c.placed) {
         let b = c.bounds;
         let to = |v: u32, o: u32| i64::from(v) - i64::from(o);
         prep::paint(
@@ -353,138 +383,257 @@ pub(crate) fn scan(
         return Ok(out);
     }
     let deadline = Instant::now() + limits.time;
-    let small = w.min(h) < 400;
-    for tile in prep::tiles(w, h, limits) {
-        let base = prep::Tile::cut(picture, tile);
-        let mut found_any = false;
-        let attempts: &[Attempt] = if limits.quick {
-            &[Attempt::Luma, Attempt::Inverted]
-        } else {
-            &[
-                Attempt::Luma,
-                Attempt::Inverted,
-                Attempt::Channel,
-                Attempt::Otsu,
-                Attempt::Doubled,
-            ]
-        };
-        for &attempt in attempts {
-            let image = match attempt {
-                Attempt::Luma => Some(base.luma.clone()),
-                Attempt::Inverted => Some(base.luma.iter().map(|v| 255 - v).collect()),
-                Attempt::Channel => base.channel(picture),
-                Attempt::Otsu => Some(prep::otsu_binary(&base.luma)),
-                // Only a small picture is doubled, and only when the result stays a tile.
-                Attempt::Doubled => (small
-                    && u64::from(tile.w) * u64::from(tile.h) * 4 <= limits.tile_pixels)
-                    .then(|| prep::doubled(&base.luma, tile.w, tile.h)),
-            };
-            let Some(image) = image else {
-                continue;
-            };
-            let scale = if attempt == Attempt::Doubled { 2 } else { 1 };
-            let (iw, ih) = (tile.w * scale, tile.h * scale);
-            let mut padded = prep::pad(&image, iw, ih, PAD);
-            let (pw, ph) = (iw + 2 * PAD, ih + 2 * PAD);
-            let mut new = 0;
-            for _ in 0..ROUNDS {
-                let job = read::Job {
-                    gray: padded.clone(),
-                    width: pw,
-                    height: ph,
-                    aztec_only: false,
-                };
-                work::add(1);
-                let hits = match runner.run(job, deadline) {
-                    Ok(hits) => hits,
-                    Err(Stop::Time(_)) => return Err(Stop::Time(out)),
-                    Err(e) => return Err(e),
-                };
-                let map = |x: f32, y: f32| {
-                    (
-                        (x - PAD as f32) / scale as f32 + tile.x as f32,
-                        (y - PAD as f32) / scale as f32 + tile.y as f32,
-                    )
-                };
-                let mut added = Vec::new();
-                for hit in hits {
-                    if !hit.symbology.two_d() && !prep::bars_hold(&padded, pw, ph, &hit.points) {
-                        continue;
-                    }
-                    let tile_box = [tile.x, tile.y, tile.x + tile.w, tile.y + tile.h];
-                    let Some(mut code) =
-                        read::code_of(&hit, &map, (w, h), tile_box, limits.max_payload)
-                    else {
-                        continue;
-                    };
-                    // A linear code is boxed by its bars, not by the line it was read on.
-                    if !code.symbology.two_d()
-                        && let Some(b) = prep::bars_box(&padded, pw, ph, &hit.points)
-                    {
-                        let (x0, y0) = map(b[0] as f32, b[1] as f32);
-                        let (x1, y1) = map(b[2] as f32, b[3] as f32);
-                        let clamp = |v: f32, max: u32| v.clamp(0.0, max as f32).round() as u32;
-                        code.bounds = [clamp(x0, w), clamp(y0, h), clamp(x1, w), clamp(y1, h)];
-                    }
-                    if out.codes.iter().any(|c| prep::same(c, &code))
-                        || (!code.symbology.two_d() && prep::inside_2d(&code, &out.codes))
-                    {
-                        continue;
-                    }
-                    if out.codes.len() >= limits.max_codes {
-                        out.capped = true;
-                        return Ok(out);
-                    }
-                    added.push(code.bounds);
-                    out.codes.push(code);
-                }
-                if added.is_empty() {
-                    break;
-                }
-                new += added.len();
-                // Paint over what was found, in the attempt's own pixels, and look again.
-                for b in added {
-                    let to = |v: u32, origin: u32| {
-                        i64::from(v.saturating_sub(origin)) * i64::from(scale) + i64::from(PAD)
-                    };
-                    prep::paint(
-                        &mut padded,
-                        pw,
-                        ph,
-                        [
-                            to(b[0], tile.x) - FRINGE,
-                            to(b[1], tile.y) - FRINGE,
-                            to(b[2], tile.x) + FRINGE,
-                            to(b[3], tile.y) + FRINGE,
-                        ],
-                    );
-                }
-            }
-            if found_any && new == 0 {
+    match read_tiles(picture, limits, deadline, runner, &mut out) {
+        Ok(()) => Ok(out),
+        Err(Stop::Time(_)) => Err(Stop::Time(out)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Drops the linear codes from `from` on that lie in a two-dimensional code: the 1D pass may
+/// have found one before the 2D code around it.
+fn drop_inside_2d(out: &mut Scan, from: usize) {
+    let all = out.codes.clone();
+    let mut at = 0;
+    out.codes.retain(|c| {
+        at += 1;
+        at <= from || c.symbology.two_d() || !prep::inside_2d(c, &all)
+    });
+}
+
+/// Reads the picture tile by tile into `out`.
+///
+/// First the layout. Then the tiles in it that are too long for what rxing counts are read
+/// again in parts that are not. This only adds codes: those of the layout are settled before. It
+/// comes last, so a time limit cuts it before anything of the layout.
+fn read_tiles(
+    picture: &Picture<'_>,
+    limits: &Limits,
+    deadline: Instant,
+    runner: &mut dyn Runner,
+    out: &mut Scan,
+) -> Result<(), Stop> {
+    let again = read_layout(picture, limits, deadline, runner, out);
+    drop_inside_2d(out, 0);
+    let settled = out.codes.len();
+    let parts = again?
+        .into_iter()
+        .flat_map(|(rect, pass, side)| prep::parts(rect, side).into_iter().map(move |p| (p, pass)));
+    let mut end = Ok(());
+    for (part, pass) in parts {
+        let tile = prep::Tile::cut(picture, part);
+        match read_tile(picture, &tile, pass, limits, deadline, runner, out) {
+            Ok(End::Read { .. }) => {}
+            Ok(End::Full) => break,
+            Err(stop) => {
+                end = Err(stop);
                 break;
             }
-            found_any |= new > 0;
-        }
-        if out.codes.len() >= limits.max_codes {
-            break;
-        }
-        if let Err(stop) = aztec_windows(&base, &mut out, limits, deadline, runner, (w, h)) {
-            return Err(match stop {
-                Stop::Time(_) => Stop::Time(out),
-                e => e,
-            });
         }
     }
-    // The 1D pass may have found a linear code before the 2D code around it.
-    let twod: Vec<Code> = out
-        .codes
-        .iter()
-        .filter(|c| c.symbology.two_d())
-        .cloned()
-        .collect();
-    out.codes
-        .retain(|c| c.symbology.two_d() || !prep::inside_2d(c, &twod));
-    Ok(out)
+    drop_inside_2d(out, settled);
+    end
+}
+
+/// Reads the tiles of the layout into `out`. Gives the tiles to read again in parts, each with
+/// the longest side of a part; none when the most codes are found.
+fn read_layout(
+    picture: &Picture<'_>,
+    limits: &Limits,
+    deadline: Instant,
+    runner: &mut dyn Runner,
+    out: &mut Scan,
+) -> Result<Vec<(prep::Rect, Pass, u32)>, Stop> {
+    let size = (picture.width, picture.height);
+    let mut again = Vec::new();
+    for rect in prep::tiles(size.0, size.1, limits) {
+        let tile = prep::Tile::cut(picture, rect);
+        let end = read_tile(picture, &tile, Pass::Layout, limits, deadline, runner, out)?;
+        let End::Read { undoubled } = end else {
+            return Ok(Vec::new());
+        };
+        aztec_windows(&tile, out, limits, deadline, runner, size)?;
+        if out.capped {
+            return Ok(Vec::new());
+        }
+        if rect.w.max(rect.h) > MAX_SIDE {
+            again.push((rect, Pass::Long, MAX_SIDE));
+        }
+        if undoubled {
+            again.push((rect, Pass::Doubled, MAX_DOUBLED));
+        }
+    }
+    Ok(again)
+}
+
+/// Reads one tile in its attempts and adds the codes to `out`.
+fn read_tile(
+    picture: &Picture<'_>,
+    base: &prep::Tile,
+    pass: Pass,
+    limits: &Limits,
+    deadline: Instant,
+    runner: &mut dyn Runner,
+    out: &mut Scan,
+) -> Result<End, Stop> {
+    let (w, h) = (picture.width, picture.height);
+    let tile = base.rect;
+    let long = tile.w.max(tile.h);
+    let attempts: &[Attempt] = match pass {
+        Pass::Doubled => &[Attempt::Doubled],
+        _ if limits.quick => &[Attempt::Luma, Attempt::Inverted],
+        Pass::Long => &[
+            Attempt::Luma,
+            Attempt::Inverted,
+            Attempt::Channel,
+            Attempt::Otsu,
+        ],
+        Pass::Layout => &[
+            Attempt::Luma,
+            Attempt::Inverted,
+            Attempt::Channel,
+            Attempt::Otsu,
+            Attempt::Doubled,
+        ],
+    };
+    // A part of a long tile has the codes of the layout painted over, and its rounds end when
+    // nothing new is found: each finds at least one code, so the most codes bound them too.
+    let rounds = if pass == Pass::Layout {
+        ROUNDS
+    } else {
+        limits.max_codes
+    };
+    let mut undoubled = false;
+    let mut found_any = false;
+    for &attempt in attempts {
+        // Only a small picture is doubled, and only when the result stays a tile.
+        let double = w.min(h) < 400
+            && u64::from(tile.w) * u64::from(tile.h) * 4 <= limits.tile_pixels
+            && attempt == Attempt::Doubled;
+        if double && pass == Pass::Layout && long > MAX_DOUBLED {
+            undoubled = true;
+            if long <= MAX_SIDE {
+                continue;
+            }
+        }
+        let image = match attempt {
+            Attempt::Luma => Some(base.luma.clone()),
+            Attempt::Inverted => Some(base.luma.iter().map(|v| 255 - v).collect()),
+            Attempt::Channel => base.channel(picture),
+            Attempt::Otsu => Some(prep::otsu_binary(&base.luma)),
+            Attempt::Doubled => double.then(|| prep::doubled(&base.luma, tile.w, tile.h)),
+        };
+        let Some(image) = image else {
+            continue;
+        };
+        let scale = if attempt == Attempt::Doubled { 2 } else { 1 };
+        let (iw, ih) = (tile.w * scale, tile.h * scale);
+        let mut padded = prep::pad(&image, iw, ih, PAD);
+        let (pw, ph) = (iw + 2 * PAD, ih + 2 * PAD);
+        // Paints over a found code, in the attempt's own pixels.
+        let cover = |padded: &mut [u8], b: [u32; 4]| {
+            let to = |v: u32, origin: u32| {
+                i64::from(v.saturating_sub(origin)) * i64::from(scale) + i64::from(PAD)
+            };
+            let b = [
+                to(b[0], tile.x) - FRINGE,
+                to(b[1], tile.y) - FRINGE,
+                to(b[2], tile.x) + FRINGE,
+                to(b[3], tile.y) + FRINGE,
+            ];
+            prep::paint(padded, pw, ph, b);
+        };
+        if pass != Pass::Layout {
+            for c in out.codes.iter().filter(|c| c.placed) {
+                if prep::touches(tile, &c.bounds) {
+                    cover(&mut padded, c.bounds);
+                }
+            }
+        }
+        let mut new = 0;
+        let mut cut: Vec<Code> = Vec::new();
+        for _ in 0..rounds {
+            let job = read::Job {
+                gray: padded.clone(),
+                width: pw,
+                height: ph,
+                aztec_only: false,
+            };
+            work::add(1);
+            let hits = match runner.run(job, deadline) {
+                Ok(hits) => hits,
+                // A tile of the layout too long for what rxing counts. With overflow checks
+                // rxing panics there and this attempt gives nothing. In a release build the
+                // count wraps: codes are found all the same or missed, as in 0.2.1. Either way
+                // the tile is read again in parts.
+                Err(Stop::Internal) if pw.max(ph) > RXING_SIDE => break,
+                Err(e) => return Err(e),
+            };
+            let map = |x: f32, y: f32| {
+                (
+                    (x - PAD as f32) / scale as f32 + tile.x as f32,
+                    (y - PAD as f32) / scale as f32 + tile.y as f32,
+                )
+            };
+            let mut added = Vec::new();
+            for hit in hits {
+                if !hit.symbology.two_d() && !prep::bars_hold(&padded, pw, ph, &hit.points) {
+                    continue;
+                }
+                let tile_box = [tile.x, tile.y, tile.x + tile.w, tile.y + tile.h];
+                let Some(mut code) =
+                    read::code_of(&hit, &map, (w, h), tile_box, limits.max_payload)
+                else {
+                    continue;
+                };
+                // A linear code is boxed by its bars, not by the line it was read on.
+                if !code.symbology.two_d()
+                    && let Some(b) = prep::bars_box(&padded, pw, ph, &hit.points)
+                {
+                    let (x0, y0) = map(b[0] as f32, b[1] as f32);
+                    let (x1, y1) = map(b[2] as f32, b[3] as f32);
+                    let clamp = |v: f32, max: u32| v.clamp(0.0, max as f32).round() as u32;
+                    code.bounds = [clamp(x0, w), clamp(y0, h), clamp(x1, w), clamp(y1, h)];
+                }
+                if out.codes.iter().chain(&cut).any(|c| prep::same(c, &code))
+                    || (!code.symbology.two_d() && prep::inside_2d(&code, &out.codes))
+                {
+                    continue;
+                }
+                // A linear code cut off at the edge of a part can read as a shorter one. The
+                // next part holds it whole. It is painted over and not counted, and
+                // one that comes back does not keep the rounds going.
+                if pass != Pass::Layout
+                    && !code.symbology.two_d()
+                    && prep::at_a_cut(tile, (w, h), &code.bounds)
+                {
+                    added.push((code.bounds, code.placed));
+                    cut.push(code);
+                    continue;
+                }
+                if out.codes.len() >= limits.max_codes {
+                    out.capped = true;
+                    return Ok(End::Full);
+                }
+                new += 1;
+                added.push((code.bounds, code.placed));
+                out.codes.push(code);
+            }
+            if added.is_empty() {
+                break;
+            }
+            // Paint over what was found and look again. The box of a code without a place is
+            // the whole tile: painting it would hide every other code.
+            for (b, _) in added.into_iter().filter(|a| a.1) {
+                cover(&mut padded, b);
+            }
+        }
+        if found_any && new == 0 {
+            break;
+        }
+        found_any |= new > 0;
+    }
+    Ok(End::Read { undoubled })
 }
 
 #[cfg(test)]
@@ -514,6 +663,378 @@ mod tests {
                 ),
                 hit(Symbology::Code128, "123", vec![(50.0, 90.0), (130.0, 90.0)]),
             ])
+        }
+    }
+
+    /// A decoder that finds a linear code in the whole strip and, in its parts, a matrix code
+    /// close to it and a second linear code in that one. It stops after `calls` calls.
+    struct Parts {
+        calls: usize,
+    }
+
+    impl Runner for Parts {
+        fn run(&mut self, job: read::Job, _: Instant) -> Result<Vec<read::Hit>, Stop> {
+            let Some(left) = self.calls.checked_sub(1) else {
+                return Err(Stop::Time(Scan::default()));
+            };
+            self.calls = left;
+            Ok(if job.aztec_only {
+                Vec::new()
+            } else if job.width > RXING_SIDE {
+                vec![hit(
+                    Symbology::Code128,
+                    "strip",
+                    &[(50.0, 40.0), (130.0, 40.0)],
+                )]
+            } else {
+                vec![
+                    hit(Symbology::Code39, "part", &[(150.0, 40.0), (230.0, 40.0)]),
+                    hit(
+                        Symbology::QrCode,
+                        "part",
+                        &[(135.0, 20.0), (235.0, 20.0), (135.0, 70.0)],
+                    ),
+                ]
+            })
+        }
+    }
+
+    /// The parts of a long tile add codes and take none away, also when the time ends there.
+    #[test]
+    fn the_parts_of_a_long_tile_only_add() {
+        let (w, h) = (MAX_SIDE + 1, 60);
+        let gray: Vec<u8> = (0..w * h)
+            .map(|i| i % w)
+            // The bars of the two linear codes.
+            .map(|x| (34..114).contains(&x) || (134..214).contains(&x))
+            .zip(0u32..)
+            .map(|(bars, i)| if bars && (i % w) / 4 % 2 == 0 { 0 } else { 255 })
+            .collect();
+        let picture = Picture {
+            pixels: Pixels::Gray(&gray),
+            width: w,
+            height: h,
+        };
+        let kinds = |s: &Scan| s.codes.iter().map(|c| c.symbology).collect::<Vec<_>>();
+        let mut calls = 0;
+        let mut seen = Vec::new();
+        let whole = loop {
+            let mut runner = Parts { calls };
+            match scan(&picture, &Limits::default(), &mut runner) {
+                Ok(s) => break s,
+                Err(Stop::Time(s)) => seen.push(kinds(&s)),
+                Err(e) => panic!("{e:?}"),
+            }
+            calls += 1;
+        };
+        // The linear code in the matrix code is dropped, the one beside it is not.
+        assert_eq!(kinds(&whole), [Symbology::Code128, Symbology::QrCode]);
+        assert_eq!(seen[0], []);
+        for s in &seen[1..] {
+            assert_eq!(s[0], Symbology::Code128);
+        }
+        assert!(seen.iter().any(|s| s.len() > 1));
+    }
+
+    /// A decoder that answers by a function and notes the size of each picture it gets.
+    struct Script<F> {
+        answer: F,
+        sizes: Vec<(u32, u32)>,
+    }
+
+    impl<F: FnMut(&read::Job) -> Result<Vec<read::Hit>, Stop>> Runner for Script<F> {
+        fn run(&mut self, job: read::Job, _: Instant) -> Result<Vec<read::Hit>, Stop> {
+            self.sizes.push((job.width, job.height));
+            (self.answer)(&job)
+        }
+    }
+
+    fn hit(symbology: Symbology, text: &str, points: &[(f32, f32)]) -> read::Hit {
+        read::Hit {
+            symbology,
+            text: text.into(),
+            bytes: None,
+            points: points.to_vec(),
+        }
+    }
+
+    /// Scans a white strip `w` pixels long with bars at `bars` by the answers of `answer`.
+    fn script(
+        (w, h): (u32, u32),
+        bars: &[(u32, u32)],
+        limits: &Limits,
+        answer: impl FnMut(&read::Job) -> Result<Vec<read::Hit>, Stop>,
+    ) -> (Result<Scan, Stop>, Vec<(u32, u32)>) {
+        let gray: Vec<u8> = (0..w * h)
+            .map(|i| i % w)
+            .map(|x| {
+                let bar = bars.iter().any(|b| (b.0..b.1).contains(&x)) && x / 4 % 2 == 0;
+                if bar { 0 } else { 255 }
+            })
+            .collect();
+        let picture = Picture {
+            pixels: Pixels::Gray(&gray),
+            width: w,
+            height: h,
+        };
+        let mut runner = Script {
+            answer,
+            sizes: Vec::new(),
+        };
+        let scan = scan(&picture, limits, &mut runner);
+        (scan, runner.sizes)
+    }
+
+    /// The gray value at a place of the picture, for a tile that starts at its corner.
+    fn seen(job: &read::Job, x: u32, y: u32) -> u8 {
+        job.gray[((y + PAD) * job.width + x + PAD) as usize]
+    }
+
+    /// A stop inside the decoder is only passed over for a tile that is too long for it.
+    #[test]
+    fn a_failure_of_the_decoder_is_passed_over_only_for_a_too_long_tile() {
+        let fails_over = |side: u32| {
+            move |job: &read::Job| {
+                if job.width > side {
+                    Err(Stop::Internal)
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+        };
+        let limits = Limits::default();
+        assert!(
+            script((MAX_SIDE + 1, 30), &[], &limits, fails_over(RXING_SIDE))
+                .0
+                .is_ok()
+        );
+        let (scan, _) = script((MAX_SIDE, 30), &[], &limits, fails_over(RXING_SIDE - 1));
+        assert!(matches!(scan, Err(Stop::Internal)));
+    }
+
+    /// Doubling goes on to the longest tile it fits, then in parts. Over the longest tile the
+    /// attempt of the layout is made too: a release build finds codes there.
+    #[test]
+    fn a_long_tile_is_doubled_in_parts() {
+        let doubled = |w: u32| {
+            let (scan, sizes) = script((w, 30), &[], &Limits::default(), |_| Ok(Vec::new()));
+            scan.expect("a scan");
+            let mut long: Vec<u32> = sizes
+                .iter()
+                .filter(|s| s.1 == 60 + 2 * PAD)
+                .map(|s| s.0 - 2 * PAD)
+                .collect();
+            long.dedup();
+            long
+        };
+        // Half of what rxing counts, less the paper around it.
+        assert_eq!(MAX_DOUBLED, 16_367);
+        assert_eq!(doubled(MAX_DOUBLED), [2 * MAX_DOUBLED]);
+        assert_eq!(doubled(MAX_DOUBLED + 1), [2 * MAX_DOUBLED]);
+        assert_eq!(doubled(MAX_SIDE), [2 * MAX_DOUBLED]);
+        assert_eq!(doubled(MAX_SIDE + 1), [2 * (MAX_SIDE + 1), 2 * MAX_DOUBLED]);
+    }
+
+    /// The parts look for what the layout has not found: its codes are painted over, and there
+    /// are as many rounds as there are codes.
+    #[test]
+    fn the_parts_of_a_long_tile_go_on_from_the_layout() {
+        let many = 3 * ROUNDS;
+        let mut round = 0;
+        let mut shown = Vec::new();
+        let size = (MAX_SIDE + 1, 30);
+        let (scan, _) = script(size, &[(48, 88), (400, 408)], &Limits::default(), |job| {
+            if job.width > RXING_SIDE {
+                let points = [(66.0, 30.0), (100.0, 30.0)];
+                return Ok(vec![hit(Symbology::Code128, "layout", &points)]);
+            }
+            if round == 0 {
+                shown = vec![seen(job, 56, 10), seen(job, 400, 10)];
+            }
+            round += 1;
+            let x = 600.0 * round as f32;
+            Ok(if round <= many {
+                let points = [(x, 20.0), (x + 20.0, 20.0), (x, 40.0)];
+                vec![hit(Symbology::QrCode, "part", &points)]
+            } else {
+                Vec::new()
+            })
+        });
+        assert_eq!(scan.expect("a scan").codes.len(), 1 + many);
+        assert_eq!(shown, [255, 0]);
+    }
+
+    /// A quick scan makes its two attempts in the parts of a long tile too, and no others.
+    #[test]
+    fn a_quick_scan_stays_quick_in_the_parts() {
+        let limits = Limits {
+            quick: true,
+            ..Limits::default()
+        };
+        let (_, sizes) = script((MAX_SIDE + 1, 30), &[], &limits, |_| Ok(Vec::new()));
+        // Two for the tile and two for each of its two parts.
+        assert_eq!(sizes.len(), 6);
+    }
+
+    /// A linear code at the cut end of a part is not taken; a matrix code there is, as it reads
+    /// whole or not at all. The rounds go on to other codes,
+    /// and end when it is all that is found.
+    #[test]
+    fn a_code_at_a_cut_does_not_end_the_rounds_nor_keep_them_going() {
+        let end = (MAX_SIDE + PAD) as f32;
+        let bars = [(0, 8), (MAX_SIDE - 80, MAX_SIDE)];
+        let size = (MAX_SIDE + 1_000, 30);
+        let (scan, sizes) = script(size, &bars, &Limits::default(), |job| {
+            // Only the first part has the bar at the start of the strip.
+            let first = (seen(job, 0, 10), seen(job, 4, 10)) == (0, 255);
+            if job.width > RXING_SIDE || job.height != 30 + 2 * PAD || !first {
+                return Ok(Vec::new());
+            }
+            // The other code shows only when the bars at the cut are gone.
+            let mut hits = vec![hit(
+                Symbology::Itf,
+                "1234",
+                &[(end - 80.0, 30.0), (end, 30.0)],
+            )];
+            if (MAX_SIDE - 80..MAX_SIDE).all(|x| seen(job, x, 10) == 255) {
+                let points = [(end - 30.0, 20.0), (end - 4.0, 20.0), (end - 30.0, 40.0)];
+                hits.push(hit(Symbology::QrCode, "whole", &points));
+            }
+            Ok(hits)
+        });
+        let found = scan.expect("a scan").codes;
+        let kinds: Vec<Symbology> = found.iter().map(|c| c.symbology).collect();
+        assert_eq!(kinds, [Symbology::QrCode], "{found:?}");
+        assert!(sizes.len() < 30, "{}", sizes.len());
+    }
+
+    /// A scan that ends at the most codes says so when there are more, wherever they are.
+    #[test]
+    fn a_scan_that_is_full_says_whether_there_are_more_codes() {
+        let limits = Limits {
+            max_codes: 1,
+            ..Limits::default()
+        };
+        let qr = |text: &str, x: f32| {
+            hit(
+                Symbology::QrCode,
+                text,
+                &[(x, 20.0), (x + 20.0, 20.0), (x, 40.0)],
+            )
+        };
+        let run = |more: bool| {
+            let size = (MAX_SIDE + 1, 30);
+            script(size, &[], &limits, move |job| {
+                Ok(if job.width > RXING_SIDE {
+                    vec![qr("strip", 300.0)]
+                } else if more {
+                    vec![qr("part", 900.0)]
+                } else {
+                    Vec::new()
+                })
+            })
+            .0
+            .expect("a scan")
+        };
+        // Two codes at once: nothing is looked at after that.
+        let (_, sizes) = script((MAX_SIDE + 1, 30), &[], &limits, |_| {
+            Ok(vec![qr("one", 300.0), qr("two", 900.0)])
+        });
+        assert_eq!(sizes.len(), 1);
+        for more in [false, true] {
+            let scan = run(more);
+            assert_eq!((scan.codes.len(), scan.capped), (1, more));
+        }
+    }
+
+    /// The box of a code without a place is the whole tile: it hides no pixel from the next
+    /// round, nor from the search for Aztec finders.
+    #[test]
+    fn a_code_without_a_place_is_not_painted_over() {
+        let mut round = 0;
+        let mut second = None;
+        let (scan, _) = script((200, 200), &[(0, 8)], &Limits::default(), |job| {
+            round += 1;
+            if round == 2 {
+                second = Some(seen(job, 0, 100));
+            }
+            Ok(if round == 1 {
+                vec![hit(Symbology::DataMatrix, "nowhere", &[])]
+            } else {
+                Vec::new()
+            })
+        });
+        assert_eq!(scan.expect("a scan").codes.len(), 1);
+        assert_eq!(second, Some(0));
+    }
+
+    /// A code without a place leaves an Aztec finder in the pixels its window is cut from.
+    #[test]
+    fn a_code_without_a_place_hides_no_aztec_finder() {
+        let side = 200u32;
+        // The finder: squares in each other around module 15 of modules four pixels wide.
+        let gray: Vec<u8> = (0..side * side)
+            .map(|i| (i % side / 4).abs_diff(15).max((i / side / 4).abs_diff(15)))
+            .map(|ring| if ring <= 4 && ring % 2 == 0 { 0 } else { 255 })
+            .collect();
+        let picture = Picture {
+            pixels: Pixels::Gray(&gray),
+            width: side,
+            height: side,
+        };
+        let mut windows = 0;
+        let mut runner = Script {
+            answer: |job: &read::Job| {
+                windows += usize::from(job.aztec_only);
+                Ok(if job.aztec_only {
+                    Vec::new()
+                } else {
+                    vec![hit(Symbology::DataMatrix, "nowhere", &[])]
+                })
+            },
+            sizes: Vec::new(),
+        };
+        let scan = scan(&picture, &Limits::default(), &mut runner).expect("a scan");
+        assert_eq!(scan.codes.len(), 1);
+        assert!(windows > 0);
+    }
+
+    /// A linear code found before the matrix code around it, in a whole scan, in one that is
+    /// full and in one that is out of time.
+    #[test]
+    fn a_linear_hit_before_its_matrix_code_is_dropped() {
+        for (max_codes, calls) in [(64, 99), (2, 99), (64, 1)] {
+            let limits = Limits {
+                max_codes,
+                ..Limits::default()
+            };
+            let mut call = 0;
+            let (scan, _) = script((300, 200), &[(48, 132)], &limits, |job| {
+                call += 1;
+                if call > calls {
+                    return Err(Stop::Time(Scan::default()));
+                }
+                Ok(if job.aztec_only {
+                    Vec::new()
+                } else {
+                    let qr = |text: &str, x: f32| {
+                        let points = [(x, 40.0), (x + 100.0, 40.0), (x, 140.0)];
+                        hit(Symbology::QrCode, text, &points)
+                    };
+                    let line = [(66.0, 90.0), (140.0, 90.0)];
+                    vec![
+                        hit(Symbology::Code128, "123", &line),
+                        qr("around", 50.0),
+                        qr("beside", 190.0),
+                    ]
+                })
+            });
+            let found = match scan {
+                Ok(scan) | Err(Stop::Time(scan)) => scan.codes,
+                Err(e) => panic!("{e:?}"),
+            };
+            assert!(!found.is_empty());
+            assert!(found.iter().all(|c| c.symbology.two_d()), "{found:?}");
         }
     }
 

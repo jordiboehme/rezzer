@@ -1043,7 +1043,7 @@ fn a_stop_asked_for_ends_the_scan() {
 }
 
 /// `code` pasted into a white picture of `w` by `h` pixels with its corner at `at`.
-fn pasted(code: &(Vec<u8>, u32, u32), (w, h): (u32, u32), at: (u32, u32)) -> Vec<u8> {
+fn pasted(code: &Drawn, (w, h): (u32, u32), at: (u32, u32)) -> Vec<u8> {
     let (g, gw, gh) = code;
     let mut page = vec![255u8; (w * h) as usize];
     for row in 0..*gh {
@@ -1054,37 +1054,169 @@ fn pasted(code: &(Vec<u8>, u32, u32), (w, h): (u32, u32), at: (u32, u32)) -> Vec
     page
 }
 
-/// rxing counts pixels of a row in 16 bits, and twice a run of them. A strip wider or higher
-/// than that is read in tiles, and a code at the seam of two tiles lies whole in one of them.
-#[test]
-fn a_code_anywhere_in_a_very_long_strip_is_read() {
-    let m = modules(Symbology::QrCode, "strip", None);
-    let code = m.gray(2, 4, 0);
-    let (cw, ch) = (code.1, code.2);
-    // The start, a seam of tiles of 16,367 pixels, the end; the last strip stands upright.
-    for (len, at, upright) in [
-        (40_000u32, 0, false),
-        (40_000, 16_340, false),
-        (66_000, 66_000 - cw, false),
-        (40_000, 16_340, true),
-    ] {
-        let mut page = pasted(&code, (len, ch), (at, 0));
-        let (mut w, mut h) = (len, ch);
-        if upright {
-            page = (0..len)
-                .flat_map(|x| (0..ch).map(move |y| (y * len + x) as usize))
-                .map(|i| page[i])
-                .collect();
-            (w, h) = (ch, len);
+/// The gray pixels of a code with its width and height.
+type Drawn = (Vec<u8>, u32, u32);
+
+/// `page` (`w` by `h` pixels) turned a quarter.
+fn upright(page: &[u8], w: u32, h: u32) -> Vec<u8> {
+    (0..w)
+        .flat_map(|x| (0..h).map(move |y| (y * w + x) as usize))
+        .map(|i| page[i])
+        .collect()
+}
+
+/// The codes in a strip `len` pixels long, lying or upright, with `codes` pasted in at their
+/// places: the text and the start of each along the strip, in order.
+fn in_strip(len: u32, turned: bool, codes: &[(&Drawn, u32)]) -> Vec<(String, u32)> {
+    let high = codes.iter().map(|c| c.0.2).max().expect("a code");
+    let mut page = vec![255u8; (len * high) as usize];
+    for (code, at) in codes {
+        for (a, b) in page.iter_mut().zip(pasted(code, (len, high), (*at, 0))) {
+            *a = (*a).min(b);
         }
-        let picture = Picture {
-            pixels: Pixels::Gray(&page),
-            width: w,
-            height: h,
-        };
-        let scan = decode(&picture, &unhurried());
-        let codes = scan.as_ref().map_or(0, |s| s.codes.len());
-        assert_eq!(codes, 1, "{w} by {h}, code at {at}: {scan:?}");
+    }
+    let (mut w, mut h) = (len, high);
+    if turned {
+        page = upright(&page, w, h);
+        (w, h) = (h, w);
+    }
+    let picture = Picture {
+        pixels: Pixels::Gray(&page),
+        width: w,
+        height: h,
+    };
+    let scan = decode(&picture, &unhurried()).expect("a whole scan");
+    let mut out: Vec<(String, u32)> = scan
+        .codes
+        .iter()
+        .map(|c| match &c.payload {
+            Payload::Text(t) => (t.clone(), c.bounds[usize::from(turned)]),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    out.sort_by_key(|c| c.1);
+    out
+}
+
+/// rxing counts pixels of a row in 16 bits, and twice a run of them. A strip up to 32,735
+/// pixels is one tile; a longer one is read as one and then in long tiles, so a linear code
+/// that is much wider than the overlap of other tiles is read anywhere, and once.
+#[test]
+fn a_wide_linear_code_anywhere_in_a_very_long_strip_is_read_once() {
+    let text = "WIDE CODE 0123456789 ABCDEFGH";
+    // 60 pixels high, so that the longest strip is one tile as well.
+    let (gray, cw, _) = modules(Symbology::Code128, text, None).gray(5, 10, 4);
+    let rows = 30 * cw as usize..90 * cw as usize;
+    let code = (gray[rows].to_vec(), cw, 60);
+    assert!(cw > 1600, "{cw}");
+    for (len, places) in [
+        (16_368u32, &[7_362u32, 14_600][..]),
+        (20_000, &[9_178, 15_500]),
+        (32_000, &[15_000, 200]),
+        // Over the starts and ends of the long tiles.
+        (40_000, &[15_600, 31_900]),
+        (60_000, &[32_000, 58_000]),
+    ] {
+        for (k, &at) in places.iter().enumerate() {
+            // One place lying, the other upright.
+            let turned = k == 1;
+            let found = in_strip(len, turned, &[(&code, at)]);
+            let what = format!("{len} long, at {at}, upright: {turned}: {found:?}");
+            assert_eq!(found.len(), 1, "{what}");
+            assert_eq!(found[0].0, text, "{what}");
+            assert!(found[0].1.abs_diff(at + 50) < 20, "{what}");
+        }
+    }
+}
+
+/// An ITF code cut off at the edge of a part reads as a shorter number. Only the part that holds
+/// it whole may give it.
+#[test]
+fn a_code_cut_at_the_edge_of_a_part_is_not_read_short() {
+    let text = "00123456789012345678";
+    let (gray, w, h) = modules(Symbology::Itf, text, None).gray(2, 10, 20);
+    // 60 pixels high, so that the strip is one tile and has parts.
+    let from = ((h - 60) / 2 * w) as usize;
+    let code = (gray[from..from + 60 * w as usize].to_vec(), w, 60);
+    // As a whole the strip is too long for rxing. Its first part ends at 32,735, where the
+    // first 148 pixels of the code read as 001234.
+    let found = in_strip(66_000, false, &[(&code, 32_735 - 148)]);
+    let texts: Vec<&str> = found.iter().map(|c| c.0.as_str()).collect();
+    assert_eq!(texts, [text]);
+}
+
+/// Small codes in strips of all lengths. Modules of one pixel are read when the picture is
+/// doubled, which is done in shorter tiles where the strip is too long for it.
+#[test]
+fn small_codes_in_a_very_long_strip_are_read_once() {
+    let qr = modules(Symbology::QrCode, "strip", None);
+    for px in [1, 2] {
+        let code = qr.gray(px, 4, 0);
+        for (len, at) in [
+            (20_000u32, 0),
+            (20_000, 10_000),
+            (40_000, 16_360),
+            (66_000, 66_000 - code.1),
+        ] {
+            let found = in_strip(len, at % 3 == 0, &[(&code, at)]);
+            assert_eq!(
+                found.len(),
+                1,
+                "{px} pixels, {len} long, at {at}: {found:?}"
+            );
+            assert!(found[0].1.abs_diff(at + 4 * px) < 12, "{found:?}");
+        }
+    }
+}
+
+/// More codes than the times a tile is read again: all are found, each once.
+#[test]
+fn many_codes_in_a_very_long_strip_are_each_read_once() {
+    let codes: Vec<Drawn> = (0..30)
+        .map(|k| {
+            if k % 3 == 0 {
+                modules(Symbology::Code128, &format!("LINE {k:02}"), None).gray(2, 10, 20)
+            } else {
+                modules(Symbology::QrCode, &format!("CODE {k:02}"), None).gray(2, 4, 0)
+            }
+        })
+        .collect();
+    let placed: Vec<_> = codes
+        .iter()
+        .enumerate()
+        .map(|(k, c)| (c, 100 + 1_300 * k as u32))
+        .collect();
+    let found = in_strip(40_000, false, &placed);
+    let want: Vec<String> = (0..30)
+        .map(|k| format!("{} {k:02}", if k % 3 == 0 { "LINE" } else { "CODE" }))
+        .collect();
+    let got: Vec<&String> = found.iter().map(|c| &c.0).collect();
+    assert_eq!(got, want.iter().collect::<Vec<_>>());
+}
+
+/// The box of a Data Matrix without a place is the whole picture. It hides no other code.
+#[test]
+fn a_matrix_code_without_a_place_hides_no_other_code() {
+    let matrix = modules(Symbology::DataMatrix, "AB12", None).gray(1, 2, 0);
+    let line = modules(Symbology::Code128, "LINE 42", None).gray(2, 10, 30);
+    let qr = modules(Symbology::QrCode, "beside", None).gray(3, 4, 0);
+    for (name, other, kind) in [
+        ("linear", line, Symbology::Code128),
+        ("qr", qr, Symbology::QrCode),
+    ] {
+        let mut page = pasted(&matrix, (800, 600), (60, 60));
+        for (a, b) in page.iter_mut().zip(pasted(&other, (800, 600), (300, 400))) {
+            *a = (*a).min(b);
+        }
+        let scan = scan_gray(&page, 800, 600);
+        let kinds: Vec<(Symbology, bool)> =
+            scan.codes.iter().map(|c| (c.symbology, c.placed)).collect();
+        assert!(
+            kinds.contains(&(Symbology::DataMatrix, false)),
+            "{name}: {kinds:?}"
+        );
+        assert!(kinds.contains(&(kind, true)), "{name}: {kinds:?}");
+        assert_eq!(kinds.len(), 2, "{name}: {kinds:?}");
     }
 }
 
