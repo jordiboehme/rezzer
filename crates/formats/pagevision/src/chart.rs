@@ -12,7 +12,7 @@
 //!
 //! All sizes follow the stroke width or the text of the drawing, none is a fixed pixel count.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ink::{Gray, Mask, components, dark_mask, dilate_cross, label4};
 use crate::prepare::CROP_MARGIN;
@@ -38,6 +38,10 @@ const MIN_BOXES: usize = 3;
 const BOXED_LABELS: f64 = 0.5;
 /// At least this share of the boxes is joined to another one. The others are a legend or a note.
 const LINKED_BOXES: f64 = 0.75;
+/// At least this share of the boxes has one common height, give or take two strokes. A chart
+/// draws its steps alike and only some boxes larger, like a decision. The buildings of a map,
+/// also joined by paths, all have their own size.
+const LIKE_BOXES: f64 = 0.5;
 /// Connectors are at least this share of the strokes that are not box walls. Charts measured
 /// 1.00; plans, plots and maps 0.30 and less, a map of buildings on one road 0.90.
 const CONNECTOR_INK: f64 = 0.95;
@@ -62,6 +66,8 @@ pub struct Evidence {
     pub boxes: usize,
     /// Boxes that a connector joins to another box.
     pub linked: usize,
+    /// The most boxes with one common height.
+    pub alike: usize,
     /// The most boxes that one connector touches.
     pub widest: usize,
     /// The share of the strokes outside the box walls that are connectors.
@@ -76,6 +82,7 @@ impl Evidence {
         self.boxes >= MIN_BOXES
             && self.boxed as f64 >= BOXED_LABELS * self.labels as f64
             && self.linked as f64 >= LINKED_BOXES * self.boxes as f64
+            && self.alike as f64 >= LIKE_BOXES * self.boxes as f64
             // One line that ties most of the boxes together is a road or a pipe. The line from a
             // head to its teams ties some of them.
             && self.widest <= (self.boxes / 2).max(2)
@@ -109,11 +116,15 @@ pub fn evidence(gray: &Gray, area: Rect, lines: &[Rect]) -> Evidence {
 
     let (mut node, boxed) = boxes(&ink, &labels);
     found.boxed = boxed;
-    found.boxes = node
-        .iter()
-        .filter(|n| **n > 0)
-        .collect::<BTreeSet<_>>()
-        .len();
+    let heights = box_heights(&node, w);
+    found.boxes = heights.len();
+    let like = |a: usize| {
+        heights
+            .iter()
+            .filter(|b| a.abs_diff(**b) <= 2 * stroke)
+            .count()
+    };
+    found.alike = heights.iter().map(|a| like(*a)).max().unwrap_or(0);
     if found.boxes < MIN_BOXES {
         return found;
     }
@@ -330,6 +341,18 @@ fn boxes(ink: &Mask, labels: &[Rect]) -> (Vec<u32>, usize) {
     (node, boxed)
 }
 
+/// The height of each box.
+fn box_heights(node: &[u32], w: usize) -> Vec<usize> {
+    let mut rows: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
+    for (i, n) in node.iter().enumerate().filter(|(_, n)| **n > 0) {
+        let y = i / w;
+        rows.entry(*n).or_insert((y, y)).1 = y;
+    }
+    rows.values()
+        .map(|(top, bottom)| bottom - top + 1)
+        .collect()
+}
+
 /// Spreads the box numbers `steps` pixels over the pixels that `open` lets through.
 fn grow_through(node: &mut [u32], w: usize, steps: usize, open: impl Fn(usize) -> bool) {
     let h = node.len() / w;
@@ -527,13 +550,14 @@ mod tests {
             boxed: 20,
             boxes: 20,
             linked: 20,
+            alike: 20,
             widest: 2,
             connector_ink: 1.,
             level_ink: 1.,
         };
         assert!(good.is_chart());
         type Change = fn(&mut Evidence);
-        let limits: [(&str, Change, Change); 6] = [
+        let limits: [(&str, Change, Change); 7] = [
             (
                 "MIN_BOXES",
                 |e| (e.boxes, e.linked) = (3, 3),
@@ -541,6 +565,7 @@ mod tests {
             ),
             ("BOXED_LABELS", |e| e.boxed = 10, |e| e.boxed = 9),
             ("LINKED_BOXES", |e| e.linked = 15, |e| e.linked = 14),
+            ("LIKE_BOXES", |e| e.alike = 10, |e| e.alike = 9),
             ("widest", |e| e.widest = 10, |e| e.widest = 11),
             (
                 "CONNECTOR_INK",
@@ -643,6 +668,19 @@ mod tests {
         };
         assert_eq!(road(752), 3);
         assert_eq!(road(980), 0);
+    }
+
+    #[test]
+    fn boxes_are_alike_within_two_strokes() {
+        // Strokes of 4 px, so heights that differ by 8 px are alike.
+        for (more, alike) in [(8, 3), (10, 2)] {
+            let mut p = Page::new();
+            p.boxed(150, 200);
+            p.boxed(450, 200);
+            p.walls(750, 200, [140, 80 + more], 4);
+            p.word(750, 200);
+            assert_eq!(p.evidence().alike, alike, "{more}");
+        }
     }
 
     #[test]
