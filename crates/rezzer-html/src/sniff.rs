@@ -7,7 +7,8 @@
 //! on a signature alone (review of B7c, fix round 3). Bytes an SVG reader may read (UTF-8 SVG,
 //! or text in UTF-16 or UTF-32) are never a media file: they would be written uncleaned.
 
-use crate::assets::{ftyp_brand, is_svg};
+use pictureinfo::{Kind, ftyp_brand};
+
 use crate::work;
 
 /// True for text in UTF-16 or UTF-32: a byte order mark of either, or ASCII markup in either
@@ -17,8 +18,10 @@ pub(crate) fn wide_text(b: &[u8]) -> bool {
     if at(&[0xff, 0xfe]) || at(&[0xfe, 0xff]) || at(&[0, 0, 0xfe, 0xff]) {
         return true;
     }
-    // No mark: `<` as the first code unit of UTF-16 or UTF-32, either byte order.
-    at(b"<\0") || at(b"\0<") || at(b"\0\0\0<")
+    // No mark: `<` as the first code unit of UTF-16 or UTF-32, either byte order. A first
+    // `ftyp` box of 60 bytes starts with the same 4 bytes, but `ftyp` read as one UTF-32 unit
+    // is above U+10FFFF, so such a file is no text.
+    at(b"<\0") || at(b"\0<") || (at(b"\0\0\0<") && ftyp_brand(b).is_none())
 }
 
 /// An MPEG audio frame header at the start of `b`: its length in bytes and what the next
@@ -234,7 +237,7 @@ fn ebml(b: &[u8]) -> bool {
 /// or `video`): it tells the audio and video forms of one container apart (WebM, Ogg, MP4),
 /// which the bytes alone do not. A caption track (`track`) is WebVTT only.
 pub(crate) fn media_type(b: &[u8], kind: &str, track: bool) -> Option<&'static str> {
-    if is_svg(b) || wide_text(b) {
+    if Kind::Svg.signs(b) || wide_text(b) {
         return None;
     }
     if track {

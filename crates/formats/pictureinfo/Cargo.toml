@@ -1,0 +1,12 @@
+[package]
+name = "pictureinfo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Recognises picture types by their signature and reads size, bit depth and colour from picture headers, without decoding"
+repository = "https://github.com/jordiboehme/rezzer"
+documentation = "https://docs.rs/pictureinfo"
+readme = "README.md"
+keywords = ["image", "sniff", "header", "dimensions", "mime"]
+categories = ["multimedia::images", "parser-implementations"]

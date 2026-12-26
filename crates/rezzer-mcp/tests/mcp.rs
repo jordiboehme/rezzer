@@ -963,6 +963,7 @@ impl Reader for Pictures {
                 code_unread: false,
                 shows: shows.map(|at| rezzer_model::Anchor(at.into())),
                 vision_note: None,
+                ..rezzer_model::Asset::default()
             });
         }
         ReadOutcome {

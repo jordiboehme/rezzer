@@ -35,10 +35,7 @@ fn asset(id: &str) -> Asset {
         caption: None,
         alt: None,
         needs_vision: true,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     }
 }
 
@@ -71,6 +68,7 @@ fn doc() -> Document {
                 asset: "page-1".to_string(),
                 alt: None,
                 anchor: Some(Anchor("p1:m1".to_string())),
+                place: None,
             },
             Block::Table {
                 caption: None,

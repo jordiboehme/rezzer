@@ -1269,10 +1269,7 @@ pub(crate) fn picture_asset(
         caption,
         alt: Some(alt),
         needs_vision,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     }
 }
 
@@ -2629,6 +2626,11 @@ pub(crate) struct Scans {
     until: Instant,
     /// The time one picture may take.
     per_picture: Duration,
+    /// The time left for the shorter parts of very long pictures, for all of them together. What
+    /// they take moves `until`, so it is taken from no other picture.
+    parts: Duration,
+    /// Pages with a very long picture whose parts were left out.
+    long: Vec<u32>,
     tile_pixels: u64,
     /// Codes kept in the file.
     kept: usize,
@@ -2698,6 +2700,8 @@ impl Scans {
         Scans {
             until: Instant::now() + (max / 4).min(left),
             per_picture: Duration::from_secs(10).min(max / 12),
+            parts: max / rezzer_picture::codes::PARTS_SHARE,
+            long: Vec::new(),
             // rxing takes about 30 bytes a pixel of a tile while it reads.
             tile_pixels: 4_000_000u64.min(room / 48).max(10_000),
             kept: 0,
@@ -2791,6 +2795,7 @@ impl Scans {
         }
         let limits = barcodes::Limits {
             time: self.per_picture.min(self.until - now),
+            parts_time: self.parts,
             tile_pixels: self.tile_pixels,
             max_codes: PICTURE_CODES,
             quick,
@@ -2812,6 +2817,12 @@ impl Scans {
             Ok(s) => {
                 if s.capped {
                     add_page(&mut self.capped, n);
+                }
+                self.parts = self.parts.saturating_sub(s.parts_time);
+                self.until += s.parts_time;
+                if s.parts_left_out {
+                    budget.note_time_stop();
+                    add_page(&mut self.long, n);
                 }
                 s.codes
             }
@@ -2915,7 +2926,7 @@ impl Scans {
                 );
                 break;
             }
-            let mut b = barcode(&c);
+            let mut b = rezzer_picture::barcode(&c);
             if b.text.is_none() && b.base64.is_none() {
                 self.large_payloads += 1;
             }
@@ -3222,6 +3233,18 @@ impl Scans {
                 Severity::Warning,
             );
         }
+        if let Some(first) = self.long.first() {
+            out.loss_info(
+                format!("p{first}"),
+                format!(
+                    "very long pictures on {} are scanned for codes as a whole; the time for \
+                     scanning them again in shorter parts was used up, so codes may be missing",
+                    page_list(&self.long)
+                ),
+                LossReason::Limit,
+                Severity::Info,
+            );
+        }
         if let Some(first) = self.too_large.first() {
             out.loss(
                 format!("p{first}"),
@@ -3420,28 +3443,6 @@ fn same_code(a: &Barcode, b: &Barcode) -> bool {
             (Some(p), Some(q)) => overlap(&p, &q),
             _ => true,
         }
-}
-
-/// The model's code for `c`: its payload as text, else as base64, else only its size (the
-/// payload's own bytes, as the code holds them).
-fn barcode(c: &barcodes::Code) -> Barcode {
-    use base64::Engine;
-    let (text, base64) = match &c.payload {
-        barcodes::Payload::Text(t) => (Some(t.clone()), None),
-        barcodes::Payload::Bytes(b) => (
-            None,
-            Some(base64::engine::general_purpose::STANDARD.encode(b)),
-        ),
-        barcodes::Payload::TooLarge(_) => (None, None),
-    };
-    Barcode {
-        symbology: c.symbology.name().to_string(),
-        text,
-        base64,
-        bytes: c.bytes as u64,
-        bounds: None,
-        place: None,
-    }
 }
 
 /// How many different codes, by kind and payload, `codes` holds.
@@ -4120,6 +4121,7 @@ mod tests {
             payload: barcodes::Payload::Text(t.to_string()),
             bytes: t.len(),
             bounds: [0, top, 100, top + 2],
+            placed: true,
         };
         use barcodes::Symbology::{Code128, QrCode};
         assert_eq!(distinct_codes(&[]), 0);
@@ -4221,6 +4223,54 @@ mod tests {
         );
     }
 
+    /// What the shorter parts of a very long picture take is taken from no other picture, and
+    /// pages whose parts were left out get one loss.
+    #[test]
+    fn the_parts_of_very_long_pictures_have_their_own_time() {
+        let (w, h) = (32_736u16, 12u16);
+        let mut pixmap = Pixmap::new(w, h);
+        let (pixels, _) = pixmap.data_as_u8_slice_mut().as_chunks_mut::<4>();
+        for (k, px) in pixels.iter_mut().enumerate() {
+            let v = if k % usize::from(w) % 40 < 4 { 0 } else { 255 };
+            *px = [v, v, v, 255];
+        }
+        let long = Rendered {
+            pixmap,
+            transform: Affine::IDENTITY,
+            scale: 1.0,
+        };
+        // Time enough for the parts on any machine.
+        let budget = Budget::new(rezzer_limits::Limits {
+            max_time: Duration::from_secs(2_400),
+            ..rezzer_limits::Limits::default()
+        });
+        let max = budget.limits().max_time;
+        let mut scans = Scans::new(&budget);
+        let (until, pool) = (scans.until, scans.parts);
+        assert_eq!(pool, max / 24);
+        assert_eq!(scans.read(1, 0, &long, None, &budget, false), Some(0));
+        let took = pool - scans.parts;
+        assert!(took > Duration::ZERO);
+        assert_eq!(scans.until, until + took);
+        scans.parts = Duration::ZERO;
+        for n in [2, 3] {
+            assert_eq!(scans.read(n, 0, &long, None, &budget, false), Some(0));
+        }
+        assert!(budget.time_stopped() && !scans.stopped());
+        let mut out = Out::new(rezzer_model::Document::new(crate::source_info(
+            &crate::fixtures::source(&[]),
+        )));
+        scans.finish(&mut out);
+        let told: Vec<_> = (out.doc.losses.iter())
+            .map(|l| (l.location.as_str(), l.severity, l.what.as_str()))
+            .collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!((told[0].0, told[0].1), ("p2", Severity::Info));
+        assert!(told[0].2.starts_with("very long pictures on "), "{told:?}");
+        assert!(told[0].2.contains("shorter parts was used up"), "{told:?}");
+        assert!(!out.partial);
+    }
+
     #[test]
     fn place_words_thirds() {
         // By the middle of the box, in thirds of the page: y grows upward.
@@ -4290,6 +4340,7 @@ mod tests {
             payload: barcodes::Payload::Text(t.to_string()),
             bytes: t.len(),
             bounds: [0, 0, 100, 20],
+            placed: true,
         };
         use barcodes::Symbology::{Code39, Code128};
         let known = [value_hash("4006381333931"), value_hash("2026004711"), 0, 0];

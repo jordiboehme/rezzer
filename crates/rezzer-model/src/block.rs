@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::inline::{Anchor, Inline};
 use crate::layout::TableLayout;
+use crate::picture::PlaceFacts;
 
 /// One line of a [`Block::Spatial`]: its pieces, left to right.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -240,6 +241,9 @@ pub enum Block {
         alt: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         anchor: Option<Anchor>,
+        /// What is known about this place of the picture.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<Box<PlaceFacts>>,
     },
     Callout {
         kind: CalloutKind,
@@ -423,6 +427,9 @@ pub struct CellMedia {
     /// [`Block::Media`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alt: Option<String>,
+    /// What is known about this place of the picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Box<PlaceFacts>>,
 }
 
 fn one() -> u32 {

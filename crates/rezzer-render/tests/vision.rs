@@ -56,6 +56,7 @@ fn asset(id: &str, needs_vision: bool, note: Option<&str>) -> Asset {
         code_unread: false,
         shows: None,
         vision_note: note.map(str::to_string),
+        ..Asset::default()
     }
 }
 
@@ -64,6 +65,7 @@ fn media(id: &str) -> Block {
         asset: id.into(),
         alt: None,
         anchor: None,
+        place: None,
     }
 }
 
@@ -303,6 +305,7 @@ fn two_parts_of_one_asset(fail: bool) -> String {
             asset: "page-3".into(),
             alt: None,
             anchor: Some(Anchor("p3:m1".into())),
+            place: None,
         }],
     }];
     let part = |k: usize| VisionTarget {

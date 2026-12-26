@@ -313,10 +313,7 @@ fn a_swap_between_pictures_and_cleaning_is_caught() {
         caption: None,
         alt: None,
         needs_vision: true,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     });
     let blobs = vec![Blob {
         asset: "page-1".into(),
@@ -638,10 +635,7 @@ fn an_assets_folder_the_system_refuses_to_make_is_an_os_error() {
         caption: None,
         alt: None,
         needs_vision: true,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     });
     let blobs = vec![Blob {
         asset: "page-1".into(),

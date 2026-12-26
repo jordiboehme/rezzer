@@ -16,6 +16,7 @@ mod inline;
 mod layout;
 mod loss;
 mod main_content;
+mod picture;
 mod reader;
 mod region;
 mod registry;
@@ -58,6 +59,10 @@ pub use loss::{
 pub use main_content::{
     MainContent, field_form, is_data_table, is_moved_chrome, main_content, main_content_field_list,
     main_content_fields, only_field_marks,
+};
+pub use picture::{
+    CodeScan, Cover, PageCause, PictureFacts, PixelColour, PlaceFacts, ReaderCall, Reason, Verdict,
+    Zone,
 };
 pub use reader::{Blob, Bytes, ReadOptions, ReadOutcome, Reader, Source, source_info};
 pub use region::{RegionAlternative, RegionKind, RegionNote};

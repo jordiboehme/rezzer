@@ -61,10 +61,7 @@ impl Reader for ScanPdf {
             caption: None,
             alt: None,
             needs_vision: true,
-            codes: Vec::new(),
-            code_unread: false,
-            shows: None,
-            vision_note: None,
+            ..Asset::default()
         });
         doc.body.push(Block::Section {
             kind: SectionKind::Page,
@@ -74,6 +71,7 @@ impl Reader for ScanPdf {
                 asset: "page-1".to_string(),
                 alt: None,
                 anchor: Some(Anchor("p1:m1".to_string())),
+                place: None,
             }],
         });
         let targets = match opts.vision {

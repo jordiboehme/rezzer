@@ -11,9 +11,9 @@ rezzer-model = { path = "../../rezzer-model" }
 rezzer-limits = { path = "../../rezzer-limits" }
 pdfparts = { path = "../../formats/pdfparts" }
 barcodes = { path = "../../formats/barcodes" }
+rezzer-picture = { path = "../../rezzer-picture" }
 layoutregions = { path = "../../formats/layoutregions" }
 rezzer-layout = { path = "../../rezzer-layout" }
-base64.workspace = true
 hayro.workspace = true
 hayro-interpret.workspace = true
 hayro-syntax.workspace = true
@@ -24,6 +24,7 @@ skrifa.workspace = true
 unicode-bidi.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 barcodes = { path = "../../formats/barcodes", features = ["encode"] }
 flate2 = { workspace = true, features = ["zlib-rs"] }
 insta.workspace = true

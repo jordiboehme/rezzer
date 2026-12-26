@@ -259,6 +259,7 @@ fn full_document() -> Document {
             asset: "img1".into(),
             alt: None,
             anchor: Some(Anchor("fig:1".into())),
+            place: None,
         },
         Block::Callout {
             kind: CalloutKind::Warning,
@@ -411,10 +412,7 @@ fn full_document() -> Document {
         caption: Some("Chart".into()),
         alt: None,
         needs_vision: true,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     });
     doc.losses.push(Loss {
         location: "Costs!D1".into(),
@@ -582,6 +580,7 @@ fn serde_shapes_are_tagged_snake_case() {
         asset: "a".into(),
         alt: None,
         anchor: None,
+        place: None,
     })
     .unwrap();
     assert_eq!(b["type"], "media");
@@ -1457,6 +1456,7 @@ fn cell_media_round_trips() {
     cell.media.push(CellMedia {
         asset: "page-1-pic-1".into(),
         alt: Some("small picture".into()),
+        place: None,
     });
     let json = serde_json::to_string(&cell).unwrap();
     assert!(
@@ -1493,6 +1493,7 @@ fn spatial_runs_are_blocks_in_a_row_that_join_at_one_column_of_the_page_grid() {
         asset: "a".into(),
         alt: None,
         anchor: None,
+        place: None,
     };
     let text = || Block::paragraph(vec![Inline::plain("text")]);
     let blocks = vec![

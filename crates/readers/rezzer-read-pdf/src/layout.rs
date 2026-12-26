@@ -9384,6 +9384,7 @@ mod tests {
             asset: "a".into(),
             alt: None,
             anchor: None,
+            place: None,
         };
         // The page: text from 40, columns 5 points wide, no line pitch shown.
         let page = Some(layoutregions::extract::spatial::PageGrid {

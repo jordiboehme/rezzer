@@ -443,6 +443,7 @@ fn generic_plan_for_any_sections() {
                     asset: "img1".into(),
                     alt: None,
                     anchor: None,
+                    place: None,
                 },
                 section(
                     SectionKind::Other,
@@ -552,6 +553,7 @@ fn every_kind_of_item_at_its_largest_stays_under_the_cap() {
                 asset: "a".into(),
                 alt: None,
                 anchor: None,
+                place: None,
             },
         ),
         ("rule", Block::Rule { anchor: None }),

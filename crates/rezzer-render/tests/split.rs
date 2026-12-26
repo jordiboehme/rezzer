@@ -484,10 +484,7 @@ fn links_follow_their_targets_across_parts() {
         caption: None,
         alt: Some("A picture".into()),
         needs_vision: false,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     });
     d.body.push(heading(2, "Alpha"));
     d.body.push(para(&words(5_000)));
@@ -518,6 +515,7 @@ fn links_follow_their_targets_across_parts() {
         asset: "pic".into(),
         alt: None,
         anchor: None,
+        place: None,
     });
     d.body.push(para(&words(5_000)));
     d.body.push(heading(2, "Gamma"));
@@ -595,15 +593,13 @@ fn asset_rule_counts_import_length() {
             caption: None,
             alt: Some("p".into()),
             needs_vision: false,
-            codes: Vec::new(),
-            code_unread: false,
-            shows: None,
-            vision_note: None,
+            ..Asset::default()
         });
         d.body.push(Block::Media {
             asset: id,
             alt: None,
             anchor: None,
+            place: None,
         });
     }
     let base = body(&render(&d, Completeness::Complete, &opts()))
@@ -652,15 +648,13 @@ fn known_limit_pictures_kept_under_another_note_pass_the_part_size() {
             caption: None,
             alt: Some("p".into()),
             needs_vision: false,
-            codes: Vec::new(),
-            code_unread: false,
-            shows: None,
-            vision_note: None,
+            ..Asset::default()
         });
         d.body.push(Block::Media {
             asset: id,
             alt: None,
             anchor: None,
+            place: None,
         });
     }
     let list = units(&d, 2_500);
@@ -1866,10 +1860,7 @@ fn counted_doc(n: usize, formulas: usize) -> Document {
             caption: None,
             alt: None,
             needs_vision: true,
-            codes: Vec::new(),
-            code_unread: false,
-            shows: None,
-            vision_note: None,
+            ..Asset::default()
         });
         d.losses.push(loss(&format!("thing {i}")));
     }

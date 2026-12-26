@@ -260,6 +260,7 @@ fn overview_lists_sections_and_counts() {
             asset: "img1".into(),
             alt: None,
             anchor: None,
+            place: None,
         },
     ];
     d.assets.push(Asset {
@@ -270,10 +271,7 @@ fn overview_lists_sections_and_counts() {
         caption: None,
         alt: None,
         needs_vision: false,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     });
     d.facets.formulas = vec![formula("Calc!A1", &["Input!A1", "Input!B2"])];
     d.facets.graphs.push(Graph {
@@ -342,6 +340,7 @@ fn overview_counts_one_picture_at_several_places_once_more() {
         asset: asset.into(),
         alt: None,
         anchor: None,
+        place: None,
     };
     d.body = vec![place("logo"), place("logo"), place("chart"), place("logo")];
     for id in ["logo", "chart"] {
@@ -353,10 +352,7 @@ fn overview_counts_one_picture_at_several_places_once_more() {
             caption: None,
             alt: None,
             needs_vision: false,
-            codes: Vec::new(),
-            code_unread: false,
-            shows: None,
-            vision_note: None,
+            ..Asset::default()
         });
     }
     enrich(&mut d, &only(&[]));
@@ -374,6 +370,7 @@ fn overview_counts_no_picture_that_shows_a_block_of_the_text() {
         asset: asset.into(),
         alt: None,
         anchor: None,
+        place: None,
     };
     d.body = vec![place("chart"), place("page-1-region-1")];
     for (id, shows) in [("chart", None), ("page-1-region-1", Some("p1:b1"))] {
@@ -389,6 +386,7 @@ fn overview_counts_no_picture_that_shows_a_block_of_the_text() {
             code_unread: false,
             shows: shows.map(|a| Anchor(a.into())),
             vision_note: None,
+            ..Asset::default()
         });
     }
     enrich(&mut d, &only(&[]));
@@ -1424,10 +1422,7 @@ fn image_asset(id: &str, needs_vision: bool) -> Asset {
         caption: None,
         alt: None,
         needs_vision,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     }
 }
 
@@ -2144,15 +2139,13 @@ fn overview_pictures_say_how_many_are_distinct() {
         caption: None,
         alt: None,
         needs_vision: false,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     });
     let media = Block::Media {
         asset: "img1".into(),
         alt: None,
         anchor: None,
+        place: None,
     };
     d.body.insert(0, media.clone());
     d.body.insert(0, media);
