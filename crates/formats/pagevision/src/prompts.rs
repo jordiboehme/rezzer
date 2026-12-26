@@ -15,8 +15,10 @@ pub const CLASSIFY: &str = "Look at this hand-drawn picture. Answer with one wor
 /// - without "small print" it left out a printed line under large handwriting;
 /// - without "labels and numbers" it left out the labels of a weather map;
 /// - without the sentence about few words it still invented a report around some titles, and it
-///   left out the months above a plan with bars.
-pub const PAGE_TEXT: &str = "Transcribe all text in this image into Markdown, also small print, labels and numbers. Copy the words exactly; do not invent or correct text. The image may hold only a few words. Keep headings, lists and line breaks. Never write image links. Output only the Markdown.";
+///   left out the months above a plan with bars;
+/// - without the sentence about labels it wrote empty table rows without end for some maps and
+///   left out the rooms of a plan. The word "table" in the prompt made it invent columns.
+pub const PAGE_TEXT: &str = "Transcribe all text in this image into Markdown, also small print, labels and numbers. Copy the words exactly; do not invent or correct text. The image may hold only a few words. Keep headings, lists and line breaks. Write the labels of a map or plan as a list, without image links. Output only the Markdown.";
 
 /// Reads a whole page with its diagrams: the whole-page prompt of the content test. Only its
 /// Mermaid blocks are used. The wording of the arrow sentence won the content test; a stricter
@@ -54,7 +56,8 @@ mod tests {
         ] {
             assert!(PAGE_TEXT.contains(part), "{part}");
         }
-        assert!(PAGE_TEXT.contains("Never write image links"));
+        assert!(PAGE_TEXT.contains("labels of a map or plan as a list, without image links"));
+        assert!(!PAGE_TEXT.contains("table"));
     }
 
     #[test]
