@@ -76,14 +76,15 @@ fn unwrap_fence(md: &str) -> &str {
 /// A text answer in which each line that is nothing but one image link, `![alt](target)` or
 /// `<img alt="...">`, is its alt text, or gone without one. The model sees pixels and never an
 /// address, so the target is invented. Every other line can be text of the page, and so can all
-/// in a code block. The fence around a whole answer, ```` ```markdown ````, is no code block.
+/// in a code block, fenced or indented. The fence around a whole answer, ```` ```markdown ````, is no code block.
 pub fn without_image_links(md: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
-    let mut fences = Vec::new();
+    let mut fences: Vec<Fence> = Vec::new();
     for line in md.lines() {
         let t = line.trim();
         if !track_fence(&mut fences, t)
-            && !fences.contains(&true)
+            && !fences.iter().any(|f| f.code)
+            && !is_indented_code(line)
             && let Some(alt) = image_alt(t)
         {
             out.extend(Some(alt.trim()).filter(|alt| !alt.is_empty()));
@@ -94,14 +95,41 @@ pub fn without_image_links(md: &str) -> String {
     out.join("\n")
 }
 
-/// Whether the trimmed line `t` opens or closes a fence. `open` holds the open ones, true for code.
-fn track_fence(open: &mut Vec<bool>, t: &str) -> bool {
-    let Some(info) = t.strip_prefix("```") else {
+/// Whether the line has the indent of a code block: four blanks or a tab.
+fn is_indented_code(line: &str) -> bool {
+    line.starts_with("    ") || line.trim_start_matches(' ').starts_with('\t')
+}
+
+/// An open code fence.
+struct Fence {
+    mark: char,
+    len: usize,
+    /// False for the fence around a whole answer.
+    code: bool,
+}
+
+/// Whether the trimmed line `t` opens or closes a fence. As in CommonMark, a fence ends at a bare
+/// one with the same mark that is at least as long, and no fence opens inside code.
+fn track_fence(open: &mut Vec<Fence>, t: &str) -> bool {
+    let Some(mark) = t.chars().next().filter(|c| matches!(c, '`' | '~')) else {
         return false;
     };
-    if !info.is_empty() || open.pop().is_none() {
-        open.push(!matches!(info, "markdown" | "md"));
+    let len = t.chars().take_while(|c| *c == mark).count();
+    let info = t[len..].trim();
+    if len < 3 || mark == '`' && info.contains('`') {
+        return false;
     }
+    if let Some(last) = open.last() {
+        if info.is_empty() && mark == last.mark && len >= last.len {
+            open.pop();
+            return true;
+        }
+        if last.code {
+            return false;
+        }
+    }
+    let code = !open.is_empty() || !matches!(info, "markdown" | "md");
+    open.push(Fence { mark, len, code });
     true
 }
 
@@ -111,7 +139,12 @@ pub fn close_fences(md: &str) -> String {
     for line in md.lines() {
         track_fence(&mut open, line.trim());
     }
-    format!("{md}{}", "\n```".repeat(open.len()))
+    let mut out = md.to_string();
+    for fence in open.iter().rev() {
+        out.push('\n');
+        out.extend(std::iter::repeat_n(fence.mark, fence.len));
+    }
+    out
 }
 
 /// Empties the last Mermaid section of an answer that was cut when the cut is inside its block:
@@ -608,6 +641,7 @@ mod tests {
         ] {
             assert_eq!(close_fences(cut), closed);
         }
+        assert_eq!(close_fences("~~~~\n~~~\n```"), "~~~~\n~~~\n```\n~~~~");
     }
 
     #[test]
@@ -648,8 +682,16 @@ mod tests {
             let code = format!("```\n{line}\n```");
             assert_eq!(without_image_links(&code), code);
         }
-        // Every other line stays as the model wrote it.
+        // Every other line stays as the model wrote it, and so does code of every kind.
         for same in [
+            "~~~\n![a](b)\n~~~",
+            "````\n```\n![a](b)\n```\n![a](b)\n````",
+            "```\n~~~\n![a](b)\n```",
+            "```text\n```rust\n![a](b)\n```",
+            "````markdown\n```\n![a](b)\n```\n````",
+            "```markdown\n~~~md\n![a](b)\n~~~\n```",
+            "Code:\n\n    ![a](b)",
+            "\t![a](b)",
             "a![i] + b[2](x)",
             "![i] + b[2](x)",
             "#![allow(unused)] // see [docs](local)",

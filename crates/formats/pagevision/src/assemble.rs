@@ -12,7 +12,7 @@ use crate::parse::{
 };
 use crate::types::{Block, Content, Fingerprint, PageResult, Region, RegionKind, Stats};
 
-/// The description of a diagram region that the page read gave no Mermaid block for.
+/// The description of a diagram region that the page read gave no diagram and no description for.
 pub const NO_DIAGRAM: &str = "A diagram that the page reading did not return.";
 
 /// The certainty factor of a block whose content did not parse into its kind.
@@ -130,7 +130,16 @@ pub fn assemble(
                 },
                 Some("no mermaid block for this region".to_string()),
             ),
-            (RegionKind::Drawing, Some(DrawingClass::Diagram)) => parse_diagram(&a.text),
+            (RegionKind::Drawing, Some(DrawingClass::Diagram)) => match parse_diagram(&a.text) {
+                // Neither a diagram nor a description: say so, too.
+                (Content::Picture { description }, reason) if description.is_empty() => (
+                    Content::Picture {
+                        description: NO_DIAGRAM.to_string(),
+                    },
+                    reason,
+                ),
+                parsed => parsed,
+            },
             (RegionKind::Drawing, _) => (parse_sketch(&a.text), None),
             _ => (parse_text(&a.text), None),
         };
@@ -191,6 +200,7 @@ pub fn assemble(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parse::drop_page_text_description;
     use crate::types::BBox;
 
     fn region(y0: u16, kind: RegionKind, certainty: f32) -> Region {
@@ -251,6 +261,11 @@ mod tests {
             "Two steps.",
             "```mermaid\ngraph TD\n  style A fill:#fff\n```\n\n> Two steps.",
             "",
+            // The description only repeated the labels and is dropped.
+            &drop_page_text_description(
+                "```mermaid\ngraph TD\n  A -->\n```\n\n> Start Prüfen Ende",
+                "Title\nStart\nPrüfen\nEnde\nFoot",
+            ),
         ];
         for answer in failed {
             let mut answers = vec![
@@ -264,10 +279,10 @@ mod tests {
             assert_eq!(answers[2].region.bbox, answers[1].region.bbox);
             answers[2].text = "Start\nEnde".into();
             let page = run(answers).unwrap();
-            let said = if answer.is_empty() {
-                NO_DIAGRAM
-            } else {
+            let said = if answer.contains("Two steps.") {
                 "Two steps."
+            } else {
+                NO_DIAGRAM
             };
             assert_eq!(
                 page.markdown,
