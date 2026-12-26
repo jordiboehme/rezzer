@@ -699,11 +699,12 @@ fn read_tile(
                 }
                 // A linear code cut off at the edge of a part can read as a shorter one. The
                 // next part holds it whole. It is painted over and not counted, and
-                // one that comes back does not keep the rounds going.
-                if pass != Pass::Layout
-                    && !code.symbology.two_d()
-                    && (short || prep::at_a_cut(tile, (w, h), &code.bounds))
-                {
+                // one that comes back does not keep the rounds going. So is a code that is given
+                // already: the parts only add codes.
+                let piece = !code.symbology.two_d()
+                    && (short || prep::at_a_cut(tile, (w, h), &code.bounds));
+                let given = |c: &Code| prep::given_again(c, &code, FRINGE as u32);
+                if pass != Pass::Layout && (piece || out.codes.iter().any(given)) {
                     added.push((code.bounds, code.placed));
                     cut.push(code);
                     continue;
@@ -972,6 +973,31 @@ mod tests {
         });
         assert_eq!(scan.expect("a scan").codes.len(), 1 + many);
         assert_eq!(shown, [255, 0]);
+    }
+
+    /// A PDF417 code of the layout that a part gives at another place is not given twice.
+    #[test]
+    fn the_parts_of_a_long_tile_give_no_pdf417_again() {
+        let size = (MAX_SIDE + 1, 60);
+        let (scan, _) = script(size, &[(0, size.0)], &Limits::default(), |job| {
+            let pdf = |text: &str, x: f32| {
+                let points = [(x, 30.0), (x + 40.0, 30.0), (x, 50.0)];
+                hit(Symbology::Pdf417, text, &points)
+            };
+            Ok(if job.aztec_only {
+                Vec::new()
+            } else if job.width > RXING_SIDE {
+                vec![pdf("layout", 300.0)]
+            } else {
+                vec![pdf("layout", 900.0), pdf("part", 1_500.0)]
+            })
+        });
+        let codes = scan.expect("a scan").codes;
+        let count = |t: &str| {
+            let of = |c: &&Code| c.payload == Payload::Text(t.into());
+            codes.iter().filter(of).count()
+        };
+        assert_eq!([count("layout"), count("part")], [1, 1], "{codes:?}");
     }
 
     /// A quick scan makes its two attempts in the parts of a long tile too, and no others.

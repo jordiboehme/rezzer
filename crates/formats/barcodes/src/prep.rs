@@ -328,6 +328,23 @@ pub(crate) fn same(a: &Code, b: &Code) -> bool {
     a.symbology == b.symbology && a.payload == b.payload && overlap(&a.bounds, &b.bounds)
 }
 
+/// Whether `b` is the code `a` once more, read in a part of a very long picture where `a` is
+/// painted over with `fringe` pixels around it. Bars left just beside that box are the same code:
+/// two codes do not stand that close. rxing gives an upright PDF417 code in slices at wrong places,
+/// so its place says nothing.
+pub(crate) fn given_again(a: &Code, b: &Code, fringe: u32) -> bool {
+    let c = a.bounds;
+    let grown = [
+        c[0].saturating_sub(fringe),
+        c[1].saturating_sub(fringe),
+        c[2] + fringe,
+        c[3] + fringe,
+    ];
+    a.symbology == b.symbology
+        && a.payload == b.payload
+        && (a.symbology == crate::Symbology::Pdf417 || overlap(&grown, &b.bounds))
+}
+
 /// Whether the linear code `c` lies in one of the two-dimensional `codes` (a box grown by
 /// 15 % of its larger side): a stacked or matrix code read as a line by mistake. A code without
 /// a place has no box to be in.
@@ -888,6 +905,25 @@ mod tests {
             assert!(goes_on(&line, from, to - pair_len));
             assert!(goes_on(&line, from + pair_len, to));
         }
+    }
+
+    #[test]
+    fn a_code_just_beside_its_painted_box_is_given_again() {
+        let code = |symbology, bounds| Code {
+            symbology,
+            payload: crate::Payload::Text("x".into()),
+            bytes: 1,
+            bounds,
+            placed: true,
+        };
+        let again = |symbology, b: [u32; 4]| {
+            let a = code(symbology, [100, 100, 200, 120]);
+            given_again(&a, &code(symbology, b), 2)
+        };
+        let (bars, stacked) = (crate::Symbology::Code39, crate::Symbology::Pdf417);
+        assert!(again(bars, [100, 122, 200, 124]) && again(bars, [90, 90, 98, 120]));
+        assert!(!again(bars, [100, 123, 200, 125]) && !again(bars, [90, 90, 97, 120]));
+        assert!(again(stacked, [900, 123, 950, 125]));
     }
 
     /// A linear code read in a matrix code is dropped also when its box is larger than the
