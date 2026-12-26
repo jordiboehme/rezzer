@@ -1185,6 +1185,72 @@ mod tests {
         assert!(scan.short.is_empty());
     }
 
+    /// A short ITF read counts as something new in its attempt: the attempts after it are made, and
+    /// a code that only they find is given.
+    #[test]
+    fn a_short_read_keeps_the_attempts_going() {
+        let size = (900, 60);
+        let gray = striped(size, &[[200, 0, 400, 60]]);
+        let mut inverted = false;
+        let (scan, _) = script_on(&gray, size, &Limits::default(), |job| {
+            if job.aztec_only || job.width != 900 + 2 * PAD {
+                return Ok(Vec::new());
+            }
+            let at = |x: f32, y: f32| (x + PAD as f32, y + PAD as f32);
+            let matrix = |text: &str, x: f32| {
+                let points = [at(x, 30.0), at(x + 20.0, 30.0), at(x, 50.0)];
+                hit(Symbology::QrCode, text, &points)
+            };
+            // Painting the short read over may take the whole inverted picture with it, and a white
+            // one must not pass for the picture of a later attempt.
+            Ok(match (plain(job, 900), seen(job, 200, 30) < 128) {
+                (false, _) => {
+                    inverted = true;
+                    let points = [at(260.0, 30.0), at(330.0, 30.0)];
+                    vec![hit(Symbology::Itf, "12", &points)]
+                }
+                (true, false) => Vec::new(),
+                (true, true) if inverted => vec![matrix("late", 700.0)],
+                (true, true) => vec![matrix("first", 500.0)],
+            })
+        });
+        let codes = scan.expect("a scan").codes;
+        let texts: Vec<_> = codes.iter().map(|c| c.payload.clone()).collect();
+        assert_eq!(texts, ["first", "late"].map(|t| Payload::Text(t.into())));
+    }
+
+    /// A short ITF read stays refused when a later attempt gives it again and its own pixels no
+    /// longer show that the bars go on.
+    #[test]
+    fn a_short_read_is_not_given_by_a_later_attempt() {
+        let size = (900, 60);
+        // Light bars on black. Those past the read are gray: light as the picture is, and dark
+        // no more than the paper is when it is inverted.
+        let gray: Vec<u8> = (0..size.0 * size.1)
+            .map(|i| i % size.0)
+            .map(|x| match x {
+                256..336 if x / 4 % 2 == 0 => 255,
+                200..400 if x / 4 % 2 == 0 => 155,
+                _ => 0,
+            })
+            .collect();
+        let mut reads = 0;
+        let (scan, _) = script_on(&gray, size, &Limits::default(), |job| {
+            let line = (30 + PAD) as f32;
+            let points = [((257 + PAD) as f32, line), ((330 + PAD) as f32, line)];
+            let shown = seen(job, 256, 30) != seen(job, 260, 30);
+            Ok(if shown && !job.aztec_only && job.width == 900 + 2 * PAD {
+                reads += 1;
+                vec![hit(Symbology::Itf, "12", &points)]
+            } else {
+                Vec::new()
+            })
+        });
+        let codes = scan.expect("a scan").codes;
+        assert!(codes.is_empty(), "{codes:?}");
+        assert!(reads > 1, "no later attempt gave it again");
+    }
+
     /// The box of a Code 39 reaches to rxing's wrong end, over a code beside it. A later tile that
     /// has the Code 39 again does not paint it over, so the code beside it is read there.
     #[test]

@@ -331,7 +331,8 @@ pub(crate) fn same(a: &Code, b: &Code) -> bool {
 /// Whether `b` is the code `a` once more, read in a part of a very long picture where `a` is
 /// painted over with `fringe` pixels around it. Bars left just beside that box are the same code:
 /// two codes do not stand that close. rxing gives an upright PDF417 code in slices at wrong places,
-/// so its place says nothing.
+/// so its place says nothing. That has a price: a second real PDF417 code with the same value that
+/// is found only in the parts of a long strip is dropped too.
 pub(crate) fn given_again(a: &Code, b: &Code, fringe: u32) -> bool {
     let c = a.bounds;
     let grown = [
