@@ -152,7 +152,7 @@
         "layout_sha256": "5ea422c6cc5fe759a47e1357c35639b58173508e025a3131cbe4b6ac59e2b85e",
         "text_det_sha256": "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e",
         "candle": "0.11.1",
-        "rules": 4,
+        "rules": 5,
         "ink": 1
       },
       "public": [
@@ -169,7 +169,7 @@
           "truncated": false,
           "prompt_tokens": 1727,
           "output_tokens": 30,
-          "ms": 9570,
+          "ms": 9108,
           "regions": {
             "truth": 0,
             "hit": 0,
@@ -197,7 +197,7 @@
           "truncated": false,
           "prompt_tokens": 5715,
           "output_tokens": 113,
-          "ms": 30705,
+          "ms": 30647,
           "regions": {
             "truth": 2,
             "hit": 2,
@@ -225,7 +225,7 @@
           "truncated": false,
           "prompt_tokens": 3155,
           "output_tokens": 110,
-          "ms": 19612,
+          "ms": 18951,
           "regions": {
             "truth": 1,
             "hit": 1,
@@ -253,7 +253,7 @@
           "truncated": false,
           "prompt_tokens": 2891,
           "output_tokens": 89,
-          "ms": 17008,
+          "ms": 15933,
           "regions": {
             "truth": 1,
             "hit": 1,
@@ -281,7 +281,7 @@
           "truncated": false,
           "prompt_tokens": 4016,
           "output_tokens": 84,
-          "ms": 21364,
+          "ms": 20992,
           "regions": {
             "truth": 2,
             "hit": 2,
