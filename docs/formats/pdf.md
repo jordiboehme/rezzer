@@ -69,6 +69,14 @@ Regions:
 Reading order:
 
 - Columns are read one after the other, each from top to bottom. A title, a picture or a table across the columns parts them into bands
+- A drawn frame or a line across two columns parts them into bands too: the text over it is read first, then the text under it
+- Some pages run their columns on past the frame. Rezzer reads such a page column by column when its words prove it. The last word over the frame in the left column is cut by a hyphen, and the rest of it stands under the frame in the same column. The paragraph that goes on under the frame ends with a sentence. The right column goes on from its own text over the frame. Then the text in the frame comes after both columns
+- When a word is cut like this and the words do not prove one of the two orders, the bands stay. A note says that the order is unsure
+- In a tagged PDF the order of the tags decides such a page. The words decide where the tags do not cover the text, mix the two orders or do not run down the columns
+- Text in an embedded form (a form XObject) takes the tags that the form names by a key of its own. A form without such a key takes the tags of the page, when nothing else on the page uses the same tag numbers. Else its text reads as text without tags. When the tags name the form itself, that counts first. Two forms with the same key and the same tag number read as text without tags
+- Columns that go on past a frame without a word cut by a hyphen are still read in bands, without a note. Three columns, and columns that go on past two frames, are read in bands too, with a note when a word is cut there
+- A page read in bands can be taken for columns when a word is cut before a capital, a digit, a quote or a bracket and a sentence under the frame starts with a small letter
+- A picture between the two halves of a cut word stands after the paragraph with the word, also without a frame. This holds only when the line under the picture is a line of the same column. A caption keeps its picture
 - Sections side by side are read one after the other, not line by line across both
 - A label stays with its value. Rezzer pairs them in drawn boxes, in rows of fields between rules, on `Label: value` lines, for a label over its value and for a row of labels over the row of their values. The pairs become a table of label and value pairs
 - A label without a colon that stands far to the left of its box, or to the right of it, names the box only when the page backs it up: at least two rows share the column of the labels and the column of the boxes, and their labels stand alike against their boxes. A single row like this stays unpaired. A heading or a line across the page ends such a column. The same text repeated right of the boxes, like a unit (`kg` or `EUR`), names no box. A single letter, a bold title and the lines of a paragraph beside a column of fields are never such labels
@@ -261,7 +269,7 @@ What stays under "Not read", with the reason:
 - Equal pictures are read once
 - The overview counts the codes by kind, and the pictures that look like a code but gave none
 - In the JSON, the codes are in `codes` of their asset: kind, text or base64 and the size of the payload in bytes. For a page picture they also have the box on the page in points (`box`) and the place in words (`place`)
-- Bounds: 10 seconds a picture, a quarter of the time limit for the file, 50 codes a picture, 500 a file, 64 KiB a code, 500 parts of pages rendered again a file, pictures up to 100 million pixels, read in tiles of up to 4 million pixels. What is not read because of a bound is named in the output. When the time for codes runs out, the pages not read for codes are named in an info note and the read stays complete: their pictures keep their need of vision. When a page has more than 2,000 groups of small shapes to search for codes, only the largest 2,000 are searched and a note says so
+- Bounds: 10 seconds a picture, a quarter of the time limit for the file and a 24th of it more for reading very long pictures again in shorter parts, 50 codes a picture, 500 a file, 64 KiB a code, 500 parts of pages rendered again a file, pictures up to 100 million pixels, read in tiles of up to 4 million pixels. What is not read because of a bound is named in the output. When the time for codes runs out, the pages not read for codes are named in an info note and the read stays complete: their pictures keep their need of vision. When the time for the shorter parts runs out, very long pictures are scanned as a whole and an info note names their pages. When a page has more than 2,000 groups of small shapes to search for codes, only the largest 2,000 are searched and a note says so
 - A PDF with a user password is read with `--password-stdin` (command line) or the `password` option (MCP). The password never shows up in the output, in the logs or in the cache
 
 ### Local vision
@@ -442,7 +450,7 @@ QR Code: [https://example.org/t/dNuKThV1](https://example.org/t/dNuKThV1)
 
 ## How it is tested
 
-The corpus has 42 public PDF files. Most come from the test suites of pdf.js, qpdf, PDFBox, py-pdf, pdfplumber and Mustang. The others come from the IRS, the National Archives, the USGS, NIST and arXiv. 40 of them are in the repository. The two large ones (NIST and arXiv) are fetched by a script.
+The corpus has 43 PDF files. Most come from the test suites of pdf.js, qpdf, PDFBox, py-pdf, pdfplumber and Mustang. The others come from the IRS, the National Archives, the USGS, NIST and arXiv. One is our own print of a web page from Chrome. 41 of them are in the repository. The two large ones (NIST and arXiv) are fetched by a script.
 
 Extreme cases that were held, at the default limits unless a limit is named. Figures from the release build. The case of 100,000 pages is measured as the speed below. The other cases were measured on 2026-10-21 with the development version before the layout engine:
 

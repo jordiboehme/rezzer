@@ -4834,8 +4834,7 @@ fn shaped_spanned(
 /// 2 sizes apart, in every size, font and weight and with 2 to 4 rows, the title stands whole
 /// in one header cell and no header cell holds a part of it. (A title narrower than the first
 /// column of wide values stands over that column only; that is no cut.)
-#[test]
-fn titles_over_two_columns_of_one_kind_of_values_stay_spanned() {
+fn titles_over_two_columns_are_not_cut(part: usize, of: usize) {
     let titles = [
         "Gesamt Preis",
         "Unit Price",
@@ -4843,10 +4842,9 @@ fn titles_over_two_columns_of_one_kind_of_values_stay_spanned() {
         "Total Amount",
         "Preis EUR",
     ];
-    let mut wrong = Vec::new();
-    let mut reads = 0;
+    let mut cases = Vec::new();
     for title in titles {
-        for (name, a, b) in &SHAPE_SETS {
+        for values in &SHAPE_SETS {
             for place in [Place::Center, Place::Left, Place::Right] {
                 for flush_left in [false, true] {
                     for gap in [1.4, 2.0] {
@@ -4854,20 +4852,7 @@ fn titles_over_two_columns_of_one_kind_of_values_stay_spanned() {
                             for face in faces() {
                                 for n in 2..=4 {
                                     let set = (place, flush_left, gap);
-                                    let (t, _) = shaped_spanned(k, face, n, title, (a, b), set);
-                                    let out = common::read(&page_in(&t, Look::Plain));
-                                    reads += 1;
-                                    let head = header_cells(&out);
-                                    let words: Vec<&str> = title.split(' ').collect();
-                                    let whole = head.iter().any(|c| c.0 == title);
-                                    let part = head.iter().any(|c| words.contains(&c.0.as_str()));
-                                    if !whole || part {
-                                        wrong.push(format!(
-                                            "{title}, {name}, {place:?}, flush left \
-                                             {flush_left}, gap {gap}, {k}x, {face:?}, {n} \
-                                             rows: header {head:?}"
-                                        ));
-                                    }
+                                    cases.push((title, values, set, k, face, n));
                                 }
                             }
                         }
@@ -4876,7 +4861,22 @@ fn titles_over_two_columns_of_one_kind_of_values_stay_spanned() {
             }
         }
     }
-    assert_eq!(reads, 34560);
+    let mut wrong = Vec::new();
+    for (title, (name, a, b), set, k, face, n) in common::part_of(cases, 34_560, part, of) {
+        let (t, _) = shaped_spanned(k, face, n, title, (a, b), set);
+        let out = common::read(&page_in(&t, Look::Plain));
+        let head = header_cells(&out);
+        let words: Vec<&str> = title.split(' ').collect();
+        let whole = head.iter().any(|c| c.0 == title);
+        let part = head.iter().any(|c| words.contains(&c.0.as_str()));
+        if !whole || part {
+            let (place, flush_left, gap) = set;
+            wrong.push(format!(
+                "{title}, {name}, {place:?}, flush left {flush_left}, gap {gap}, {k}x, \
+                 {face:?}, {n} rows: header {head:?}"
+            ));
+        }
+    }
     assert!(
         wrong.is_empty(),
         "{} wrong:\n{}",
@@ -4884,6 +4884,37 @@ fn titles_over_two_columns_of_one_kind_of_values_stay_spanned() {
         wrong.join("\n")
     );
 }
+
+common::in_parts!(
+    titles_over_two_columns_of_one_kind_of_values_stay_spanned,
+    titles_over_two_columns_are_not_cut,
+    [
+        part_00 = 0,
+        part_01 = 1,
+        part_02 = 2,
+        part_03 = 3,
+        part_04 = 4,
+        part_05 = 5,
+        part_06 = 6,
+        part_07 = 7,
+        part_08 = 8,
+        part_09 = 9,
+        part_10 = 10,
+        part_11 = 11,
+        part_12 = 12,
+        part_13 = 13,
+        part_14 = 14,
+        part_15 = 15,
+        part_16 = 16,
+        part_17 = 17,
+        part_18 = 18,
+        part_19 = 19,
+        part_20 = 20,
+        part_21 = 21,
+        part_22 = 22,
+        part_23 = 23,
+    ]
+);
 
 /// How the line over the frame of [`line_over_frame`] is set.
 #[derive(Debug, Clone, Copy)]
@@ -7562,63 +7593,67 @@ fn template_logo_variant(
     wrong
 }
 
-#[test]
-fn template_logos_never_need_vision_and_content_always_does() {
-    // A4 and Letter, printed at 0.75, 1 and 1.5 times their size; one to four logos at the
-    // places of `LOGO_PLACES` (each run of places in turn); files of one, two and three
-    // pages; without and, for two runs of places, with a large content picture (8.5 % of the
-    // page, its own on every page) under a line of text. Each paper and scale is read on a
-    // thread of its own.
-    let setups: Vec<(Paper, f32)> = [("A4", (595.0, 842.0)), ("Letter", (612.0, 792.0))]
-        .into_iter()
-        .flat_map(|paper| [0.75, 1.0, 1.5].map(|scale| (paper, scale)))
-        .collect();
-    let runs: Vec<(usize, Vec<String>)> = std::thread::scope(|scope| {
-        let threads: Vec<_> = setups
-            .iter()
-            .map(|&(paper, scale)| {
-                scope.spawn(move || {
-                    let mut reads = 0;
-                    let mut wrong = Vec::new();
-                    for logos in 1..=4 {
-                        for first in 0..LOGO_PLACES.len() {
-                            let places: Vec<&(&str, [f32; 4])> = (0..logos)
-                                .map(|i| &LOGO_PLACES[(first + i) % LOGO_PLACES.len()])
-                                .collect();
-                            for count in 1..=3 {
-                                // A page that needs vision is rendered to be read for codes,
-                                // which is slow: the content picture is tried with two runs
-                                // of places only.
-                                let contents: &[bool] = if first % 3 == 0 {
-                                    &[false, true]
-                                } else {
-                                    &[false]
-                                };
-                                for &content in contents {
-                                    reads += 1;
-                                    wrong.extend(template_logo_variant(
-                                        paper, scale, &places, count, content,
-                                    ));
-                                }
-                            }
+/// A4 and Letter, printed at 0.75, 1 and 1.5 times their size; one to four logos at the
+/// places of [`LOGO_PLACES`] (each run of places in turn); files of one, two and three pages;
+/// without and, for two runs of places, with a large content picture (8.5 % of the page, its
+/// own on every page) under a line of text.
+fn template_logos_and_content(part: usize, of: usize) {
+    let mut cases = Vec::new();
+    for paper in [("A4", (595.0, 842.0)), ("Letter", (612.0, 792.0))] {
+        for scale in [0.75, 1.0, 1.5] {
+            for logos in 1..=4 {
+                for first in 0..LOGO_PLACES.len() {
+                    for count in 1..=3 {
+                        cases.push((paper, scale, logos, first, count, false));
+                        // A page that needs vision is rendered to be read for codes, which is
+                        // slow: the content picture is tried with two runs of places only.
+                        if first % 3 == 0 {
+                            cases.push((paper, scale, logos, first, count, true));
                         }
                     }
-                    (reads, wrong)
-                })
-            })
+                }
+            }
+        }
+    }
+    // The slow cases side by side, so that each part gets as many of them.
+    cases.sort_by_key(|&(.., count, content)| (content, count));
+    let mut wrong = Vec::new();
+    for (paper, scale, logos, first, count, content) in common::part_of(cases, 576, part, of) {
+        let places: Vec<&(&str, [f32; 4])> = (0..logos)
+            .map(|i| &LOGO_PLACES[(first + i) % LOGO_PLACES.len()])
             .collect();
-        threads.into_iter().map(|t| t.join().unwrap()).collect()
-    });
-    let reads: usize = runs.iter().map(|(n, _)| n).sum();
-    let wrong: Vec<String> = runs.into_iter().flat_map(|(_, w)| w).collect();
-    assert_eq!(reads, 6 * 4 * (6 + 2) * 3);
+        wrong.extend(template_logo_variant(paper, scale, &places, count, content));
+    }
     assert!(
         wrong.is_empty(),
-        "{} of {reads} wrong:\n{}",
+        "{} wrong:\n{}",
         wrong.len(),
         wrong.join("\n")
     );
 }
+
+common::in_parts!(
+    template_logos_never_need_vision_and_content_always_does,
+    template_logos_and_content,
+    [
+        part_00 = 0,
+        part_01 = 1,
+        part_02 = 2,
+        part_03 = 3,
+        part_04 = 4,
+        part_05 = 5,
+        part_06 = 6,
+        part_07 = 7,
+        part_08 = 8,
+        part_09 = 9,
+        part_10 = 10,
+        part_11 = 11,
+        part_12 = 12,
+        part_13 = 13,
+        part_14 = 14,
+        part_15 = 15,
+    ]
+);
 
 #[test]
 fn a_figure_of_small_pictures_across_the_band_edge_needs_vision() {

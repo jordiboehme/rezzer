@@ -71,6 +71,16 @@ pub fn v6_input(rgb: &RgbImage) -> (Vec<f32>, u32, u32) {
     (data, rw, rh)
 }
 
+/// One text line on a page, in page pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextLine {
+    /// The axis-aligned box around the line.
+    pub bbox: Rect,
+    /// The height of the writing: the short side of the turned box, so a line that runs up the
+    /// page or at an angle has the height of its letters, not of its box.
+    pub height: f64,
+}
+
 /// How far a box of `w` x `h` grows on every side: area * ratio / perimeter.
 pub fn unclip_distance(w: f64, h: f64) -> f64 {
     w * h * UNCLIP_RATIO / (2. * (w + h))
@@ -214,10 +224,18 @@ fn box_score(prob: &[f32], w: usize, h: usize, r: &Rotated) -> f64 {
     if count > 0 { sum / count as f64 } else { 0. }
 }
 
-/// DB post-processing of a probability map of `w` x `h` (row-major). Returns one
-/// axis-aligned box per text line, `[x0, y0, x1, y1]` in the pixels of `page` (width,
-/// height), in the order the regions are found (raster order of their first pixel).
+/// The axis-aligned boxes of [`db_text_lines`], `[x0, y0, x1, y1]`.
 pub fn db_lines(prob: &[f32], w: usize, h: usize, page: (u32, u32)) -> Vec<Rect> {
+    db_text_lines(prob, w, h, page)
+        .iter()
+        .map(|l| l.bbox)
+        .collect()
+}
+
+/// DB post-processing of a probability map of `w` x `h` (row-major). Returns the text lines in
+/// the pixels of `page` (width, height), in the order the regions are found (raster order of
+/// their first pixel).
+pub fn db_text_lines(prob: &[f32], w: usize, h: usize, page: (u32, u32)) -> Vec<TextLine> {
     let bit: Vec<bool> = prob.iter().map(|&p| p > THRESH).collect();
     let mut label = vec![0u32; w * h];
     let mut out = Vec::new();
@@ -284,12 +302,16 @@ pub fn db_lines(prob: &[f32], w: usize, h: usize, page: (u32, u32)) -> Vec<Rect>
                 (y / h as f64 * ph).round_ties_even().clamp(0., ph),
             )
         });
-        out.push([
-            quad.iter().map(|p| p.0).fold(f64::MAX, f64::min),
-            quad.iter().map(|p| p.1).fold(f64::MAX, f64::min),
-            quad.iter().map(|p| p.0).fold(f64::MIN, f64::max),
-            quad.iter().map(|p| p.1).fold(f64::MIN, f64::max),
-        ]);
+        let side = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
+        out.push(TextLine {
+            bbox: [
+                quad.iter().map(|p| p.0).fold(f64::MAX, f64::min),
+                quad.iter().map(|p| p.1).fold(f64::MAX, f64::min),
+                quad.iter().map(|p| p.0).fold(f64::MIN, f64::max),
+                quad.iter().map(|p| p.1).fold(f64::MIN, f64::max),
+            ],
+            height: side(quad[0], quad[1]).min(side(quad[1], quad[2])),
+        });
     }
     out
 }
@@ -355,6 +377,33 @@ mod tests {
         // Scaled to a page twice as large.
         let lines = db_lines(&p, 100, 60, (200, 120));
         assert_eq!(lines[0], [10., 10., 88., 48.]);
+    }
+
+    #[test]
+    fn the_height_of_a_turned_line_is_the_height_of_its_letters() {
+        let height = |p: &[f32]| {
+            let lines = db_text_lines(p, 100, 100, (200, 200));
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            (lines[0].bbox, lines[0].height)
+        };
+        let (level, h) = height(&map(100, 100, &[([10, 40, 90, 50], 0.9)]));
+        assert_eq!(h, level[3] - level[1]);
+        let (up, turned) = height(&map(100, 100, &[([40, 10, 50, 90], 0.9)]));
+        assert_eq!(turned, h);
+        assert!(up[3] - up[1] > 4. * turned, "{up:?}");
+        // A band at 45 degrees: 8 px across, 60 px long.
+        let mut p = vec![0f32; 100 * 100];
+        for y in 0..100i32 {
+            for x in 0..100i32 {
+                let (along, across) = (x + y - 100, x - y);
+                if along.abs() <= 42 && across.abs() <= 6 {
+                    p[(y * 100 + x) as usize] = 0.9;
+                }
+            }
+        }
+        let (steep, h) = height(&p);
+        assert!(steep[3] - steep[1] > 80., "{steep:?}");
+        assert!((25. ..45.).contains(&h), "{h}");
     }
 
     #[test]

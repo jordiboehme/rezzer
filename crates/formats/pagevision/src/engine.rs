@@ -6,7 +6,10 @@
 //! Qwen reads the text and the diagrams from the whole page and describes sketches from their
 //! crops.
 
+use std::sync::{Mutex, PoisonError};
+
 use image::RgbImage;
+use sha2::{Digest, Sha256};
 
 use crate::assemble::{RegionAnswer, assemble};
 use crate::detect::Detectors;
@@ -14,16 +17,18 @@ use crate::error::PageError;
 use crate::llama::{Generation, RunOptions, VisionModel};
 use crate::model::{ModelFiles, OwnFiles, QWEN35_4B};
 use crate::parse::{
-    DrawingClass, assign_blocks, drop_page_text_description, mermaid_sections, parse_class,
-    split_text,
+    DrawingClass, assign_blocks, close_fences, drop_cut_section, drop_page_text_description,
+    mermaid_sections, parse_class, split_text, without_image_links,
 };
 use crate::prepare::{
-    Prepared, blank_boxes, decode_on_white, grid_to_px, prepare_crop, prepare_page,
+    LARGE_WRITING_PIXELS, Prepared, blank_boxes, decode_on_white, grid_to_px, page_scale,
+    prepare_crop, prepare_page,
 };
 use crate::prompts;
 use crate::stop::StopHook;
+use crate::textdet::TextLine;
 pub use crate::textpass::POSSIBLE_TEXT_NOTE;
-use crate::textpass::{TextScope, possible_text_region, text_pass};
+use crate::textpass::{TextScope, plan_text, visible_heights};
 use crate::types::{Fingerprint, PageResult, Region, RegionKind, Regions, Stats};
 
 /// The output budget of the classifier: one word.
@@ -34,6 +39,9 @@ const CLASSIFY_MAX_TOKENS: u32 = 4;
 pub struct PageVision {
     detectors: Detectors,
     model: VisionModel,
+    /// The text lines of the last page, with the SHA-256 of its PNG: `regions` finds them, and
+    /// the read of the same page needs them again for its size.
+    last_lines: Mutex<Option<([u8; 32], Vec<TextLine>)>>,
 }
 
 fn add_stats(sum: &mut Stats, s: &Stats) {
@@ -42,6 +50,47 @@ fn add_stats(sum: &mut Stats, s: &Stats) {
     sum.output_tokens += s.output_tokens;
     sum.encode_ms += s.encode_ms;
     sum.decode_ms += s.decode_ms;
+}
+
+/// The answer to use: without an open fence when the guard cut it.
+fn closed(g: &Generation) -> String {
+    if g.repeat.is_some() {
+        close_fences(&g.text)
+    } else {
+        g.text.clone()
+    }
+}
+
+/// The factor for a whole-page read ([`page_scale`]) from the text lines that `writing` finds.
+/// `writing` can take seconds, so it runs only when the page is large enough to be read smaller
+/// and the hook does not stop the read. The size only saves time: when `writing` fails, the page
+/// keeps its own size and the read goes on.
+fn scale_from_writing(
+    (width, height): (u32, u32),
+    blanked_px: &[[u32; 4]],
+    stop: &StopHook,
+    log: &mut String,
+    writing: impl FnOnce() -> Result<Vec<TextLine>, PageError>,
+) -> Result<f64, PageError> {
+    if f64::from(width) * f64::from(height) <= LARGE_WRITING_PIXELS {
+        return Ok(1.);
+    }
+    if let Some(reason) = stop.check() {
+        return Err(PageError::Stopped(reason));
+    }
+    match writing() {
+        Ok(lines) => Ok(page_scale(
+            width,
+            height,
+            &visible_heights(&lines, blanked_px),
+        )),
+        Err(e) => {
+            log.push_str(&format!(
+                "--- no text lines, the page keeps its size: {e}\n"
+            ));
+            Ok(1.)
+        }
+    }
 }
 
 impl PageVision {
@@ -64,12 +113,50 @@ impl PageVision {
         Ok(Self {
             detectors: Detectors::load(&files.layout, &files.text_det)?,
             model: VisionModel::load_paths(&QWEN35_4B, &files.model, &files.mmproj, opts)?,
+            last_lines: Mutex::new(None),
         })
     }
 
     /// The regions of a PNG page, in reading order.
     pub fn regions(&self, png: &[u8]) -> Result<Regions, PageError> {
-        self.detectors.regions(png)
+        let (regions, lines) = self.detectors.regions_and_writing(png)?;
+        self.keep_lines(Sha256::digest(png).into(), lines);
+        Ok(regions)
+    }
+
+    fn keep_lines(&self, page: [u8; 32], lines: Vec<TextLine>) {
+        *self
+            .last_lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((page, lines));
+    }
+
+    /// The factor for a read of the whole page with the given pixel boxes blanked
+    /// ([`scale_from_writing`]), from the text lines of the page.
+    fn read_scale(
+        &self,
+        png: &[u8],
+        page: &RgbImage,
+        blanked_px: &[[u32; 4]],
+        stop: &StopHook,
+        log: &mut String,
+    ) -> Result<f64, PageError> {
+        scale_from_writing(page.dimensions(), blanked_px, stop, log, || {
+            let hash: [u8; 32] = Sha256::digest(png).into();
+            let known = self
+                .last_lines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .filter(|(page, _)| *page == hash)
+                .map(|(_, lines)| lines.clone());
+            if let Some(lines) = known {
+                return Ok(lines);
+            }
+            let lines = self.detectors.writing(png)?;
+            self.keep_lines(hash, lines.clone());
+            Ok(lines)
+        })
     }
 
     /// Reads the given regions of a PNG page:
@@ -85,8 +172,15 @@ impl PageVision {
     ///   reading order by their height ([`split_text`]). Ink outside the given text regions is
     ///   never read as text. [`read_page`](Self::read_page) reads the whole page instead.
     ///
+    /// A diagram without a checked Mermaid block stays as a picture with the reason, and the text
+    /// pass, when there is one, reads its labels as a text region with the same box
+    /// ([`plan_text`]).
+    ///
     /// A diagram description that only repeats the page's own text (the text pass) is dropped
     /// ([`drop_page_text_description`]).
+    ///
+    /// An answer that repeats itself without an end is cut ([`crate::repeat`]) and counts as
+    /// truncated. A diagram that was cut inside its block counts as failed.
     ///
     /// A failed call gives no block for its regions and marks the page truncated. The
     /// classifier's own token limit never marks the page.
@@ -118,34 +212,23 @@ impl PageVision {
         let max_tokens = self.model.options().max_tokens;
         let mut stats = Stats::default();
         let mut log = String::new();
-        let mut answers: Vec<RegionAnswer> = regions
-            .iter()
-            .map(|r| RegionAnswer {
-                region: r.clone(),
-                class: None,
-                class_answer: None,
-                text: String::new(),
-                truncated: false,
-                description_removed: false,
-                failed: None,
-            })
-            .collect();
+        let mut answers: Vec<RegionAnswer> =
+            regions.iter().cloned().map(RegionAnswer::new).collect();
 
         // Drawn regions: the class from the crop, and the description of a sketch.
-        let mut drawn_px = Vec::new();
         let mut sketch_px = Vec::new();
         for a in answers.iter_mut() {
             if a.region.kind != RegionKind::Drawing {
                 continue;
             }
             let px = grid_to_px(a.region.bbox, width, height);
-            drawn_px.push(px);
             let crop = prepare_crop(&page, px, &QWEN35_4B.image);
             match self.call(
                 &crop,
                 prompts::CLASSIFY,
                 CLASSIFY_MAX_TOKENS,
                 &mut stats,
+                &mut log,
                 stop,
             ) {
                 Ok(g) => {
@@ -161,9 +244,16 @@ impl PageVision {
             }
             if a.class == Some(DrawingClass::Sketch) {
                 sketch_px.push(px);
-                match self.call(&crop, prompts::SKETCH, max_tokens, &mut stats, stop) {
+                match self.call(
+                    &crop,
+                    prompts::SKETCH,
+                    max_tokens,
+                    &mut stats,
+                    &mut log,
+                    stop,
+                ) {
                     Ok(g) => {
-                        a.text = g.text;
+                        a.text = closed(&g);
                         a.truncated = g.truncated;
                     }
                     Err(e @ PageError::Stopped(_)) => return Err(e),
@@ -178,10 +268,21 @@ impl PageVision {
             .collect();
         if !diagrams.is_empty() {
             // Sketches are blanked, so the model cannot draw Mermaid for them here.
-            let image = prepare_page(&blank_boxes(&page, &sketch_px), &QWEN35_4B.image);
-            match self.call(&image, prompts::PAGE, max_tokens, &mut stats, stop) {
+            let scale = self.read_scale(png, &page, &sketch_px, stop, &mut log)?;
+            let image = prepare_page(&blank_boxes(&page, &sketch_px), scale, &QWEN35_4B.image);
+            match self.call(
+                &image,
+                prompts::PAGE,
+                max_tokens,
+                &mut stats,
+                &mut log,
+                stop,
+            ) {
                 Ok(g) => {
-                    let found = mermaid_sections(&g.text);
+                    let mut found = mermaid_sections(&g.text);
+                    if g.repeat.is_some() {
+                        drop_cut_section(&mut found);
+                    }
                     let count = found.len();
                     let sections = assign_blocks(found, diagrams.len());
                     log.push_str(&format!(
@@ -209,36 +310,25 @@ impl PageVision {
         }
 
         // Text: one read, split over the text regions in reading order.
-        let text_px: Vec<[u32; 4]> = answers
-            .iter()
-            .filter(|a| a.region.kind == RegionKind::Text)
-            .map(|a| grid_to_px(a.region.bbox, width, height))
-            .collect();
-        let pass = text_pass(&page, scope, &text_px, &drawn_px);
-        if let Some(b) = pass.as_ref().and_then(|p| p.new_region_px) {
-            answers.push(RegionAnswer {
-                region: possible_text_region(b, width, height),
-                class: None,
-                class_answer: None,
-                text: String::new(),
-                truncated: false,
-                description_removed: false,
-                failed: None,
-            });
-            // A stable sort: the new region takes its place in reading order.
-            answers.sort_by_key(|a| (a.region.bbox.y0, a.region.bbox.x0));
-        }
-        let image = pass.map(|p| p.image);
+        let pass = plan_text(&page, scope, &mut answers);
         let mut page_text = String::new();
         let texts: Vec<usize> = (0..answers.len())
             .filter(|&i| answers[i].region.kind == RegionKind::Text)
             .collect();
-        if let Some(image) = image {
-            let image = prepare_page(&image, &QWEN35_4B.image);
-            match self.call(&image, prompts::PAGE_TEXT, max_tokens, &mut stats, stop) {
+        if let Some((image, blanked_px)) = pass {
+            let scale = self.read_scale(png, &page, &blanked_px, stop, &mut log)?;
+            let image = prepare_page(&image, scale, &QWEN35_4B.image);
+            match self.call(
+                &image,
+                prompts::PAGE_TEXT,
+                max_tokens,
+                &mut stats,
+                &mut log,
+                stop,
+            ) {
                 Ok(g) => {
                     log.push_str(&format!("--- text read\n{}\n", g.text));
-                    page_text = g.text.clone();
+                    page_text = without_image_links(&closed(&g));
                     let heights: Vec<u32> = texts
                         .iter()
                         .map(|&i| {
@@ -246,7 +336,7 @@ impl PageVision {
                             u32::from(b.y1.saturating_sub(b.y0))
                         })
                         .collect();
-                    for (&i, part) in texts.iter().zip(split_text(&g.text, &heights)) {
+                    for (&i, part) in texts.iter().zip(split_text(&page_text, &heights)) {
                         answers[i].text = part;
                         answers[i].truncated = g.truncated;
                     }
@@ -288,12 +378,16 @@ impl PageVision {
         prompt: &str,
         max_tokens: u32,
         stats: &mut Stats,
+        log: &mut String,
         stop: &StopHook,
     ) -> Result<Generation, PageError> {
         let g = self
             .model
             .generate_stoppable(image, prompt, max_tokens, stop)?;
         add_stats(stats, &g.stats);
+        if let Some(repeat) = &g.repeat {
+            log.push_str(&format!("--- the answer was cut: {repeat}\n"));
+        }
         Ok(g)
     }
 
@@ -328,7 +422,49 @@ impl PageVision {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stop::StopReason;
     use std::path::Path;
+
+    const LARGE_PAGE: (u32, u32) = (1404, 1872);
+
+    fn large_line() -> Vec<TextLine> {
+        vec![TextLine {
+            bbox: [100., 100., 900., 180.],
+            height: 80.,
+        }]
+    }
+
+    #[test]
+    fn a_detector_error_keeps_the_page_size() {
+        let mut log = String::new();
+        let never = StopHook::never();
+        let scale = scale_from_writing(LARGE_PAGE, &[], &never, &mut log, || Ok(large_line()));
+        assert!(scale.unwrap() < 1.);
+        assert_eq!(log, "");
+        let scale = scale_from_writing(LARGE_PAGE, &[], &never, &mut log, || {
+            Err(PageError::Engine("forced".into()))
+        });
+        assert_eq!(scale.unwrap(), 1.);
+        assert!(log.contains("forced"), "{log}");
+    }
+
+    #[test]
+    fn a_stopped_read_does_not_look_for_text_lines() {
+        let stop = StopHook::new(|| Some(StopReason::Cancelled));
+        let scale = scale_from_writing(LARGE_PAGE, &[], &stop, &mut String::new(), || {
+            panic!("the detector ran")
+        });
+        assert!(matches!(scale, Err(PageError::Stopped(_))));
+        // A page that keeps its size anyway needs no text lines.
+        let small = scale_from_writing(
+            (1000, 1700),
+            &[],
+            &StopHook::never(),
+            &mut String::new(),
+            || panic!("the detector ran"),
+        );
+        assert_eq!(small.unwrap(), 1.);
+    }
 
     #[test]
     fn load_names_the_first_missing_file() {

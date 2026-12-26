@@ -12,6 +12,7 @@ rezzer-limits = { path = "../rezzer-limits" }
 textenc = { path = "../formats/textenc" }
 csvsniff = { path = "../formats/csvsniff" }
 fileattrs = { path = "../formats/fileattrs" }
+pictureinfo = { path = "../formats/pictureinfo" }
 csv.workspace = true
 sha2.workspace = true
 memmap2.workspace = true

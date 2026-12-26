@@ -17,6 +17,7 @@
 //! - `cell_under`: a cell of a header row holds the header and a cell in a later row of the
 //!   same table, whose columns all lie within the columns of the header cell, holds the
 //!   value. A table that marks no header row has its first row as one.
+//!   A value cut into a label and its value in two cells does not hold it (see [`only_cut`]).
 //! - `pair`: a table row with two cells that hold text, the label then the value; or, in a
 //!   table read as label and value pairs or as totals, two such cells side by side; or one
 //!   line of text `LABEL: VALUE`, where the value is the text after the colon of that label,
@@ -214,6 +215,7 @@ pub fn split(view: &View, term: &Term) -> bool {
 /// [`split`] over units none of which is a table cell: the split a structure fact (`row`,
 /// `same_row`, `not_row`, `cell_under`) accepts. Such a fact names a cell by its whole text,
 /// and a read that has that text only cut over cells has no such cell.
+/// [`only_cut`] is the one exception, from wrong to missing.
 fn split_apart(view: &View, term: &Term) -> bool {
     split_over(view, term, false)
 }
@@ -480,6 +482,41 @@ fn cell_under(view: &View, header: &Term, value: &Term) -> bool {
         })
     };
     view.tables.iter().any(in_table)
+}
+
+/// Whether the value of a `cell_under`, a label and its value (`Netto: 100,00`, an exact text
+/// with one colon that parts them), is only cut into two cells: one row of a table has the
+/// label with its colon and the value as neighbouring filled cells, and no table with the words
+/// of the header holds the words of the label or of the value. The fact is then missing, not
+/// wrong; a cut pair never holds it.
+///
+/// The title over the pair is not in its table, so no one checks it: a pair under a wrong title
+/// counts as missing too.
+fn only_cut(view: &View, header: &Term, value: &Term) -> bool {
+    if value.mode != Mode::Exact || value.line.is_some() {
+        return false;
+    }
+    let [colon] = colons(&value.text)[..] else {
+        return false;
+    };
+    let (label, value) = value.text.split_at(colon + 1);
+    let value = value.trim_start();
+    let pair = |row: &Vec<Placed>| {
+        filled(view, row)
+            .windows(2)
+            .any(|w| w[0].text == label && w[1].text == value)
+    };
+    let holds = |table: &Table, of: &dyn Fn(&str) -> bool| {
+        let mut cells = table.rows.iter().flatten();
+        cells.any(|p| of(&view.units[p.unit].text))
+    };
+    let titled = |text: &str| {
+        fits_label(header, text, view.decimal) || has_words(text, label_text(&header.text))
+    };
+    let named = |text: &str| has_words(text, label_text(label)) || has_words(text, value);
+    let mut tables = view.tables.iter();
+    tables.clone().any(|t| t.rows.iter().any(pair))
+        && !tables.any(|t| holds(t, &titled) && holds(t, &named))
 }
 
 /// Where the colons of `line` part a label from a value: every colon but one between two
@@ -824,6 +861,11 @@ fn check_one(view: &View, fact: &Fact) -> Outcome {
         v
     } else if held && !fact.is_negative() {
         Verdict::Held
+    } else if let Kind::CellUnder { header, value } = &fact.kind
+        && !lost(view, header, true)
+        && only_cut(view, header, value)
+    {
+        Verdict::Missing
     } else if fact.terms().into_iter().any(|t| {
         // A heading, an order or a link names no cell: only a structure fact does.
         let structure = matches!(

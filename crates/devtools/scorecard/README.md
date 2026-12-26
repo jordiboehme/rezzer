@@ -63,6 +63,14 @@ of that row. A `text` fact on such a split text is missing. A structure fact (`r
 only over blocks that are no table cells, since a read that has the text only cut over cells
 has no such cell. A `not_row` with a text that stands only split so is missing.
 
+The value of a `cell_under` that is a label and its value (`Netto: 100,00`, an exact text with
+one colon that parts them) may stand cut into two neighbouring filled cells of one row, the label
+with its colon and the value. Such a pair never holds the fact, also not under its header. The
+fact is missing, not wrong, when no table with the words of the header holds the words of the
+label or of the value. Words count only when they stand together in one cell and are spelled the
+same, capitals included. Known limit: the title of the pair is not in its table and is not looked
+at, so a pair under a wrong title counts as missing too.
+
 A text is not lost either when it stands down one stack of a table kept as laid out: blocks
 kept as laid out that the reader wrote one under the other in the same columns, the Markdown
 writes them as one aligned block. A stack is a chain of pieces whose columns overlap, each

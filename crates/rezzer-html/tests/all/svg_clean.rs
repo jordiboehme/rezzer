@@ -684,6 +684,47 @@ fn a_box_format_file_needs_a_sane_first_ftyp_box_both_ways() {
     assert!(vid(&ftyp(4100, b"isom")).assets.is_empty());
 }
 
+/// The size of the first box must not turn a box-format file into something else. 256 bytes
+/// start as an icon directory does (0, 0, 1, 0).
+#[test]
+fn a_box_format_file_is_no_icon_whatever_its_first_box_size() {
+    box_sizes(256);
+}
+
+/// 60 bytes start as `<` in UTF-32 does (0, 0, 0, 0x3c).
+#[test]
+fn a_box_format_file_is_no_utf32_text_whatever_its_first_box_size() {
+    box_sizes(60);
+}
+
+/// An SVG in UTF-32 without a byte order mark starts with the same 4 bytes and stays text: it
+/// is no picture and no media file.
+#[test]
+fn an_svg_in_utf32_without_a_mark_is_no_asset() {
+    let svg: Vec<u8> = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+        .chars()
+        .flat_map(|c| u32::from(c).to_be_bytes())
+        .collect();
+    let url = format!("data:;base64,{}", b64(&svg));
+    let b = read(&format!("<img src=\"{url}\"><video src=\"{url}\"></video>"));
+    assert!(b.assets.is_empty() && b.blobs.is_empty(), "{:?}", b.assets);
+}
+
+fn box_sizes(size: u32) {
+    let asset = |tag: &str, brand: &[u8; 4]| {
+        let html = format!(
+            "<{tag} src=\"data:;base64,{}\"></{tag}>",
+            b64(&ftyp(size, brand))
+        );
+        read(&html).assets.first().map(|a| a.mime.clone())
+    };
+    assert_eq!(asset("img", b"avif").as_deref(), Some("image/avif"));
+    assert_eq!(asset("img", b"isom"), None);
+    assert_eq!(asset("img", b"qt  "), None);
+    assert_eq!(asset("video", b"isom").as_deref(), Some("video/mp4"));
+    assert_eq!(asset("video", b"qt  ").as_deref(), Some("video/quicktime"));
+}
+
 /// One drawing with `attr="value"` on a rect: the value's token gone and counted.
 fn value_left_out(attr: &str, value: &str, tok: &str) {
     let b = read(&format!(
@@ -1130,4 +1171,88 @@ fn no_accepted_media_file_starts_with_white_space_or_a_tag() {
         }
         assert!(!track(&[&[lead][..], &vtt].concat()), "{lead:#x} vtt");
     }
+}
+
+/// What the losses say of an SVG file with an internal subset and of one that does not parse.
+const SUBSET: &str = "an internal subset";
+const NO_PARSE: &str = "not parse as an SVG file";
+
+/// A page with these SVG files as `data:` pictures.
+fn page_of(files: &[&[u8]]) -> Body {
+    let mut html = String::from("<p>");
+    for f in files {
+        html.push_str(&format!(
+            "<img alt=\"a\" src=\"data:image/svg+xml;base64,{}\">",
+            b64(f)
+        ));
+    }
+    read(&(html + "</p>"))
+}
+
+/// An SVG file with a doctype whose internal subset names entities, as drawing programs write
+/// it, is a sound file. The XML parser does not read such a subset yet, so the loss says that
+/// and not that the file is damaged, and nothing is written uncleaned.
+#[test]
+fn an_svg_with_an_internal_subset_is_named_as_svg_in_its_loss() {
+    for xmlns in ["http://www.w3.org/2000/svg", "&ns_svg;"] {
+        let svg = format!(
+            "<?xml version=\"1.0\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \
+             \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [ <!ENTITY ns_svg \
+             \"http://www.w3.org/2000/svg\"> ]><svg xmlns=\"{xmlns}\"><rect width=\"1\"/></svg>"
+        );
+        let b = page_of(&[svg.as_bytes()]);
+        assert!(b.assets.is_empty() && b.blobs.is_empty());
+        let l = one_loss(&b, SUBSET, LossReason::Unsupported);
+        assert!(l.what.starts_with("1 SVG picture has "), "{}", l.what);
+        assert!(losses_with(&b, NO_PARSE).is_empty(), "{:?}", b.losses);
+    }
+}
+
+/// The reading ends at the subset, so a file that is broken behind it is reported by the subset
+/// alone. What was checked and failed is said: bytes that are not UTF-8, and a file without a
+/// subset (a bracket in an identifier or a comment is none).
+#[test]
+fn only_an_unread_subset_is_reported_as_one() {
+    const NS: &str = "xmlns=\"http://www.w3.org/2000/svg\"";
+    let behind = format!("<!DOCTYPE svg [<!ENTITY a \"b\">]><svg {NS}><rect></svg>");
+    let b = page_of(&[behind.as_bytes()]);
+    one_loss(&b, SUBSET, LossReason::Unsupported);
+    assert!(losses_with(&b, NO_PARSE).is_empty(), "{:?}", b.losses);
+
+    let mut latin1 = format!("<!DOCTYPE svg [<!ENTITY a \"b\">]><svg {NS}>").into_bytes();
+    latin1.extend(b"<text>\xe9</text></svg>");
+    for bytes in [
+        latin1,
+        format!("<svg {NS}><rect></svg>").into_bytes(),
+        format!("<!DOCTYPE svg><svg {NS}><rect></svg>").into_bytes(),
+        format!("<!DOCTYPE svg SYSTEM \"a[b]\"><svg {NS}><rect></svg>").into_bytes(),
+        format!("<!-- [x] --><!DOCTYPE svg><svg {NS}><rect></svg>").into_bytes(),
+    ] {
+        let b = page_of(&[&bytes]);
+        one_loss(&b, NO_PARSE, LossReason::Damaged);
+        assert!(losses_with(&b, SUBSET).is_empty(), "{:?}", b.losses);
+    }
+}
+
+/// Files of both kinds on one page are counted apart, each loss at its own first picture.
+#[test]
+fn unread_subsets_and_broken_svgs_are_counted_apart() {
+    const NS: &str = "xmlns=\"http://www.w3.org/2000/svg\"";
+    let subset = |n: u32| format!("<!DOCTYPE svg [<!ENTITY a \"{n}\">]><svg {NS}/>");
+    let broken = |n: u32| format!("<svg {NS}><rect width=\"{n}\"></svg>");
+    let files = [broken(1), subset(1), subset(2), broken(2), subset(3)];
+    let b = page_of(&files.each_ref().map(|f| f.as_bytes()));
+    assert!(b.assets.is_empty() && b.blobs.is_empty());
+    let subsets = one_loss(&b, SUBSET, LossReason::Unsupported);
+    let damaged = one_loss(&b, NO_PARSE, LossReason::Damaged);
+    assert!(
+        subsets.what.starts_with("3 SVG pictures have "),
+        "{subsets:?}"
+    );
+    assert!(
+        damaged.what.starts_with("2 SVG pictures do "),
+        "{damaged:?}"
+    );
+    assert_eq!(damaged.location, "picture 1");
+    assert_eq!(subsets.location, "picture 2");
 }

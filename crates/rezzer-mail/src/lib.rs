@@ -1708,10 +1708,7 @@ mod tests {
             caption: Some(name.to_string()),
             alt: None,
             needs_vision: false,
-            codes: Vec::new(),
-            code_unread: false,
-            shows: None,
-            vision_note: None,
+            ..rezzer_model::Asset::default()
         }
     }
 

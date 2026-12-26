@@ -2446,31 +2446,60 @@ fn turned_code_page(
     (file, bars_box("0000000001", x, y, module, height))
 }
 
-#[test]
-fn barcode_box_is_the_bars_at_every_scale_paper_place_and_turn() {
-    // The place words take thirds of the page as it is shown: the same words at every scale,
-    // on A4 and Letter, and on pages turned a quarter either way.
+/// The place words take thirds of the page as it is shown: the same words at every scale, on
+/// A4 and Letter, and on pages turned a quarter either way.
+fn barcode_boxes_at_every_scale_paper_place_and_turn(part: usize, of: usize) {
     let papers = [("A4", (595.0, 842.0)), ("Letter", (612.0, 792.0))];
     let across = [(1.0 / 6.0, "left"), (0.5, "centre"), (5.0 / 6.0, "right")];
     let up = [(1.0 / 6.0, "bottom"), (0.5, "middle"), (5.0 / 6.0, "top")];
-    for (name, paper) in papers {
+    let mut cases = Vec::new();
+    for paper in papers {
         for scale in [0.75, 1.0, 1.5] {
             for turn in [0, 90, 270] {
-                for (fx, hw) in across {
-                    for (fy, vw) in up {
-                        let place = match (vw, hw) {
-                            ("middle", "centre") => "middle of the page".to_string(),
-                            _ => format!("{vw} {hw} of the page"),
-                        };
-                        let (file, bars) = turned_code_page(paper, scale, turn, (fx, fy));
-                        let case = format!("{name} at {scale}, turned {turn}, {place}");
-                        assert_code_at(&read(&file), bars, &place, &case);
+                for x in across {
+                    for y in up {
+                        cases.push((paper, scale, turn, x, y));
                     }
                 }
             }
         }
     }
+    let cases = common::part_of(cases, 162, part, of);
+    for ((name, paper), scale, turn, (fx, hw), (fy, vw)) in cases {
+        let place = match (vw, hw) {
+            ("middle", "centre") => "middle of the page".to_string(),
+            _ => format!("{vw} {hw} of the page"),
+        };
+        let (file, bars) = turned_code_page(paper, scale, turn, (fx, fy));
+        let case = format!("{name} at {scale}, turned {turn}, {place}");
+        assert_code_at(&read(&file), bars, &place, &case);
+    }
 }
+
+common::in_parts!(
+    barcode_box_is_the_bars_at_every_scale_paper_place_and_turn,
+    barcode_boxes_at_every_scale_paper_place_and_turn,
+    [
+        part_00 = 0,
+        part_01 = 1,
+        part_02 = 2,
+        part_03 = 3,
+        part_04 = 4,
+        part_05 = 5,
+        part_06 = 6,
+        part_07 = 7,
+        part_08 = 8,
+        part_09 = 9,
+        part_10 = 10,
+        part_11 = 11,
+        part_12 = 12,
+        part_13 = 13,
+        part_14 = 14,
+        part_15 = 15,
+        part_16 = 16,
+        part_17 = 17,
+    ]
+);
 
 #[test]
 fn figure_texts_stay_on_a_page_that_needs_vision_as_a_whole() {
@@ -4973,7 +5002,7 @@ fn a_region_kept_as_laid_out_gets_a_picture_of_its_area() {
     assert!(
         matches!(
             &blocks[at + 1],
-            Block::Media { asset, alt: Some(a), anchor: Some(Anchor(m)) }
+            Block::Media { asset, alt: Some(a), anchor: Some(Anchor(m)), .. }
                 if asset == "page-1-region-1" && *a == alt && m == "p1:m1"
         ),
         "{:#?}",
@@ -5049,6 +5078,7 @@ fn lines_kept_as_laid_out_in_the_same_columns_are_one_aligned_block_with_one_pic
                 asset,
                 alt: Some(alt),
                 anchor: Some(Anchor(m)),
+                ..
             },
             ..,
         ] if a.len() == 1 && b.len() == 1 && asset == "page-1-region-1" && m == "p1:m1" => alt,

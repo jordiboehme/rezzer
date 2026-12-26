@@ -238,6 +238,7 @@ pub(crate) fn code_of(
                 area[2].min(w),
                 area[3].min(h),
             ],
+            placed: false,
         });
     };
     let (mut x0, mut y0, mut x1, mut y1) = (first.0, first.1, first.0, first.1);
@@ -267,6 +268,7 @@ pub(crate) fn code_of(
             clamp(x1 + gx, w),
             clamp(y1 + gy, h),
         ],
+        placed: true,
     })
 }
 

@@ -1203,10 +1203,7 @@ impl Reader for Pictures {
                 caption: None,
                 alt: None,
                 needs_vision: true,
-                codes: Vec::new(),
-                code_unread: false,
-                shows: None,
-                vision_note: None,
+                ..Asset::default()
             });
             blobs.push(Blob {
                 asset: id.to_string(),
@@ -1939,6 +1936,7 @@ impl Reader for Chapters {
                     asset: id.clone(),
                     alt: Some(format!("Picture {c}")),
                     anchor: None,
+                    place: None,
                 });
                 doc.assets.push(Asset {
                     id: id.clone(),
@@ -1948,10 +1946,7 @@ impl Reader for Chapters {
                     caption: None,
                     alt: None,
                     needs_vision: true,
-                    codes: Vec::new(),
-                    code_unread: false,
-                    shows: None,
-                    vision_note: None,
+                    ..Asset::default()
                 });
                 blobs.push(Blob {
                     asset: id,
@@ -3919,10 +3914,7 @@ fn stub_read(text: &'static str) -> impl Fn(&Source, &ReadOptions, &Budget) -> R
                 caption: None,
                 alt: None,
                 needs_vision: true,
-                codes: Vec::new(),
-                code_unread: false,
-                shows: None,
-                vision_note: None,
+                ..Asset::default()
             });
             blobs.push(Blob {
                 asset: "mail-2-2".to_string(),
@@ -4344,10 +4336,7 @@ mod vision {
                 caption: None,
                 alt: None,
                 needs_vision: true,
-                codes: Vec::new(),
-                code_unread: false,
-                shows: None,
-                vision_note: None,
+                ..Asset::default()
             });
             doc.body.push(Block::Section {
                 kind: SectionKind::Page,
@@ -4357,6 +4346,7 @@ mod vision {
                     asset: "page-1".to_string(),
                     alt: None,
                     anchor: Some(Anchor("p1:m1".to_string())),
+                    place: None,
                 }],
             });
             let targets = match opts.vision {
@@ -4746,10 +4736,7 @@ mod vision {
                     caption: None,
                     alt: None,
                     needs_vision,
-                    codes: Vec::new(),
-                    code_unread: false,
-                    shows: None,
-                    vision_note: None,
+                    ..Asset::default()
                 });
             }
             ReadOutcome {

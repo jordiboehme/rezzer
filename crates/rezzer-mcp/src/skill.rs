@@ -121,6 +121,7 @@ mod tests {
             code_unread: false,
             shows: None,
             vision_note: note.map(str::to_string),
+            ..Asset::default()
         }
     }
 
@@ -152,6 +153,7 @@ mod tests {
             asset: id.into(),
             alt: None,
             anchor: None,
+            place: None,
         };
         doc.body = vec![Block::Section {
             kind: SectionKind::Page,

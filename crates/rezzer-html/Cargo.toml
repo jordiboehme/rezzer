@@ -14,10 +14,12 @@ htmlparts = { path = "../formats/htmlparts" }
 mimeparts = { path = "../formats/mimeparts" }
 sha2.workspace = true
 barcodes = { path = "../formats/barcodes" }
-png.workspace = true
-zune-jpeg.workspace = true
+pictureinfo = { path = "../formats/pictureinfo" }
+rezzer-picture = { path = "../rezzer-picture" }
 
 [dev-dependencies]
 barcodes = { path = "../formats/barcodes", features = ["encode"] }
+png.workspace = true
+rezzer-detect = { path = "../rezzer-detect" }
 rezzer-render = { path = "../rezzer-render" }
 serde_json.workspace = true

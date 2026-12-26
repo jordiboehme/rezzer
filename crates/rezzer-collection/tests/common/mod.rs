@@ -78,10 +78,7 @@ impl Reader for Counting {
                 caption: None,
                 alt: None,
                 needs_vision: true,
-                codes: Vec::new(),
-                code_unread: false,
-                shows: None,
-                vision_note: None,
+                ..Asset::default()
             });
             blobs.push(Blob {
                 asset: "pic-1".to_string(),

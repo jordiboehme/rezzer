@@ -73,6 +73,127 @@ fn unwrap_fence(md: &str) -> &str {
     inner.trim()
 }
 
+/// A text answer in which each line that is nothing but one image link, `![alt](target)` or
+/// `<img alt="...">`, is its alt text, or gone without one. The model sees pixels and never an
+/// address, so the target is invented. Every other line can be text of the page, and so can all
+/// in a code block, fenced or indented. The fence around a whole answer, ```` ```markdown ````,
+/// is no code block.
+pub fn without_image_links(md: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut fences: Vec<Fence> = Vec::new();
+    for line in md.lines() {
+        let t = line.trim();
+        if !track_fence(&mut fences, t)
+            && !fences.iter().any(|f| f.code)
+            && !is_indented_code(line)
+            && let Some(alt) = image_alt(t)
+        {
+            out.extend(Some(alt.trim()).filter(|alt| !alt.is_empty()));
+            continue;
+        }
+        out.push(line);
+    }
+    out.join("\n")
+}
+
+/// Whether the line has the indent of a code block: four blanks or a tab.
+fn is_indented_code(line: &str) -> bool {
+    line.starts_with("    ") || line.trim_start_matches(' ').starts_with('\t')
+}
+
+/// An open code fence.
+struct Fence {
+    mark: char,
+    len: usize,
+    /// False for the fence around a whole answer.
+    code: bool,
+}
+
+/// Whether the trimmed line `t` opens or closes a fence. As in CommonMark, a fence ends at a bare
+/// one with the same mark that is at least as long, and no fence opens inside code.
+fn track_fence(open: &mut Vec<Fence>, t: &str) -> bool {
+    let Some(mark) = t.chars().next().filter(|c| matches!(c, '`' | '~')) else {
+        return false;
+    };
+    let len = t.chars().take_while(|c| *c == mark).count();
+    let info = t[len..].trim();
+    if len < 3 || mark == '`' && info.contains('`') {
+        return false;
+    }
+    if let Some(last) = open.last() {
+        if info.is_empty() && mark == last.mark && len >= last.len {
+            open.pop();
+            return true;
+        }
+        if last.code {
+            return false;
+        }
+    }
+    let code = !open.is_empty() || !matches!(info, "markdown" | "md");
+    open.push(Fence { mark, len, code });
+    true
+}
+
+/// An answer that was cut, with its open fences closed, so they do not take in the text after it.
+pub fn close_fences(md: &str) -> String {
+    let mut open = Vec::new();
+    for line in md.lines() {
+        track_fence(&mut open, line.trim());
+    }
+    let mut out = md.to_string();
+    for fence in open.iter().rev() {
+        out.push('\n');
+        out.extend(std::iter::repeat_n(fence.mark, fence.len));
+    }
+    out
+}
+
+/// Empties the last Mermaid section of an answer that was cut when the cut is inside its block:
+/// the rest of the diagram is missing, but what is there could pass the check and look complete.
+pub fn drop_cut_section(sections: &mut [String]) {
+    if let Some(last) = sections.last_mut()
+        && !last.lines().skip(1).any(|l| l.trim().starts_with("```"))
+    {
+        last.clear();
+    }
+}
+
+/// The alt text when `s` is nothing but one image link.
+pub(crate) fn image_alt(s: &str) -> Option<&str> {
+    markdown_image(s).or_else(|| html_image(s))
+}
+
+/// The alt text when `s` is one `![alt](target)`.
+fn markdown_image(s: &str) -> Option<&str> {
+    let (alt, target) = s.strip_prefix("![")?.split_once(']')?;
+    let target = target.strip_prefix('(')?.strip_suffix(')')?;
+    let mut depth = 0;
+    for c in target.chars() {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        if depth < 0 {
+            return None;
+        }
+    }
+    (depth == 0).then_some(alt)
+}
+
+/// The alt text when `s` is one `<img ...>`, empty when it has none.
+fn html_image(s: &str) -> Option<&str> {
+    let tag = s.strip_prefix("<img ")?.strip_suffix('>')?;
+    if tag.contains(['<', '>']) {
+        return None;
+    }
+    let alt = [" alt=\"", " alt='"].into_iter().find_map(|open| {
+        // The first attribute has no blank of its own any more.
+        let value = match tag.strip_prefix(open.trim_start()) {
+            Some(value) => value,
+            None => tag.split_once(open)?.1,
+        };
+        value.split_once(open.chars().last()?).map(|(alt, _)| alt)
+    });
+    Some(alt.unwrap_or(""))
+}
+
 /// A list item's text: `- x`, `* x`, `+ x` or `1. x`.
 fn list_item(line: &str) -> Option<&str> {
     let t = line.trim_start();
@@ -504,6 +625,91 @@ pub fn drop_page_text_description(section: &str, page_text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_answer_has_no_open_fence() {
+        for (cut, closed) in [
+            ("# Titel\nSelm", "# Titel\nSelm"),
+            ("```markdown\n# Titel", "```markdown\n# Titel\n```"),
+            (
+                "```markdown\n```\nlet a;\n```\nSelm",
+                "```markdown\n```\nlet a;\n```\nSelm\n```",
+            ),
+            (
+                "```markdown\n```rust\nlet a;",
+                "```markdown\n```rust\nlet a;\n```\n```",
+            ),
+        ] {
+            assert_eq!(close_fences(cut), closed);
+        }
+        assert_eq!(close_fences("~~~~\n~~~\n```"), "~~~~\n~~~\n```\n~~~~");
+    }
+
+    #[test]
+    fn a_diagram_that_was_cut_does_not_look_complete() {
+        let whole = "```mermaid\ngraph TD\n  A --> B\n```\n\n> Two steps.";
+        let cut = "Text\n```mermaid\ngraph TD\n  C --> D\n  D --> C";
+        let mut sections = mermaid_sections(&format!("{whole}\n\n{cut}"));
+        // Without the guard it is a diagram.
+        assert!(matches!(
+            parse_diagram(&sections[1]).0,
+            Content::Diagram { .. }
+        ));
+        drop_cut_section(&mut sections);
+        assert_eq!(sections, [whole, ""]);
+        // A cut after the block leaves the diagram as it is.
+        let mut sections = mermaid_sections(&format!("{whole}\n\nSelm"));
+        drop_cut_section(&mut sections);
+        assert_eq!(sections, [whole]);
+    }
+
+    #[test]
+    fn a_line_with_only_an_image_link_becomes_its_alt_text() {
+        for (line, text) in [
+            ("![sun](a_(1).png)", Some("sun")),
+            ("  ![](https://example.org/8X9.png)", None),
+            ("<img src=\"x\" alt=\"big\"/>", Some("big")),
+            ("<img alt='a \"b\"' src='x'>", Some("a \"b\"")),
+            ("<img data-alt=\"no\" src=x>", None),
+        ] {
+            let around = |line: Option<&str>| {
+                let lines = [Some("# Weather"), line, Some("Bremen 8")];
+                lines.into_iter().flatten().collect::<Vec<_>>().join("\n")
+            };
+            assert_eq!(without_image_links(&around(Some(line))), around(text));
+            // The fence around a whole answer is no code, also when a code block is in it.
+            let md = |line| format!("```markdown\n```c\nx\n```\n{}\n```", around(line));
+            assert_eq!(without_image_links(&md(Some(line))), md(text));
+            let code = format!("```\n{line}\n```");
+            assert_eq!(without_image_links(&code), code);
+        }
+        // Every other line stays as the model wrote it, and so does code of every kind.
+        for same in [
+            "~~~\n![a](b)\n~~~",
+            "````\n```\n![a](b)\n```\n![a](b)\n````",
+            "```\n~~~\n![a](b)\n```",
+            "```text\n```rust\n![a](b)\n```",
+            "````markdown\n```\n![a](b)\n```\n````",
+            "```markdown\n~~~md\n![a](b)\n~~~\n```",
+            "Code:\n\n    ![a](b)",
+            "\t![a](b)",
+            "a![i] + b[2](x)",
+            "![i] + b[2](x)",
+            "#![allow(unused)] // see [docs](local)",
+            "| Dig | ![Dig](attachment) |",
+            "Bremen 8 ![sun](a.png)",
+            "![a](b) ![c](d)",
+            "- ![a](b)",
+            "![1] now",
+            "![b](c",
+            "<img",
+            "<img src=x> and more",
+            "[b](c)",
+            "",
+        ] {
+            assert_eq!(without_image_links(same), same);
+        }
+    }
 
     #[test]
     fn classifier_junk_counts_as_sketch() {

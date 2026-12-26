@@ -90,6 +90,22 @@ fn read_with_given_regions_skips_detection() {
     }
 }
 
+/// test1 has only large handwriting: it is read at 1120 x 1504 (35 x 47 tiles), whether the
+/// lines come from the `regions` call before or from the read itself.
+#[test]
+fn a_page_of_large_writing_is_read_smaller() {
+    let mut pv = page_vision();
+    let png = public_png("test1");
+    let regions = pv.regions(&png).unwrap();
+    let known = pv.read_page_with(&png, &regions).unwrap();
+    assert_eq!(known.stats.image_tokens, 35 * 47);
+    // Another page takes the place of the kept lines.
+    pv.regions(&public_png("diag1")).unwrap();
+    let found = pv.read_page_with(&png, &regions).unwrap();
+    assert_eq!(found.stats.image_tokens, 35 * 47);
+    assert_eq!(found.markdown, known.markdown);
+}
+
 /// The stop hook ends a call: from its 20th check on it asks to stop, which happens inside the
 /// first call (before the encode, after it, then once per token).
 #[test]

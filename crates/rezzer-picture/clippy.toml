@@ -1,0 +1,47 @@
+disallowed-types = [
+  { path = "std::net::TcpStream", reason = "no network in the HTML crates" },
+  { path = "std::net::TcpListener", reason = "no network in the HTML crates" },
+  { path = "std::net::UdpSocket", reason = "no network in the HTML crates" },
+  { path = "std::os::unix::net::UnixStream", reason = "no sockets", allow-invalid = true },
+  { path = "std::os::unix::net::UnixListener", reason = "no sockets", allow-invalid = true },
+  { path = "std::os::unix::net::UnixDatagram", reason = "no sockets", allow-invalid = true },
+  { path = "std::process::Command", reason = "no external processes" },
+  { path = "std::fs::File", reason = "the reader gets the bytes of one file; no file access" },
+  { path = "std::fs::OpenOptions", reason = "no file access" },
+  { path = "std::fs::DirBuilder", reason = "no file access" },
+  { path = "std::fs::DirEntry", reason = "no file access" },
+  { path = "std::fs::ReadDir", reason = "no file access" },
+]
+disallowed-methods = [
+  "std::fs::read", "std::fs::read_to_string", "std::fs::read_dir", "std::fs::metadata",
+  "std::fs::symlink_metadata", "std::fs::canonicalize", "std::fs::read_link", "std::fs::write",
+  "std::fs::copy", "std::fs::rename", "std::fs::hard_link", "std::fs::create_dir",
+  "std::fs::create_dir_all", "std::fs::remove_file", "std::fs::remove_dir", "std::fs::remove_dir_all",
+  "std::path::Path::exists", "std::path::Path::try_exists", "std::path::Path::is_file",
+  "std::path::Path::is_dir", "std::path::Path::metadata", "std::path::Path::symlink_metadata",
+  "std::path::Path::read_dir", "std::path::Path::canonicalize", "std::path::Path::read_link",
+  "std::net::ToSocketAddrs::to_socket_addrs",
+  "std::fs::exists", "std::fs::set_permissions", "std::fs::soft_link", "std::fs::DirBuilder::new",
+  # Environment and working folder: the reader gets bytes and options, nothing from the host.
+  "std::env::var", "std::env::var_os", "std::env::vars", "std::env::vars_os", "std::env::args",
+  "std::env::args_os", "std::env::current_dir", "std::env::set_current_dir", "std::env::set_var",
+  "std::env::remove_var",
+  # Platform-specific links; absent on the other platform, so not an error there.
+  { path = "std::os::unix::fs::symlink", reason = "no file access", allow-invalid = true },
+  { path = "std::os::windows::fs::symlink_file", reason = "no file access", allow-invalid = true },
+  { path = "std::os::windows::fs::symlink_dir", reason = "no file access", allow-invalid = true },
+  # mail-parser's converted bodies: only parts that are in the mail are shown (a text part
+  # made from HTML or HTML made from text is not). Invalid in the crates without mail-parser.
+  { path = "mail_parser::Message::body_html", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::Message::body_text", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::Message::text_bodies", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::Message::html_bodies", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::MessageRef::body_html", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::MessageRef::body_text", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::MessageRef::text_bodies", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::MessageRef::html_bodies", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::Message::body_preview", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::MessageRef::body_preview", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::html_to_text", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::text_to_html", reason = "use the parts that are in the mail", allow-invalid = true },
+]

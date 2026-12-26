@@ -3011,3 +3011,43 @@ fn a_declared_signed_type_needs_its_signature_and_no_other_type() {
     let bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0";
     assert_eq!(confirmed_declared_type("image/bmp", bmp), Some("image/bmp"));
 }
+
+/// A declared type asks for its own signature only, not for the first type `sniff` names.
+#[test]
+fn a_declared_picture_type_asks_for_its_own_signature() {
+    use rezzer_detect::confirms_media_type;
+    // A BMP signature ends with the reserved fields, at byte 10.
+    let bmp = b"BM\x3a\0\0\0\0\0\0\0";
+    assert!(confirms_media_type("image/bmp", bmp));
+    assert!(!confirms_media_type("image/bmp", &bmp[..9]));
+}
+
+/// A first box of 256 bytes starts as an icon directory does: 0, 0, 1, 0.
+#[test]
+fn a_box_format_file_is_no_icon() {
+    use rezzer_detect::confirms_media_type;
+    for (brand, own) in [
+        (b"avif", "image/avif"),
+        (b"isom", "video/mp4"),
+        (b"qt  ", "video/quicktime"),
+    ] {
+        let mut b = b"\0\0\x01\0ftyp".to_vec();
+        b.extend(brand);
+        b.resize(256, 0);
+        assert!(confirms_media_type(own, &b), "{own}");
+        assert!(!confirms_media_type("image/x-icon", &b), "{own}");
+    }
+    // An icon directory of that many pictures as `ft` reads as a number, without the box name.
+    assert!(confirms_media_type("image/x-icon", b"\0\0\x01\0ft\x10\x10"));
+}
+
+/// An SVG file with a doctype whose internal subset names entities is still SVG.
+#[test]
+fn a_declared_svg_with_an_internal_subset_is_confirmed() {
+    let svg = b"<?xml version=\"1.0\"?><!DOCTYPE svg [ <!ENTITY ns_svg \
+                \"http://www.w3.org/2000/svg\"> ]><svg xmlns=\"&ns_svg;\"/>";
+    assert_eq!(
+        rezzer_detect::confirmed_declared_type("image/svg+xml", svg),
+        Some("image/svg+xml")
+    );
+}

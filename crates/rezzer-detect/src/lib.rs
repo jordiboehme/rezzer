@@ -20,6 +20,7 @@ mod zipwalk;
 
 use std::path::Path;
 
+use pictureinfo::Kind;
 use rezzer_limits::Limits;
 use rezzer_model::{Confidence, Detection, FormatId, Source};
 
@@ -255,48 +256,29 @@ pub fn confirmed_media_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Bytes a PNG starts with: the 8-byte signature, the length of the first chunk (4 bytes) and
-/// its type, which PNG requires to be `IHDR` (ISO/IEC 15948, 5.6).
-const PNG_HEAD: usize = 16;
-/// Bytes a JPEG starts with: the SOI marker `FF D8` and the next marker, `FF` and a marker code
-/// from `C0` (ITU T.81, B.1.1.3).
-const JPEG_HEAD: usize = 4;
 /// Bytes a GIF starts with: the 6-byte header and the 7-byte logical screen descriptor, which
 /// every GIF has (GIF89a specification, sections 17 and 18).
 const GIF_HEAD: usize = 13;
-/// Bytes a WebP starts with: `RIFF`, the size (4 bytes), `WEBP` and the 4-byte type of the
-/// first chunk, `VP8 `, `VP8L` or `VP8X` (RFC 9649, section 2).
-const WEBP_HEAD: usize = 16;
 
-/// The picture type of `bytes` when they hold the whole header of a PNG, JPEG, GIF or WebP
-/// ([`PNG_HEAD`] and the others) and are not plain text: valid UTF-8 without a NUL byte is
-/// text, also when it starts with `GIF89a`. Only signatures are checked, no format is
-/// parsed, so it is cheap for any bytes. One of [`CONFIRMED_MEDIA_TYPES`] or `None`.
+/// The picture type of `bytes` when they start as a PNG, JPEG, GIF or WebP
+/// ([`pictureinfo::sniff`]), hold what must follow the signature and are not plain text: valid
+/// UTF-8 without a NUL byte is text, also when it starts with `GIF89a`. No format is parsed,
+/// so it is cheap for any bytes. One of [`CONFIRMED_MEDIA_TYPES`] or `None`; the other types
+/// `sniff` knows count only when the file declares them ([`confirmed_declared_type`]).
 pub fn confirmed_picture_type(bytes: &[u8]) -> Option<&'static str> {
-    let [png, jpeg, gif, webp, ..] = CONFIRMED_MEDIA_TYPES;
-    let found = if bytes.len() >= PNG_HEAD
-        && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        && &bytes[12..16] == b"IHDR"
-    {
-        png
-    } else if bytes.len() >= JPEG_HEAD && bytes.starts_with(&[0xFF, 0xD8, 0xFF]) && bytes[3] >= 0xC0
-    {
-        jpeg
-    } else if bytes.len() >= GIF_HEAD
-        && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"))
-    {
-        gif
-    } else if bytes.len() >= WEBP_HEAD
-        && bytes.starts_with(b"RIFF")
-        && &bytes[8..12] == b"WEBP"
-        && matches!(&bytes[12..16], b"VP8 " | b"VP8L" | b"VP8X")
-    {
-        webp
-    } else {
-        return None;
+    let kind = pictureinfo::sniff(bytes)?;
+    let whole = match kind {
+        // The first chunk of a PNG is `IHDR` (ISO/IEC 15948, 5.6).
+        Kind::Png => bytes.get(12..16) == Some(b"IHDR"),
+        // The start marker, then a marker: `FF` and a code from `C0` (ITU T.81, B.1.1.3).
+        Kind::Jpeg => bytes.get(3).is_some_and(|code| *code >= 0xC0),
+        Kind::Gif => bytes.len() >= GIF_HEAD,
+        // The type of the first chunk (RFC 9649, section 2).
+        Kind::WebP => matches!(bytes.get(12..16), Some(b"VP8 " | b"VP8L" | b"VP8X")),
+        Kind::Avif | Kind::JpegXl | Kind::Bmp | Kind::Ico | Kind::Svg => false,
     };
-    // Checked last: only bytes with a signature are scanned.
-    (!is_plain_text(bytes)).then_some(found)
+    // The text check comes last: only bytes with a signature are scanned.
+    (whole && !is_plain_text(bytes)).then(|| kind.mime())
 }
 
 /// Valid UTF-8 without a NUL byte: what [`confirmed_media_type`] calls plain text.
@@ -326,38 +308,25 @@ pub const SIGNED_MEDIA_TYPES: [&str; 17] = [
     "audio/aac",
 ];
 
-/// The bytes an SVG check looks at for the root element. Reason: a prolog (XML declaration,
-/// comments, a doctype) of an SVG file written by an editor is well under a kilobyte; 4 KiB
-/// leaves room for a long licence comment and keeps the check cheap.
-const SVG_PROBE: usize = 4096;
-
-/// The largest first `ftyp` box taken for an ISO box-format file (AVIF, MP4, QuickTime), in
-/// bytes. Reason: the box holds a major brand, a version and 4 bytes per compatible brand;
-/// real files list a handful (well under 100 bytes), so 4096 leaves room for a thousand, and
-/// text never passes (any 4 printable bytes read as a size are above 500,000,000).
-const MAX_FTYP_BYTES: u32 = 4096;
-
 /// Whether the bytes carry the signature of `mime`, one of [`SIGNED_MEDIA_TYPES`] (any other
 /// type is never confirmed). A reader that typed the bytes by their structure names the type;
 /// this check only refuses a type the bytes contradict, such as a declared type of an
 /// attachment, so the type never counts alone. Coarse on purpose: the readers check more.
 pub fn confirms_media_type(mime: &str, bytes: &[u8]) -> bool {
     let at = |i: usize, sig: &[u8]| bytes.get(i..i + sig.len()) == Some(sig);
-    let brand = ftyp_brand(bytes);
+    let brand = pictureinfo::ftyp_brand(bytes);
     match mime {
-        "image/svg+xml" => is_svg(bytes),
+        "image/svg+xml" => Kind::Svg.signs(bytes),
         "text/vtt" => {
             let rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
             rest.strip_prefix(b"WEBVTT").is_some_and(|after| {
                 matches!(after.first(), None | Some(b' ' | b'\t' | b'\n' | b'\r'))
             })
         }
-        "image/avif" => matches!(brand, Some(b"avif" | b"avis")),
-        "image/jxl" => at(0, &[0xff, 0x0a]) || at(0, b"\0\0\0\x0cJXL \r\n\x87\n"),
-        // A BMP file header: "BM", a size, then two reserved fields of zero.
-        "image/bmp" => at(0, b"BM") && at(6, &[0, 0, 0, 0]),
-        // An icon directory: reserved 0, type 1, at least one image.
-        "image/x-icon" => at(0, &[0, 0, 1, 0]) && bytes.len() >= 6 && bytes[4..6] != [0, 0],
+        "image/avif" => Kind::Avif.signs(bytes),
+        "image/jxl" => Kind::JpegXl.signs(bytes),
+        "image/bmp" => Kind::Bmp.signs(bytes),
+        "image/x-icon" => Kind::Ico.signs(bytes),
         "video/quicktime" => brand == Some(b"qt  "),
         "video/mp4" | "audio/mp4" => {
             brand.is_some_and(|b| !matches!(b, b"avif" | b"avis" | b"qt  "))
@@ -393,46 +362,6 @@ pub fn confirmed_declared_type(declared: &str, bytes: &[u8]) -> Option<&'static 
         .find(|m| *m == declared)
         .filter(|m| confirms_media_type(m, bytes))?;
     matches!(confirmed_media_type(bytes), None | Some("text/plain")).then_some(own)
-}
-
-/// The major brand of an ISO box-format file: the first box is `ftyp` with a sane size (at
-/// least 16 bytes, a whole number of 4-byte brands, at most [`MAX_FTYP_BYTES`]).
-fn ftyp_brand(b: &[u8]) -> Option<&[u8]> {
-    let size = u32::from_be_bytes(b.get(..4)?.try_into().ok()?);
-    (b.get(4..8) == Some(b"ftyp") && (16..=MAX_FTYP_BYTES).contains(&size) && size % 4 == 0)
-        .then(|| b.get(8..12))
-        .flatten()
-}
-
-/// Whether the bytes are an SVG file: after a byte order mark, white space, an XML
-/// declaration or processing instructions, comments and a doctype, the root element is
-/// `svg`.
-fn is_svg(b: &[u8]) -> bool {
-    let b = &b[..b.len().min(SVG_PROBE)];
-    let mut s = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b);
-    loop {
-        s = s.trim_ascii_start();
-        let skip_to = |s: &[u8], end: &[u8]| -> Option<usize> {
-            s.windows(end.len())
-                .position(|w| w == end)
-                .map(|p| p + end.len())
-        };
-        let next = if s.starts_with(b"<?") {
-            skip_to(s, b"?>")
-        } else if s.starts_with(b"<!--") {
-            skip_to(s, b"-->")
-        } else if s.starts_with(b"<!") {
-            skip_to(s, b">")
-        } else {
-            return s.starts_with(b"<svg")
-                && s.get(4)
-                    .is_none_or(|c| c.is_ascii_whitespace() || matches!(c, b'>' | b'/'));
-        };
-        match next {
-            Some(n) => s = &s[n..],
-            None => return false,
-        }
-    }
 }
 
 /// `json` for a JSON object or array, `plain` for other valid UTF-8 without a NUL byte.

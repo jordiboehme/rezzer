@@ -69,6 +69,45 @@ pub(crate) fn tiles(w: u32, h: u32, limits: &Limits) -> Vec<Rect> {
     layouts.into_iter().min_by_key(read).unwrap_or_default()
 }
 
+/// The parts of `tile`, none longer than `side`, cut along the sides that are longer.
+///
+/// Two neighbours share half their length, so a code up to `side / 2` pixels long lies whole in
+/// one of them: 16,367 pixels for parts at the picture's own size and 8,183 for doubled ones. A
+/// linear code of 80 characters (Code 128, about 900 modules) fits at 9 pixels a module.
+/// The step is as small as it can be without reading a pixel more than twice.
+pub(crate) fn parts(tile: Rect, side: u32) -> Vec<Rect> {
+    let (w, h) = (tile.w.min(side), tile.h.min(side));
+    let step = side.div_ceil(2);
+    let mut out = Vec::new();
+    for y in starts(tile.h, h, step) {
+        for x in starts(tile.w, w, step) {
+            out.push(Rect {
+                x: tile.x + x,
+                y: tile.y + y,
+                w,
+                h,
+            });
+        }
+    }
+    out
+}
+
+/// Whether the box `b` reaches into `tile`.
+pub(crate) fn touches(tile: Rect, b: &[u32; 4]) -> bool {
+    b[0] < tile.x + tile.w && b[2] > tile.x && b[1] < tile.y + tile.h && b[3] > tile.y
+}
+
+/// Whether the box `b` reaches an end of `tile`, along its longer side, where the picture (`w` by
+/// `h` pixels) goes on. Two pixels of room: the box of a doubled code is rounded.
+pub(crate) fn at_a_cut(tile: Rect, (w, h): (u32, u32), b: &[u32; 4]) -> bool {
+    let (from, to, len, low, high) = if tile.w >= tile.h {
+        (tile.x, tile.x + tile.w, w, b[0], b[2])
+    } else {
+        (tile.y, tile.y + tile.h, h, b[1], b[3])
+    };
+    (from > 0 && low <= from + 2) || (to < len && high + 2 >= to)
+}
+
 /// Rec. 709 luma of a color already put onto white.
 fn luma(r: u8, g: u8, b: u8) -> u8 {
     ((u32::from(r) * 2126 + u32::from(g) * 7152 + u32::from(b) * 722) / 10_000) as u8
@@ -289,14 +328,34 @@ pub(crate) fn same(a: &Code, b: &Code) -> bool {
     a.symbology == b.symbology && a.payload == b.payload && overlap(&a.bounds, &b.bounds)
 }
 
+/// Whether `b` is the code `a` once more, read in a part of a very long picture where `a` is
+/// painted over with `fringe` pixels around it. Bars left just beside that box are the same code:
+/// two codes do not stand that close. rxing gives an upright PDF417 code in slices at wrong places,
+/// so its place says nothing. That has a price: a second real PDF417 code with the same value that
+/// is found only in the parts of a long strip is dropped too.
+pub(crate) fn given_again(a: &Code, b: &Code, fringe: u32) -> bool {
+    let c = a.bounds;
+    let grown = [
+        c[0].saturating_sub(fringe),
+        c[1].saturating_sub(fringe),
+        c[2] + fringe,
+        c[3] + fringe,
+    ];
+    a.symbology == b.symbology
+        && a.payload == b.payload
+        && (a.symbology == crate::Symbology::Pdf417 || overlap(&grown, &b.bounds))
+}
+
 /// Whether the linear code `c` lies in one of the two-dimensional `codes` (a box grown by
-/// 15 % of its larger side): a stacked or matrix code read as a line by mistake.
+/// 15 % of its larger side): a stacked or matrix code read as a line by mistake. A code without
+/// a place has no box to be in.
 pub(crate) fn inside_2d(c: &Code, codes: &[Code]) -> bool {
     let mid = (
         (c.bounds[0] + c.bounds[2]) / 2,
         (c.bounds[1] + c.bounds[3]) / 2,
     );
-    codes.iter().filter(|o| o.symbology.two_d()).any(|o| {
+    let placed = codes.iter().filter(|o| o.placed && o.symbology.two_d());
+    placed.into_iter().any(|o| {
         let b = o.bounds;
         let m = (b[2] - b[0]).max(b[3] - b[1]) * 15 / 100;
         let grown = [
@@ -397,6 +456,107 @@ pub(crate) fn bars_hold(v: &[u8], w: u32, h: u32, points: &[(f32, f32)]) -> bool
     agrees(&line(2.0)) && agrees(&line(-2.0)) && paper(&line(d)) && paper(&line(-d))
 }
 
+/// Whether the padded picture `v` (`w` pixels wide, `pad` on each side) has anything to read
+/// inside its paddings and outside the boxes `found`. rxing takes a picture whose pixels differ
+/// by no more than [`FLAT`] for blank.
+pub(crate) fn has_marks(v: &[u8], w: u32, pad: u32, found: &[[i64; 4]]) -> bool {
+    let high = v.len() as u64 / u64::from(w.max(1));
+    let (from, to) = (i64::from(pad), i64::from(w) - i64::from(pad));
+    let (mut lo, mut hi) = (255u8, 0u8);
+    for y in i64::from(pad)..high as i64 - i64::from(pad) {
+        let row = &v[(y * i64::from(w)) as usize..][..w as usize];
+        // The stretches of the row that no box covers.
+        let mut boxes: Vec<(i64, i64)> = found
+            .iter()
+            .filter(|b| b[1] <= y && y < b[3])
+            .map(|b| (b[0], b[2]))
+            .collect();
+        boxes.sort_unstable();
+        boxes.push((to, to));
+        let mut x = from;
+        for (start, end) in boxes {
+            for &p in &row[x as usize..start.clamp(x, to.max(x)) as usize] {
+                (lo, hi) = (lo.min(p), hi.max(p));
+            }
+            x = x.max(end.min(to));
+        }
+        if hi.saturating_sub(lo) > FLAT {
+            return true;
+        }
+    }
+    false
+}
+
+/// The most gray levels between the pixels of a picture that is blank to rxing: its
+/// `HybridBinarizer` takes a block with less for paper (`MIN_DYNAMIC_RANGE`).
+const FLAT: u8 = 24;
+
+/// The bars of a pair of digits of an ITF code, and those of its start or stop pattern.
+const ITF_PAIR_BARS: usize = 5;
+const ITF_GUARD_BARS: usize = 2;
+
+/// Whether the bars of an ITF code in `v` go on past the start or the end that was read, by a
+/// pair of digits or more: the number is a piece of a longer one.
+///
+/// An ITF code has no check digit and its start and stop patterns also stand inside its digits.
+/// rxing looks for more codes in crops of the picture, and a crop that goes through an ITF code
+/// has no pixels where the quiet zone should be, which it takes for quiet. One bar is left for the
+/// rounding of the points; a frame around the code is one or two bars.
+pub(crate) fn itf_goes_on(v: &[u8], w: u32, h: u32, points: &[(f32, f32)]) -> bool {
+    let (Some(&a), Some(&b)) = (points.first(), points.last()) else {
+        return false;
+    };
+    let level = (b.0 - a.0).abs() >= (b.1 - a.1).abs();
+    let (len, wide) = if level { (w, h) } else { (h, w) };
+    let (t0, t1, s) = if level {
+        (a.0.min(b.0), a.0.max(b.0), a.1)
+    } else {
+        (a.1.min(b.1), a.1.max(b.1), a.0)
+    };
+    if t0 < 0.0 || s < 0.0 || t1 >= len as f32 || s >= wide as f32 || t1 - t0 <= 8.0 {
+        return false;
+    }
+    let (t0, t1, s) = (t0 as u32, t1 as u32, s as u32);
+    let at = |t: u32| {
+        let (x, y) = if level { (t, s) } else { (s, t) };
+        v[(y * w + x) as usize]
+    };
+    let (threshold, _) = otsu(&(t0..=t1).map(at).collect::<Vec<u8>>());
+    let dark = |t: u32| at(t) <= threshold;
+    let inside = runs((t0..=t1).map(dark));
+    let inner = inside.get(1..inside.len().saturating_sub(1)).unwrap_or(&[]);
+    let narrowest = |d: bool| inner.iter().filter(|r| r.2 == d).map(|r| r.1).min();
+    let (Some(bar), Some(space)) = (narrowest(true), narrowest(false)) else {
+        return false;
+    };
+    let quiet = QUIET_MODULES * (bar + space).div_ceil(2);
+    let bars = |from: u32, to: u32| runs((from..=to).map(dark)).iter().filter(|r| r.2).count();
+    let most = ITF_GUARD_BARS + ITF_PAIR_BARS - 1;
+    bars(reach(len, t0, -1, quiet, &dark), t0) >= most
+        || bars(t1, reach(len, t1, 1, quiet, &dark)) >= most
+}
+
+/// From `from` along a line of `len` pixels by `step`: the last dark pixel before a light run
+/// longer than `quiet`, or `from`.
+fn reach(len: u32, from: u32, step: i64, quiet: u32, dark: &dyn Fn(u32) -> bool) -> u32 {
+    let (mut edge, mut light, mut t) = (from, 0u32, i64::from(from));
+    loop {
+        t += step;
+        if t < 0 || t >= i64::from(len) {
+            return edge;
+        }
+        if dark(t as u32) {
+            edge = t as u32;
+            light = 0;
+        } else {
+            light += 1;
+            if light > quiet {
+                return edge;
+            }
+        }
+    }
+}
+
 /// Gray levels between dark and light, at least, for a pixel to be told dark or light against
 /// its neighbours when the box of a linear code is measured.
 const FAINT: u8 = 24;
@@ -463,25 +623,11 @@ pub(crate) fn bars_box(v: &[u8], w: u32, h: u32, points: &[(f32, f32)]) -> Optio
     };
     let quiet = QUIET_MODULES * module;
     // Out from the points along the line: past dark pixels and light runs up to `quiet`.
-    let reach = |from: u32, step: i64| -> u32 {
-        let (mut edge, mut light, mut t) = (from, 0u32, i64::from(from));
-        loop {
-            t += step;
-            if t < 0 || t >= i64::from(len) {
-                return edge;
-            }
-            if dark(t as u32, s0) {
-                edge = t as u32;
-                light = 0;
-            } else {
-                light += 1;
-                if light > quiet {
-                    return edge;
-                }
-            }
-        }
-    };
-    let (first, last) = (reach(t0, -1), reach(t1, 1));
+    let on_line = |t: u32| dark(t, s0);
+    let (first, last) = (
+        reach(len, t0, -1, quiet, &on_line),
+        reach(len, t1, 1, quiet, &on_line),
+    );
     // Across: each line on either side that shows the same bars as the line read; a line of
     // little contrast is paper.
     let span = |s: u32| -> Vec<u8> { (first..=last).map(|t| at(t, s)).collect() };
@@ -624,6 +770,207 @@ pub(crate) fn bullseyes(v: &[u8], w: u32, h: u32) -> Vec<(u32, u32, f32)> {
 mod tests {
     use super::*;
 
+    /// The layouts of 0.2.1, also for long pictures: what it read stays read.
+    #[test]
+    fn long_pictures_keep_their_layout() {
+        let limits = Limits::default();
+        let all =
+            |t: Vec<Rect>| -> Vec<[u32; 4]> { t.iter().map(|r| [r.x, r.y, r.w, r.h]).collect() };
+        for (w, h) in [
+            (16_368, 100),
+            (32_736, 100),
+            (65_535, 61),
+            (100, 40_000),
+            (400_000, 9),
+        ] {
+            assert_eq!(all(tiles(w, h, &limits)), [[0, 0, w, h]]);
+        }
+        assert_eq!(all(tiles(4_800, 220, &limits)), [[0, 0, 4_800, 220]]);
+        let wide = all(tiles(25_000, 220, &limits));
+        assert_eq!(wide.len(), 18);
+        assert_eq!(
+            (wide[1], wide[17]),
+            ([1_400, 0, 2_000, 220], [23_000, 0, 2_000, 220])
+        );
+        // Upright, the strip is as wide as the picture and cut along its height.
+        assert_eq!(all(tiles(220, 25_000, &limits))[1], [0, 1_400, 220, 2_000]);
+    }
+
+    /// The parts of a long tile fit what they are cut for, both ways, and half of each lies in
+    /// the next one.
+    #[test]
+    fn the_parts_of_a_long_tile_share_half_their_length() {
+        for (side, padded) in [
+            (crate::MAX_SIDE, crate::MAX_SIDE + 2 * crate::PAD),
+            (crate::MAX_DOUBLED, 2 * crate::MAX_DOUBLED + 2 * crate::PAD),
+        ] {
+            assert!(2 * padded <= u32::from(u16::MAX));
+            let rect = |w, h| Rect { x: 7, y: 9, w, h };
+            assert_eq!(parts(rect(side, 60), side), [rect(side, 60)]);
+            for turned in [false, true] {
+                let len = 3 * side;
+                let tile = if turned { rect(60, len) } else { rect(len, 60) };
+                let along = |r: &Rect| {
+                    if turned {
+                        (r.y - 9, r.h)
+                    } else {
+                        (r.x - 7, r.w)
+                    }
+                };
+                let all = parts(tile, side);
+                assert!(all.iter().all(|r| r.w.min(r.h) == 60 && along(r).1 == side));
+                assert_eq!(along(&all[0]).0, 0);
+                assert_eq!(along(&all[all.len() - 1]).0 + side, len);
+                for pair in all.windows(2) {
+                    assert!(along(&pair[0]).0 + side - along(&pair[1]).0 >= side / 2);
+                }
+            }
+        }
+        assert!(crate::MAX_SIDE + 1 + 2 * crate::PAD > u32::from(u16::MAX) / 2);
+    }
+
+    #[test]
+    fn marks_are_what_differs_outside_the_boxes() {
+        // 20 by 12 pixels with a padding of 2.
+        let page = |marks: &[(usize, usize, u8)]| {
+            let mut v = vec![200u8; 20 * 12];
+            for &(x, y, p) in marks {
+                v[y * 20 + x] = p;
+            }
+            v
+        };
+        let marks = |v: &[u8], found: &[[i64; 4]]| has_marks(v, 20, 2, found);
+        assert!(!marks(&page(&[]), &[]));
+        // As much as rxing takes for paper, and one more.
+        assert!(!marks(&page(&[(5, 5, 200 - 24)]), &[]));
+        assert!(marks(&page(&[(5, 5, 199 - 24)]), &[]));
+        // In the padding, and at the corners inside of it.
+        assert!(!marks(
+            &page(&[(1, 5, 0), (18, 5, 0), (5, 1, 0), (5, 10, 0)]),
+            &[]
+        ));
+        assert!(marks(&page(&[(2, 2, 0)]), &[]));
+        assert!(marks(&page(&[(17, 9, 0)]), &[]));
+        // In a box, beside it, and between two that overlap.
+        let one = [4, 4, 8, 8];
+        assert!(!marks(&page(&[(4, 4, 0), (7, 7, 0)]), &[one]));
+        assert!(marks(&page(&[(8, 7, 0)]), &[one]));
+        assert!(marks(&page(&[(7, 8, 0)]), &[one]));
+        let v = page(&[(5, 5, 0), (9, 5, 0)]);
+        assert!(!marks(&v, &[[-3, 0, 12, 30], [4, 4, 6, 8]]));
+        assert!(marks(&v, &[[6, 4, 30, 8]]));
+    }
+
+    /// The bars of an ITF code past the points that were read, with a frame around it.
+    #[test]
+    fn an_itf_code_goes_on_past_a_pair_of_digits() {
+        // Bars and spaces of one and three pixels: the start pattern, pairs, the stop pattern.
+        let pair = [1, 3, 1, 1, 3, 1, 3, 1, 1, 3];
+        let draw = |pairs: usize, frame: bool| {
+            let mut widths = vec![1, 1, 1, 1];
+            for _ in 0..pairs {
+                widths.extend(pair);
+            }
+            widths.extend([3, 1, 1]);
+            let mut line = vec![255u8; 20];
+            if frame {
+                // Two lines, closer than the quiet zone.
+                for k in [12, 13, 16, 17] {
+                    line[k] = 0;
+                }
+            }
+            for (k, w) in widths.iter().enumerate() {
+                line.extend(std::iter::repeat_n(if k % 2 == 0 { 0 } else { 255 }, *w));
+            }
+            line.extend([255u8; 20]);
+            line
+        };
+        let pair_len: usize = pair.iter().sum();
+        // The points of rxing: the end of the start pattern and the start of the stop pattern.
+        let goes_on = |line: &[u8], from: usize, to: usize| {
+            let w = line.len() as u32;
+            let v: Vec<u8> = line.repeat(5);
+            let level = itf_goes_on(&v, w, 5, &[(from as f32, 2.0), (to as f32, 2.0)]);
+            let up: Vec<u8> = line.iter().flat_map(|&p| [p; 5]).collect();
+            let upright = itf_goes_on(&up, 5, w, &[(2.0, to as f32), (2.0, from as f32)]);
+            assert_eq!(level, upright);
+            level
+        };
+        for frame in [false, true] {
+            let line = draw(5, frame);
+            let (from, to) = (24, 24 + 5 * pair_len);
+            assert!(!goes_on(&line, from, to));
+            // A pixel off, as for a code read backwards.
+            assert!(!goes_on(&line, from - 1, to - 1));
+            // A pair less at the end, and at the start.
+            assert!(goes_on(&line, from, to - pair_len));
+            assert!(goes_on(&line, from + pair_len, to));
+        }
+    }
+
+    #[test]
+    fn a_code_just_beside_its_painted_box_is_given_again() {
+        let code = |symbology, bounds| Code {
+            symbology,
+            payload: crate::Payload::Text("x".into()),
+            bytes: 1,
+            bounds,
+            placed: true,
+        };
+        let again = |symbology, b: [u32; 4]| {
+            let a = code(symbology, [100, 100, 200, 120]);
+            given_again(&a, &code(symbology, b), 2)
+        };
+        let (bars, stacked) = (crate::Symbology::Code39, crate::Symbology::Pdf417);
+        assert!(again(bars, [100, 122, 200, 124]) && again(bars, [90, 90, 98, 120]));
+        assert!(!again(bars, [100, 123, 200, 125]) && !again(bars, [90, 90, 97, 120]));
+        assert!(again(stacked, [900, 123, 950, 125]));
+    }
+
+    /// A linear code read in a matrix code is dropped also when its box is larger than the
+    /// matrix: that of a Code 39 is often too long, and painted over it would hide other codes.
+    #[test]
+    fn a_too_long_box_over_a_matrix_code_is_inside() {
+        let code = |symbology, bounds| Code {
+            symbology,
+            payload: crate::Payload::Text("x".into()),
+            bytes: 1,
+            bounds,
+            placed: true,
+        };
+        let matrix = [code(crate::Symbology::Pdf417, [100, 100, 200, 200])];
+        let inside = |b: [u32; 4]| inside_2d(&code(crate::Symbology::Code39, b), &matrix);
+        assert!(inside([110, 140, 190, 160]));
+        assert!(inside([20, 140, 210, 160]));
+        assert!(!inside([216, 140, 300, 160]));
+    }
+
+    #[test]
+    fn a_box_at_a_cut_is_told_from_one_at_the_picture_edge() {
+        let tile = |x, y, w, h| Rect { x, y, w, h };
+        let size = (300, 20);
+        assert!(at_a_cut(tile(100, 0, 100, 20), size, &[102, 0, 150, 20]));
+        assert!(!at_a_cut(tile(100, 0, 100, 20), size, &[103, 0, 197, 20]));
+        assert!(at_a_cut(tile(100, 0, 100, 20), size, &[103, 0, 198, 20]));
+        assert!(!at_a_cut(tile(0, 0, 100, 20), size, &[0, 0, 97, 20]));
+        assert!(!at_a_cut(tile(200, 0, 100, 20), size, &[203, 0, 300, 20]));
+        assert!(at_a_cut(
+            tile(0, 100, 20, 100),
+            (20, 300),
+            &[0, 150, 20, 198]
+        ));
+        assert!(at_a_cut(
+            tile(0, 100, 20, 100),
+            (20, 300),
+            &[0, 102, 20, 150]
+        ));
+        assert!(!at_a_cut(
+            tile(0, 200, 20, 100),
+            (20, 300),
+            &[0, 203, 20, 300]
+        ));
+    }
+
     #[test]
     fn a_large_picture_is_cut_into_overlapping_tiles() {
         let limits = Limits::default();
@@ -649,6 +996,8 @@ mod tests {
             page.iter()
                 .all(|r| u64::from(r.w) * u64::from(r.h) <= 4_000_000)
         );
+        // Nor when it lies on its side.
+        assert_eq!(tiles(3508, 2481, &limits).len(), 3);
     }
 
     #[test]

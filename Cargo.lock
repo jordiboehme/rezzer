@@ -198,7 +198,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "barcodes"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "libc",
  "rezzer-limits",
@@ -612,6 +612,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
 name = "colorchoice"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -803,7 +809,7 @@ dependencies = [
 
 [[package]]
 name = "csvsniff"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "csv",
 ]
@@ -1159,7 +1165,7 @@ checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
 
 [[package]]
 name = "fileattrs"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "fileattrs",
  "libc",
@@ -1261,7 +1267,7 @@ dependencies = [
 
 [[package]]
 name = "formulakit"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "formualizer-parse",
 ]
@@ -1510,6 +1516,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "color_quant",
+ "weezl 0.1.12",
+]
+
+[[package]]
 name = "glifo"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1717,7 +1733,7 @@ dependencies = [
 
 [[package]]
 name = "htmlparts"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "encoding_rs",
  "html5ever",
@@ -1791,9 +1807,22 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
+]
+
+[[package]]
+name = "image-webp"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
 ]
 
 [[package]]
@@ -1963,7 +1992,7 @@ dependencies = [
 
 [[package]]
 name = "layoutregions"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "libc"
@@ -2079,7 +2108,7 @@ dependencies = [
  "sha2",
  "stringprep",
  "thiserror 2.0.24",
- "weezl",
+ "weezl 0.2.1",
 ]
 
 [[package]]
@@ -2120,7 +2149,7 @@ dependencies = [
 
 [[package]]
 name = "mailstore"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "mail-parser",
  "sha2",
@@ -2166,7 +2195,7 @@ dependencies = [
 
 [[package]]
 name = "mimeparts"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.23.1",
  "encoding_rs",
@@ -2412,7 +2441,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "pagevision"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -2428,7 +2457,7 @@ dependencies = [
 
 [[package]]
 name = "pagevision-eval"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "image",
  "pagevision",
@@ -2509,7 +2538,7 @@ checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "pdfparts"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "adler2",
  "brotli-decompressor 6.4.2",
@@ -2518,7 +2547,7 @@ dependencies = [
  "lopdf",
  "quick-xml",
  "rezzer-limits",
- "weezl",
+ "weezl 0.2.1",
 ]
 
 [[package]]
@@ -2630,6 +2659,10 @@ dependencies = [
  "num-traits",
  "pxfm",
 ]
+
+[[package]]
+name = "pictureinfo"
+version = "0.2.2"
 
 [[package]]
 name = "pin-project-lite"
@@ -2783,6 +2816,12 @@ name = "pxfm"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
+
+[[package]]
+name = "quick-error"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 
 [[package]]
 name = "quick-xml"
@@ -3068,7 +3107,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rezzer"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "assert_cmd",
  "barcodes",
@@ -3109,7 +3148,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "clap",
  "pagevision",
@@ -3129,7 +3168,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-collection"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "mailstore",
  "mimeparts",
@@ -3154,7 +3193,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-derez"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "crossterm",
  "ratatui",
@@ -3163,7 +3202,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-detect"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cfb",
  "csv",
@@ -3172,6 +3211,7 @@ dependencies = [
  "flate2",
  "libc",
  "memmap2",
+ "pictureinfo",
  "rezzer-limits",
  "rezzer-model",
  "serde",
@@ -3185,7 +3225,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-enrich"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rezzer-limits",
  "rezzer-model",
@@ -3195,23 +3235,25 @@ dependencies = [
 
 [[package]]
 name = "rezzer-html"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "barcodes",
  "htmlparts",
  "mimeparts",
+ "pictureinfo",
  "png",
+ "rezzer-detect",
  "rezzer-limits",
  "rezzer-model",
+ "rezzer-picture",
  "rezzer-render",
  "serde_json",
  "sha2",
- "zune-jpeg",
 ]
 
 [[package]]
 name = "rezzer-layout"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "layoutregions",
  "rezzer-limits",
@@ -3222,7 +3264,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-limits"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "libc",
  "serde",
@@ -3232,7 +3274,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-mail"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "image",
  "mailstore",
@@ -3253,7 +3295,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-mcp"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3286,7 +3328,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-model"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "memmap2",
  "rezzer-limits",
@@ -3297,8 +3339,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rezzer-picture"
+version = "0.2.2"
+dependencies = [
+ "barcodes",
+ "image",
+ "image-webp",
+ "pictureinfo",
+ "png",
+ "rezzer-limits",
+ "rezzer-model",
+ "sha2",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "rezzer-pipeline"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "fileattrs",
  "image",
@@ -3328,7 +3385,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-csv"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "csv",
  "csvsniff",
@@ -3344,7 +3401,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-html"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "htmlparts",
  "mimeparts",
@@ -3357,7 +3414,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-mail"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "htmlparts",
  "mailstore",
@@ -3375,7 +3432,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-markdown"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "htmlparts",
  "pulldown-cmark",
@@ -3390,7 +3447,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-pdf"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "barcodes",
  "base64 0.23.1",
@@ -3407,6 +3464,7 @@ dependencies = [
  "rezzer-layout",
  "rezzer-limits",
  "rezzer-model",
+ "rezzer-picture",
  "rezzer-render",
  "scorecard",
  "serde_json",
@@ -3417,7 +3475,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-sheet"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "calamine",
  "cfb",
@@ -3435,7 +3493,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-text"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rezzer-limits",
  "rezzer-model",
@@ -3444,7 +3502,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-render"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "insta",
  "mailstore",
@@ -3460,7 +3518,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-vision"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "flate2",
  "image",
@@ -3721,7 +3779,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scorecard"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "lopdf",
  "pdfparts",
@@ -3853,14 +3911,14 @@ dependencies = [
 
 [[package]]
 name = "sheetlayout"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "sheetparts"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "quick-xml",
  "zip",
@@ -4158,7 +4216,7 @@ checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
 
 [[package]]
 name = "textenc"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -4674,6 +4732,12 @@ dependencies = [
 
 [[package]]
 name = "weezl"
+version = "0.1.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
+
+[[package]]
+name = "weezl"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4ca08e5ef825b65b056d9efbd95c8750683f0a6d0466d02e96dc2e4e360f3d2"
@@ -5000,7 +5064,7 @@ dependencies = [
 
 [[package]]
 name = "zipguard"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "zip",
 ]

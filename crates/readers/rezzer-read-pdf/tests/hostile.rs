@@ -4738,15 +4738,10 @@ fn many_bars_under_dense_text_are_bounded() {
     assert!(text(page(&out, 1)).contains("Feld"));
 }
 
-/// 1,500 rows of two boxes of a label over a value in the top half of a tall page, the boxes
-/// of a row touching unless `apart`, and 170,000 tiny runs in its bottom half (a small box in
+/// `rows` rows of two boxes of a label over a value in the top half of a tall page, the boxes
+/// of a row touching unless `apart`, and `dense` tiny runs in its bottom half (a small box in
 /// the corner keeps them away from the boxes of the rows).
-fn rows_of_field_boxes(apart: bool) -> Vec<u8> {
-    rows_of_field_boxes_n(apart, 1_500, 170_000)
-}
-
-/// [`rows_of_field_boxes`] with `rows` rows and `dense` tiny runs.
-fn rows_of_field_boxes_n(apart: bool, rows: usize, dense: usize) -> Vec<u8> {
+fn rows_of_field_boxes(apart: bool, rows: usize, dense: usize) -> Vec<u8> {
     let h = 2 * (rows + 2) * 30;
     let mut c = b"0.5 w 500 4 80 20 re S BT /F1 8 Tf 504 10 Td (Ecke) Tj ET\n".to_vec();
     let right = if apart { 192 } else { 172 };
@@ -4790,11 +4785,29 @@ fn many_rows_of_field_boxes_beside_dense_text_cost_about_what_their_text_costs()
     // of it again as margin and rounded up to a whole; against the page at half its size
     // (750 rows over 85,000 runs), [`DOUBLE`]. The reads have no time stop a busy machine
     // could reach, so only the counts decide.
-    let (_, twin) = counted(|| read_untimed(&rows_of_field_boxes(true)));
-    let (_, half) = counted(|| read_untimed(&rows_of_field_boxes_n(false, 750, 85_000)));
-    let start = Cpu::now();
-    let (out, steps) = counted(|| read_untimed(&rows_of_field_boxes(false)));
-    assert_runaway(start);
+    //
+    // Each page is read once, and the slowest one (the boxes apart) beside the two halves:
+    // steps, CPU time and heap peak are counted for each thread, so no read shows in the
+    // figures of another. The other large page comes after them, as the resident set size is
+    // held for the process: two large pages at a time would be too near its limit.
+    let measure = |apart, rows, dense| {
+        let ((out, steps), peak) = common::peak_of_thread(|| {
+            let file = rows_of_field_boxes(apart, rows, dense);
+            let start = Cpu::now();
+            let read = counted(|| read_untimed(&file));
+            assert_runaway(start);
+            read
+        });
+        assert_under_256_mib(peak);
+        (out, steps)
+    };
+    let (twin, half, twin_half) = std::thread::scope(|s| {
+        let twin = s.spawn(|| measure(true, 1_500, 170_000).1);
+        let half = measure(false, 750, 85_000).1;
+        let twin_half = measure(true, 750, 85_000).1;
+        (twin.join().expect("the read"), half, twin_half)
+    });
+    let (out, steps) = measure(false, 1_500, 170_000);
     assert_steps_within("1,500 rows of field boxes", steps, twin, 2, STEP_SLACK);
     assert_steps_within("1,500 against 750 rows", steps, half, DOUBLE, STEP_SLACK);
     // The boxes apart are each a region of their own, and each tested every box of
@@ -4805,7 +4818,6 @@ fn many_rows_of_field_boxes_beside_dense_text_cost_about_what_their_text_costs()
     // between them (98,173,608 steps against 43,619,732 for 750 rows, 2.25 times; 2026-11-16:
     // 100,353,669 against 44,762,867, 2.24 times). What is left for each region is one pass
     // over the page's boxes and lines, at most 4,096 boxes a page.
-    let (_, twin_half) = counted(|| read_untimed(&rows_of_field_boxes_n(true, 750, 85_000)));
     assert_steps_within(
         "1,500 against 750 rows of boxes apart",
         twin,
@@ -4813,7 +4825,6 @@ fn many_rows_of_field_boxes_beside_dense_text_cost_about_what_their_text_costs()
         DOUBLE,
         STEP_SLACK,
     );
-    assert_heap_under_256_mib();
     let body = text(page(&out, 1));
     assert!(body.contains("l0000") && body.contains("r1499"));
 }

@@ -139,10 +139,9 @@ fn in_bands(t: &str) -> bool {
 
 /// A framed figure across both columns in the middle of the page, with no text across the
 /// gutter: the frame's top and bottom part the columns into bands, so the lines above it are
-/// read column by column, then the lines under it. Column flow past a figure is read in bands
-/// until text evidence decides it (a word or a sentence that goes on in the column under the
-/// figure): two-column reports with a figure across the page read so, and their columns may
-/// as well flow past it.
+/// read column by column, then the lines under it. The lines here say nothing of the order (no
+/// word goes on past the figure), and two-column reports with a figure across the page read
+/// in bands, though their columns may as well flow past it.
 #[test]
 fn columns_past_a_framed_figure_across_them_read_in_bands() {
     let frame = "q 0.5 w 56 390 484 130 re S Q\n";
@@ -152,6 +151,569 @@ fn columns_past_a_framed_figure_across_them_read_in_bands() {
     ));
     let t = all_text(&out);
     assert!(in_bands(&t), "{t}");
+}
+
+/// Two columns of three lines each over a frame across them and under it, a picture in the
+/// frame (`picture`: its left edge, width and height): `left` and `right` hold the lines over
+/// the frame and those under it.
+fn columns_past_a_picture_of(
+    (x, w, h): (f32, f32, f32),
+    left: [[&str; 3]; 2],
+    right: [[&str; 3]; 2],
+) -> ReadOutcome {
+    let mut c = String::from("q 0.5 w 56 600 484 120 re S Q\n");
+    c += &common::logo(x, 610.0, w, h);
+    for (x, parts) in [(56.0, left), (310.0, right)] {
+        for (top, lines) in [(760.0, parts[0]), (580.0, parts[1])] {
+            for (k, l) in lines.iter().enumerate() {
+                c += &show("FL", 10.0, x, top - 12.0 * k as f32, l);
+            }
+        }
+    }
+    let page = common::FormPage {
+        template: c,
+        ..common::FormPage::default()
+    };
+    read(&common::print_form(&[page], "", ""))
+}
+
+fn columns_past_a_picture(left: [[&str; 3]; 2], right: [[&str; 3]; 2]) -> ReadOutcome {
+    columns_past_a_picture_of((200.0, 200.0, 100.0), left, right)
+}
+
+/// Whether the read names an unsure order of two columns.
+fn says_order_unsure(out: &ReadOutcome) -> bool {
+    out.document.losses.iter().any(|l| {
+        l.why == LossReason::Uncertain && l.what.contains("the order of two columns on page 1")
+    })
+}
+
+const LEFT_UNDER: [&str; 3] = [
+    "dle went on to burn for the hours",
+    "that the clerk had left to write",
+    "the last page of the register.",
+];
+const RIGHT_OVER: [&str; 3] = [
+    "Then the bell rang in the tower",
+    "and the clerk put the quill and",
+    "the paper back on the shelf and",
+];
+const RIGHT_UNDER: [&str; 3] = [
+    "locked the door of the old hall",
+    "before the guard came round to",
+    "look at the windows.",
+];
+
+/// The left column ends inside a word over the frame and goes on under it: the left column is
+/// read past the frame, then the right one, and the picture in the frame stands after both,
+/// inside no sentence of either: a picture so large that the page is shown whole, and small
+/// ones listed on their own, across the gutter and in the width of one column. The same with
+/// a soft hyphen at the line's end.
+#[test]
+fn the_frame_content_stands_after_the_columns_it_parts() {
+    for hyphen in ["-", "\u{ad}"] {
+        for picture in [
+            (200.0, 200.0, 100.0),
+            (270.0, 60.0, 40.0),
+            (80.0, 60.0, 40.0),
+            (400.0, 60.0, 40.0),
+        ] {
+            let end = format!("page by the light of the can{hyphen}");
+            let over = [
+                "The clerk of the hall wrote each",
+                "word with great care and read the",
+                &end,
+            ];
+            let right = [RIGHT_OVER, RIGHT_UNDER];
+            let out = columns_past_a_picture_of(picture, [over, LEFT_UNDER], right);
+            let t = common::markdown(&out);
+            let order = [
+                "The clerk of the hall",
+                "light of the can",
+                "dle went on",
+                "last page of the register.",
+                "Then the bell rang",
+                "back on the shelf and",
+                "locked the door",
+                "look at the windows.",
+                "Needs vision",
+            ];
+            if let Err(why) = common::in_order(&t, &order) {
+                panic!("{hyphen:?} {picture:?}: {why}\n{t}");
+            }
+            assert!(!says_order_unsure(&out), "{:?}", out.document.losses);
+        }
+    }
+}
+
+/// Both columns can go on from the word parted over the frame (the right one starts small and
+/// ends inside a sentence): the page stays read in bands, and a note says that the order is
+/// unsure. Two columns inside sentences without a parted word read in bands without a note:
+/// nothing on the page says more than on any page of bands.
+#[test]
+fn a_band_page_with_both_columns_inside_sentences_keeps_the_band_order() {
+    let over = [
+        "die and the ink were left there",
+        RIGHT_OVER[1],
+        RIGHT_OVER[2],
+    ];
+    for (end, unsure) in [
+        ("the light of the can-", true),
+        ("the light of the quill and", false),
+    ] {
+        let left = [
+            [
+                "The clerk of the hall wrote each",
+                "word with great care and read by",
+                end,
+            ],
+            LEFT_UNDER,
+        ];
+        let out = columns_past_a_picture(left, [over, RIGHT_UNDER]);
+        let t = all_text(&out);
+        let order = [
+            "The clerk",
+            end.trim_end_matches('-'),
+            "die and the ink",
+            "on the shelf",
+            "dle went on",
+            "locked the door",
+        ];
+        if let Err(why) = common::in_order(&t, &order) {
+            panic!("{end}: {why}\n{t}");
+        }
+        assert_eq!(says_order_unsure(&out), unsure, "{:?}", out.document.losses);
+    }
+}
+
+/// A page of bands whose word at the end of the left column over the frame is parted at its
+/// joint, before a capital: the right column goes on with it, and the left column under the
+/// frame goes on from the right one over it, in the middle of a sentence or after an
+/// abbreviation. Neither a capital after a hyphen nor the full stop of a short word is proof
+/// against the band order: the bands stay, with a note.
+#[test]
+fn a_compound_parted_before_a_capital_keeps_the_band_order() {
+    let left = [
+        [
+            "The clerk of the hall wrote each",
+            "word with great care and took it",
+            "to the harbour of the Nord-",
+        ],
+        [
+            "went on to burn for the hours",
+            LEFT_UNDER[1],
+            LEFT_UNDER[2],
+        ],
+    ];
+    for end in [
+        "the lamp over the old table",
+        "the lamp, the oil, the ink usw.",
+    ] {
+        let right = [
+            ["Ostsee ferry before the evening", RIGHT_OVER[1], end],
+            [
+                "Then the guard came round to the",
+                "hall and tried each of the locks",
+                "and looked at the windows.",
+            ],
+        ];
+        let out = columns_past_a_picture(left, right);
+        let t = all_text(&out);
+        let order = [
+            "of the Nord",
+            "Ostsee ferry",
+            end,
+            "went on to burn",
+            "Then the guard",
+        ];
+        if let Err(why) = common::in_order(&t, &order) {
+            panic!("{end}: {why}\n{t}");
+        }
+        assert!(says_order_unsure(&out), "{:?}", out.document.losses);
+    }
+}
+
+/// A hyphen that holds a word open for a later one (`quill- and`): the order moves, and the
+/// hyphen and the word stay as they are printed.
+#[test]
+fn a_suspended_hyphen_moves_order_only() {
+    let left = [
+        [
+            "The clerk of the hall wrote each",
+            "word with great care and kept all",
+            "of the quill-",
+        ],
+        [
+            "and ink boxes on the shelf for",
+            LEFT_UNDER[1],
+            LEFT_UNDER[2],
+        ],
+    ];
+    let out = columns_past_a_picture(left, [RIGHT_OVER, RIGHT_UNDER]);
+    let t = all_text(&out);
+    if let Err(why) = common::in_order(&t, &["of the quill-", "and ink boxes", "Then the bell"]) {
+        panic!("{why}\n{t}");
+    }
+    assert!(!t.contains("quilland") && !t.contains("quill-and"), "{t}");
+}
+
+/// A list item with a dash under the frame, or a sentence that ends over it, is nothing the
+/// left column goes on with: the page is read in bands. A word parted over the frame that
+/// goes on on neither side is told.
+#[test]
+fn a_dash_item_or_a_sentence_end_at_a_frame_keeps_the_band_order() {
+    for (end, start, unsure) in [
+        ("the light of the can-", "- quills for the hours", true),
+        ("the light of the sun.", "dle went on to burn for", false),
+    ] {
+        let left = [
+            [
+                "The clerk of the hall wrote each",
+                "word with great care and read by",
+                end,
+            ],
+            [start, LEFT_UNDER[1], LEFT_UNDER[2]],
+        ];
+        let out = columns_past_a_picture(left, [RIGHT_OVER, RIGHT_UNDER]);
+        let t = all_text(&out);
+        let order = [
+            "The clerk",
+            "Then the bell",
+            "on the shelf",
+            "for",
+            "locked the door",
+        ];
+        if let Err(why) = common::in_order(&t, &order) {
+            panic!("{start}: {why}\n{t}");
+        }
+        assert!(
+            t.find("Then the bell") < t.find(start.trim_start_matches("- ")),
+            "{t}"
+        );
+        assert_eq!(says_order_unsure(&out), unsure, "{:?}", out.document.losses);
+    }
+}
+
+/// The right column over the frame can go on with the word parted beside it, and what stands
+/// under the frame starts small and goes on with nothing: a list, a caption, a term, an
+/// address. The page is read in bands, and nothing of it is unsure but a short word with a full
+/// stop, which can be the end of the word.
+#[test]
+fn a_list_or_a_caption_under_a_frame_never_parts_a_word() {
+    for start in [
+        "o quills for the clerk",
+        "ii) quills for the clerk",
+        "fig. 3: the quills",
+        "foto: the old quills",
+        "quill: a pen of the clerk",
+        "www.example.org/quills",
+    ] {
+        let shown = start.replace(')', "\\)");
+        let left = [
+            [
+                "The clerk of the hall wrote each",
+                "word with great care and read by",
+                "the light of the can-",
+            ],
+            [&shown, "and ink for the long hours", "that were left."],
+        ];
+        let right = [
+            [LEFT_UNDER[0], LEFT_UNDER[1], LEFT_UNDER[2]],
+            [
+                "Then the guard came round to the",
+                "hall and tried each of the locks",
+                "and looked at the windows.",
+            ],
+        ];
+        let out = columns_past_a_picture(left, right);
+        let t = common::markdown(&out);
+        let order = [
+            "light of the can",
+            "dle went on",
+            "register.",
+            "ink for the long",
+            "Then the guard",
+        ];
+        if let Err(why) = common::in_order(&t, &order) {
+            panic!("{start}: {why}\n{t}");
+        }
+        assert_eq!(
+            says_order_unsure(&out),
+            start.starts_with("fig."),
+            "{start}: {:?}",
+            out.document.losses
+        );
+    }
+}
+
+/// A table ruled across only, with a word parted at the end of its first cell and a small
+/// letter at the start of the cell under it, cells of one line and of two: its rows stay
+/// whole, and nobody asks for the order of two columns.
+#[test]
+fn a_parted_word_in_a_ruled_row_never_tears_the_table() {
+    let one: &[[&[&str]; 2]] = &[
+        [
+            &["Lamp oil for the long can-"],
+            &["Kept in the store of the hall."],
+        ],
+        [&["dle holders of the old hall."], &["Sold by the pound."]],
+        [&["Quills for the clerk"], &["Made in the harbour."]],
+        [&["Ink"], &["Paid in the summer."]],
+    ];
+    let two: &[[&[&str]; 2]] = &[
+        [
+            &["Lamp oil and wicks for all", "of the long can-"],
+            &["Kept in the store of", "the hall."],
+        ],
+        [
+            &["dle holders of the old", "hall."],
+            &["Sold by the pound", "in the spring."],
+        ],
+    ];
+    // Three lines in a cell are the rows of a column; the rules over and under the two rows are
+    // the frame of a table, and the note says that the order is unsure.
+    let three: &[[&[&str]; 2]] = &[
+        [
+            &[
+                "Lamp oil and wicks for all",
+                "of the lamps and for each",
+                "of the long can-",
+            ],
+            &[
+                "Kept in the store of",
+                "the hall by the clerk",
+                "of the harbour.",
+            ],
+        ],
+        [
+            &[
+                "dle holders of the old",
+                "hall and of the harbour",
+                "of the village.",
+            ],
+            &["Sold by the pound", "in the spring and in", "the summer."],
+        ],
+    ];
+    for rows in [one, two, three] {
+        let lines = rows[0][0].len();
+        let pitch = 12.0 * lines as f32 + 8.0;
+        let mut c = String::from("0.5 w\n");
+        c += &common::hrule(56.0, 540.0, 772.0);
+        for (r, cells) in rows.iter().enumerate() {
+            let top = 760.0 - pitch * r as f32;
+            for (x, cell) in [56.0, 310.0].into_iter().zip(cells) {
+                for (k, l) in cell.iter().enumerate() {
+                    c += &show("FL", 10.0, x, top - 12.0 * k as f32, l);
+                }
+            }
+            c += &common::hrule(56.0, 540.0, top + 12.0 - pitch);
+        }
+        let page = common::FormPage {
+            template: c,
+            ..common::FormPage::default()
+        };
+        let out = read(&common::print_form(&[page], "", ""));
+        let t = common::markdown(&out);
+        let place = |cell: &[&str]| {
+            t.find(cell[0].trim_end_matches('-'))
+                .unwrap_or_else(|| panic!("{cell:?} in {t}"))
+        };
+        for w in rows.windows(2) {
+            assert!(place(w[0][1]) < place(w[1][0]), "{:?}: {t}", w[1][0]);
+        }
+        assert_eq!(
+            says_order_unsure(&out),
+            lines == 3,
+            "{:?}",
+            out.document.losses
+        );
+    }
+}
+
+/// The tags of the file decide how two columns go on past a frame, against the words and
+/// where these are a tie: by the order of the tree, not by the one the content is drawn in.
+/// Tags that mix the two orders decide nothing, nor do tags that run up the page (the lines from
+/// last to first, in elements of their own, in one element or by sections). The unsure order is
+/// told in a tagged file too. Tags inside a form with a key of its own count the same.
+#[test]
+fn the_tags_decide_how_two_columns_go_on_past_a_frame() {
+    let over = [
+        "The clerk of the hall wrote each",
+        "word with great care and read by",
+        "the light of the can-",
+    ];
+    let small = [
+        "die and the ink were left there",
+        RIGHT_OVER[1],
+        RIGHT_OVER[2],
+    ];
+    // The lines are drawn band by band: left over, right over, left under, right under.
+    let bands: Vec<usize> = (0..12).collect();
+    let columns: Vec<usize> = [0..3, 6..9, 3..6, 9..12].into_iter().flatten().collect();
+    let mixed = [0, 1, 2, 3, 6, 4, 7, 5, 8, 9, 10, 11];
+    let up: Vec<usize> = (0..12).rev().collect();
+    let each = |order: &[usize]| vec![order.iter().map(|&k| vec![k]).collect::<Vec<_>>()];
+    let part = |k: usize| vec![(3 * k..3 * k + 3).collect::<Vec<usize>>()];
+    for (right, by_words) in [(RIGHT_OVER, true), (small, false)] {
+        for (order, joined, unsure) in [
+            (each(&bands), false, false),
+            (each(&columns), true, false),
+            (vec![vec![columns.clone()]], true, false),
+            (each(&mixed), by_words, !by_words),
+            (each(&up), by_words, !by_words),
+            (vec![vec![up.clone()]], by_words, !by_words),
+            (
+                vec![part(3), part(2), part(1), part(0)],
+                by_words,
+                !by_words,
+            ),
+        ] {
+            let mut lines = Vec::new();
+            for (x, top, part) in [
+                (56.0, 760.0, over),
+                (310.0, 760.0, right),
+                (56.0, 580.0, LEFT_UNDER),
+                (310.0, 580.0, RIGHT_UNDER),
+            ] {
+                for (k, l) in part.into_iter().enumerate() {
+                    lines.push((x, top - 12.0 * k as f32, 10.0, false, l));
+                }
+            }
+            let frame = "q 0.5 w 56 600 484 120 re S Q\n";
+            for in_forms in [false, true] {
+                let out = read(&common::tagged_paragraphs_over(
+                    &[lines.clone()],
+                    frame,
+                    &order,
+                    in_forms,
+                ));
+                let t = all_text(&out);
+                let place = |s: &str| t.find(s).unwrap_or_else(|| panic!("{s} in {t}"));
+                assert_eq!(
+                    place("dle went on") < place(&right[0][4..]),
+                    joined,
+                    "{order:?} {in_forms}: {t}"
+                );
+                assert_eq!(
+                    says_order_unsure(&out),
+                    unsure,
+                    "{order:?} {in_forms}: {:?}",
+                    out.document.losses
+                );
+            }
+        }
+    }
+}
+
+/// One line of the right column over the frame has no tag: the tags do not cover the text, and
+/// a page that its words leave open keeps its note.
+#[test]
+fn tags_that_leave_out_a_line_decide_nothing() {
+    let mut lines = Vec::new();
+    for (x, top, part) in [
+        (
+            56.0,
+            760.0,
+            &[
+                "The clerk of the hall wrote each",
+                "word with great care and read by",
+                "the light of the can-",
+            ][..],
+        ),
+        (
+            310.0,
+            760.0,
+            &["die and the ink were left there", RIGHT_OVER[1]],
+        ),
+        (56.0, 580.0, &LEFT_UNDER),
+        (310.0, 580.0, &RIGHT_UNDER),
+    ] {
+        for (k, l) in part.iter().enumerate() {
+            lines.push((x, top - 12.0 * k as f32, 10.0, false, *l));
+        }
+    }
+    let bare = format!(
+        "q 0.5 w 56 600 484 120 re S Q\nBT /F1 10 Tf 310 736 Td ({}) Tj ET\n",
+        RIGHT_OVER[2]
+    );
+    let order = vec![(0..lines.len()).map(|k| vec![k]).collect()];
+    let out = read(&common::tagged_paragraphs_over(
+        &[lines],
+        &bare,
+        &order,
+        false,
+    ));
+    let t = all_text(&out);
+    assert!(t.contains("back on the shelf and"), "{t}");
+    assert!(says_order_unsure(&out), "{:?}\n{t}", out.document.losses);
+}
+
+/// A picture in one column between a parted word and the rest of it stands after the
+/// paragraph that holds the word, before the next one. With a caption under it, which starts
+/// small but is no line of the column (in another size, at another edge, or a short form), it
+/// keeps its place before the caption.
+#[test]
+fn a_picture_inside_a_word_of_one_column_stands_after_its_paragraph() {
+    let page = |caption: Option<(f32, f32, &str)>| {
+        let mut c = String::new();
+        for (y, l) in [
+            (
+                780.0,
+                "The clerk of the hall wrote each word with great care, and when the bell rang in the tower",
+            ),
+            (
+                768.0,
+                "of the old hall at the end of the long day the clerk read the page by the light of the can-",
+            ),
+            (
+                610.0,
+                "dle that had gone on to burn for the hours the clerk had left to write the last page of",
+            ),
+            (598.0, "the register."),
+            (
+                570.0,
+                "Then the guard came round to the hall and tried each of the locks and all the windows.",
+            ),
+        ] {
+            c += &show("FL", 10.0, 56.0, y, l);
+        }
+        c += &common::logo(200.0, 650.0, 150.0, 100.0);
+        if let Some((x, size, l)) = caption {
+            c += &show("FL", size, x, 636.0, l);
+        }
+        let page = common::FormPage {
+            template: c,
+            ..common::FormPage::default()
+        };
+        common::markdown(&read(&common::print_form(&[page], "", "")))
+    };
+    let t = page(None);
+    let order = [
+        "light of the can",
+        "dle that had",
+        "the register.",
+        "Needs vision",
+        "Then the guard",
+    ];
+    if let Err(why) = common::in_order(&t, &order) {
+        panic!("{why}\n{t}");
+    }
+    for caption in [
+        (200.0, 10.0, "the lamp of the hall"),
+        (56.0, 7.0, "the lamp of the hall"),
+        (56.0, 10.0, "fig. 3: the lamp of the hall"),
+    ] {
+        let t = page(Some(caption));
+        let order = [
+            "light of the can",
+            "Needs vision",
+            "lamp of the hall",
+            "dle that had",
+        ];
+        if let Err(why) = common::in_order(&t, &order) {
+            panic!("{caption:?}: {why}\n{t}");
+        }
+    }
 }
 
 /// The same with the frame drawn as four lines that meet.

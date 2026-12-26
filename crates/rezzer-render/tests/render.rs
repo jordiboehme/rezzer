@@ -873,11 +873,13 @@ fn rich_document() -> Document {
             asset: "img1".into(),
             alt: None,
             anchor: None,
+            place: None,
         },
         Block::Media {
             asset: "img2".into(),
             alt: None,
             anchor: None,
+            place: None,
         },
         Block::Section {
             kind: SectionKind::Sheet,
@@ -905,10 +907,7 @@ fn rich_document() -> Document {
         caption: Some("Figure 1".into()),
         alt: Some("A chart".into()),
         needs_vision: true,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     }];
     d.facets.formulas = vec![formula("Sheet 1!B2", "=A2*2", &["Sheet 1!A2"], None)];
     d.facets.annotations = vec![Annotation {
@@ -2972,6 +2971,7 @@ fn a_picture_not_extracted_says_why_it_needs_a_look() {
         asset: "page-3".into(),
         alt: None,
         anchor: None,
+        place: None,
     }];
     d.assets = vec![
         Asset {
@@ -2982,10 +2982,7 @@ fn a_picture_not_extracted_says_why_it_needs_a_look() {
             caption: None,
             alt: Some("no text layer".into()),
             needs_vision: true,
-            codes: Vec::new(),
-            code_unread: false,
-            shows: None,
-            vision_note: None,
+            ..Asset::default()
         },
         Asset {
             id: "img2".into(),
@@ -2995,10 +2992,7 @@ fn a_picture_not_extracted_says_why_it_needs_a_look() {
             caption: None,
             alt: None,
             needs_vision: false,
-            codes: Vec::new(),
-            code_unread: false,
-            shows: None,
-            vision_note: None,
+            ..Asset::default()
         },
     ];
     let md = render(&d, Completeness::Complete, &opts());
@@ -3019,6 +3013,7 @@ fn a_picture_not_extracted_says_why_it_needs_a_look() {
         asset: "img2".into(),
         alt: None,
         anchor: None,
+        place: None,
     }];
     let md = render(&d, Completeness::Complete, &opts());
     assert!(
@@ -3036,6 +3031,7 @@ fn a_picture_at_several_places_says_each_place() {
         asset: "page-1-pic-1".into(),
         alt: Some(alt.into()),
         anchor: None,
+        place: None,
     };
     d.body = vec![
         place("small picture, box 1, 2 to 3, 4"),
@@ -3089,10 +3085,7 @@ fn asset(id: &str, path: Option<&str>, mime: &str, needs_vision: bool) -> Asset 
         caption: None,
         alt: None,
         needs_vision,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     }
 }
 
@@ -3103,6 +3096,7 @@ fn pictures_and_attachments_link_to_their_files() {
         asset: "page-1".into(),
         alt: None,
         anchor: None,
+        place: None,
     }];
     let mut file = asset(
         "attachment-1",
@@ -3153,6 +3147,7 @@ fn an_untyped_file_is_named_in_code_and_never_linked() {
         asset: "mail-3-2".into(),
         alt: None,
         anchor: None,
+        place: None,
     }];
     let mut file = asset(
         "attachment-1",
@@ -3202,6 +3197,7 @@ fn a_picture_whose_file_is_no_picture_is_a_link() {
         asset: "mail-2".into(),
         alt: None,
         anchor: None,
+        place: None,
     }];
     d.assets = vec![asset(
         "mail-2",
@@ -3886,12 +3882,14 @@ fn coded(texts: &[&str], places: usize) -> String {
         code_unread: false,
         shows: None,
         vision_note: None,
+        ..Asset::default()
     }];
     d.body = (0..places)
         .map(|k| Block::Media {
             asset: "page-1-pic-1".into(),
             alt: Some(format!("QR Code, box {k}, 0 to 10, 10")),
             anchor: None,
+            place: None,
         })
         .collect();
     render(&d, Completeness::Complete, &opts())
@@ -3921,11 +3919,13 @@ fn code_place_in_words() {
         code_unread: false,
         shows: None,
         vision_note: None,
+        ..Asset::default()
     }];
     d.body = vec![Block::Media {
         asset: "page-1".into(),
         alt: Some("1 picture".into()),
         anchor: None,
+        place: None,
     }];
     let md = render(&d, Completeness::Complete, &opts());
     assert!(
@@ -6562,10 +6562,7 @@ fn vision_asset(id: &str) -> Asset {
         caption: None,
         alt: None,
         needs_vision: true,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     }
 }
 
@@ -7863,6 +7860,7 @@ fn spatial_blocks_in_the_same_columns_are_one_aligned_fence() {
             asset: "gone".into(),
             alt: Some("mark".into()),
             anchor: None,
+            place: None,
         },
         on_grid(spatial(&[&[(0, "c"), (12, "d")]]), 0, true),
         on_grid(spatial(&[&[(3, "e"), (12, "f")], &[(0, "g")]]), 0, true),
@@ -8011,10 +8009,7 @@ fn a_picture_in_a_table_cell_is_written_in_its_cell_with_its_codes() {
         caption: None,
         alt: Some("small picture".into()),
         needs_vision: false,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     }];
     let cell = |text: &str, media: bool| {
         let mut c = rezzer_model::Cell::new(vec![Inline::plain(text)]);
@@ -8022,6 +8017,7 @@ fn a_picture_in_a_table_cell_is_written_in_its_cell_with_its_codes() {
             c.media.push(rezzer_model::CellMedia {
                 asset: "page-1-pic-1".into(),
                 alt: Some("small picture, box 40, 500 to 88, 548".into()),
+                place: None,
             });
         }
         c
@@ -9799,6 +9795,7 @@ fn a_file_no_import_takes_is_named_not_linked() {
             asset: id.into(),
             alt: None,
             anchor: None,
+            place: None,
         })
         .collect();
     d.assets = vec![

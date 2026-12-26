@@ -1185,15 +1185,13 @@ impl<'a, 'b> Writer<'a, 'b> {
             caption: part.filename.clone(),
             alt: None,
             needs_vision: true,
-            codes: Vec::new(),
-            code_unread: false,
-            shows: None,
-            vision_note: None,
+            ..Asset::default()
         });
         self.out.blocks.push(Block::Media {
             asset: id.clone(),
             alt: None,
             anchor: None,
+            place: None,
         });
         if self.extract {
             self.out.blobs.push(Blob {

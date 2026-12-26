@@ -11,7 +11,7 @@
 use crate::ink::{Mask, components, dilate_cross, label4};
 
 /// Bumped whenever the rules give other regions for the same input.
-pub const RULES_VERSION: u32 = 2;
+pub const RULES_VERSION: u32 = 6;
 
 /// A box in page pixels: x0, y0, x1, y1.
 pub type Rect = [f64; 4];

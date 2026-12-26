@@ -33,7 +33,7 @@ mod headers;
 mod inline;
 mod stencils;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::panic::{self, AssertUnwindSafe};
 use std::time::{Duration, Instant};
@@ -44,12 +44,13 @@ use hayro::{RenderCache, RenderSettings};
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::util::TransformExt;
 use kurbo::Affine;
-use pdfparts::{PageInfo, Pdf};
+use pdfparts::{McidPlace, PageInfo, Pdf, StructTree};
 use rezzer_limits::Budget;
 use rezzer_model::{Anchor, Asset, Barcode, Blob, Block, LossReason, ReadOptions, Severity};
 use sha2::{Digest, Sha256};
 
 use crate::Out;
+use crate::listed::Listed;
 use crate::order::Turn;
 use crate::text::PageItems;
 
@@ -1268,10 +1269,7 @@ pub(crate) fn picture_asset(
         caption,
         alt: Some(alt),
         needs_vision,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     }
 }
 
@@ -2628,6 +2626,11 @@ pub(crate) struct Scans {
     until: Instant,
     /// The time one picture may take.
     per_picture: Duration,
+    /// The time left for the shorter parts of very long pictures, for all of them together. What
+    /// they take moves `until`, so it is taken from no other picture.
+    parts: Duration,
+    /// Pages with a very long picture whose parts were left out.
+    long: Vec<u32>,
     tile_pixels: u64,
     /// Codes kept in the file.
     kept: usize,
@@ -2689,7 +2692,8 @@ fn add_page(pages: &mut Vec<u32>, n: u32) {
 
 impl Scans {
     /// The scans of a read under `budget`: a quarter of the time limit in all, ending an
-    /// eighth of it before the end, and at most 10 seconds a picture.
+    /// eighth of it before the end, and at most 10 seconds a picture. The time that the shorter
+    /// parts of very long pictures take (`parts`) moves this end, by a 24th of the limit at most.
     fn new(budget: &Budget) -> Scans {
         let max = budget.limits().max_time;
         let left = max.saturating_sub(budget.elapsed()).saturating_sub(max / 8);
@@ -2697,6 +2701,8 @@ impl Scans {
         Scans {
             until: Instant::now() + (max / 4).min(left),
             per_picture: Duration::from_secs(10).min(max / 12),
+            parts: max / rezzer_picture::codes::PARTS_SHARE,
+            long: Vec::new(),
             // rxing takes about 30 bytes a pixel of a tile while it reads.
             tile_pixels: 4_000_000u64.min(room / 48).max(10_000),
             kept: 0,
@@ -2790,6 +2796,7 @@ impl Scans {
         }
         let limits = barcodes::Limits {
             time: self.per_picture.min(self.until - now),
+            parts_time: self.parts,
             tile_pixels: self.tile_pixels,
             max_codes: PICTURE_CODES,
             quick,
@@ -2811,6 +2818,12 @@ impl Scans {
             Ok(s) => {
                 if s.capped {
                     add_page(&mut self.capped, n);
+                }
+                self.parts = self.parts.saturating_sub(s.parts_time);
+                self.until += s.parts_time;
+                if s.parts_left_out {
+                    budget.note_time_stop();
+                    add_page(&mut self.long, n);
                 }
                 s.codes
             }
@@ -2914,7 +2927,7 @@ impl Scans {
                 );
                 break;
             }
-            let mut b = barcode(&c);
+            let mut b = rezzer_picture::barcode(&c);
             if b.text.is_none() && b.base64.is_none() {
                 self.large_payloads += 1;
             }
@@ -3221,6 +3234,18 @@ impl Scans {
                 Severity::Warning,
             );
         }
+        if let Some(first) = self.long.first() {
+            out.loss_info(
+                format!("p{first}"),
+                format!(
+                    "very long pictures on {} are scanned for codes as a whole; the time for \
+                     scanning them again in shorter parts was used up, so codes may be missing",
+                    page_list(&self.long)
+                ),
+                LossReason::Limit,
+                Severity::Info,
+            );
+        }
         if let Some(first) = self.too_large.first() {
             out.loss(
                 format!("p{first}"),
@@ -3419,28 +3444,6 @@ fn same_code(a: &Barcode, b: &Barcode) -> bool {
             (Some(p), Some(q)) => overlap(&p, &q),
             _ => true,
         }
-}
-
-/// The model's code for `c`: its payload as text, else as base64, else only its size (the
-/// payload's own bytes, as the code holds them).
-fn barcode(c: &barcodes::Code) -> Barcode {
-    use base64::Engine;
-    let (text, base64) = match &c.payload {
-        barcodes::Payload::Text(t) => (Some(t.clone()), None),
-        barcodes::Payload::Bytes(b) => (
-            None,
-            Some(base64::engine::general_purpose::STANDARD.encode(b)),
-        ),
-        barcodes::Payload::TooLarge(_) => (None, None),
-    };
-    Barcode {
-        symbology: c.symbology.name().to_string(),
-        text,
-        base64,
-        bytes: c.bytes as u64,
-        bounds: None,
-        place: None,
-    }
 }
 
 /// How many different codes, by kind and payload, `codes` holds.
@@ -3788,26 +3791,171 @@ pub(crate) fn apply_codes(scans: Option<Scans>, places: Vec<(usize, Places)>, ou
 /// A Figure of the tag tree with an alt text: the text, and the marked content ids of its
 /// own content on its page.
 pub(crate) struct Figure {
-    pub alt: String,
+    /// Its place in the tag tree.
+    elem: usize,
+    /// Shared by the entries of its pages.
+    pub alt: std::rc::Rc<str>,
     pub mcids: Vec<u32>,
+    /// The first of `mcids` that a reference puts into a form (`/Stm`): they and those after
+    /// them are numbers of forms.
+    of_forms: usize,
+    /// The Figure has another page of its own, where its alt text is said when it has no
+    /// picture there: here it only names the pictures it marks.
+    pub again: bool,
 }
 
-/// The Figures with an alt text of each page, in the order of the tag tree.
-pub(crate) fn page_figures(pdf: &Pdf) -> HashMap<u32, Vec<Figure>> {
+/// The Figures with an alt text of each page, in the order of the tag tree. A Figure with
+/// content on several pages stands on each of them, on the later ones after the page's own.
+/// `pages` are the pages read, and `listed` holds the lists read so far.
+pub(crate) fn page_figures<'a>(
+    pdf: &Pdf,
+    pages: impl Iterator<Item = &'a PageItems>,
+    listed: &mut Listed,
+) -> HashMap<u32, Vec<Figure>> {
     let mut out: HashMap<u32, Vec<Figure>> = HashMap::new();
-    if let Some(tree) = pdf.struct_tree() {
-        for e in &tree.elems {
-            if let (true, Some(page), Some(alt)) = (e.role == "Figure", e.page, e.alt.as_ref())
-                && !alt.trim().is_empty()
-            {
-                out.entry(page).or_default().push(Figure {
-                    alt: alt.clone(),
-                    mcids: e.mcids.clone(),
-                });
+    let mut again: Vec<(u32, Figure)> = Vec::new();
+    let Some(tree) = pdf.struct_tree() else {
+        return out;
+    };
+    // The content of Figures in the forms of each page.
+    let is_figure = |elem: usize| tree.elems.get(elem).is_some_and(|e| e.role == "Figure");
+    let in_forms = pages.flat_map(|p| p.in_forms.iter().map(|f| (f.elem, p.page, f.number)));
+    let in_forms: HashSet<(usize, u32, u32)> = in_forms.filter(|f| is_figure(f.0)).collect();
+    for (elem, e) in tree.elems.iter().enumerate() {
+        let Some(alt) = e.alt.as_ref().filter(|a| !a.trim().is_empty()) else {
+            continue;
+        };
+        if e.role != "Figure" {
+            continue;
+        }
+        let alt: std::rc::Rc<str> = alt.as_str().into();
+        let found = |page: u32, number: u32| in_forms.contains(&(elem, page, number));
+        let content = figure_content(pdf, tree, elem, &found, listed);
+        // The page of the element, or the first one of its content when it has none there.
+        let has_some = |page: &u32| content.iter().any(|(_, at)| at.page == Some(*page));
+        let first = || content.iter().find_map(|(_, at)| at.page);
+        let home = e.page.filter(has_some).or_else(first);
+        let Some(home) = home.or(e.page) else {
+            continue;
+        };
+        // The numbers in the content of each page, then those in forms.
+        let mut on: BTreeMap<u32, [Vec<u32>; 2]> = BTreeMap::new();
+        on.entry(home).or_default();
+        for (m, at) in content {
+            let page = on.entry(at.page.unwrap_or(home)).or_default();
+            page[usize::from(at.stream.is_some())].push(m);
+        }
+        for (page, [mut mcids, in_forms]) in on {
+            let of_forms = mcids.len();
+            mcids.extend(in_forms);
+            let figure = Figure {
+                elem,
+                alt: alt.clone(),
+                mcids,
+                of_forms,
+                again: page != home,
+            };
+            if figure.again {
+                again.push((page, figure));
+            } else {
+                out.entry(page).or_default().push(figure);
             }
         }
     }
+    for (page, figure) in again {
+        out.entry(page).or_default().push(figure);
+    }
     out
+}
+
+/// The content of the Figure `elem` of the tree, with its places. A reference can
+/// name a wrong page: when the parent tree gives its number to the Figure only on the page of
+/// the element, it stands there. A number that the Figure lists for that page as well is what
+/// the parent tree means, so it says nothing about the reference. Nor does a parent tree that
+/// is wrong itself: one that gives the number, on the page of the reference, to an element
+/// that lists it but has nothing to do with that page. `found` says whether a form of a page
+/// shows a number of the Figure: then the reference is right.
+fn figure_content(
+    pdf: &Pdf,
+    tree: &StructTree,
+    elem: usize,
+    found: &dyn Fn(u32, u32) -> bool,
+    listed: &mut Listed,
+) -> Vec<(u32, McidPlace)> {
+    let e = &tree.elems[elem];
+    crate::work::add(e.mcids.len() as u64);
+    let mut content: Vec<(u32, McidPlace)> = e.content().collect();
+    let Some(own) = e.page else {
+        return content;
+    };
+    let here = content.iter().filter(|(_, at)| at.page == Some(own));
+    let here: HashSet<u32> = here.map(|(m, _)| *m).collect();
+    for (m, at) in &mut content {
+        let Some(page) = at.page.filter(|p| *p != own) else {
+            continue;
+        };
+        if here.contains(m) || found(page, *m) || pdf.role_of(own, *m) != Some(elem) {
+            continue;
+        }
+        let right = match pdf.role_of(page, *m) {
+            Some(other) if other == elem => true,
+            Some(other) => {
+                listed.lists(tree, other, *m)
+                    && !listed.on_page(tree, other, *m, page)
+                    && tree.elems[other].page != Some(page)
+            }
+            None => false,
+        };
+        if !right {
+            at.page = Some(own);
+        }
+    }
+    content
+}
+
+/// Gives the `figures` of page `page` their content inside forms (see
+/// [`crate::text::IN_FORM`]). An element lists its content in forms by number too, and such a
+/// number is none of the page's: where the reference names the form, or where the page gives
+/// the number to another element that lists it itself. A parent tree that only names the
+/// element around a Figure, or a wrong one, takes nothing from it. `listed` holds the lists
+/// read so far, for all pages of the file.
+pub(crate) fn figures_in_forms(
+    pdf: &Pdf,
+    page: u32,
+    figures: &mut [Figure],
+    in_forms: &[crate::text::InForm],
+    listed: &mut Listed,
+) {
+    if in_forms.is_empty() && figures.iter().all(|f| f.of_forms == f.mcids.len()) {
+        return;
+    }
+    let Some(tree) = pdf.struct_tree() else {
+        return;
+    };
+    let mut of: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (k, content) in in_forms.iter().enumerate() {
+        of.entry(content.elem).or_default().push(k);
+    }
+    // Whether the page gives the number to another element, which lists it.
+    let mut others = |number: u32, elem: usize| {
+        let other = pdf.role_of(page, number).filter(|o| *o != elem);
+        other.is_some_and(|other| listed.lists(tree, other, number))
+    };
+    for f in figures {
+        let ids = of.get(&f.elem).map_or(&[][..], Vec::as_slice);
+        let shown: HashSet<u32> = ids.iter().map(|&k| in_forms[k].number).collect();
+        crate::work::add((f.mcids.len() + ids.len()) as u64);
+        let mcids = std::mem::take(&mut f.mcids).into_iter().enumerate();
+        f.mcids = mcids
+            .filter(|&(k, m)| {
+                let (of_form, shown) = (k >= f.of_forms, shown.contains(&m));
+                !(of_form && shown || (of_form || shown) && others(m, f.elem))
+            })
+            .map(|(_, m)| m)
+            .chain(ids.iter().map(|&k| crate::text::IN_FORM + k as u32))
+            .collect();
+        f.of_forms = f.mcids.len();
+    }
 }
 
 #[cfg(test)]
@@ -3974,6 +4122,7 @@ mod tests {
             payload: barcodes::Payload::Text(t.to_string()),
             bytes: t.len(),
             bounds: [0, top, 100, top + 2],
+            placed: true,
         };
         use barcodes::Symbology::{Code128, QrCode};
         assert_eq!(distinct_codes(&[]), 0);
@@ -4075,6 +4224,54 @@ mod tests {
         );
     }
 
+    /// What the shorter parts of a very long picture take is taken from no other picture, and
+    /// pages whose parts were left out get one loss.
+    #[test]
+    fn the_parts_of_very_long_pictures_have_their_own_time() {
+        let (w, h) = (32_736u16, 12u16);
+        let mut pixmap = Pixmap::new(w, h);
+        let (pixels, _) = pixmap.data_as_u8_slice_mut().as_chunks_mut::<4>();
+        for (k, px) in pixels.iter_mut().enumerate() {
+            let v = if k % usize::from(w) % 40 < 4 { 0 } else { 255 };
+            *px = [v, v, v, 255];
+        }
+        let long = Rendered {
+            pixmap,
+            transform: Affine::IDENTITY,
+            scale: 1.0,
+        };
+        // Time enough for the parts on any machine.
+        let budget = Budget::new(rezzer_limits::Limits {
+            max_time: Duration::from_secs(2_400),
+            ..rezzer_limits::Limits::default()
+        });
+        let max = budget.limits().max_time;
+        let mut scans = Scans::new(&budget);
+        let (until, pool) = (scans.until, scans.parts);
+        assert_eq!(pool, max / 24);
+        assert_eq!(scans.read(1, 0, &long, None, &budget, false), Some(0));
+        let took = pool - scans.parts;
+        assert!(took > Duration::ZERO);
+        assert_eq!(scans.until, until + took);
+        scans.parts = Duration::ZERO;
+        for n in [2, 3] {
+            assert_eq!(scans.read(n, 0, &long, None, &budget, false), Some(0));
+        }
+        assert!(budget.time_stopped() && !scans.stopped());
+        let mut out = Out::new(rezzer_model::Document::new(crate::source_info(
+            &crate::fixtures::source(&[]),
+        )));
+        scans.finish(&mut out);
+        let told: Vec<_> = (out.doc.losses.iter())
+            .map(|l| (l.location.as_str(), l.severity, l.what.as_str()))
+            .collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!((told[0].0, told[0].1), ("p2", Severity::Info));
+        assert!(told[0].2.starts_with("very long pictures on "), "{told:?}");
+        assert!(told[0].2.contains("shorter parts was used up"), "{told:?}");
+        assert!(!out.partial);
+    }
+
     #[test]
     fn place_words_thirds() {
         // By the middle of the box, in thirds of the page: y grows upward.
@@ -4144,6 +4341,7 @@ mod tests {
             payload: barcodes::Payload::Text(t.to_string()),
             bytes: t.len(),
             bounds: [0, 0, 100, 20],
+            placed: true,
         };
         use barcodes::Symbology::{Code39, Code128};
         let known = [value_hash("4006381333931"), value_hash("2026004711"), 0, 0];

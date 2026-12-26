@@ -744,10 +744,7 @@ fn extract(
         caption: Some(name.to_string()),
         alt: None,
         needs_vision: false,
-        codes: Vec::new(),
-        code_unread: false,
-        shows: None,
-        vision_note: None,
+        ..Asset::default()
     });
     out.blobs.push(Blob { asset: id, bytes });
     Ok(())
