@@ -35,8 +35,8 @@ lines and the ink rules make the text regions. Then every region is snapped to i
 
 The layout detector drops a picture that fills more than 82 percent of a landscape page when the
 page has something else, for example a title. Up to 93 percent it stays a drawing when its ink is a
-chart: labelled boxes, joined by lines that are mostly level or upright. A map, a floor plan or a
-photo of that size is still dropped, so its words are read as text.
+chart with arrows: labelled boxes, joined by lines that have a head at one end. A map, a floor plan,
+a photo or a chart with plain lines of that size is still dropped, so its words are read as text.
 
 The ink rules can see a drawing that the layout detector missed. It then stays a text region,
 with the note "possible missed drawing" and a lower certainty. Regions come in reading order, top

@@ -2,443 +2,250 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Tells a chart of labelled boxes joined by lines (a flowchart, an org chart) from a map, a
-//! plan, a photo or a plot, by the ink alone.
+//! Tells a chart with arrows from a map, a plan or a photo by its ink: labelled boxes joined by
+//! lines that have a head at one end.
 //!
-//! In such a chart nearly every stroke that is not the wall of a labelled box runs from one box
-//! to another. On a map or a plan there is a lot of other ink, or the rooms share their walls.
-//! The test is strict: it accepts only when every sign agrees, and most hand drawings fail it. So
-//! it can keep a box that would be dropped, but it must never drop one.
+//! The model gives every line between two boxes a direction. So the directions must be on the
+//! page: boxes joined by plain lines (roads, pipes, an org chart) are not a chart here.
 //!
-//! All sizes follow the stroke width or the text of the drawing, none is a fixed pixel count.
+//! All sizes follow the stroke width or the text of the drawing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use crate::ink::{Gray, Mask, components, dark_mask, dilate_cross, label4};
+use crate::ink::{Gray, Mask, components, dark_mask, label4};
 use crate::prepare::CROP_MARGIN;
 use crate::rules::Rect;
 
 /// Text ink may stick out of its line box by this share of the line height: the detector cuts
 /// some boxes a little tight.
 const TEXT_MARGIN: f64 = 0.1;
-/// A pen stroke is at most this share of the height of the largest label. Thicker ink is a photo
-/// or a filled area. Charts measured 0.2 and less, a photo 5 and more.
-const MAX_STROKE: f64 = 0.5;
-/// A label lies in a closed area when this share of its line box does. The rest is for a box
+/// A label lies in a closed area when this share of its line box does. The rest is for a line box
 /// that reaches over the wall.
 const LABEL_INSIDE: f64 = 0.9;
-/// The labels fill at least this share of a chart box. A box is drawn around its words; the room
-/// of a plan or the field of a map is much larger than its name. Charts measured 0.06 and more,
-/// maps and plans mostly 0.03 and less.
-const BOX_FILL: f64 = 0.04;
-/// Fewer boxes than this are no chart: two boxes and a line are also a sign or a legend.
-const MIN_BOXES: usize = 3;
-/// At least this share of the labels is in boxes. The others are words at the lines, at most one
-/// for each box in a chart where every line has one.
-const BOXED_LABELS: f64 = 0.5;
-/// At least this share of the boxes is joined to another one. The others are a legend or a note.
-const LINKED_BOXES: f64 = 0.75;
-/// At least this share of the boxes has one common height, give or take two strokes. A chart
-/// draws its steps alike and only some boxes larger, like a decision. The buildings of a map,
-/// also joined by paths, all have their own size.
-const LIKE_BOXES: f64 = 0.5;
-/// At most this share of the boxes has a wall in common with another one. A chart leaves paper
-/// between its steps; the rooms of a plan stand wall to wall. Some charts have a pair of steps
-/// drawn as one block.
-const SHARED_WALLS: f64 = 0.25;
-/// Connectors are at least this share of the strokes that are not box walls. Charts measured
-/// 1.00; plans, plots and maps 0.30 and less, a map of buildings on one road 0.90.
-const CONNECTOR_INK: f64 = 0.95;
-/// A connector touches its boxes with at most this share of its ink, because it only ends there.
-/// The wall between two rooms touches them with all of it. Charts measured 0.05 and less.
-const CONNECTOR_CONTACT: f64 = 0.2;
-/// At least this share of the connector ink is level or upright, or nearly. Charts measured 0.63
-/// (a tree with slanted lines) and more, winding paths between buildings 0.35.
-const LEVEL_INK: f64 = 0.5;
-/// Ink is level or upright when its row or column of ink is this many strokes long, which allows
-/// a slope of about 1 to 4.
-const LEVEL_RUN: usize = 4;
+/// An end of a line is this many strokes long. A head has 3 to 7, and most of the end must be the
+/// plain line behind it.
+const END: usize = 12;
+/// A head is at least this many times as wide as its line. A drawn head has three times or more,
+/// a plain end is as wide as its line.
+const HEAD_WIDTH: usize = 2;
+/// The arrows are more than this share of the ink outside the boxes. In a map with a few arrows
+/// the rest is roads and coasts.
+const ARROW_INK: f64 = 0.5;
 
 /// What [`evidence`] finds in a drawing.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Evidence {
-    /// Text lines in the drawing.
-    pub labels: usize,
-    /// Those that lie in a box.
-    pub boxed: usize,
-    /// Closed areas filled by their labels.
-    pub boxes: usize,
-    /// Boxes that a connector joins to another box.
-    pub linked: usize,
-    /// The most boxes with one common height.
-    pub alike: usize,
-    /// Boxes that have a wall in common with another box.
-    pub shared: usize,
-    /// The most boxes that one connector touches.
-    pub widest: usize,
-    /// The share of the strokes outside the box walls that are connectors.
-    pub connector_ink: f64,
-    /// The share of the connector ink that is level or upright.
-    pub level_ink: f64,
+    /// Pieces of ink that touch two labelled boxes or more.
+    pub joins: usize,
+    /// Those with a head at some of their ends, but not at all.
+    pub arrows: usize,
+    /// The share of the joins in the ink outside the boxes and the text.
+    pub join_ink: f64,
+    /// The pixels looked at in text lines and around boxes: the work that depends on the page and
+    /// not only on its size.
+    pub steps: usize,
 }
 
 impl Evidence {
-    /// True for a chart of labelled boxes joined by lines.
+    /// Whether the drawing is a chart with arrows. Every join must be an arrow, because each
+    /// other one gets a direction that is not on the page. One join is not enough: the streets of
+    /// a map are often one piece.
     pub fn is_chart(&self) -> bool {
-        self.boxes >= MIN_BOXES
-            && self.boxed as f64 >= BOXED_LABELS * self.labels as f64
-            && self.linked as f64 >= LINKED_BOXES * self.boxes as f64
-            && self.alike as f64 >= LIKE_BOXES * self.boxes as f64
-            && self.shared as f64 <= SHARED_WALLS * self.boxes as f64
-            // One line that ties most of the boxes together is a road or a pipe. The line from a
-            // head to its teams ties some of them.
-            && self.widest <= (self.boxes / 2).max(2)
-            && self.connector_ink >= CONNECTOR_INK
-            && self.level_ink >= LEVEL_INK
+        self.joins >= 2 && self.arrows == self.joins && self.join_ink > ARROW_INK
     }
 }
 
-/// The signs of a chart in the box `area` of a page with these text lines (page pixels).
+/// Looks for boxes and arrows in the part `area` of the page. `lines` are the text lines of the
+/// page.
 pub fn evidence(gray: &Gray, area: Rect, lines: &[Rect]) -> Evidence {
-    let Some(mut drawing) = cut_out(gray, area) else {
-        return Evidence::default();
-    };
-    let lines: Vec<Rect> = lines.iter().map(|l| drawing.shift(*l)).collect();
-    drawing.remove_text(&lines);
-    let labels: Vec<Rect> = lines.into_iter().filter(|l| drawing.holds(l)).collect();
-    let mut found = Evidence {
-        labels: labels.len(),
-        ..Evidence::default()
-    };
-    let stroke = stroke_width(&drawing.ink);
-    if stroke == 0
-        || !labels
-            .iter()
-            .any(|l| stroke as f64 <= MAX_STROKE * line_height(l))
-    {
+    let mut ink = cut_out(gray, area);
+    let mut found = Evidence::default();
+    found.steps += remove_text(&mut ink, lines);
+    let stroke = stroke_width(&ink);
+    if stroke == 0 {
         return found;
     }
-    let ink = drawing.ink;
-    let (w, h) = (ink.width as usize, ink.height as usize);
-
-    let (mut node, boxed) = boxes(&ink, &labels);
-    found.boxed = boxed;
-    let heights = box_heights(&node, w);
-    found.boxes = heights.len();
-    let like = |a: usize| {
-        heights
-            .iter()
-            .filter(|b| a.abs_diff(**b) <= 2 * stroke)
-            .count()
-    };
-    found.alike = heights.iter().map(|a| like(*a)).max().unwrap_or(0);
-    if found.boxes < MIN_BOXES {
-        return found;
-    }
+    let w = ink.width as usize;
+    let (mut node, steps) = boxes(&ink, lines);
+    found.steps += steps;
     // A box takes its wall. Twice the stroke width also covers a slanted or a heavy wall.
-    let wall = 2 * stroke + 1;
-    grow_through(&mut node, w, wall, |i| ink.bits[i]);
-    let mut shared = BTreeSet::new();
-    for i in (0..w * h).filter(|&i| node[i] > 0) {
-        // A box is a closed area, so its wall never reaches the right or the lower border.
-        for j in [i + 1, i + w] {
-            if j < w * h && node[j] > 0 && node[j] != node[i] {
-                shared.extend([node[i], node[j]]);
-            }
-        }
+    grow(&mut node, w, 2 * stroke + 1, |i| ink.bits[i], |_, _, _| ());
+    let mut rest = ink.clone();
+    for (on, n) in rest.bits.iter_mut().zip(&node) {
+        *on &= *n == 0;
     }
-    found.shared = shared.len();
-
-    let rest = Mask {
-        width: ink.width,
-        height: ink.height,
-        bits: ink
-            .bits
-            .iter()
-            .zip(&node)
-            .map(|(on, n)| *on && *n == 0)
-            .collect(),
-    };
-    let (label, strokes) = components(&rest, 0);
-    let mut touched: Vec<BTreeSet<u32>> = vec![BTreeSet::new(); strokes.len()];
-    let mut contact = vec![0usize; strokes.len()];
-    let mut level = vec![0usize; strokes.len()];
-    let long = runs(&ink, usize::max);
+    let (label, pieces) = components(&rest, 0);
     // An arrow may end one stroke width short of its box.
-    let mut reach = node.clone();
-    grow_through(&mut reach, w, stroke, |i| !ink.bits[i]);
-    // The mask has a border of paper, so ink always has four neighbours.
-    for i in (0..w * h).filter(|&i| label[i] > 0) {
-        let k = label[i] as usize - 1;
-        let near = [i - 1, i + 1, i - w, i + w];
-        contact[k] += usize::from(near.iter().any(|&j| node[j] > 0));
-        touched[k].extend(near.iter().map(|&j| reach[j]).filter(|n| *n > 0));
-        level[k] += usize::from(long[i] >= LEVEL_RUN * stroke);
+    grow(&mut node, w, stroke, |i| !ink.bits[i], |_, _, _| ());
+    // For each piece and each box it touches: its width at each step away from the box.
+    let mut ends: BTreeMap<u32, BTreeMap<u32, Vec<usize>>> = BTreeMap::new();
+    let on = |i: usize| label[i] > 0;
+    grow(&mut node, w, END * stroke, on, |i, n, step| {
+        let boxes = ends.entry(label[i]).or_default();
+        boxes.entry(n).or_insert_with(|| vec![0; END * stroke])[step] += 1;
+        found.steps += 1;
+    });
+    ends.retain(|_, boxes| boxes.len() >= 2);
+    let mut joining = 0;
+    for (piece, boxes) in &ends {
+        let heads = boxes.values().filter(|v| has_head(v, stroke)).count();
+        found.arrows += usize::from(heads > 0 && heads < boxes.len());
+        joining += pieces[*piece as usize - 1].pixels as usize;
     }
-    let loose = loose_ends(&ink, &node, &label, strokes.len(), stroke);
-
-    let mut linked = BTreeSet::new();
-    let (mut all, mut joining, mut straight) = (0usize, 0usize, 0usize);
-    for (k, c) in strokes.iter().enumerate() {
-        let pixels = c.pixels as usize;
-        all += pixels;
-        let connector = touched[k].len() >= 2
-            && contact[k] as f64 <= CONNECTOR_CONTACT * pixels as f64
-            && !loose[k];
-        if connector {
-            joining += pixels;
-            straight += level[k];
-            found.widest = found.widest.max(touched[k].len());
-            linked.extend(touched[k].iter().copied());
-        }
-    }
-    found.linked = linked.len();
-    found.connector_ink = joining as f64 / all.max(1) as f64;
-    found.level_ink = straight as f64 / joining.max(1) as f64;
+    found.joins = ends.len();
+    let all: usize = pieces.iter().map(|c| c.pixels as usize).sum();
+    found.join_ink = joining as f64 / all.max(1) as f64;
     found
 }
 
-/// The ink of the drawing with a border of 1 px of paper, so all the paper outside is one area.
-struct Drawing {
-    ink: Mask,
-    /// The page pixel at (1, 1).
-    origin: [f64; 2],
-    /// The box of the drawing in the pixels of `ink`.
-    area: Rect,
-}
-
-fn cut_out(gray: &Gray, area: Rect) -> Option<Drawing> {
-    let margin = f64::from(CROP_MARGIN);
-    let x0 = (area[0] - margin).max(0.) as usize;
-    let y0 = (area[1] - margin).max(0.) as usize;
-    let x1 = ((area[2] + margin) as usize).min(gray.width as usize);
-    let y1 = ((area[3] + margin) as usize).min(gray.height as usize);
-    if x1 <= x0 || y1 <= y0 {
-        return None;
-    }
-    let page = dark_mask(gray);
-    let (w, h) = (x1 - x0 + 2, y1 - y0 + 2);
-    let mut ink = Mask::new(w as u32, h as u32);
-    for y in y0..y1 {
-        let from = y * gray.width as usize;
-        let to = (y - y0 + 1) * w + 1;
-        ink.bits[to..to + x1 - x0].copy_from_slice(&page.bits[from + x0..from + x1]);
-    }
-    let mut drawing = Drawing {
-        ink,
-        origin: [x0 as f64, y0 as f64],
-        area,
+/// Whether the end of a line starts with a head: from the box on it is wider than the line, up to
+/// [`HEAD_WIDTH`] times. A valve or a tick on the line has plain line before it.
+fn has_head(widths: &[usize], stroke: usize) -> bool {
+    // The first steps go along the wall of the box.
+    let widths = &widths[stroke..];
+    let mut sorted: Vec<usize> = widths.iter().copied().filter(|v| *v > 0).collect();
+    sorted.sort_unstable();
+    // The lower quarter is still the line when a big head fills more than half of the end.
+    let Some(&line) = sorted.get(sorted.len() / 4) else {
+        return false;
     };
-    drawing.area = drawing.shift(area);
-    Some(drawing)
+    widths
+        .iter()
+        .take_while(|v| **v > line)
+        .any(|v| *v >= HEAD_WIDTH * line)
 }
 
-impl Drawing {
-    fn shift(&self, r: Rect) -> Rect {
-        let [x, y] = self.origin;
-        [r[0] - x + 1., r[1] - y + 1., r[2] - x + 1., r[3] - y + 1.]
+/// The ink of the page without all that lies outside `area`. The model cuts some boxes a little
+/// tight, so [`CROP_MARGIN`] is added. The outermost pixels are paper, so the paper outside is one
+/// area.
+fn cut_out(gray: &Gray, area: Rect) -> Mask {
+    let mut ink = dark_mask(gray);
+    let margin = f64::from(CROP_MARGIN);
+    let (w, h) = (ink.width as usize, ink.height as usize);
+    for (i, on) in ink.bits.iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        let inner = x > 0 && y > 0 && x + 1 < w && y + 1 < h;
+        let (x, y) = (x as f64, y as f64);
+        *on &= inner
+            && x >= area[0] - margin
+            && y >= area[1] - margin
+            && x < area[2] + margin
+            && y < area[3] + margin;
     }
+    ink
+}
 
-    fn holds(&self, line: &Rect) -> bool {
-        let (x, y) = ((line[0] + line[2]) / 2., (line[1] + line[3]) / 2.);
-        x >= self.area[0] && x <= self.area[2] && y >= self.area[1] && y <= self.area[3]
-    }
+/// The pixels of a box on a page.
+fn pixels(r: Rect, page: &Mask) -> impl Iterator<Item = usize> + use<> {
+    let [x0, y0, x1, y1] = r.map(|v| v.max(0.) as usize);
+    let (w, h) = (page.width as usize, page.height as usize);
+    (y0..y1.min(h)).flat_map(move |y| (x0..x1.min(w)).map(move |x| y * w + x))
+}
 
-    /// Removes the pieces of ink that lie in a text line.
-    fn remove_text(&mut self, lines: &[Rect]) {
-        let (label, pieces) = components(&self.ink, 0);
-        let text: Vec<bool> = pieces
-            .iter()
-            .map(|c| {
-                lines.iter().any(|l| {
-                    let m = TEXT_MARGIN * line_height(l);
-                    f64::from(c.x0) >= l[0] - m
-                        && f64::from(c.y0) >= l[1] - m
-                        && f64::from(c.x1) <= l[2] + m
-                        && f64::from(c.y1) <= l[3] + m
-                })
-            })
-            .collect();
-        for (on, &l) in self.ink.bits.iter_mut().zip(&label) {
-            *on &= l == 0 || !text[l as usize - 1];
+/// Removes the pieces of ink that lie in a text line. Returns the pixels looked at.
+fn remove_text(ink: &mut Mask, lines: &[Rect]) -> usize {
+    let (label, pieces) = components(ink, 0);
+    let mut steps = 0;
+    for l in lines {
+        // The short side, so a turned line has the height of its letters.
+        let m = TEXT_MARGIN * (l[2] - l[0]).min(l[3] - l[1]);
+        let [x0, y0, x1, y1] = [l[0] - m, l[1] - m, l[2] + m, l[3] + m];
+        for i in pixels([x0, y0, x1, y1], ink) {
+            steps += 1;
+            if label[i] > 0 {
+                let c = &pieces[label[i] as usize - 1];
+                ink.bits[i] &= f64::from(c.x0) < x0
+                    || f64::from(c.y0) < y0
+                    || f64::from(c.x1) > x1
+                    || f64::from(c.y1) > y1;
+            }
         }
     }
+    steps
 }
 
-/// For each pixel of ink, its unbroken row and column of ink joined by `pick`; 0 on paper.
-fn runs(ink: &Mask, pick: fn(usize, usize) -> usize) -> Vec<usize> {
+/// The usual stroke width: the median over the ink of the shorter one of its row and its column
+/// of ink. 0 without ink.
+fn stroke_width(ink: &Mask) -> usize {
     let (w, h) = (ink.width as usize, ink.height as usize);
-    let mut out = vec![0usize; w * h];
-    let mut scan = |lines: usize, length: usize, at: &dyn Fn(usize, usize) -> usize, first| {
+    let mut widths = vec![usize::MAX; w * h];
+    for (lines, length, across, along) in [(h, w, w, 1), (w, h, 1, w)] {
         for line in 0..lines {
             let mut start = 0;
-            for i in 0..=length {
-                if i < length && ink.bits[at(line, i)] {
+            // The last pixel of each row and column is paper ([`cut_out`]).
+            for i in 0..length {
+                if ink.bits[line * across + i * along] {
                     continue;
                 }
                 for k in start..i {
-                    let v = &mut out[at(line, k)];
-                    *v = if first {
-                        i - start
-                    } else {
-                        pick(*v, i - start)
-                    };
+                    let v = &mut widths[line * across + k * along];
+                    *v = (*v).min(i - start);
                 }
                 start = i + 1;
             }
         }
-    };
-    scan(h, w, &|y, x| y * w + x, true);
-    scan(w, h, &|x, y| y * w + x, false);
-    out
-}
-
-/// The short side, so a turned line has the height of its letters.
-fn line_height(l: &Rect) -> f64 {
-    (l[2] - l[0]).min(l[3] - l[1])
-}
-
-/// The usual stroke width: the median over the ink of the shorter run. 0 without ink.
-fn stroke_width(ink: &Mask) -> usize {
-    let mut widths: Vec<usize> = runs(ink, usize::min);
-    widths.retain(|v| *v > 0);
-    let middle = widths.len() / 2;
+    }
+    widths.retain(|v| *v < usize::MAX);
     if widths.is_empty() {
         return 0;
     }
+    let middle = widths.len() / 2;
     *widths.select_nth_unstable(middle).1
 }
 
-fn inverted(m: &Mask) -> Mask {
-    Mask {
-        width: m.width,
-        height: m.height,
-        bits: m.bits.iter().map(|b| !b).collect(),
-    }
-}
-
-/// The closed areas that their labels fill, as a number for each pixel (0 elsewhere), and how many
-/// labels lie in one.
+/// The closed areas that hold a label, as a number for each pixel (0 elsewhere), and the pixels
+/// looked at in the labels.
 fn boxes(ink: &Mask, labels: &[Rect]) -> (Vec<u32>, usize) {
-    let (w, h) = (ink.width as usize, ink.height as usize);
-    let (area, n) = label4(&inverted(ink));
-    let mut size = vec![0usize; n as usize + 1];
-    for &a in &area {
-        size[a as usize] += 1;
-    }
+    let mut paper = ink.clone();
+    paper.bits.iter_mut().for_each(|b| *b = !*b);
+    let (mut area, n) = label4(&paper);
     let outside = area[0];
-    let mut written = vec![0f64; n as usize + 1];
-    let mut homes = Vec::new();
+    let mut is_box = vec![false; n as usize + 1];
+    let mut steps = 0;
     for l in labels {
-        let [x0, y0, x1, y1] = l.map(|v| v.max(0.) as usize);
-        let mut inside: Vec<u32> = (y0..y1.min(h))
-            .flat_map(|y| (x0..x1.min(w)).map(move |x| y * w + x))
-            .map(|i| area[i])
-            .collect();
-        if inside.is_empty() {
-            continue;
-        }
+        let mut inside: Vec<u32> = pixels(*l, ink).map(|i| area[i]).collect();
+        steps += inside.len();
         // An area that holds most of the pixels is also the middle one of the sorted list.
         inside.sort_unstable();
-        let home = inside[inside.len() / 2];
+        let Some(&home) = inside.get(inside.len() / 2) else {
+            continue;
+        };
         let share = inside.iter().filter(|a| **a == home).count() as f64 / inside.len() as f64;
-        if home != 0 && home != outside && share >= LABEL_INSIDE {
-            written[home as usize] += (l[2] - l[0]) * (l[3] - l[1]);
-            homes.push(home);
-        }
+        is_box[home as usize] |= home != 0 && home != outside && share >= LABEL_INSIDE;
     }
-    let is_box = |a: u32| {
-        written[a as usize] > 0. && written[a as usize] >= BOX_FILL * size[a as usize] as f64
-    };
-    let boxed = homes.into_iter().filter(|a| is_box(*a)).count();
-    let node = area
-        .iter()
-        .map(|&a| if is_box(a) { a } else { 0 })
-        .collect();
-    (node, boxed)
+    for a in &mut area {
+        *a *= u32::from(is_box[*a as usize]);
+    }
+    (area, steps)
 }
 
-/// The height of each box.
-fn box_heights(node: &[u32], w: usize) -> Vec<usize> {
-    let mut rows: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
-    for (i, n) in node.iter().enumerate().filter(|(_, n)| **n > 0) {
-        let y = i / w;
-        rows.entry(*n).or_insert((y, y)).1 = y;
-    }
-    rows.values()
-        .map(|(top, bottom)| bottom - top + 1)
-        .collect()
-}
-
-/// Spreads the box numbers `steps` pixels over the pixels that `open` lets through.
-fn grow_through(node: &mut [u32], w: usize, steps: usize, open: impl Fn(usize) -> bool) {
-    let h = node.len() / w;
+/// Spreads the box numbers `steps` pixels over the pixels that `open` lets through, and gives
+/// `reached` each new pixel with its box and its step. No pixel is reached twice.
+fn grow(
+    node: &mut [u32],
+    w: usize,
+    steps: usize,
+    open: impl Fn(usize) -> bool,
+    mut reached: impl FnMut(usize, u32, usize),
+) {
     let mut front: Vec<usize> = (0..node.len()).filter(|&i| node[i] > 0).collect();
-    for _ in 0..steps {
+    for step in 0..steps {
         let mut next = Vec::new();
         for i in front {
             let (x, y) = (i % w, i / w);
-            if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+            if x == 0 || y == 0 || x + 1 == w || i + w >= node.len() {
                 continue;
             }
             for j in [i - 1, i + 1, i - w, i + w] {
                 if node[j] == 0 && open(j) {
                     node[j] = node[i];
+                    reached(j, node[i], step);
                     next.push(j);
                 }
             }
         }
         front = next;
     }
-}
-
-/// Which strokes have an end that is not at a box, like a road that runs off a map. A pixel is
-/// at an end when the ink crosses the square around it only once.
-fn loose_ends(ink: &Mask, node: &[u32], label: &[u32], strokes: usize, stroke: usize) -> Vec<bool> {
-    let (w, h) = (ink.width as i64, ink.height as i64);
-    // The square is wider than a corner or a crossing of two strokes.
-    let reach = 4 * stroke as i64;
-    // An arrowhead looks like an end, but it is at a box: a few squares around the boxes are left
-    // out.
-    let boxes = Mask {
-        width: ink.width,
-        height: ink.height,
-        bits: node.iter().map(|n| *n > 0).collect(),
-    };
-    let near = dilate_cross(&boxes, 3 * reach as u32);
-    let mut square: Vec<(i64, i64)> = Vec::new();
-    for d in -reach..reach {
-        square.push((d, -reach));
-    }
-    for d in -reach..reach {
-        square.push((reach, d));
-    }
-    for d in -reach..reach {
-        square.push((-d, reach));
-    }
-    for d in -reach..reach {
-        square.push((-reach, -d));
-    }
-    let mut loose = vec![false; strokes];
-    for i in 0..label.len() {
-        if label[i] == 0 || near.bits[i] || loose[label[i] as usize - 1] {
-            continue;
-        }
-        let (x, y) = (i as i64 % w, i as i64 / w);
-        let on = |&(dx, dy): &(i64, i64)| {
-            let (x, y) = (x + dx, y + dy);
-            (0..w).contains(&x) && (0..h).contains(&y) && ink.bits[(y * w + x) as usize]
-        };
-        let mut before = on(&square[square.len() - 1]);
-        let mut crossings = 0;
-        for p in &square {
-            let now = on(p);
-            crossings += usize::from(now && !before);
-            before = now;
-        }
-        loose[label[i] as usize - 1] = crossings < 2;
-    }
-    loose
 }
 
 #[cfg(test)]
@@ -451,49 +258,73 @@ mod tests {
         lines: Vec<Rect>,
     }
 
+    const W: usize = 1000;
     const AREA: Rect = [0., 0., 1000., 700.];
+    /// The first pixel of the walls of the first box.
+    const LEFT: f64 = 80.;
+
+    /// What stands at an end of a line.
+    #[derive(Clone, Copy)]
+    enum End {
+        Plain,
+        /// A head of this full width and length, this far from the box.
+        Head(usize, usize, usize),
+    }
+    use End::{Head, Plain};
+    const HEAD: End = Head(14, 14, 0);
 
     impl Page {
-        fn new() -> Self {
-            Self {
-                gray: Gray {
-                    width: 1000,
-                    height: 700,
-                    data: vec![255; 700_000],
-                },
+        /// Four labelled boxes in a row, `ends` at the lines between them.
+        fn chain(ends: [[End; 2]; 3]) -> Self {
+            let data = vec![255; W * 700];
+            let gray = Gray {
+                width: W as u32,
+                height: 700,
+                data,
+            };
+            let mut p = Self {
+                gray,
                 lines: Vec::new(),
+            };
+            for k in 0..4 {
+                let x = 80 + 240 * k;
+                p.fill([x, 160, x + 100, 240]);
+                p.paint([x + 4, 164, x + 96, 236], 255);
+                // Three loose letters.
+                for letter in 0..3 {
+                    let x = x + 22 + 20 * letter;
+                    p.fill([x, 190, x + 4, 210]);
+                    p.fill([x, 190, x + 14, 194]);
+                }
+                let x = x as f64;
+                p.lines.push([x + 20., 188., x + 80., 212.]);
+            }
+            for (k, [a, b]) in ends.into_iter().enumerate() {
+                let (x0, x1) = (180 + 240 * k, 320 + 240 * k);
+                p.fill([x0, 198, x1, 202]);
+                p.end(a, x0, |x, d| x + d);
+                p.end(b, x1 - 1, |x, d| x - d);
+            }
+            p
+        }
+
+        fn end(&mut self, end: End, at: usize, step: fn(usize, usize) -> usize) {
+            if let Head(width, length, off) = end {
+                for d in 0..length {
+                    let (x, half) = (step(at, off + d), (width * (d + 1) / length).div_ceil(2));
+                    self.fill([x, 200 - half, x + 1, 200 + half]);
+                }
             }
         }
 
-        fn fill(&mut self, [x0, y0, x1, y1]: [usize; 4]) {
+        fn fill(&mut self, r: [usize; 4]) {
+            self.paint(r, 0);
+        }
+
+        fn paint(&mut self, [x0, y0, x1, y1]: [usize; 4], value: u8) {
             for y in y0..y1 {
-                self.gray.data[y * 1000 + x0..y * 1000 + x1].fill(0);
+                self.gray.data[y * W + x0..y * W + x1].fill(value);
             }
-        }
-
-        /// A word of 60 x 24 px in the middle of (x, y): three loose letters.
-        fn word(&mut self, x: usize, y: usize) {
-            for letter in 0..3 {
-                let x0 = x - 28 + 20 * letter;
-                self.fill([x0, y - 10, x0 + 4, y + 10]);
-                self.fill([x0, y - 10, x0 + 14, y - 6]);
-            }
-            let (x, y) = (x as f64, y as f64);
-            self.lines.push([x - 30., y - 12., x + 30., y + 12.]);
-        }
-
-        /// A box around (x, y) with walls of `wall` px, without a word.
-        fn walls(&mut self, x: usize, y: usize, [w, h]: [usize; 2], wall: usize) {
-            let [x0, y0, x1, y1] = [x - w / 2, y - h / 2, x + w / 2, y + h / 2];
-            self.fill([x0, y0, x1, y0 + wall]);
-            self.fill([x0, y1 - wall, x1, y1]);
-            self.fill([x0, y0, x0 + wall, y1]);
-            self.fill([x1 - wall, y0, x1, y1]);
-        }
-
-        fn boxed(&mut self, x: usize, y: usize) {
-            self.walls(x, y, [140, 80], 4);
-            self.word(x, y);
         }
 
         fn evidence(&self) -> Evidence {
@@ -501,249 +332,157 @@ mod tests {
         }
     }
 
-    const CENTRES: [(usize, usize); 4] = [(150, 200), (450, 200), (750, 200), (750, 500)];
-
-    /// Four boxes, without the lines between them.
-    fn four_boxes() -> Page {
-        let mut p = Page::new();
-        for (x, y) in CENTRES {
-            p.boxed(x, y);
-        }
-        p
-    }
-
-    /// Four boxes in a chain. Each line ends `gap` px short of the next box, in an arrowhead.
-    fn chart(gap: usize) -> Page {
-        let mut p = four_boxes();
-        for x1 in [380 - gap, 680 - gap] {
-            p.fill([x1 - 160 + gap, 198, x1, 202]);
-            for k in 0..12 {
-                p.fill([x1 - k - 1, 200 - k / 2 - 1, x1 - k, 200 + k / 2 + 1]);
-            }
-        }
-        p.fill([748, 240, 752, 460]);
-        p
+    fn arrows(end: End) -> Evidence {
+        Page::chain([[Plain, end]; 3]).evidence()
     }
 
     #[test]
-    fn boxes_joined_by_lines_are_a_chart() {
-        let e = chart(0).evidence();
-        assert_eq!((e.labels, e.boxed, e.boxes, e.linked), (4, 4, 4, 4));
-        assert_eq!((e.widest, e.connector_ink), (2, 1.));
+    fn only_boxes_joined_by_arrows_are_a_chart() {
+        let e = arrows(HEAD);
+        assert_eq!((e.joins, e.arrows, e.join_ink), (3, 3, 1.));
+        assert!(e.is_chart());
+        // An arrow may point back.
+        let e = Page::chain([[Plain, HEAD], [HEAD, Plain], [Plain, HEAD]]).evidence();
         assert!(e.is_chart(), "{e:?}");
-        // Without the lines the same boxes are a legend or a seating plan.
-        assert!(!four_boxes().evidence().is_chart());
-        // An arrow may end one stroke (4 px) short of its box.
-        assert_eq!(chart(4).evidence().linked, 4);
-        assert_eq!(chart(5).evidence().linked, 2);
+        // Roads, pipes, an org chart. Then dimension lines.
+        for ends in [[Plain, Plain], [HEAD, HEAD]] {
+            let e = Page::chain([ends; 3]).evidence();
+            assert_eq!((e.joins, e.arrows), (3, 0));
+            assert!(!e.is_chart());
+        }
+        // One plain line gets an arrow from the model that is not on the page.
+        let e = Page::chain([[Plain, HEAD], [Plain, HEAD], [Plain, Plain]]).evidence();
+        assert_eq!((e.joins, e.arrows), (3, 2));
+        assert!(!e.is_chart());
         // Nothing drawn, and an area outside the page.
-        assert_eq!(Page::new().evidence(), Evidence::default());
-        let page = chart(0);
+        let mut page = Page::chain([[Plain, HEAD]; 3]);
         let outside = evidence(&page.gray, [2000., 0., 3000., 700.], &page.lines);
-        assert_eq!(outside, Evidence::default());
+        assert!(!outside.is_chart());
+        page.gray.data.fill(255);
+        assert!(!page.evidence().is_chart());
     }
 
     #[test]
-    fn the_signs_of_a_chart_do_not_depend_on_the_scale() {
-        let page = chart(0);
-        let mut large = Page::new();
-        large.gray = Gray {
-            width: 2000,
-            height: 1400,
-            data: (0..2_800_000)
-                .map(|i| page.gray.data[i / 2000 / 2 * 1000 + i % 2000 / 2])
-                .collect(),
-        };
-        large.lines = page.lines.iter().map(|l| l.map(|v| v * 2.)).collect();
-        let e = evidence(&large.gray, AREA.map(|v| v * 2.), &large.lines);
-        assert!(e.is_chart(), "{e:?}");
-        assert_eq!((e.boxes, e.linked), (4, 4));
+    fn a_head_is_wide_and_starts_at_its_box() {
+        // The line is 4 px wide.
+        assert_eq!(arrows(Head(8, 14, 0)).arrows, 3);
+        assert_eq!(arrows(Head(6, 14, 0)).arrows, 0);
+        // A valve or a tick further along the line.
+        assert_eq!(arrows(Head(14, 14, 20)).arrows, 0);
+        // A big head still has line behind it, one that fills the whole end has not.
+        assert_eq!(arrows(Head(28, 30, 0)).arrows, 3);
+        assert_eq!(arrows(Head(28, 60, 0)).arrows, 0);
     }
 
     #[test]
-    fn every_sign_has_its_limit() {
-        let good = Evidence {
-            labels: 20,
-            boxed: 20,
-            boxes: 20,
-            linked: 20,
-            alike: 20,
-            shared: 0,
-            widest: 2,
-            connector_ink: 1.,
-            level_ink: 1.,
-        };
-        assert!(good.is_chart());
-        type Change = fn(&mut Evidence);
-        let limits: [(&str, Change, Change); 8] = [
-            (
-                "MIN_BOXES",
-                |e| (e.boxes, e.linked) = (3, 3),
-                |e| (e.boxes, e.linked) = (2, 2),
-            ),
-            ("BOXED_LABELS", |e| e.boxed = 10, |e| e.boxed = 9),
-            ("LINKED_BOXES", |e| e.linked = 15, |e| e.linked = 14),
-            ("LIKE_BOXES", |e| e.alike = 10, |e| e.alike = 9),
-            ("SHARED_WALLS", |e| e.shared = 5, |e| e.shared = 6),
-            ("widest", |e| e.widest = 10, |e| e.widest = 11),
-            (
-                "CONNECTOR_INK",
-                |e| e.connector_ink = 0.95,
-                |e| e.connector_ink = 0.94,
-            ),
-            ("LEVEL_INK", |e| e.level_ink = 0.5, |e| e.level_ink = 0.49),
-        ];
-        for (name, inside, outside) in limits {
-            let mut e = good;
-            inside(&mut e);
-            assert!(e.is_chart(), "{name}: {e:?}");
-            let mut e = good;
-            outside(&mut e);
-            assert!(!e.is_chart(), "{name}: {e:?}");
-        }
-    }
-
-    #[test]
-    fn a_large_room_is_no_box() {
-        // BOX_FILL: the word fills 1440 px, so a box holds up to 36,000 px of paper.
-        for (w, boxes) in [(214, 1), (216, 0)] {
-            let mut p = Page::new();
-            p.walls(400, 300, [w, 183], 4);
-            p.word(400, 300);
-            // The paper inside is (w - 8) x 174 px.
-            assert_eq!(p.evidence().boxes, boxes, "{w}");
-        }
-    }
-
-    #[test]
-    fn a_label_must_lie_inside_its_box() {
-        // LABEL_INSIDE: the line box of 60 px may reach 6 px over the inner wall.
-        for (over, boxed) in [(6., 1), (7., 0)] {
-            let mut p = Page::new();
-            p.walls(400, 300, [140, 80], 4);
-            p.word(400, 300);
-            // The inner wall is at 466. The letters stay where they are.
-            p.lines[0] = [406. + over, 288., 466. + over, 312.];
-            assert_eq!(p.evidence().boxed, boxed, "{over}");
-        }
-    }
-
-    #[test]
-    fn thick_ink_is_no_stroke() {
-        // MAX_STROKE: the words are 24 px high, so strokes of up to 12 px count.
-        for (wall, boxes) in [(12, 3), (13, 0)] {
-            let mut p = Page::new();
-            for (x, y) in &CENTRES[..3] {
-                p.walls(*x, *y, [160, 100], wall);
-                p.word(*x, *y);
+    fn an_arrow_may_end_one_stroke_before_its_box() {
+        for (gap, joins) in [(4, 3), (5, 0)] {
+            let mut p = Page::chain([[Plain, Plain]; 3]);
+            for k in 0..3 {
+                let x = 320 + 240 * k;
+                p.paint([x - gap, 190, x, 210], 255);
             }
-            assert_eq!(p.evidence().boxes, boxes, "{wall}");
+            assert_eq!(p.evidence().joins, joins, "{gap}");
         }
     }
 
     #[test]
-    fn text_ink_is_no_stroke() {
-        // TEXT_MARGIN: the ink of a word may stick out of its 24 px line by 2 px, not by 3.
-        for (out, ink) in [(2, 1.), (3, 0.9)] {
-            let mut p = chart(0);
-            p.word(450, 400);
-            let line = p.lines.last_mut().unwrap();
-            line[1] = 390. + f64::from(out);
-            line[3] = line[1] + 24.;
+    fn a_map_with_a_few_arrows_is_no_chart() {
+        let one = Evidence {
+            joins: 1,
+            arrows: 1,
+            join_ink: 1.,
+            steps: 0,
+        };
+        assert!(!one.is_chart());
+        assert!(
+            Evidence {
+                joins: 2,
+                arrows: 2,
+                ..one
+            }
+            .is_chart()
+        );
+        // The three arrows have about 2100 px of ink.
+        for (road, chart) in [(400, true), (650, false)] {
+            let mut p = Page::chain([[Plain, HEAD]; 3]);
+            p.fill([100, 500, 100 + road, 504]);
             let e = p.evidence();
-            assert_eq!(e.connector_ink == 1., ink == 1., "{out}: {e:?}");
+            assert_eq!((e.joins, e.arrows), (3, 3));
+            assert_eq!(e.is_chart(), chart, "{e:?}");
         }
     }
 
     #[test]
-    fn a_shared_wall_is_no_connector() {
-        // CONNECTOR_CONTACT: a bar between two boxes that touches them with its long sides.
-        // It is 40 px high; its ends touch with 2 * 40 of its 40 * w pixels.
-        let bar = |w: usize| {
-            let mut p = Page::new();
-            for x in [200, 200 + 140 + w, 200 + 2 * (140 + w)] {
-                p.boxed(x, 200);
-            }
-            // The walls take 9 px of the bar on both sides.
-            p.fill([270, 180, 270 + w, 220]);
-            p.fill([410 + w, 180, 410 + 2 * w, 220]);
-            p.evidence().linked
-        };
-        // 10 columns left: 2 of 10 touch. 8 left: 2 of 8.
-        assert_eq!(bar(10 + 10), 3);
-        assert_eq!(bar(8 + 10), 0);
-    }
-
-    #[test]
-    fn rooms_beside_a_row_of_halls_are_no_chart() {
-        // The walls between the halls join each room to the one below, like connectors.
-        let mut p = Page::new();
-        p.walls(500, 350, [804, 504], 4);
-        p.fill([100, 200, 900, 204]);
-        p.fill([100, 500, 900, 504]);
-        for x in [300, 500, 700] {
-            p.fill([x - 2, 100, x + 2, 600]);
-        }
-        for x in [200, 400, 600, 800] {
-            p.word(x, 150);
-            p.word(x, 550);
-        }
-        let e = p.evidence();
-        assert_eq!((e.boxes, e.shared), (8, 8));
-        assert!(!e.is_chart(), "{e:?}");
-        assert!(Evidence { shared: 0, ..e }.is_chart(), "{e:?}");
-        // The boxes of a chart stand apart.
-        assert_eq!(chart(0).evidence().shared, 0);
-    }
-
-    #[test]
-    fn a_road_that_runs_off_the_boxes_is_no_connector() {
-        let road = |end: usize| {
-            let mut p = four_boxes();
-            // Under three boxes, with a way up to each of them.
-            p.fill([148, 330, end, 334]);
-            for x in [150, 450, 750] {
-                p.fill([x - 2, 240, x + 2, 334]);
-            }
-            p.evidence().linked
-        };
-        assert_eq!(road(752), 3);
-        assert_eq!(road(980), 0);
-    }
-
-    #[test]
-    fn boxes_are_alike_within_two_strokes() {
-        // Strokes of 4 px, so heights that differ by 8 px are alike.
-        for (more, alike) in [(8, 3), (10, 2)] {
-            let mut p = Page::new();
-            p.boxed(150, 200);
-            p.boxed(450, 200);
-            p.walls(750, 200, [140, 80 + more], 4);
-            p.word(750, 200);
-            assert_eq!(p.evidence().alike, alike, "{more}");
-        }
-    }
-
-    #[test]
-    fn winding_paths_are_not_level() {
-        // LEVEL_RUN: ink in rows of 4 strokes (16 px) is level, in rows of 15 px it is not.
-        let stairs = |row: usize| {
-            let mut p = four_boxes();
-            for x0 in [220, 520] {
-                // Steps of 4 px down that share one column, from box to box.
-                for k in 0..=160 / (row - 1) {
-                    let start = x0 + k * (row - 1);
-                    let end = (start + row).min(x0 + 160);
-                    if start < end {
-                        p.fill([start, 170 + 4 * k, end, 174 + 4 * k]);
-                    }
+    fn a_label_lies_in_its_box() {
+        // The line box is 60 px wide, the inner side of the wall is 16 px to the right of it.
+        for (shift, joins) in [(20., 3), (26., 0)] {
+            let mut p = Page::chain([[Plain, HEAD]; 3]);
+            for l in &mut p.lines {
+                // The letters would stay in the box as strokes.
+                for y in l[1] as usize..l[3] as usize {
+                    p.gray.data[y * W + l[0] as usize..y * W + l[2] as usize].fill(255);
                 }
+                (l[0], l[2]) = (l[0] + shift, l[2] + shift);
             }
-            p.evidence()
+            assert_eq!(p.evidence().joins, joins, "{shift}");
+        }
+    }
+
+    #[test]
+    fn a_letter_may_stick_out_of_its_line_box_a_little() {
+        // The letters are 20 px high, 2 px below the top of a box of 24 px.
+        for (cut, left) in [(4., false), (6., true)] {
+            let mut p = Page::chain([[Plain, Plain]; 3]);
+            p.lines.iter_mut().for_each(|l| l[1] += cut);
+            let mut ink = cut_out(&p.gray, AREA);
+            remove_text(&mut ink, &p.lines);
+            assert_eq!(ink.bits[192 * W + 104], left, "{cut}");
+        }
+    }
+
+    #[test]
+    fn the_area_is_a_little_larger_than_the_box_of_the_model() {
+        let p = Page::chain([[Plain, HEAD]; 3]);
+        let joins = |cut: f64| evidence(&p.gray, [LEFT + cut, 0., 1000., 700.], &p.lines).joins;
+        // The first wall is 4 px wide. Without it the first box is open.
+        assert_eq!([joins(16.), joins(19.), joins(20.)], [3, 3, 2]);
+    }
+
+    #[test]
+    fn the_signs_do_not_depend_on_the_scale() {
+        let page = Page::chain([[Plain, HEAD]; 3]);
+        let data = (0..2 * W * 1400)
+            .map(|i| page.gray.data[i / (2 * W) / 2 * W + i % (2 * W) / 2])
+            .collect();
+        let large = Gray {
+            width: 2 * W as u32,
+            height: 1400,
+            data,
         };
-        let (level, slanted) = (stairs(16), stairs(15));
-        assert_eq!((level.linked, slanted.linked), (3, 3));
-        assert!(level.level_ink > 0.9, "{level:?}");
-        assert!(slanted.level_ink < 0.1, "{slanted:?}");
+        let lines: Vec<Rect> = page.lines.iter().map(|l| l.map(|v| v * 2.)).collect();
+        assert!(evidence(&large, AREA.map(|v| v * 2.), &lines).is_chart());
+    }
+
+    #[test]
+    fn noise_does_not_add_work() {
+        let mut p = Page::chain([[Plain, HEAD]; 3]);
+        for i in (0..p.gray.data.len()).step_by(7) {
+            p.gray.data[i] = 0;
+        }
+        // Text lines next to each other over the whole page, on 100 000 specks.
+        p.lines = (0..700)
+            .map(|k| {
+                [
+                    (k % 10 * 100) as f64,
+                    (k / 10 * 10) as f64,
+                    (k % 10 * 100 + 100) as f64,
+                    (k / 10 * 10 + 10) as f64,
+                ]
+            })
+            .collect();
+        let steps = p.evidence().steps;
+        // Each pixel once for the text, with the margin, once for the labels, once for the ends.
+        assert!(steps < 4 * p.gray.data.len(), "{steps}");
     }
 }
