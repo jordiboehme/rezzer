@@ -88,7 +88,7 @@ that fails gives no block and marks the page truncated. A page without any block
 `PageError::Unreadable`.
 
 The model sometimes writes the same line, or the same few lines, again and again. The read stops
-after 120 such lines and keeps them once. Empty table rows are left out. The page counts as
+after 120 such lines, or after 6000 characters of them, and keeps them once. Empty table rows are left out. The page counts as
 truncated, and the raw answers say why.
 
 The Mermaid check covers flowcharts and sequence diagrams. Other kinds are named as not checked.

@@ -343,6 +343,9 @@ impl VisionModel {
         }
         let decode_ms = millis(decode_start);
 
+        if truncated && repeat.is_none() {
+            repeat = guard.at_token_limit(&bytes);
+        }
         if let Some(r) = &repeat {
             bytes.truncate(r.keep);
         }
