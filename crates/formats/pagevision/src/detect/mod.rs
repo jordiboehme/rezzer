@@ -7,9 +7,11 @@
 use std::path::Path;
 
 use crate::PageError;
-use crate::ink::{Gray, flatten, gray_to_rgb};
+use crate::ink::{Gray, flatten, gray_to_rgb, ink_mask};
 use crate::regions::regions_from;
 use crate::rules::Rect;
+use crate::textdet::TextLine;
+use crate::textpass::without_arrowheads;
 use crate::types::Regions;
 
 /// The `config.json` of PP-DocLayoutV3 at the pinned revision of
@@ -45,12 +47,30 @@ impl Detectors {
         Ok((self.layout.drawn(&rgb)?, self.text.lines(&rgb)?))
     }
 
+    /// The writing of a PNG page: the lines [`regions_and_writing`](Self::regions_and_writing)
+    /// gives, without the layout detector.
+    pub fn writing(&self, png: &[u8]) -> Result<Vec<TextLine>, PageError> {
+        let gray = flatten(png)?;
+        let lines = self.text.text_lines(&gray_to_rgb(&gray))?;
+        Ok(without_arrowheads(&ink_mask(&gray), lines))
+    }
+
     /// The regions of a PNG page: the detectors on the grey page, then
     /// [`regions_from`](crate::regions::regions_from).
     pub fn regions(&self, png: &[u8]) -> Result<Regions, PageError> {
+        Ok(self.regions_and_writing(png)?.0)
+    }
+
+    /// [`regions`](Self::regions) with the text lines they were made from, without arrowheads
+    /// ([`without_arrowheads`]).
+    pub fn regions_and_writing(&self, png: &[u8]) -> Result<(Regions, Vec<TextLine>), PageError> {
         let gray = flatten(png)?;
-        let (drawn, lines) = self.boxes(&gray)?;
-        Ok(regions_from(&gray, &drawn, &lines))
+        let rgb = gray_to_rgb(&gray);
+        let drawn = self.layout.drawn(&rgb)?;
+        let lines = self.text.text_lines(&rgb)?;
+        let boxes: Vec<Rect> = lines.iter().map(|l| l.bbox).collect();
+        let regions = regions_from(&gray, &drawn, &boxes);
+        Ok((regions, without_arrowheads(&ink_mask(&gray), lines)))
     }
 }
 

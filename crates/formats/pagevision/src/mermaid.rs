@@ -16,7 +16,8 @@
 ///   `title` and the blocks `loop`, `alt`, `else`, `opt`, `par`, `and`, `rect`, `critical`,
 ///   `break` and `end`.
 ///
-/// Every other kind is `Err("mermaid kind X is not checked")`.
+/// A diagram without any node or participant is an error too. Every other kind is
+/// `Err("mermaid kind X is not checked")`.
 pub fn check(src: &str) -> Result<(), String> {
     let mut lines = src
         .lines()
@@ -44,17 +45,35 @@ pub fn check(src: &str) -> Result<(), String> {
             if let Some(extra) = words.next() {
                 return Err(format!("unexpected {extra:?} after the direction"));
             }
-            rest.iter().try_for_each(|s| flow_statement(s).map(|_| ()))
+            let mut nodes = 0;
+            for s in &rest {
+                nodes += flow_statement(s)?.len();
+            }
+            if nodes == 0 {
+                return Err(NO_NODE.to_string());
+            }
+            Ok(())
         }
         "sequenceDiagram" => {
             if let Some(extra) = words.next() {
                 return Err(format!("unexpected {extra:?} after sequenceDiagram"));
             }
-            rest.iter().try_for_each(|s| sequence_statement(s))
+            rest.iter().try_for_each(|s| sequence_statement(s))?;
+            let names = |s: &String| {
+                let first = s.split_whitespace().next().unwrap_or("").to_lowercase();
+                !SEQ_WORDS.contains(&first.as_str())
+            };
+            if !rest.iter().any(names) {
+                return Err(NO_NODE.to_string());
+            }
+            Ok(())
         }
         other => Err(format!("mermaid kind {other} is not checked")),
     }
 }
+
+/// Why a diagram that names nothing fails: it would say that the drawing is empty.
+const NO_NODE: &str = "the diagram has no node";
 
 const DIRECTIONS: [&str; 5] = ["TD", "TB", "BT", "LR", "RL"];
 
@@ -594,6 +613,10 @@ mod tests {
             "graph TD\n  A -- text B",
             "sequenceDiagram\n  A->>: hi",
             "sequenceDiagram\n  just words",
+            // Nothing named.
+            "graph TD",
+            "graph TD\n  subgraph S\n  end\n  style A fill:#fff",
+            "sequenceDiagram\n  autonumber\n  title Order",
         ];
         for src in bad {
             assert!(check(src).is_err(), "{src}");

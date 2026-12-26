@@ -26,6 +26,7 @@ use crate::error::PageError;
 pub use crate::model::LLAMA_CPP_2_VERSION;
 use crate::model::{ModelSpec, PREPROCESS_VERSION, prompt_sha256};
 use crate::prepare::{Prepared, expected_image_tokens};
+use crate::repeat::{Repeat, RepeatGuard};
 use crate::stop::StopHook;
 use crate::types::{Fingerprint, Stats};
 
@@ -65,8 +66,10 @@ pub struct Generation {
     /// The output with any think block removed.
     pub text: String,
     pub stats: Stats,
-    /// True when the token budget ran out before the model stopped.
+    /// True when the token budget ran out before the model stopped, or when it repeated itself.
     pub truncated: bool,
+    /// The repeat that ended the run ([`RepeatGuard`]); `text` holds it only once.
+    pub repeat: Option<Repeat>,
 }
 
 /// A vision model loaded in process. The llama.cpp backend is shared by all of them.
@@ -207,7 +210,8 @@ impl VisionModel {
         self.generate_with(image, prompt, self.opts.max_tokens)
     }
 
-    /// [`generate`](Self::generate) with its own output budget for this call.
+    /// [`generate`](Self::generate) with its own output budget for this call. An answer that
+    /// repeats itself without an end is stopped earlier ([`RepeatGuard`]).
     pub fn generate_with(
         &mut self,
         image: &Prepared,
@@ -310,6 +314,7 @@ impl VisionModel {
         let mut bytes = Vec::new();
         let mut output_tokens = 0u32;
         let mut truncated = true;
+        let mut guard = RepeatGuard::default();
         let budget = max_tokens.min(n_ctx.saturating_sub(prompt_tokens));
         while output_tokens < budget {
             if let Some(reason) = stop.check() {
@@ -323,7 +328,8 @@ impl VisionModel {
             }
             vocab.token_to_piece_into(token, &mut bytes, true, None);
             output_tokens += 1;
-            if output_tokens == budget {
+            let repeats = guard.watch(&bytes).is_some();
+            if output_tokens == budget || repeats {
                 break;
             }
             batch.clear();
@@ -336,6 +342,7 @@ impl VisionModel {
         }
         let decode_ms = millis(decode_start);
 
+        let repeat = guard.finish(&mut bytes, truncated);
         let raw = String::from_utf8_lossy(&bytes);
         Ok(Generation {
             text: strip_think(&raw).to_string(),
@@ -347,6 +354,7 @@ impl VisionModel {
                 decode_ms,
             },
             truncated,
+            repeat,
         })
     }
 
