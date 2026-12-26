@@ -32,7 +32,7 @@ pub struct RegionAnswer {
     pub class_answer: Option<String>,
     /// The content answer.
     pub text: String,
-    /// The content answer hit the token limit.
+    /// The content answer hit the token limit or was cut because it repeated itself.
     pub truncated: bool,
     /// pagevision removed the diagram's description on purpose (a split block, or a description
     /// that only repeated the page text); the missing description then costs no certainty.

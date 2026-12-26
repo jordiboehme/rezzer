@@ -22,6 +22,7 @@ pub mod parse;
 pub mod prepare;
 pub mod prompts;
 pub mod regions;
+pub mod repeat;
 pub mod resize;
 pub mod rules;
 pub mod snap;

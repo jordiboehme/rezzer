@@ -79,18 +79,12 @@ fn unwrap_fence(md: &str) -> &str {
 /// in a code block. The fence around a whole answer, ```` ```markdown ````, is no code block.
 pub fn without_image_links(md: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
-    // The open fences, true for code.
-    let mut fences: Vec<bool> = Vec::new();
+    let mut fences = Vec::new();
     for line in md.lines() {
         let t = line.trim();
-        if let Some(info) = t.strip_prefix("```") {
-            if info.is_empty() && fences.pop().is_some() {
-                // The fence is closed.
-            } else {
-                fences.push(!matches!(info, "markdown" | "md"));
-            }
-        } else if !fences.contains(&true)
-            && let Some(alt) = markdown_image(t).or_else(|| html_image(t))
+        if !track_fence(&mut fences, t)
+            && !fences.contains(&true)
+            && let Some(alt) = image_alt(t)
         {
             out.extend(Some(alt.trim()).filter(|alt| !alt.is_empty()));
             continue;
@@ -98,6 +92,41 @@ pub fn without_image_links(md: &str) -> String {
         out.push(line);
     }
     out.join("\n")
+}
+
+/// Whether the trimmed line `t` opens or closes a fence. `open` holds the open ones, true for code.
+fn track_fence(open: &mut Vec<bool>, t: &str) -> bool {
+    let Some(info) = t.strip_prefix("```") else {
+        return false;
+    };
+    if !info.is_empty() || open.pop().is_none() {
+        open.push(!matches!(info, "markdown" | "md"));
+    }
+    true
+}
+
+/// An answer that was cut, with its open fences closed, so they do not take in the text after it.
+pub fn close_fences(md: &str) -> String {
+    let mut open = Vec::new();
+    for line in md.lines() {
+        track_fence(&mut open, line.trim());
+    }
+    format!("{md}{}", "\n```".repeat(open.len()))
+}
+
+/// Empties the last Mermaid section of an answer that was cut when the cut is inside its block:
+/// the rest of the diagram is missing, but what is there could pass the check and look complete.
+pub fn drop_cut_section(sections: &mut [String]) {
+    if let Some(last) = sections.last_mut()
+        && !last.lines().skip(1).any(|l| l.trim().starts_with("```"))
+    {
+        last.clear();
+    }
+}
+
+/// The alt text when `s` is nothing but one image link.
+pub(crate) fn image_alt(s: &str) -> Option<&str> {
+    markdown_image(s).or_else(|| html_image(s))
 }
 
 /// The alt text when `s` is one `![alt](target)`.
@@ -562,6 +591,42 @@ pub fn drop_page_text_description(section: &str, page_text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_answer_has_no_open_fence() {
+        for (cut, closed) in [
+            ("# Titel\nSelm", "# Titel\nSelm"),
+            ("```markdown\n# Titel", "```markdown\n# Titel\n```"),
+            (
+                "```markdown\n```\nlet a;\n```\nSelm",
+                "```markdown\n```\nlet a;\n```\nSelm\n```",
+            ),
+            (
+                "```markdown\n```rust\nlet a;",
+                "```markdown\n```rust\nlet a;\n```\n```",
+            ),
+        ] {
+            assert_eq!(close_fences(cut), closed);
+        }
+    }
+
+    #[test]
+    fn a_diagram_that_was_cut_does_not_look_complete() {
+        let whole = "```mermaid\ngraph TD\n  A --> B\n```\n\n> Two steps.";
+        let cut = "Text\n```mermaid\ngraph TD\n  C --> D\n  D --> C";
+        let mut sections = mermaid_sections(&format!("{whole}\n\n{cut}"));
+        // Without the guard it is a diagram.
+        assert!(matches!(
+            parse_diagram(&sections[1]).0,
+            Content::Diagram { .. }
+        ));
+        drop_cut_section(&mut sections);
+        assert_eq!(sections, [whole, ""]);
+        // A cut after the block leaves the diagram as it is.
+        let mut sections = mermaid_sections(&format!("{whole}\n\nSelm"));
+        drop_cut_section(&mut sections);
+        assert_eq!(sections, [whole]);
+    }
 
     #[test]
     fn a_line_with_only_an_image_link_becomes_its_alt_text() {

@@ -17,8 +17,8 @@ use crate::error::PageError;
 use crate::llama::{Generation, RunOptions, VisionModel};
 use crate::model::{ModelFiles, OwnFiles, QWEN35_4B};
 use crate::parse::{
-    DrawingClass, assign_blocks, drop_page_text_description, mermaid_sections, parse_class,
-    split_text, without_image_links,
+    DrawingClass, assign_blocks, close_fences, drop_cut_section, drop_page_text_description,
+    mermaid_sections, parse_class, split_text, without_image_links,
 };
 use crate::prepare::{
     LARGE_WRITING_PIXELS, Prepared, blank_boxes, decode_on_white, grid_to_px, page_scale,
@@ -50,6 +50,15 @@ fn add_stats(sum: &mut Stats, s: &Stats) {
     sum.output_tokens += s.output_tokens;
     sum.encode_ms += s.encode_ms;
     sum.decode_ms += s.decode_ms;
+}
+
+/// The answer to use: without an open fence when the guard cut it.
+fn closed(g: &Generation) -> String {
+    if g.repeat.is_some() {
+        close_fences(&g.text)
+    } else {
+        g.text.clone()
+    }
 }
 
 /// The factor for a whole-page read ([`page_scale`]) from the text lines that `writing` finds.
@@ -170,6 +179,9 @@ impl PageVision {
     /// A diagram description that only repeats the page's own text (the text pass) is dropped
     /// ([`drop_page_text_description`]).
     ///
+    /// An answer that repeats itself without an end is cut ([`crate::repeat`]) and counts as
+    /// truncated. A diagram that was cut inside its block counts as failed.
+    ///
     /// A failed call gives no block for its regions and marks the page truncated. The
     /// classifier's own token limit never marks the page.
     pub fn read(&mut self, png: &[u8], regions: &[Region]) -> Result<PageResult, PageError> {
@@ -216,6 +228,7 @@ impl PageVision {
                 prompts::CLASSIFY,
                 CLASSIFY_MAX_TOKENS,
                 &mut stats,
+                &mut log,
                 stop,
             ) {
                 Ok(g) => {
@@ -231,9 +244,16 @@ impl PageVision {
             }
             if a.class == Some(DrawingClass::Sketch) {
                 sketch_px.push(px);
-                match self.call(&crop, prompts::SKETCH, max_tokens, &mut stats, stop) {
+                match self.call(
+                    &crop,
+                    prompts::SKETCH,
+                    max_tokens,
+                    &mut stats,
+                    &mut log,
+                    stop,
+                ) {
                     Ok(g) => {
-                        a.text = g.text;
+                        a.text = closed(&g);
                         a.truncated = g.truncated;
                     }
                     Err(e @ PageError::Stopped(_)) => return Err(e),
@@ -250,9 +270,19 @@ impl PageVision {
             // Sketches are blanked, so the model cannot draw Mermaid for them here.
             let scale = self.read_scale(png, &page, &sketch_px, stop, &mut log)?;
             let image = prepare_page(&blank_boxes(&page, &sketch_px), scale, &QWEN35_4B.image);
-            match self.call(&image, prompts::PAGE, max_tokens, &mut stats, stop) {
+            match self.call(
+                &image,
+                prompts::PAGE,
+                max_tokens,
+                &mut stats,
+                &mut log,
+                stop,
+            ) {
                 Ok(g) => {
-                    let found = mermaid_sections(&g.text);
+                    let mut found = mermaid_sections(&g.text);
+                    if g.repeat.is_some() {
+                        drop_cut_section(&mut found);
+                    }
                     let count = found.len();
                     let sections = assign_blocks(found, diagrams.len());
                     log.push_str(&format!(
@@ -288,10 +318,17 @@ impl PageVision {
         if let Some((image, blanked_px)) = pass {
             let scale = self.read_scale(png, &page, &blanked_px, stop, &mut log)?;
             let image = prepare_page(&image, scale, &QWEN35_4B.image);
-            match self.call(&image, prompts::PAGE_TEXT, max_tokens, &mut stats, stop) {
+            match self.call(
+                &image,
+                prompts::PAGE_TEXT,
+                max_tokens,
+                &mut stats,
+                &mut log,
+                stop,
+            ) {
                 Ok(g) => {
                     log.push_str(&format!("--- text read\n{}\n", g.text));
-                    page_text = without_image_links(&g.text);
+                    page_text = without_image_links(&closed(&g));
                     let heights: Vec<u32> = texts
                         .iter()
                         .map(|&i| {
@@ -341,12 +378,16 @@ impl PageVision {
         prompt: &str,
         max_tokens: u32,
         stats: &mut Stats,
+        log: &mut String,
         stop: &StopHook,
     ) -> Result<Generation, PageError> {
         let g = self
             .model
             .generate_stoppable(image, prompt, max_tokens, stop)?;
         add_stats(stats, &g.stats);
+        if let Some(repeat) = &g.repeat {
+            log.push_str(&format!("--- the answer was cut: {repeat}\n"));
+        }
         Ok(g)
     }
 

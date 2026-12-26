@@ -83,9 +83,13 @@ model does not take more. A crop is the region box plus 16 px, scaled up when it
 model gets at least 1024 image tokens.
 
 The certainty of a block is the certainty of its region. It is halved when the answer did not
-parse and lowered more when the answer hit the token limit. It is never above 0.95. A region
+parse and lowered more when the answer hit the token limit or was cut. It is never above 0.95. A region
 that fails gives no block and marks the page truncated. A page without any block is
 `PageError::Unreadable`.
+
+The model sometimes writes the same line, or the same few lines, again and again. The read stops
+after 120 such lines and keeps them once. Empty table rows are left out. The page counts as
+truncated, and the raw answers say why.
 
 The Mermaid check covers flowcharts and sequence diagrams. Other kinds are named as not checked.
 
