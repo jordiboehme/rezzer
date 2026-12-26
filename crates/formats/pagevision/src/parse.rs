@@ -76,7 +76,8 @@ fn unwrap_fence(md: &str) -> &str {
 /// A text answer in which each line that is nothing but one image link, `![alt](target)` or
 /// `<img alt="...">`, is its alt text, or gone without one. The model sees pixels and never an
 /// address, so the target is invented. Every other line can be text of the page, and so can all
-/// in a code block, fenced or indented. The fence around a whole answer, ```` ```markdown ````, is no code block.
+/// in a code block, fenced or indented. The fence around a whole answer, ```` ```markdown ````,
+/// is no code block.
 pub fn without_image_links(md: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     let mut fences: Vec<Fence> = Vec::new();

@@ -315,7 +315,6 @@ impl VisionModel {
         let mut output_tokens = 0u32;
         let mut truncated = true;
         let mut guard = RepeatGuard::default();
-        let mut repeat = None;
         let budget = max_tokens.min(n_ctx.saturating_sub(prompt_tokens));
         while output_tokens < budget {
             if let Some(reason) = stop.check() {
@@ -329,8 +328,8 @@ impl VisionModel {
             }
             vocab.token_to_piece_into(token, &mut bytes, true, None);
             output_tokens += 1;
-            repeat = guard.watch(&bytes);
-            if output_tokens == budget || repeat.is_some() {
+            let repeats = guard.watch(&bytes).is_some();
+            if output_tokens == budget || repeats {
                 break;
             }
             batch.clear();
@@ -343,12 +342,7 @@ impl VisionModel {
         }
         let decode_ms = millis(decode_start);
 
-        if truncated && repeat.is_none() {
-            repeat = guard.at_token_limit(&bytes);
-        }
-        if let Some(r) = &repeat {
-            bytes.truncate(r.keep);
-        }
+        let repeat = guard.finish(&mut bytes, truncated);
         let raw = String::from_utf8_lossy(&bytes);
         Ok(Generation {
             text: strip_think(&raw).to_string(),

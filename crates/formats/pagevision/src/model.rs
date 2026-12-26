@@ -241,11 +241,11 @@ pub fn hub_url(f: &HubFile) -> String {
 }
 
 /// The version of the image preprocessing and of the calls to the model; part of the result
-/// fingerprint. 2: region crops and the image token rule. 3: whole-page reads for text (drawings blanked) and diagrams. 4: the
-/// text pass shows only the text regions; the diagram pass blanks sketches. 5: read_page reads
-/// the whole page for text again, with only the drawings blanked. 6: a page with large writing is
-/// read at a smaller size (`prepare::page_scale`), and a page or crop over
-/// `prepare::MAX_IMAGE_TILES` is made smaller. 7: an answer that repeats itself is cut
+/// fingerprint. 2: region crops and the image token rule. 3: whole-page reads for text (drawings
+/// blanked) and diagrams. 4: the text pass shows only the text regions; the diagram pass blanks
+/// sketches. 5: read_page reads the whole page for text again, with only the drawings blanked.
+/// 6: a page with large writing is read at a smaller size (`prepare::page_scale`), and a page or
+/// crop over `prepare::MAX_IMAGE_TILES` is made smaller. 7: an answer that repeats itself is cut
 /// (`repeat::RepeatGuard`).
 pub const PREPROCESS_VERSION: u32 = 7;
 

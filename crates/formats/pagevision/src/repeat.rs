@@ -9,12 +9,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::parse::image_alt;
 
-/// So many lines in a row that only repeat the lines before them are not on a page. An A4 page
-/// has room for 59 rows of 5 mm, the smallest row people write in, so two full columns of equal
-/// rows are 118 lines. Print is smaller (about 85 lines of 8 point), but a page with more than
-/// one column of nothing but the same printed line is no real page. A repeated group needs the
-/// same room, so its lines count in the same way. More would not catch a repeated image link: 185
-/// of them fill the whole output budget.
+/// The guard stops after so many lines in a row that only repeat the lines before them. Most pages
+/// stay below: A4 has room for 59 rows of 5 mm, so two full columns of equal rows are 118 lines.
+/// Some pages have more, for example a sheet of 65 equal address labels of three lines (195) or
+/// three columns of 40 equal check boxes (120). On such pages the model does not stop at the right
+/// number anyway: without the guard it repeats until the token limit (checked on three pages). A
+/// higher limit would not catch a repeated image link: 185 of them fill the whole output budget.
 pub const MAX_REPEATED_LINES: usize = 120;
 
 /// So many characters that only repeat the text before them are not on a page either: a full A4
@@ -178,6 +178,19 @@ impl RepeatGuard {
             || next.empty_row && is_empty_row(rest);
         goes_on.then_some(repeat)
     }
+
+    /// Cuts the repeats off an answer that is over, and gives the repeat. `truncated` is false when
+    /// the model ended the answer by itself; it then stays as it is. Otherwise
+    /// [`watch`](Self::watch) stopped it or the token limit was reached.
+    pub fn finish(&self, answer: &mut Vec<u8>, truncated: bool) -> Option<Repeat> {
+        if !truncated {
+            return None;
+        }
+        let stopped = self.repeat(1);
+        let repeat = stopped.or_else(|| self.at_token_limit(answer))?;
+        answer.truncate(repeat.keep);
+        Some(repeat)
+    }
 }
 
 #[cfg(test)]
@@ -289,6 +302,37 @@ mod tests {
         let mut guard = RepeatGuard::default();
         assert_eq!(guard.watch(&bytes), None);
         assert_eq!(guard.at_token_limit(&bytes).map(|r| r.keep), once);
+    }
+
+    /// The answer after [`RepeatGuard::finish`], and whether it was cut.
+    fn finish(answer: &str, truncated: bool) -> (String, bool) {
+        let mut guard = RepeatGuard::default();
+        let mut bytes = answer.as_bytes().to_vec();
+        guard.watch(&bytes);
+        let repeat = guard.finish(&mut bytes, truncated);
+        (String::from_utf8(bytes).unwrap(), repeat.is_some())
+    }
+
+    #[test]
+    fn an_answer_that_ended_by_itself_is_not_changed() {
+        let answer = format!("Titel\n{}", "ja\n".repeat(MAX_REPEATED_LINES - 1));
+        assert_eq!(finish(&answer, false), (answer, false));
+    }
+
+    #[test]
+    fn an_answer_that_the_guard_stopped_is_cut() {
+        // The last token can hold the start of another line. The answer is stopped all the same.
+        let answer = format!("Titel\n{}Ende", "ja\n".repeat(MAX_REPEATED_LINES));
+        assert_eq!(finish(&answer, true), ("Titel\nja".to_string(), true));
+    }
+
+    #[test]
+    fn an_answer_that_the_token_limit_ended_is_cut_only_in_a_repeat() {
+        let rows = "ja\n".repeat(MAX_REPEATED_LINES / 2);
+        let cut = finish(&format!("Titel\n{rows}j"), true);
+        assert_eq!(cut, ("Titel\nja".to_string(), true));
+        let other = format!("Titel\n{rows}Ende");
+        assert_eq!(finish(&other, true), (other, false));
     }
 
     #[test]

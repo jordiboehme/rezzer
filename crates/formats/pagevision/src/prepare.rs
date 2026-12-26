@@ -214,7 +214,8 @@ pub fn prepare_crop(page_rgb: &RgbImage, bbox_px: [u32; 4], rule: &ImageRule) ->
 /// line, so such a page counts as large writing; it has nothing to lose.
 ///
 /// The text detector sees the page at 960 px, so it misses print that is smaller than about 5 px
-/// there (12 px or 4.4 point on an A4 page scanned at 200 dpi). Such print does not keep the page size.
+/// there (12 px or 4.4 point on an A4 page scanned at 200 dpi). Such print does not keep the page
+/// size.
 pub fn page_scale(width: u32, height: u32, line_heights: &[f64]) -> f64 {
     let pixels = f64::from(width) * f64::from(height);
     let scale = (LARGE_WRITING_PIXELS / pixels.max(1.)).sqrt();
