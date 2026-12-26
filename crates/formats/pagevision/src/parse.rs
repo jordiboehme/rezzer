@@ -242,6 +242,23 @@ fn description(outside: &str) -> String {
     }
 }
 
+/// True for a line that is one whole HTML element. The model once closed a right diagram with
+/// `<caption>title</caption>`, which is no Mermaid and would cost every label and arrow.
+fn is_html_element(line: &str) -> bool {
+    let Some((name, rest)) = line
+        .trim()
+        .strip_prefix('<')
+        .and_then(|l| l.split_once('>'))
+    else {
+        return false;
+    };
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric())
+        && rest
+            .strip_suffix(&format!("</{name}>"))
+            .is_some_and(|text| !text.contains(['<', '>']))
+}
+
 /// A diagram's answer as content, with the reason when it is not a checked diagram with a
 /// description:
 /// - one ```` ```mermaid ```` block that passes [`crate::mermaid::check`] is a Diagram, its
@@ -280,8 +297,16 @@ pub fn parse_diagram(md: &str) -> (Content, Option<String>) {
             } else {
                 desc.clone()
             };
-            let src = kept.join("\n").trim_end().to_string();
-            match crate::mermaid::check(&src) {
+            let mut src = kept.join("\n").trim_end().to_string();
+            let mut checked = crate::mermaid::check(&src);
+            if checked.is_err() {
+                let rest: Vec<&str> = src.lines().filter(|l| !is_html_element(l)).collect();
+                let rest = rest.join("\n").trim_end().to_string();
+                if rest != src && crate::mermaid::check(&rest).is_ok() {
+                    (src, checked) = (rest, Ok(()));
+                }
+            }
+            match checked {
                 Ok(()) => {
                     let reason = desc.is_empty().then(|| NO_DESCRIPTION.to_string());
                     (
@@ -657,6 +682,25 @@ mod tests {
         // A whole answer in a markdown fence is unwrapped first.
         let wrapped = format!("```markdown\n{answer}\n```");
         assert_eq!(parse_diagram(&wrapped), (c, None));
+    }
+
+    #[test]
+    fn an_html_line_does_not_cost_the_diagram() {
+        let good = "flowchart TD\n    A[Start] --> B[Ende]";
+        let read = |body: &str| parse_diagram(&format!("```mermaid\n{body}\n```\n\n> Two steps."));
+        let (c, reason) = read(&format!("{good}\n\n    <caption>Urlaub</caption>"));
+        assert_eq!(reason, None);
+        assert_eq!(
+            c,
+            Content::Diagram {
+                mermaid: good.into(),
+                description: "Two steps.".into()
+            }
+        );
+        // An arrow beside the element is no whole element, so the check still speaks.
+        for bad in ["<b>A</b> --> B", "<b>A</i>", "<caption>A"] {
+            assert!(read(&format!("{good}\n    {bad}")).1.is_some(), "{bad}");
+        }
     }
 
     #[test]
