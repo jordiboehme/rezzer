@@ -2692,7 +2692,8 @@ fn add_page(pages: &mut Vec<u32>, n: u32) {
 
 impl Scans {
     /// The scans of a read under `budget`: a quarter of the time limit in all, ending an
-    /// eighth of it before the end, and at most 10 seconds a picture.
+    /// eighth of it before the end, and at most 10 seconds a picture. The time that the shorter
+    /// parts of very long pictures take (`parts`) moves this end, by a 24th of the limit at most.
     fn new(budget: &Budget) -> Scans {
         let max = budget.limits().max_time;
         let left = max.saturating_sub(budget.elapsed()).saturating_sub(max / 8);

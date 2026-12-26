@@ -269,7 +269,7 @@ What stays under "Not read", with the reason:
 - Equal pictures are read once
 - The overview counts the codes by kind, and the pictures that look like a code but gave none
 - In the JSON, the codes are in `codes` of their asset: kind, text or base64 and the size of the payload in bytes. For a page picture they also have the box on the page in points (`box`) and the place in words (`place`)
-- Bounds: 10 seconds a picture, a quarter of the time limit for the file, 50 codes a picture, 500 a file, 64 KiB a code, 500 parts of pages rendered again a file, pictures up to 100 million pixels, read in tiles of up to 4 million pixels. What is not read because of a bound is named in the output. When the time for codes runs out, the pages not read for codes are named in an info note and the read stays complete: their pictures keep their need of vision. When a page has more than 2,000 groups of small shapes to search for codes, only the largest 2,000 are searched and a note says so
+- Bounds: 10 seconds a picture, a quarter of the time limit for the file and a 24th of it more for reading very long pictures again in shorter parts, 50 codes a picture, 500 a file, 64 KiB a code, 500 parts of pages rendered again a file, pictures up to 100 million pixels, read in tiles of up to 4 million pixels. What is not read because of a bound is named in the output. When the time for codes runs out, the pages not read for codes are named in an info note and the read stays complete: their pictures keep their need of vision. When the time for the shorter parts runs out, very long pictures are scanned as a whole and an info note names their pages. When a page has more than 2,000 groups of small shapes to search for codes, only the largest 2,000 are searched and a note says so
 - A PDF with a user password is read with `--password-stdin` (command line) or the `password` option (MCP). The password never shows up in the output, in the logs or in the cache
 
 ### Local vision
@@ -450,7 +450,7 @@ QR Code: [https://example.org/t/dNuKThV1](https://example.org/t/dNuKThV1)
 
 ## How it is tested
 
-The corpus has 42 public PDF files. Most come from the test suites of pdf.js, qpdf, PDFBox, py-pdf, pdfplumber and Mustang. The others come from the IRS, the National Archives, the USGS, NIST and arXiv. 40 of them are in the repository. The two large ones (NIST and arXiv) are fetched by a script.
+The corpus has 43 PDF files. Most come from the test suites of pdf.js, qpdf, PDFBox, py-pdf, pdfplumber and Mustang. The others come from the IRS, the National Archives, the USGS, NIST and arXiv. One is our own print of a web page from Chrome. 41 of them are in the repository. The two large ones (NIST and arXiv) are fetched by a script.
 
 Extreme cases that were held, at the default limits unless a limit is named. Figures from the release build. The case of 100,000 pages is measured as the speed below. The other cases were measured on 2026-10-21 with the development version before the layout engine:
 
