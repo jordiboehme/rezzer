@@ -1262,6 +1262,214 @@ fn a_text_cut_into_two_cells_is_lost_for_a_structure_fact() {
     );
 }
 
+/// A table under one wide title: `rows` below it, the title as wide as the longest of them.
+fn titled_table(anchor: &str, title: &str, rows: &[&[&str]]) -> serde_json::Value {
+    let wide = rows.iter().map(|r| r.len()).max().unwrap_or(1) as u32;
+    let mut all = vec![vec![spanned(title, 1, wide)]];
+    all.extend(
+        rows.iter()
+            .map(|r| r.iter().map(|c| cell(c)).collect::<Vec<_>>()),
+    );
+    table_of(anchor, 1, all)
+}
+
+/// A document of one [`titled_table`].
+fn titled(title: &str, rows: &[&[&str]]) -> Document {
+    doc(vec![titled_table("p1:t1", title, rows)])
+}
+
+/// `rows` as a table with no header, under a heading of the title.
+fn below_a_heading(title: &str, rows: &[&[&str]]) -> Document {
+    doc(vec![heading("p1:b1", 2, title), table("p1:t1", 0, rows)])
+}
+
+/// The fact the tests of a value beside its label ask for.
+const BESIDE: &str = "cell_under: Brim Test => Quill Mark: 12 of 15 [table]";
+
+#[test]
+fn a_value_cut_from_its_label_is_missing_without_a_table_that_says_otherwise() {
+    // The title stands over the table as a heading.
+    let shapes: [&[&[&str]]; 4] = [
+        &[&["Quill Mark:", "12 of 15"]],
+        &[&["19.", "Quill Mark:", "12 of 15", "Fenwick"]],
+        &[&["Quill Mark:", "", "12 of 15"]],
+        &[&["Fenwick", ""], &["Quill Mark:", "12 of 15"]],
+    ];
+    for rows in shapes {
+        let d = below_a_heading("Brim Test", rows);
+        assert_eq!(verdict(&d, BESIDE), Missing, "{rows:?}");
+    }
+    // The known limit: the table of the header has neither the label nor the value, and the
+    // title over the pair is not looked at.
+    let right: &[&[&str]] = &[&["Quill Mark:", "12 of 15"]];
+    let brim = titled_table("p1:t1", "Brim Test", &[&["Mark:", "7 of 15"]]);
+    for other in [
+        table("p1:t2", 0, right),
+        titled_table("p1:t2", "Dorn Test", right),
+    ] {
+        judge(&doc(vec![brim.clone(), other]), &[(BESIDE, Missing)]);
+    }
+    // A header that is lost stays lost.
+    judge(&doc(vec![table("p1:t2", 0, right)]), &[(BESIDE, Wrong)]);
+}
+
+#[test]
+fn a_value_cut_from_its_label_is_never_held() {
+    let shapes: [&[&[&str]]; 4] = [
+        &[&["Quill Mark:", "12 of 15"]],
+        &[&["Quill Mark:", "", "12 of 15"]],
+        &[&["Quill Mark:", "12 of 15", "Dorn Mark:", "7"]],
+        &[&["Quill Mark:", "12 of 15"], &["Quill Mark:", "9 of 10"]],
+    ];
+    for rows in shapes {
+        assert_eq!(
+            verdict(&titled("Brim Test", rows), BESIDE),
+            Wrong,
+            "{rows:?}"
+        );
+    }
+}
+
+#[test]
+fn a_value_that_is_not_right_beside_its_label_is_lost() {
+    let shapes: [&[&[&str]]; 10] = [
+        // In another row.
+        &[&["Quill Mark:", ""], &["", "12 of 15"]],
+        &[&["Quill Mark:", "9 of 10"], &["Dorn Mark:", "12 of 15"]],
+        // Beside another label, or a text that is no label.
+        &[&["Mark:", "12 of 15"]],
+        &[&["Second Quill Mark:", "12 of 15"]],
+        &[&["Quill Mark", "12 of 15"]],
+        // A filled cell between them, or swapped.
+        &[&["Quill Mark:", "Fenwick", "12 of 15"]],
+        &[&["12 of 15", "Quill Mark:"]],
+        // Another value that holds the value, or a part of the value.
+        &[&["Quill Mark:", "12 of 15 Fenwick"]],
+        &[&["Quill Mark:", "of 15"]],
+        &[&["Quill Mark:", "12", "of 15"]],
+    ];
+    for rows in shapes {
+        for d in [
+            titled("Brim Test", rows),
+            below_a_heading("Brim Test", rows),
+        ] {
+            assert_eq!(verdict(&d, BESIDE), Wrong, "{rows:?}");
+        }
+    }
+}
+
+#[test]
+fn a_right_pair_in_another_table_does_not_hide_a_wrong_one() {
+    let right: &[&[&str]] = &[&["Quill Mark:", "12 of 15"]];
+    let under_brim: [&[&[&str]]; 7] = [
+        &[&["Quill Mark:", "9 of 10"]],
+        &[&["Quill Mark", "9 of 10"]],
+        &[&["Quill Mark (max): 9 of 10", ""]],
+        &[&["12 of 15", "Quill Mark:"]],
+        &[&["Dorn Mark:", "12 of 15"]],
+        &[&["Fenwick 12 of 15", "7"]],
+        right,
+    ];
+    // Also a header glued to another title names its table.
+    for title in ["Brim Test", "Brim Test Dorn Test", "Dorn Test: Brim Test"] {
+        for rows in under_brim {
+            let brim = titled_table("p1:t1", title, rows);
+            let other = table("p1:t2", 0, right);
+            for tables in [[brim.clone(), other.clone()], [other, brim]] {
+                let mut body = vec![heading("p1:b1", 2, "Brim Test")];
+                body.extend(tables);
+                assert_eq!(verdict(&doc(body), BESIDE), Wrong, "{title}: {rows:?}");
+            }
+        }
+    }
+    // A longer word is not the title.
+    let d = doc(vec![
+        heading("p1:b1", 2, "Brim Test"),
+        titled_table("p1:t1", "Brim Tests", &[&["Quill Mark:", "9 of 10"]]),
+        table("p1:t2", 0, right),
+    ]);
+    judge(&d, &[(BESIDE, Missing)]);
+}
+
+#[test]
+fn a_part_title_does_not_part_a_whole_value_from_its_header() {
+    // The same label in each part of one test.
+    let d = doc(vec![table_of(
+        "p1:t1",
+        1,
+        vec![
+            vec![spanned("Brim Test", 1, 2)],
+            vec![spanned("Scenario 1", 1, 2)],
+            vec![cell("5."), cell("Quill Mark: 9 of 10")],
+            vec![spanned("Scenario 2", 1, 2)],
+            vec![cell("6."), cell("Quill Mark: 12 of 15")],
+        ],
+    )]);
+    judge(&d, &[(BESIDE, Held)]);
+}
+
+#[test]
+fn only_a_whole_text_with_one_label_colon_may_be_cut_into_two_cells() {
+    let d = below_a_heading(
+        "Brim Test",
+        &[
+            &["Quill Mark:", "12 of 15"],
+            &["Start: Fenwick:", "7"],
+            &["Start:", "Fenwick: 7"],
+            &["Begin:", "10:30"],
+            &["10:", "45"],
+        ],
+    );
+    judge(
+        &d,
+        &[
+            (
+                "cell_under: Brim Test => ~Quill Mark: 12 of 15 [table]",
+                Wrong,
+            ),
+            (
+                "cell_under: Brim Test => Quill Mark: 12 of 15@1 [table]",
+                Wrong,
+            ),
+            // Which of two colons parts the label is not known.
+            ("cell_under: Brim Test => Start: Fenwick: 7 [table]", Wrong),
+            // The colon of a time parts nothing.
+            ("cell_under: Brim Test => Begin: 10:30 [table]", Missing),
+            ("cell_under: Brim Test => 10:45 [table]", Wrong),
+        ],
+    );
+}
+
+#[test]
+fn a_row_fact_still_asks_for_label_and_value_in_one_cell() {
+    // A row fact names the cells of a row: a row with one cell more is another row.
+    let d = doc(vec![table(
+        "p1:t1",
+        0,
+        &[&["Fenwick", "Quill Mark:", "12 of 15"], &["Dorn", "", ""]],
+    )]);
+    judge(
+        &d,
+        &[
+            ("row: Fenwick | Quill Mark: 12 of 15 [table]", Wrong),
+            ("same_row: Fenwick | Quill Mark: 12 of 15 [table]", Wrong),
+            ("not_row: Dorn | Quill Mark: 12 of 15 [table]", Wrong),
+            // Nor is a header read out of two cells.
+            ("cell_under: Quill Mark: 12 of 15 => Dorn [table]", Wrong),
+        ],
+    );
+    // The text stands whole outside the table: the two cells beside Fenwick are not its cell,
+    // so the table does not contradict the row.
+    let outside = doc(vec![
+        paragraph("p1:b1", "Quill Mark: 12 of 15"),
+        table("p1:t1", 0, &[&["Fenwick", "Quill Mark:", "12 of 15"]]),
+    ]);
+    judge(
+        &outside,
+        &[("row: Fenwick | Quill Mark: 12 of 15 [table]", Missing)],
+    );
+}
+
 #[test]
 fn a_suspended_hyphen_stays_apart() {
     use scorecard::text::norm;
