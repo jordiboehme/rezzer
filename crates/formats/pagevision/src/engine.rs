@@ -28,7 +28,7 @@ use crate::prompts;
 use crate::stop::StopHook;
 use crate::textdet::TextLine;
 pub use crate::textpass::POSSIBLE_TEXT_NOTE;
-use crate::textpass::{TextScope, possible_text_region, text_pass, visible_heights};
+use crate::textpass::{TextScope, plan_text, visible_heights};
 use crate::types::{Fingerprint, PageResult, Region, RegionKind, Regions, Stats};
 
 /// The output budget of the classifier: one word.
@@ -163,6 +163,10 @@ impl PageVision {
     ///   reading order by their height ([`split_text`]). Ink outside the given text regions is
     ///   never read as text. [`read_page`](Self::read_page) reads the whole page instead.
     ///
+    /// A diagram without a checked Mermaid block stays as a picture with the reason, and the text
+    /// pass, when there is one, reads its labels as a text region with the same box
+    /// ([`plan_text`]).
+    ///
     /// A diagram description that only repeats the page's own text (the text pass) is dropped
     /// ([`drop_page_text_description`]).
     ///
@@ -196,28 +200,16 @@ impl PageVision {
         let max_tokens = self.model.options().max_tokens;
         let mut stats = Stats::default();
         let mut log = String::new();
-        let mut answers: Vec<RegionAnswer> = regions
-            .iter()
-            .map(|r| RegionAnswer {
-                region: r.clone(),
-                class: None,
-                class_answer: None,
-                text: String::new(),
-                truncated: false,
-                description_removed: false,
-                failed: None,
-            })
-            .collect();
+        let mut answers: Vec<RegionAnswer> =
+            regions.iter().cloned().map(RegionAnswer::new).collect();
 
         // Drawn regions: the class from the crop, and the description of a sketch.
-        let mut drawn_px = Vec::new();
         let mut sketch_px = Vec::new();
         for a in answers.iter_mut() {
             if a.region.kind != RegionKind::Drawing {
                 continue;
             }
             let px = grid_to_px(a.region.bbox, width, height);
-            drawn_px.push(px);
             let crop = prepare_crop(&page, px, &QWEN35_4B.image);
             match self.call(
                 &crop,
@@ -288,32 +280,13 @@ impl PageVision {
         }
 
         // Text: one read, split over the text regions in reading order.
-        let text_px: Vec<[u32; 4]> = answers
-            .iter()
-            .filter(|a| a.region.kind == RegionKind::Text)
-            .map(|a| grid_to_px(a.region.bbox, width, height))
-            .collect();
-        let pass = text_pass(&page, scope, &text_px, &drawn_px);
-        if let Some(b) = pass.as_ref().and_then(|p| p.new_region_px) {
-            answers.push(RegionAnswer {
-                region: possible_text_region(b, width, height),
-                class: None,
-                class_answer: None,
-                text: String::new(),
-                truncated: false,
-                description_removed: false,
-                failed: None,
-            });
-            // A stable sort: the new region takes its place in reading order.
-            answers.sort_by_key(|a| (a.region.bbox.y0, a.region.bbox.x0));
-        }
-        let image = pass.map(|p| p.image);
+        let pass = plan_text(&page, scope, &mut answers);
         let mut page_text = String::new();
         let texts: Vec<usize> = (0..answers.len())
             .filter(|&i| answers[i].region.kind == RegionKind::Text)
             .collect();
-        if let Some(image) = image {
-            let scale = self.read_scale(png, &page, &drawn_px, stop, &mut log)?;
+        if let Some((image, blanked_px)) = pass {
+            let scale = self.read_scale(png, &page, &blanked_px, stop, &mut log)?;
             let image = prepare_page(&image, scale, &QWEN35_4B.image);
             match self.call(&image, prompts::PAGE_TEXT, max_tokens, &mut stats, stop) {
                 Ok(g) => {

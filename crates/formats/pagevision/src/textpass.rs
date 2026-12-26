@@ -8,8 +8,9 @@
 
 use image::RgbImage;
 
+use crate::assemble::{RegionAnswer, read_failed_diagrams_as_text};
 use crate::ink::{Mask, components};
-use crate::prepare::{CROP_MARGIN, blank_boxes, content_box, keep_boxes};
+use crate::prepare::{CROP_MARGIN, blank_boxes, content_box, grid_to_px, keep_boxes};
 use crate::regions::grid_box;
 use crate::textdet::TextLine;
 use crate::types::{Region, RegionKind};
@@ -73,6 +74,45 @@ pub fn text_pass(
             })
         }
     }
+}
+
+/// The text pass of a page whose drawings are read: its image and the pixel boxes that are blanked
+/// in it, or None when there is nothing to read. Adds the regions it has to fill to `answers`:
+/// - the one for content outside every drawing ([`text_pass`]);
+/// - one for each diagram that failed ([`read_failed_diagrams_as_text`]), which is then not
+///   blanked. A page that needs no text pass gets none for a failed diagram: that would be one
+///   more model call.
+pub fn plan_text(
+    page: &RgbImage,
+    scope: TextScope,
+    answers: &mut Vec<RegionAnswer>,
+) -> Option<(RgbImage, Vec<[u32; 4]>)> {
+    let (width, height) = page.dimensions();
+    let boxes = |answers: &[RegionAnswer], kind| -> Vec<[u32; 4]> {
+        answers
+            .iter()
+            .filter(|a| a.region.kind == kind)
+            .map(|a| grid_to_px(a.region.bbox, width, height))
+            .collect()
+    };
+    let mut drawn = boxes(answers, RegionKind::Drawing);
+    let text = boxes(answers, RegionKind::Text);
+    let pass = text_pass(page, scope, &text, &drawn)?;
+    if let Some(b) = pass.new_region_px {
+        answers.push(RegionAnswer::new(possible_text_region(b, width, height)));
+        // A stable sort: the new region takes its place in reading order.
+        answers.sort_by_key(|a| (a.region.bbox.y0, a.region.bbox.x0));
+    }
+    let known = answers.len();
+    read_failed_diagrams_as_text(answers);
+    if answers.len() == known {
+        return Some((pass.image, drawn));
+    }
+    let text = boxes(answers, RegionKind::Text);
+    // The labels of a failed diagram are now a text region with the same box.
+    drawn.retain(|b| !text.contains(b));
+    let image = text_pass(page, scope, &text, &drawn)?.image;
+    Some((image, drawn))
 }
 
 /// A box with a long side under this many short sides can be an arrowhead: those come out square,
@@ -314,6 +354,44 @@ mod tests {
             (r.bbox.x0, r.bbox.y0, r.bbox.x1, r.bbox.y1),
             (150, 667, 200, 700)
         );
+    }
+
+    #[test]
+    fn the_text_pass_shows_only_the_diagrams_that_failed() {
+        use crate::parse::DrawingClass;
+        let good = "```mermaid\ngraph TD\n  A --> B\n```\n\n> Two steps.";
+        let read = |scope, points: &[(u32, u32)], text: bool, answer: &str| {
+            let mut drawing = RegionAnswer::new(Region {
+                bbox: grid_box(DRAWN_BOX.map(i64::from), W, H),
+                kind: RegionKind::Drawing,
+                certainty: 1.,
+                note: None,
+            });
+            drawing.class = Some(DrawingClass::Diagram);
+            drawing.text = answer.into();
+            let mut answers = vec![drawing];
+            if text {
+                answers.push(RegionAnswer::new(possible_text_region(
+                    [60, 400, 80, 420],
+                    W,
+                    H,
+                )));
+            }
+            let plan = plan_text(&page(points), scope, &mut answers);
+            let shown = plan
+                .map(|(image, blanked)| (ink(&image, IN_DRAWING.0, IN_DRAWING.1), blanked.len()));
+            (shown, answers.len())
+        };
+        for scope in [TextScope::Page, TextScope::Regions] {
+            let points = [IN_DRAWING, STRAY];
+            assert_eq!(read(scope, &points, true, good), (Some((false, 1)), 2));
+            assert_eq!(read(scope, &points, true, "no block"), (Some((true, 0)), 3));
+            // Nothing else to read, so no call only for the labels.
+            assert_eq!(read(scope, &[IN_DRAWING], false, "no block"), (None, 1));
+        }
+        // The region for stray content comes first, then the labels.
+        let stray = read(TextScope::Page, &[IN_DRAWING, STRAY], false, "no block");
+        assert_eq!(stray, (Some((true, 0)), 3));
     }
 
     /// The text of a page read goes to the text regions with no line dropped, also the lines of

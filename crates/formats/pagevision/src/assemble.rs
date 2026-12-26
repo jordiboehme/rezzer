@@ -41,6 +41,46 @@ pub struct RegionAnswer {
     pub failed: Option<String>,
 }
 
+impl RegionAnswer {
+    /// A region that is not read yet.
+    pub fn new(region: Region) -> Self {
+        Self {
+            region,
+            class: None,
+            class_answer: None,
+            text: String::new(),
+            truncated: false,
+            description_removed: false,
+            failed: None,
+        }
+    }
+
+    /// True for a diagram that the page read gave no checked diagram for. Its labels are on the
+    /// page, but not in the block, which gives only the description.
+    fn lacks_labels(&self) -> bool {
+        self.class == Some(DrawingClass::Diagram)
+            && self.failed.is_none()
+            && !matches!(parse_diagram(&self.text).0, Content::Diagram { .. })
+    }
+}
+
+/// Adds a text region behind each diagram that gave no checked diagram ([`parse_diagram`]), with
+/// the same box, so the text pass can read its labels. The diagram stays and says what it is.
+pub fn read_failed_diagrams_as_text(answers: &mut Vec<RegionAnswer>) {
+    *answers = std::mem::take(answers)
+        .into_iter()
+        .flat_map(|a| {
+            let labels = a.lacks_labels().then(|| {
+                RegionAnswer::new(Region {
+                    kind: RegionKind::Text,
+                    ..a.region.clone()
+                })
+            });
+            std::iter::once(a).chain(labels)
+        })
+        .collect();
+}
+
 /// The page result from the answers in region order:
 /// - one block per region, with the region's box;
 /// - the certainty is the region's, times 0.5 when the content did not parse, times 0.3 when
@@ -202,6 +242,54 @@ mod tests {
     }
 
     const DIAGRAM: &str = "```mermaid\ngraph TD\n  A --> B\n```\n\n> A to B.";
+
+    #[test]
+    fn a_failed_diagram_gives_its_labels_as_text() {
+        let failed = [
+            // No arrow target, no mermaid block, no node, no answer at all.
+            "```mermaid\ngraph TD\n  A -->\n```\n\n> Two steps.",
+            "Two steps.",
+            "```mermaid\ngraph TD\n  style A fill:#fff\n```\n\n> Two steps.",
+            "",
+        ];
+        for answer in failed {
+            let mut answers = vec![
+                text(100, "Title"),
+                drawing(200, DrawingClass::Diagram, answer),
+                text(900, "Foot"),
+            ];
+            read_failed_diagrams_as_text(&mut answers);
+            assert_eq!(answers.len(), 4, "{answer}");
+            assert_eq!(answers[2].region.kind, RegionKind::Text);
+            assert_eq!(answers[2].region.bbox, answers[1].region.bbox);
+            answers[2].text = "Start\nEnde".into();
+            let page = run(answers).unwrap();
+            let said = if answer.is_empty() {
+                NO_DIAGRAM
+            } else {
+                "Two steps."
+            };
+            assert_eq!(
+                page.markdown,
+                format!("Title\n\n> Diagram: {said}\n\nStart\nEnde\n\nFoot")
+            );
+            // The reason is still given, and the diagram is less certain than its labels.
+            assert!(page.raw.unwrap().contains("reason: "), "{answer}");
+            assert!(page.blocks[1].certainty < page.blocks[2].certainty);
+        }
+        // A checked diagram, a sketch, a failed call and a text stay as they are.
+        let mut broken = drawing(400, DrawingClass::Diagram, "");
+        broken.failed = Some("page read: engine error".into());
+        let mut answers = vec![
+            drawing(100, DrawingClass::Diagram, DIAGRAM),
+            drawing(200, DrawingClass::Sketch, "A teapot."),
+            text(300, ""),
+            broken,
+        ];
+        let before = answers.clone();
+        read_failed_diagrams_as_text(&mut answers);
+        assert_eq!(answers, before);
+    }
 
     /// Review Focus 2: a page with ink but nothing readable is Unreadable, never an empty
     /// success.
