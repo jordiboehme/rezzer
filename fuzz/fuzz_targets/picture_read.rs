@@ -26,7 +26,7 @@ fuzz_target!(|data: &[u8]| {
     // 1 ms for the code scan: the target is about the decoders, and `barcodes_decode` has the
     // scan.
     limits.clock = ScanClock::new(Duration::from_millis(12), budget.elapsed());
-    let read = read_picture(data, &limits, &budget);
+    let read = read_picture(data, &mut limits, &budget);
     assert_eq!(read.is_some(), pictureinfo::sniff(data).is_some());
     if let Some(p) = read {
         let whole = matches!(p.facts.codes, CodeScan::Read { .. } | CodeScan::NoneFound);

@@ -225,6 +225,12 @@ jobs:
         if: ${{ runner.os != 'Windows' }}
         run: cargo clippy -p pagevision -p rezzer-vision --features pagevision/model-tests,rezzer-vision/model-tests --all-targets --locked -- -D warnings
 
+      # The fuzz crate is not in the workspace, so no other step builds it, and a target that
+      # no longer compiles would show up only in the weekly fuzz run.
+      - name: cargo check (fuzz targets)
+        if: ${{ runner.os == 'Linux' }}
+        run: cargo check --manifest-path fuzz/Cargo.toml --bins --locked
+
       # llama-cpp-sys-2 does not rerun its build script when .cargo/config.toml or
       # cmake/llama-no-subprocess.cmake change, so a restored cache could hold a llama.cpp
       # built with subprocesses on. This fails on such a build (AGENTS.md: no external
