@@ -365,13 +365,19 @@ mod tests {
     #[test]
     fn a_head_is_wide_and_starts_at_its_box() {
         // The line is 4 px wide.
-        assert_eq!(arrows(Head(8, 14, 0)).arrows, 3);
-        assert_eq!(arrows(Head(6, 14, 0)).arrows, 0);
+        for (width, arrows) in [(8, 3), (6, 0)] {
+            let mut p = Page::chain([[Plain, Plain]; 3]);
+            for k in 0..3 {
+                let x = 320 + 240 * k;
+                p.fill([x - 20, 200 - width / 2, x, 200 + width / 2]);
+            }
+            assert_eq!(p.evidence().arrows, arrows, "{width}");
+        }
         // A valve or a tick further along the line.
         assert_eq!(arrows(Head(14, 14, 20)).arrows, 0);
         // A big head still has line behind it, one that fills the whole end has not.
         assert_eq!(arrows(Head(28, 30, 0)).arrows, 3);
-        assert_eq!(arrows(Head(28, 60, 0)).arrows, 0);
+        assert_eq!(arrows(Head(28, 44, 0)).arrows, 0);
     }
 
     #[test]
