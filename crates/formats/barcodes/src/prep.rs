@@ -329,9 +329,8 @@ pub(crate) fn same(a: &Code, b: &Code) -> bool {
 }
 
 /// Whether the linear code `c` lies in one of the two-dimensional `codes` (a box grown by
-/// 15 % of its larger side): a stacked or matrix code read as a line by mistake. A code that is
-/// longer or higher than that box is one of its own: rxing puts some upright PDF417 codes at a
-/// wrong place, onto other codes. A code without a place has no box to be in.
+/// 15 % of its larger side): a stacked or matrix code read as a line by mistake. A code without
+/// a place has no box to be in.
 pub(crate) fn inside_2d(c: &Code, codes: &[Code]) -> bool {
     let mid = (
         (c.bounds[0] + c.bounds[2]) / 2,
@@ -348,9 +347,7 @@ pub(crate) fn inside_2d(c: &Code, codes: &[Code]) -> bool {
             b[3] + m,
         ];
         let at = |x: u32, y: u32| x >= grown[0] && x <= grown[2] && y >= grown[1] && y <= grown[3];
-        let fits = c.bounds[2] - c.bounds[0] <= grown[2] - grown[0]
-            && c.bounds[3] - c.bounds[1] <= grown[3] - grown[1];
-        fits && (at(c.bounds[0], mid.1) || at(c.bounds[2], mid.1) || at(mid.0, mid.1))
+        at(c.bounds[0], mid.1) || at(c.bounds[2], mid.1) || at(mid.0, mid.1)
     })
 }
 
@@ -893,9 +890,10 @@ mod tests {
         }
     }
 
-    /// A line read in a matrix code is no code of its own, one larger than the matrix is.
+    /// A linear code read in a matrix code is dropped also when its box is larger than the
+    /// matrix: that of a Code 39 is often too long, and painted over it would hide other codes.
     #[test]
-    fn a_code_larger_than_the_matrix_code_is_not_inside() {
+    fn a_too_long_box_over_a_matrix_code_is_inside() {
         let code = |symbology, bounds| Code {
             symbology,
             payload: crate::Payload::Text("x".into()),
@@ -903,16 +901,11 @@ mod tests {
             bounds,
             placed: true,
         };
-        // Grown by 15 on each side: 85 to 215 both ways.
         let matrix = [code(crate::Symbology::Pdf417, [100, 100, 200, 200])];
         let inside = |b: [u32; 4]| inside_2d(&code(crate::Symbology::Code39, b), &matrix);
         assert!(inside([110, 140, 190, 160]));
-        assert!(inside([85, 85, 215, 215]));
-        assert!(!inside([85, 140, 216, 160]));
-        assert!(!inside([140, 85, 160, 216]));
-        // Beside it, and with an end in it.
+        assert!(inside([20, 140, 210, 160]));
         assert!(!inside([216, 140, 300, 160]));
-        assert!(inside([200, 140, 300, 160]));
     }
 
     #[test]
