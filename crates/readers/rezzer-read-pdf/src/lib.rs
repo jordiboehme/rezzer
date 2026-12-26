@@ -24,6 +24,7 @@ mod forms;
 mod found;
 mod geometry;
 mod layout;
+mod listed;
 mod marks;
 mod meta;
 mod objects;
@@ -1167,8 +1168,11 @@ fn lay_out(
     // it stands for): the listings that go on over a page break are found on those runs, the
     // runs the face of each page is judged on.
     if let (false, Some(tree)) = (unlearned, tree) {
+        let in_forms: HashMap<u32, &[text::InForm]> =
+            read.iter().map(|p| (p.page, &p.in_forms[..])).collect();
         style.listing_edges_kept(&texts, &|p| {
-            let roles = |mcid: u32| pdf.and_then(|pdf| pdf.role_of(p.page, mcid));
+            let in_forms = in_forms.get(&p.page).copied().unwrap_or_default();
+            let roles = |id: u32| pdf.and_then(|pdf| text::role_of(pdf, p.page, in_forms, id));
             layout::flow_runs(p.runs, tree, &roles)
         });
     }
@@ -1182,7 +1186,9 @@ fn lay_out(
     let mut read: HashMap<u32, PageItems> = read.into_iter().map(|p| (p.page, p)).collect();
     // The pages whose text was laid out.
     let mut read_pages: HashSet<u32> = HashSet::new();
-    let figures = pdf.map(render::page_figures).unwrap_or_default();
+    let mut listed = listed::Listed::default();
+    let figures = pdf.map(|pdf| render::page_figures(pdf, read.values(), &mut listed));
+    let mut figures = figures.unwrap_or_default();
     let furniture = render::furniture(read.values());
     let count = pdf.map_or(pages.len(), |pdf| pdf.page_count() as usize);
     let everywhere = render::on_every_page(read.values(), count);
@@ -1259,7 +1265,8 @@ fn lay_out(
             let stopped = plain
                 || 'laid: {
                     separators_note(&mut blocks, out);
-                    let roles = |mcid: u32| pdf.and_then(|pdf| pdf.role_of(n, mcid));
+                    let in_forms = std::mem::take(&mut items.in_forms);
+                    let roles = |id: u32| pdf.and_then(|pdf| text::role_of(pdf, n, &in_forms, id));
                     let cx = Context {
                         style: &style,
                         tree,
@@ -1592,19 +1599,23 @@ fn lay_out(
                     let mut page_media: Option<Anchor> = None;
                     // Where the region engine reads each picture and code of a figure or code region:
                     // before the block of the page written after it, and the blocks of the regions
-                    // read beside it (see `layout::MediaAt`).
+                    // read beside it (see `layout::MediaAt`), and whether the text reads past it.
                     let base = blocks.len();
                     let engine_spots: HashMap<
                         layoutregions::PrimId,
-                        (usize, std::ops::Range<usize>),
+                        (usize, std::ops::Range<usize>, bool),
                     > = laid
                         .media_at
                         .iter()
                         .map(|m| {
                             let at = |b: usize| base + b.min(laid_blocks);
-                            (m.prim, (at(m.at), at(m.near.start)..at(m.near.end)))
+                            (m.prim, (at(m.at), at(m.near.start)..at(m.near.end), m.past))
                         })
                         .collect();
+                    // The one picture of a page shown whole stands for all of its pictures: when
+                    // the text reads past one of them inside a word, it stands after the columns
+                    // that one parts too.
+                    let whole_past = engine_spots.values().filter(|s| s.2).map(|s| s.0).max();
                     // The table cell of each picture that stands in one.
                     let cell_spots: CellSpots = laid
                         .in_cells
@@ -1693,13 +1704,16 @@ fn lay_out(
                                         .is_some_and(|(low, high)| high > h.1 && low < h.0)
                                 });
                             match (engine_spot(k), by_run) {
+                                // It stands inside a word of the text around it: after the
+                                // columns it parts, whatever run is nearest.
+                                (Some((at, _, true)), _) => *at,
                                 (Some(_), Some((p, true))) => p,
-                                (Some((_, near)), Some((p, _)))
+                                (Some((_, near, _)), Some((p, _)))
                                     if !column_text && near.start < p && p <= near.end =>
                                 {
                                     p
                                 }
-                                (Some((at, _)), _) => *at,
+                                (Some((at, ..)), _) => *at,
                                 (None, p) => p.map_or(blocks.len(), |p| p.0),
                             }
                         })
@@ -1714,17 +1728,24 @@ fn lay_out(
                             media.push((blocks.len(), note));
                         }
                     }
-                    let here = figures.get(&n).map_or(&[][..], Vec::as_slice);
+                    let here = figures.get_mut(&n).map_or(&mut [][..], Vec::as_mut_slice);
+                    if let Some(pdf) = pdf {
+                        render::figures_in_forms(pdf, n, here, &in_forms, &mut listed);
+                    }
+                    let here = &*here;
                     // The Figure alt texts no picture took as its caption, with where they go.
                     let mut unmatched: Vec<(usize, String)> = Vec::new();
                     match seen {
                         Some(render::Seen::Page(mut v)) => {
                             // The page's first Figure is the page picture's caption; the others stay
                             // as page text at the picture.
-                            let caption = here.first().map(|f| f.alt.clone());
+                            let caption = here.first().map(|f| f.alt.to_string());
                             let regions = std::mem::take(&mut v.regions);
-                            let spot = spots.first().copied().unwrap_or(blocks.len());
-                            unmatched.extend(here.iter().skip(1).map(|f| (spot, f.alt.clone())));
+                            let spot = whole_past
+                                .or(spots.first().copied())
+                                .unwrap_or(blocks.len());
+                            let more = here.iter().skip(1).filter(|f| !f.again);
+                            unmatched.extend(more.map(|f| (spot, f.alt.to_string())));
                             let charged = budget.add_elements(1).and_then(|()| {
                                 budget.charge_text(
                                     v.alt.len() + caption.as_ref().map_or(0, String::len),
@@ -1736,7 +1757,7 @@ fn lay_out(
                                     let anchor = Anchor(format!("p{n}:m1"));
                                     page_media = Some(anchor.clone());
                                     media.push((
-                                        spots.first().copied().unwrap_or(blocks.len()),
+                                        spot,
                                         Block::Media {
                                             asset: format!("page-{n}"),
                                             alt: None,
@@ -1805,7 +1826,8 @@ fn lay_out(
                             }
                         }
                         None => {
-                            unmatched.extend(here.iter().map(|f| (blocks.len(), f.alt.clone())))
+                            let own = here.iter().filter(|f| !f.again);
+                            unmatched.extend(own.map(|f| (blocks.len(), f.alt.to_string())))
                         }
                     }
                     // Each picture of a table cell goes into its cell; where the cell is not there (a
@@ -2416,7 +2438,7 @@ impl Pictures {
                     let asset = self.assets[at].0;
                     if let Some(f) = figure {
                         // The same alt text as the asset's caption is said already.
-                        if out.doc.assets[asset].caption.as_deref() == Some(&figures[f].alt) {
+                        if out.doc.assets[asset].caption.as_deref() == Some(&*figures[f].alt) {
                             taken[f] = true;
                         } else {
                             marks[f].get_or_insert(spots[i]);
@@ -2428,7 +2450,7 @@ impl Pictures {
                     let asset = out.doc.assets.len();
                     let caption = figure.map(|f| {
                         taken[f] = true;
-                        figures[f].alt.clone()
+                        figures[f].alt.to_string()
                     });
                     out.doc.assets.push(render::picture_asset(
                         name,
@@ -2482,9 +2504,10 @@ impl Pictures {
         // A Figure that marks no picture: the page's only new picture takes the first one.
         if let [only] = new.as_slice()
             && out.doc.assets[*only].caption.is_none()
-            && let Some(f) = (0..figures.len()).find(|&f| !taken[f] && marks[f].is_none())
+            && let Some(f) =
+                (0..figures.len()).find(|&f| !taken[f] && marks[f].is_none() && !figures[f].again)
         {
-            out.doc.assets[*only].caption = Some(figures[f].alt.clone());
+            out.doc.assets[*only].caption = Some(figures[f].alt.to_string());
             taken[f] = true;
         }
         let first = order
@@ -2493,8 +2516,9 @@ impl Pictures {
             .map(|&i| spots[i])
             // Only page furniture: the end of the page, as on a page without pictures.
             .unwrap_or(usize::MAX);
-        for (f, figure) in figures.iter().enumerate().filter(|(f, _)| !taken[*f]) {
-            unmatched.push((marks[f].unwrap_or(first), figure.alt.clone()));
+        let own = |(f, figure): &(usize, &render::Figure)| !taken[*f] && !figure.again;
+        for (f, figure) in figures.iter().enumerate().filter(own) {
+            unmatched.push((marks[f].unwrap_or(first), figure.alt.to_string()));
         }
         crops
     }
@@ -2752,8 +2776,22 @@ fn failures(failed: &[Failure], out: &mut Out) {
     }
 }
 
-/// What the text parser could not read on a page, and the glyphs without a Unicode mapping.
+/// What the text parser could not read on a page, where the order of two columns is unsure,
+/// and the glyphs without a Unicode mapping.
 fn notes(page: u32, items: &PageItems, out: &mut Out) {
+    if items.ties > 0 {
+        out.loss(
+            format!("p{page}"),
+            format!(
+                "the order of two columns on page {page} is unsure at a drawn frame or rule \
+                 across them: a word is parted at the end of the left column over it, and nothing \
+                 tells whether it goes on in the right column or under the frame or rule; the \
+                 text over it is read first"
+            ),
+            LossReason::Uncertain,
+            Severity::Info,
+        );
+    }
     for note in &items.notes {
         let (what, why, severity) = match note {
             Note::Limit(what) => (what, LossReason::Limit, Severity::Warning),

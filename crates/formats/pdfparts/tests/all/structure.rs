@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use lopdf::{Dictionary, Document, Object, ObjectId, dictionary};
-use pdfparts::{IssueKind, Limits, Pdf, StructTree};
+use pdfparts::{IssueKind, Limits, McidPlace, Pdf, StructTree};
 
 fn never() -> bool {
     false
@@ -30,28 +30,44 @@ fn parent_of(tree: &StructTree, child: usize) -> Option<usize> {
 /// A one-page tagged document. `build` gets the page id and the struct tree root id, adds
 /// the elements and returns the root's /K; `root` gets extra entries such as /RoleMap.
 fn tagged(build: impl FnOnce(&mut Document, ObjectId, ObjectId) -> (Object, Dictionary)) -> Pdf {
+    tagged_on(1, |doc, pages, root| build(doc, pages[0], root))
+}
+
+/// The same with `count` pages.
+fn tagged_on(
+    count: i64,
+    build: impl FnOnce(&mut Document, &[ObjectId], ObjectId) -> (Object, Dictionary),
+) -> Pdf {
+    open_bytes(&tagged_bytes(count, build))
+}
+
+fn tagged_bytes(
+    count: i64,
+    build: impl FnOnce(&mut Document, &[ObjectId], ObjectId) -> (Object, Dictionary),
+) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
-    let page_id = doc.new_object_id();
+    let page_ids: Vec<ObjectId> = (0..count).map(|_| doc.new_object_id()).collect();
     let root_id = doc.new_object_id();
-    let (k, extra) = build(&mut doc, page_id, root_id);
+    let (k, extra) = build(&mut doc, &page_ids, root_id);
     let mut root = dictionary! { "Type" => "StructTreeRoot", "K" => k };
     root.extend(&extra);
     doc.objects.insert(root_id, Object::Dictionary(root));
-    doc.objects.insert(
-        page_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Page",
-            "Parent" => pages_id,
-            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-            "StructParents" => 0,
-        }),
-    );
+    for (key, page_id) in (0i64..).zip(&page_ids) {
+        doc.objects.insert(
+            *page_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "StructParents" => key,
+            }),
+        );
+    }
+    let kids: Vec<Object> = page_ids.iter().map(|id| (*id).into()).collect();
     doc.objects.insert(
         pages_id,
-        Object::Dictionary(
-            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
-        ),
+        Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => count }),
     );
     let catalog = doc.add_object(dictionary! {
         "Type" => "Catalog",
@@ -62,7 +78,7 @@ fn tagged(build: impl FnOnce(&mut Document, ObjectId, ObjectId) -> (Object, Dict
     doc.trailer.set("Root", catalog);
     let mut out = Vec::new();
     doc.save_to(&mut out).unwrap();
-    open_bytes(&out)
+    out
 }
 
 #[test]
@@ -100,6 +116,103 @@ fn struct_roles_and_mcids() {
     assert_eq!(doc.parent, None);
     assert_eq!(pdf.role_of(1, 4), None);
     assert_eq!(pdf.role_of(2, 0), None);
+}
+
+/// The page of a marked content reference wins over the one of its element, and a reference
+/// into a form names it; one to another stream (that of the page) or to no stream does not.
+/// An element without a page has the one of its first reference, also for content that says
+/// none.
+#[test]
+fn a_reference_says_where_its_content_is() {
+    let pdf = tagged_on(2, |doc, pages, root| {
+        let (page, next) = (pages[0], pages[1]);
+        let entry = |more: Dictionary| {
+            let mut d = dictionary! { "Type" => "MCR" };
+            d.extend(&more);
+            Object::Dictionary(d)
+        };
+        let mut stream = |kind: Dictionary| doc.add_object(lopdf::Stream::new(kind, Vec::new()));
+        let form = stream(dictionary! { "Type" => "XObject", "Subtype" => "Form" });
+        let picture = stream(dictionary! { "Type" => "XObject", "Subtype" => "Image" });
+        let content = stream(dictionary! {});
+        let list = vec![
+            0.into(),
+            entry(dictionary! { "MCID" => 1, "Pg" => next, "Stm" => form }),
+            entry(dictionary! { "MCID" => 2 }),
+            // A reference to a page that is none says nothing.
+            entry(dictionary! { "MCID" => 3, "Pg" => root }),
+            entry(dictionary! { "MCID" => 4, "Stm" => content }),
+            entry(dictionary! { "MCID" => 5, "Stm" => picture }),
+            entry(dictionary! { "MCID" => 6, "Stm" => page }),
+            entry(dictionary! { "MCID" => 7, "Pg" => next }),
+            entry(dictionary! { "MCID" => 8, "Pg" => page }),
+        ];
+        let own = doc.add_object(dictionary! {
+            "Type" => "StructElem", "S" => "P", "P" => root, "Pg" => page, "K" => list.clone(),
+        });
+        let none = doc.add_object(dictionary! {
+            "Type" => "StructElem", "S" => "P", "P" => root, "K" => list,
+        });
+        (Object::Array(vec![own.into(), none.into()]), dictionary! {})
+    });
+    let tree = pdf.struct_tree().unwrap();
+    let places = |k: usize| -> Vec<(u32, Option<u32>, bool)> {
+        let content = tree.elems[tree.roots[k]].content();
+        content
+            .map(|(m, at)| (m, at.page, at.stream.is_some()))
+            .collect()
+    };
+    let at = |pages: [u32; 9]| -> Vec<(u32, Option<u32>, bool)> {
+        (0..9)
+            .map(|m| (m, Some(pages[m as usize]), m == 1))
+            .collect()
+    };
+    assert_eq!(tree.elems[tree.roots[0]].page, Some(1));
+    assert_eq!(places(0), at([1, 2, 1, 1, 1, 1, 1, 2, 1]));
+    assert_eq!(tree.elems[tree.roots[1]].page, Some(2));
+    assert_eq!(places(1), at([2, 2, 2, 2, 2, 2, 2, 2, 1]));
+    // Only the content elsewhere has a place of its own.
+    let apart = |k: usize| -> Vec<usize> {
+        let places = &tree.elems[tree.roots[k]].places;
+        places.iter().map(|p| p.0).collect()
+    };
+    assert_eq!((apart(0), apart(1)), (vec![1, 7], vec![1, 8]));
+}
+
+/// Content on the page of its element takes no place of its own, however it is written: a large
+/// tagged file does not spend the object limit on them. Content on another page does.
+#[test]
+fn only_content_elsewhere_takes_room_for_its_place() {
+    let numbers = |of: usize| {
+        move |doc: &mut Document, pages: &[ObjectId], root: ObjectId| {
+            let entry =
+                |m: i64| dictionary! { "Type" => "MCR", "MCID" => m, "Pg" => pages[of] }.into();
+            let elem = doc.add_object(dictionary! {
+                "Type" => "StructElem", "S" => "P", "P" => root, "Pg" => pages[0],
+                "K" => (0..1_000).map(entry).collect::<Vec<Object>>(),
+            });
+            (Object::Array(vec![elem.into()]), dictionary! {})
+        }
+    };
+    // The smallest object limit that reads all of it.
+    let least = |of: usize| {
+        let bytes = tagged_bytes(2, numbers(of));
+        let (mut low, mut high) = (0, 1 << 30);
+        while high - low > 1 {
+            let limits = Limits {
+                max_object_bytes: low + (high - low) / 2,
+                ..Limits::default()
+            };
+            let read = Pdf::open(&bytes, None, &limits, &|| false).is_ok_and(|pdf| {
+                let tree = pdf.struct_tree().unwrap();
+                tree.elems.first().is_some_and(|e| e.mcids.len() == 1_000)
+            });
+            *(if read { &mut high } else { &mut low }) = limits.max_object_bytes;
+        }
+        high
+    };
+    let place = size_of::<(usize, McidPlace)>() as u64;
+    assert_eq!(least(1) - least(0), 1_000 * place);
 }
 
 #[test]
@@ -140,6 +253,12 @@ fn role_map_applied() {
     );
     assert_eq!(pdf.role_of(1, 0), Some(tree.roots[0]));
     assert_eq!(pdf.role_of(1, 1), Some(tree.roots[1]));
+    // The same row by its key, and no row or no number.
+    assert_eq!(pdf.struct_parents(1), Some(0));
+    assert_eq!(pdf.struct_parents(2), None);
+    assert_eq!(pdf.role_at(0, 1), Some(tree.roots[1]));
+    assert_eq!(pdf.role_at(0, 2), None);
+    assert_eq!(pdf.role_at(1, 0), None);
     assert_eq!(tree.elems[tree.roots[1]].mcids, [1]);
 }
 

@@ -18,7 +18,7 @@ pub mod ticks;
 
 use crate::input::{GivenRegion, PageIn, PrimId, RuleIn, TextRun};
 use crate::limits::Limits;
-use crate::line::PIECE_GAP;
+use crate::line::{PIECE_GAP, TOUCH};
 use crate::region::{Bounds, Issue, IssueKind, Kind};
 use crate::segment::cut::{CutShort, Piece, Split};
 use crate::segment::drawn::{Line, SNAP};
@@ -1912,6 +1912,9 @@ fn piece(r: &TextRun) -> Piece {
         value: cut::reads_as_value(&r.text),
         date: cut::reads_as_value(&r.text) && cut::reads_as_date(&r.text),
         number: cut::whole_number(&r.text),
+        // Read from all runs of the piece (see `pieces_of`).
+        wording: cut::Wording::default(),
+        told: None,
         boxed: None,
         rows: 1,
         // A run stands where the host says its text stands: a host that hands the advance
@@ -1984,6 +1987,15 @@ fn pieces_of(texts: &[TextRun], ids: &[u32]) -> (Vec<Piece>, Vec<Vec<usize>>) {
         reading = one.inked.then(|| cut::Reading::of(text, one.value));
         pieces.push(one);
         members.push(vec![k]);
+    }
+    for (p, m) in pieces.iter_mut().zip(&members) {
+        let mut end = f32::MAX;
+        p.wording = cut::Wording::of(m.iter().map(|&k| {
+            let (r, b) = (run(k), text_bounds(run(k)));
+            let apart = b.x0 - end > TOUCH * r.size;
+            end = b.x1;
+            (r.text.as_str(), apart)
+        }));
     }
     (pieces, members)
 }

@@ -1,0 +1,38 @@
+[
+  {
+    "pointer": "/source/format",
+    "equals": "pdf"
+  },
+  {
+    "pointer": "/properties/facts/pages",
+    "equals": 2
+  },
+  {
+    "pointer": "/properties/facts/tagged",
+    "equals": true
+  },
+  {
+    "pointer": "/assets",
+    "len": 2
+  },
+  {
+    "pointer": "/assets/0/caption",
+    "equals": "The lamp in the hall"
+  },
+  {
+    "pointer": "/assets/1/caption",
+    "equals": "The bell of the tower"
+  },
+  {
+    "contains": "\n## The old harbour\n\nThe clerk went into the hall and took the lamp from the shelf.\n"
+  },
+  {
+    "contains": "\n### In the store\n\nThe ink and the quills lie in a drawer of the store.\n\n- Ink and quills\n- Lamps and oil\n\n| Ware | Place |\n| --- | --- |\n| Wicks | Shelf |\n| Oil | Cellar |\n"
+  },
+  {
+    "contains": "\n### In the tower\n\nThe bell rang in the evening, and the guard came round to look at the windows.\n"
+  },
+  {
+    "contains": "\n\nThen the clerk went home.\n"
+  }
+]
