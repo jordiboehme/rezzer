@@ -157,7 +157,7 @@ ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-pr
 # library). Jordi, 2026-12-04: ring stays the provider. Held at 0.23.46: 0.23.48
 # deprecates the ring provider. rustls main removed it on 2026-12-07, so 0.24 needs another
 # provider: choose one before that move.
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 # The root certificates of the operating system: the keychain on macOS, the certificate store on
 # Windows, the CA files (SSL_CERT_FILE, SSL_CERT_DIR, /etc/ssl) on Linux.
 rustls-native-certs = "=0.8.5"
